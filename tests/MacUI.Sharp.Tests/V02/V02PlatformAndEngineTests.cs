@@ -171,6 +171,55 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         Assert.Equal(2, root.PartialRepaintFrameCount);
     }
 
+    [Fact]
+    public void MacWindowRoot_PartialRepaint_AutomaticallyUsesFullFrameOnMultiBufferedGpuBackends()
+    {
+        // Only single-buffer CPU Software preserves previous frame pixels across presents.
+        Assert.True(MacWindowRoot.SupportsPreservedBackBuffer(RenderBackendType.Software));
+        Assert.False(MacWindowRoot.SupportsPreservedBackBuffer(RenderBackendType.AngleEgl));
+        Assert.False(MacWindowRoot.SupportsPreservedBackBuffer(RenderBackendType.Wgl));
+        Assert.False(MacWindowRoot.SupportsPreservedBackBuffer(RenderBackendType.Egl));
+        Assert.False(MacWindowRoot.SupportsPreservedBackBuffer(RenderBackendType.Glx));
+        Assert.False(MacWindowRoot.SupportsPreservedBackBuffer(RenderBackendType.Vulkan));
+        Assert.False(MacWindowRoot.SupportsPreservedBackBuffer(RenderBackendType.WaylandEgl));
+        Assert.False(MacWindowRoot.SupportsPreservedBackBuffer(RenderBackendType.WaylandShm));
+
+        var button = new MacPushButton("Toggle") { Width = 100f, Height = 32f };
+        var stack = new MacStackPanel(MacOrientation.Vertical, 12f) { Padding = new MacThickness(24f) };
+        stack.AddChild(button);
+
+        var root = new MacWindowRoot(MacTheme.Light()) { Content = stack };
+        var gpuWindow = new TestPlatformWindow { ActiveBackendOverride = RenderBackendType.Wgl };
+        root.AttachPlatformWindow(gpuWindow);
+        Assert.False(root.SupportsPartialRepaint);
+
+        var canvas = new RecordingCanvas();
+        var viewport = new MacSize(800f, 600f);
+
+        // First frame (full)
+        root.RenderToCanvas(canvas, viewport);
+        Assert.False(root.LastFrameWasPartialRepaint);
+
+        // Second frame with small child invalidation on multi-buffered GPU swap chain MUST render a full frame
+        // with Clear so the alternate swap-chain back buffer never displays stale pixels or strobes/flickers.
+        canvas.Reset();
+        button.InvalidateVisual();
+        root.RenderToCanvas(canvas, viewport);
+        Assert.False(root.LastFrameWasPartialRepaint);
+        Assert.Equal(0, root.PartialRepaintFrameCount);
+        Assert.True(canvas.HasCommand("Clear"));
+
+        // Switching to single-buffer Software surface safely re-enables dirty-rect partial repaint.
+        gpuWindow.ActiveBackendOverride = RenderBackendType.Software;
+        Assert.True(root.SupportsPartialRepaint);
+        canvas.Reset();
+        button.InvalidateVisual();
+        root.RenderToCanvas(canvas, viewport);
+        Assert.True(root.LastFrameWasPartialRepaint);
+        Assert.Equal(1, root.PartialRepaintFrameCount);
+        Assert.False(canvas.HasCommand("Clear"));
+    }
+
     // -------------------------------------------------------------------------
     // 2. Global Hotkey Manager & Keyboard Focus Cycling
     // -------------------------------------------------------------------------
@@ -1592,7 +1641,8 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         public bool IsActive { get; private set; } = true;
         public bool SupportsPerPixelTransparency { get; set; } = true;
         public string Title { get; set; } = string.Empty;
-        public RenderBackendType ActiveBackend => RenderBackendType.Software;
+        public RenderBackendType ActiveBackendOverride { get; set; } = RenderBackendType.Software;
+        public RenderBackendType ActiveBackend => ActiveBackendOverride;
         public string RendererDescription => "TestSoftware";
         public BackendSelectionResult BackendDiagnostics { get; } =
             new(RenderBackendType.Software, "TestSoftware", Array.Empty<BackendAttemptRecord>());

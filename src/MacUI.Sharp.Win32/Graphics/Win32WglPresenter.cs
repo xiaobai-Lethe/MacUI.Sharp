@@ -11,6 +11,9 @@ namespace MacUI.Sharp.Win32;
 /// </summary>
 public sealed class Win32WglPresenter : ISurfacePresenter
 {
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate int WglSwapIntervalExtDelegate(int interval);
+
     private readonly IntPtr _hwnd;
     private readonly IntPtr _hdc;
     private readonly IntPtr _hglrc;
@@ -117,6 +120,8 @@ public sealed class Win32WglPresenter : ISurfacePresenter
             surfaceHost = SkiaSurfaceHost.TryCreateGl(glInterface, 0, safeW, safeH);
             if (surfaceHost == null)
                 return Cleanup("SkiaSurfaceHost.TryCreateGl failed for WGL context.");
+
+            TryEnableVSync();
 
             IntPtr versionPtr = Win32Native.glGetString(Win32Native.GL_VERSION);
             string version = versionPtr != IntPtr.Zero ? (Marshal.PtrToStringAnsi(versionPtr) ?? string.Empty) : string.Empty;
@@ -234,5 +239,24 @@ public sealed class Win32WglPresenter : ISurfacePresenter
         Win32Native.wglDeleteContext(_hglrc);
         if (_hdc != IntPtr.Zero)
             Win32Native.ReleaseDC(_hwnd, _hdc);
+    }
+
+    private static void TryEnableVSync()
+    {
+        try
+        {
+            IntPtr procPtr = Win32Native.wglGetProcAddress("wglSwapIntervalEXT");
+            long addr = procPtr.ToInt64();
+            // wglGetProcAddress returns 0, 1, 2, 3, or -1 on failure.
+            if (addr > 3L || addr < -1L)
+            {
+                var swapInterval = Marshal.GetDelegateForFunctionPointer<WglSwapIntervalExtDelegate>(procPtr);
+                swapInterval(1);
+            }
+        }
+        catch
+        {
+            // Ignore drivers that do not expose WGL_EXT_swap_control.
+        }
     }
 }

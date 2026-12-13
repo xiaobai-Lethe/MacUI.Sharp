@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.2.0-rc.2</Version>
+    <Version>0.2.0-rc.3</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.2-RC2 (0.2.0-rc.2): 修复 Windows 文本输入时调用 SetImeCaretRect 导致 ImmSetCompositionWindow 与 WM_IME_NOTIFY 循环递归触发 StackOverflowException 卡死的问题，并包含 V0.2 全部原生文件框、拖放、多窗口、Win11 Mica/Acrylic、脏矩形局部重绘、HarfBuzz、动图/彩色 SVG、无障碍与官方模板。 | Hotfix fixing Win32 StackOverflowException freeze during text input caused by ImmSetCompositionWindow synchronously re-entering WM_IME_NOTIFY, plus all V0.2 platform, rendering, accessibility, and template features.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.2-RC3 (0.2.0-rc.3): 彻底修复 WGL / ANGLE D3D11 / EGL / GLX 等 GPU 多缓冲交换链在开启脏矩形局部重绘时前后帧交替闪烁（如切换经典 Sequoia 与液态玻璃、悬停按钮或聚焦输入框时界面来回闪动）的问题，消除 Win32 窗口启动首帧白屏闪烁并为 WGL 启用 VSync；并包含 V0.2-RC2 的 Win32 IME 栈溢出与中文上屏修复及 V0.2 全部桌面原生能力。 | Fixes GPU multi-buffered swap-chain flickering (WGL / ANGLE / EGL / GLX / Wayland) caused by partial dirty-rect clipping on unpreserved back buffers, eliminates Win32 startup white-frame flash, enables WGL VSync, and includes the V0.2-RC2 Win32 IME StackOverflowException fix plus all V0.2 features.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

@@ -15,8 +15,8 @@
   <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml">
     <img src="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml/badge.svg" alt="Docs" />
   </a>
-  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC2">
-    <img src="https://img.shields.io/badge/Version-V0.2--RC2-14B8A6?style=flat-square" alt="Version V0.2-RC2" />
+  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC3">
+    <img src="https://img.shields.io/badge/Version-V0.2--RC3-14B8A6?style=flat-square" alt="Version V0.2-RC3" />
   </a>
   <img src="https://img.shields.io/badge/.NET-4.8%20%7C%208%20%7C%209%20%7C%2010%20%7C%2011-0D9488?style=flat-square" alt=".NET 4.8 - 11" />
   <a href="LICENSE">
@@ -113,7 +113,7 @@ MacApp.Create()
         var toastBtn = new MacPushButton("弹出提示", MacButtonVariant.Primary);
         toastBtn.Clicked += () => MacMessage.Success("你好，MacUI.Sharp！");
 
-        return new MacCard("欢迎使用 MacUI.Sharp", "V0.2-RC2")
+        return new MacCard("欢迎使用 MacUI.Sharp", "V0.2-RC3")
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                 .AddRange(darkSwitch, toastBtn)

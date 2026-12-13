@@ -172,10 +172,27 @@ public class MacWindowRoot : MacElement
     }
 
     /// <summary>
-    /// Enables retained dirty-rect partial repainting so small control updates clip rasterization
-    /// to the damaged area instead of redrawing the entire viewport (default <see langword="true"/>).
+    /// Enables retained dirty-rect partial repainting on surfaces that preserve back-buffer contents
+    /// across frames (such as single-buffer CPU software rasterizers or offscreen canvases).
+    /// Multi-buffered GPU swap-chain backends (WGL, ANGLE EGL, EGL, GLX, Vulkan, Wayland) automatically
+    /// render full frames so stale swap-chain buffers never flicker (default <see langword="true"/>).
     /// </summary>
     public bool EnablePartialRepaint { get; set; } = true;
+
+    /// <summary>
+    /// Returns <see langword="true"/> if the attached surface (or headless offscreen canvas)
+    /// preserves its previous frame pixels across presents and can safely use dirty-rect partial clipping.
+    /// </summary>
+    public bool SupportsPartialRepaint =>
+        _attachedWindow == null || SupportsPreservedBackBuffer(_attachedWindow.ActiveBackend);
+
+    /// <summary>
+    /// Determines whether the given <see cref="RenderBackendType"/> maintains a single persistent
+    /// backing surface across frames. Multi-buffered GPU swap chains rotate or discard back buffers on
+    /// present and therefore must always render full frames to avoid A/B buffer strobing/flicker.
+    /// </summary>
+    public static bool SupportsPreservedBackBuffer(RenderBackendType backend) =>
+        backend == RenderBackendType.Software;
 
     /// <summary>
     /// Dirty rectangle rasterized during the most recent <see cref="RenderToCanvas"/> pass.
@@ -572,6 +589,7 @@ public class MacWindowRoot : MacElement
 
         MacRect? paddedClip = null;
         if (EnablePartialRepaint &&
+            SupportsPartialRepaint &&
             _hasRenderedFirstFrame &&
             rawDirty.HasValue &&
             !hadLayoutPass &&
@@ -579,7 +597,8 @@ public class MacWindowRoot : MacElement
             !hasOpenOverlayOrPopup &&
             !hasTranslucentWindowBackdrop)
         {
-            MacRect inflated = rawDirty.Value.Inflate(4f, 4f).Intersect(viewportRect);
+            float clipPad = _theme.IsLiquidGlass ? 24f : 4f;
+            MacRect inflated = rawDirty.Value.Inflate(clipPad, clipPad).Intersect(viewportRect);
             float viewportArea = viewportSize.Width * viewportSize.Height;
             if (!inflated.IsEmpty && viewportArea > 0f && (inflated.Width * inflated.Height) < (viewportArea * 0.90f))
             {

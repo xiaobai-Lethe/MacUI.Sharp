@@ -430,9 +430,11 @@ public static class ProStudioPage
             var a11yBuilder = new MacAccessibilityTreeBuilder(ctx.Root);
             MacAccessibilityNode rootNode = a11yBuilder.BuildAccessibilityTree();
             int nodeCount = CountAccessibilityNodes(rootNode);
-            string repaintState = ctx.Root.EnablePartialRepaint
-                ? DemoStrings.T("已开启", "Enabled")
-                : DemoStrings.T("全量重绘", "Full Repaint");
+            string repaintState = !ctx.Root.EnablePartialRepaint
+                ? DemoStrings.T("全量重绘", "Full Repaint")
+                : ctx.Root.SupportsPartialRepaint
+                    ? DemoStrings.T("已开启", "Enabled")
+                    : DemoStrings.T("GPU 多缓冲自动全帧防闪烁", "Auto Full-Frame (GPU Swapchain)");
             string lastMode = ctx.Root.LastFrameWasPartialRepaint
                 ? DemoStrings.T("上一帧：局部裁剪", "Last frame: Partial")
                 : DemoStrings.T("上一帧：全屏", "Last frame: Full");

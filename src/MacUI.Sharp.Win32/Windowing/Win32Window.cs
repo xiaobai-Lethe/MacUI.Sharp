@@ -317,9 +317,14 @@ public sealed class Win32Window : IPlatformWindow
             return;
 
         _isShown = true;
+
+        // Pre-render the first frame into the swap chain before revealing the HWND so DWM
+        // never flashes an uninitialized blank white frame on window startup.
+        if (RenderFrame != null)
+            RenderNow();
+
         Win32Native.ShowWindow(_hwnd, Win32Native.SW_SHOW);
         Win32Native.UpdateWindow(_hwnd);
-        Invalidate();
     }
 
     public void Close()

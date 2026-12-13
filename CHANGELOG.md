@@ -4,6 +4,20 @@
 
 ---
 
+## [V0.2-RC3] - 2026-12-14
+
+**MacUI.Sharp** 热修复候选版本（对应 NuGet 包版本 `0.2.0-rc.3`），彻底修复 GPU 多缓冲交换链闪烁与窗口启动白屏闪动问题。
+
+### 问题修复与渲染稳定性提升
+- **彻底修复 GPU 渲染时的画面交替闪烁（有时正常、有时来回闪动）**：`WGL`（双缓冲）、`ANGLE D3D11`（DXGI Flip-Discard）、`EGL`、`GLX`、`Vulkan`、`Wayland` 等 GPU 交换链在每次 `SwapBuffers` 后会轮换或丢弃后缓冲内容，不会保留上一帧像素；此前 `MacWindowRoot` 无条件开启脏矩形局部裁剪重绘，导致悬停控件、切换 Sequoia/液态玻璃或聚焦输入框时仅重绘局部矩形，进而将未更新的旧后缓冲直接交换到屏幕上形成 A/B 帧剧烈闪烁。现新增 `MacWindowRoot.SupportsPreservedBackBuffer` / `SupportsPartialRepaint` 能力判断：
+  1. 仅单缓冲持久像素表面（`RenderBackendType.Software` 与无头画布）启用局部裁剪重绘，并在液态玻璃模式下自动扩展模糊采样边距（`24 DIP`）；
+  2. 所有 GPU 多缓冲交换链自动执行零闪烁全帧 `Clear + Render`。
+- **消除 Win32 窗口启动瞬间的白屏闪动**：`Win32Window.Show()` 在调用 `ShowWindow(SW_SHOW)` 显示窗口前先将首帧预渲染进交换链，避免 DWM 展示未初始化的空白窗口帧。
+- **为 Windows OpenGL（`WGL`）启用垂直同步（VSync）**：通过 `wglSwapIntervalEXT(1)` 消除高刷屏幕上的画面撕裂。
+- 新增 `MacWindowRoot_PartialRepaint_AutomaticallyUsesFullFrameOnMultiBufferedGpuBackends` 回归测试，5 个目标框架共 **2,235 项**测试全部通过；并新增仓库开发规范文件 `AGENTS.md` 固化「每次修复必发布新 Release 版本」流程。
+
+---
+
 ## [V0.2-RC2] - 2026-12-14
 
 **MacUI.Sharp** 热修复候选版本（对应 NuGet 包版本 `0.2.0-rc.2`），修复 Windows 文本输入时的 IME 递归溢出崩溃。
@@ -96,6 +110,7 @@
 
 ---
 
+[V0.2-RC3]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC3
 [V0.2-RC2]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC2
 [V0.2-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC
 [V0.1-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.1-RC
