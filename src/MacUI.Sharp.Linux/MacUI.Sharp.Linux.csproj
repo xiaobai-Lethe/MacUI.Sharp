@@ -6,7 +6,7 @@
     <AssemblyName>MacUI.Sharp.Linux</AssemblyName>
     <PackageId>MacUI.Sharp.Linux</PackageId>
     <Title>MacUI.Sharp.Linux</Title>
-    <Description>Native Linux (X11) platform host and windowing backend for MacUI.Sharp (.NET Framework 4.8 and .NET 8-11). Features frameless macOS window chrome, X11 DPI/clipboard/input routing, GPU driver blacklisting, and automatic fallback (EGL, GLX, Vulkan probe, and XPutImage CPU software rendering).</Description>
+    <Description>MacUI.Sharp 的 Linux (X11) 原生平台后端（.NET 4.8 及 .NET 8-11），支持 32 位 ARGB 透明无边框窗口、DPI 缩放、XIM 中文输入法、系统托盘与 EGL/GLX/软件自动回退。 | Native Linux (X11) platform host for MacUI.Sharp (.NET 4.8 &amp; .NET 8-11) with 32-bit ARGB borderless chrome, DPI scaling, XIM input, tray support, and EGL/GLX/software fallback.</Description>
     <PackageTags>$(PackageTags);x11;egl;glx;opengl;vulkan;windowing</PackageTags>
   </PropertyGroup>
 

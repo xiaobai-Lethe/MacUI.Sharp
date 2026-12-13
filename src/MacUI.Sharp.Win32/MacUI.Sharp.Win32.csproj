@@ -6,7 +6,7 @@
     <AssemblyName>MacUI.Sharp.Win32</AssemblyName>
     <PackageId>MacUI.Sharp.Win32</PackageId>
     <Title>MacUI.Sharp.Win32</Title>
-    <Description>Native Windows (Win32) platform host and windowing backend for MacUI.Sharp (.NET Framework 4.8 and .NET 8-11). Features borderless macOS window chrome, Per-Monitor V2 HiDPI support, native clipboard/IME, GPU driver blacklisting, and automatic fallback (ANGLE EGL/D3D11, WGL, Vulkan probe, and GDI DIBSection).</Description>
+    <Description>MacUI.Sharp 的 Windows (Win32) 原生平台后端（.NET 4.8 及 .NET 8-11），支持无边框原生圆角、Per-Monitor V2 高分屏、中文 IME、系统托盘、神奇最小化动画与 ANGLE/WGL/软件自动回退。 | Native Windows (Win32) platform host for MacUI.Sharp (.NET 4.8 &amp; .NET 8-11) with borderless DWM rounded chrome, Per-Monitor V2 HiDPI, native IME &amp; tray, Genie transitions, and ANGLE/WGL/software fallback.</Description>
     <PackageTags>$(PackageTags);win32;angle;egl;opengl;wgl;vulkan;gdi;windowing</PackageTags>
   </PropertyGroup>
 

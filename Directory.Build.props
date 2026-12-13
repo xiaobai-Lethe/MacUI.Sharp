@@ -16,22 +16,24 @@
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
     <Copyright>Copyright (c) 2026 MacUI.Sharp Contributors</Copyright>
-    <Description>A C# desktop UI framework bringing macOS Sequoia and Liquid Glass visuals to Windows and Linux (.NET Framework 4.8 and .NET 8-11), with 125 controls, native IME, system tray, and experimental Genie window transitions.</Description>
+    <Description>面向 Windows 与 Linux 的 C# 仿 macOS 桌面 UI 框架（.NET 4.8 及 .NET 8-11），支持经典 Sequoia 与液态玻璃双风格、125 个控件、高分屏清晰文字与中英文切换。 | Cross-platform C# macOS-style desktop UI framework for Windows &amp; Linux (.NET 4.8 &amp; .NET 8-11) with Classic Sequoia &amp; Liquid Glass styles, 125 controls, HiDPI ClearType text, and bilingual localization.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://xiaobai-lethe.github.io/MacUI.Sharp/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/xiaobai-Lethe/MacUI.Sharp</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;windows;linux;csharp;dotnet;net48</PackageTags>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>V0.1-RC (0.1.0-rc.1): Initial release candidate with Classic Sequoia and Liquid Glass styles, 125 macOS-style controls, real SKFont CJK measurement, Win32/X11 IME and system tray, on-demand rendering, experimental Genie minimize/restore effect, and support for .NET Framework 4.8 and .NET 8-11.</PackageReleaseNotes>
+    <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
+    <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReleaseNotes>V0.1-RC (0.1.0-rc.1): 首个候选版本，内置经典 Sequoia 与液态玻璃风格、125 个控件、统一快捷封装（MacApp/MacConfig/MacMessage 等）、Windows 原生圆角与 Per-Monitor V2 高分屏 ClearType 文字渲染、中英文切换与实验性神奇最小化效果。 | Initial release candidate with Classic Sequoia &amp; Liquid Glass styles, 125 controls, unified facades (MacApp/MacConfig/MacMessage), native Windows DWM rounded corners &amp; Per-Monitor V2 HiDPI ClearType text, bilingual localization, and experimental Genie transitions.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>
   </PropertyGroup>
 
-  <!-- Include repository README and LICENSE inside NuGet packages -->
+  <!-- Include bilingual NuGet README, icon, and LICENSE inside NuGet packages -->
   <ItemGroup>
-    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)README.md')" />
+    <None Include="$(MSBuildThisFileDirectory)NUGET_README.md" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)NUGET_README.md')" />
+    <None Include="$(MSBuildThisFileDirectory)assets\icon.png" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)assets\icon.png')" />
     <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)LICENSE')" />
   </ItemGroup>
 
