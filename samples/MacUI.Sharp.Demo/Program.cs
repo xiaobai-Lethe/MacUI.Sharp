@@ -485,7 +485,7 @@ public static class Program
             PreferredBackends = options.ForceSoftware
                 ? new[] { RenderBackendType.Software }
                 : Array.Empty<RenderBackendType>(),
-            TargetFps = 60
+            TargetFps = 0 // Auto-match native monitor refresh rate (60 / 120 / 144 / 165 / 240 Hz)
         };
 
         using IPlatformWindow window = host.CreateWindow(windowOptions, platformOptions);

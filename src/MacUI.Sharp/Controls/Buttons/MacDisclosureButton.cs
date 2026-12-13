@@ -140,6 +140,8 @@ public class MacDisclosureButton : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => !_rotationSpring.IsSettled || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_rotationSpring.IsSettled)

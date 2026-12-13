@@ -611,6 +611,8 @@ public class MacStatusBar : MacElement
         ZoomPercent = target;
     }
 
+    public override bool HasActiveAnimation => (_isBusy && IsVisible) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_isBusy || !IsVisible)

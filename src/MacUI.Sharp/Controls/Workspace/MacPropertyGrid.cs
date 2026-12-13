@@ -1053,6 +1053,8 @@ public class MacPropertyGrid : MacElement
         InvalidateVisual();
     }
 
+    public override bool HasActiveAnimation => _editingTextItem != null || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (_editingTextItem == null)

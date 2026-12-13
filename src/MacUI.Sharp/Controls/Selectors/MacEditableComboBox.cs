@@ -848,6 +848,8 @@ public class MacEditableComboBox : MacElement
         InvalidateVisual();
     }
 
+    public override bool HasActiveAnimation => (IsFocused && IsEnabled) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!IsFocused || !IsEnabled)

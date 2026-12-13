@@ -266,15 +266,18 @@ public static class Win32GenieMathHelper
 
 /// <summary>
 /// High-precision per-pixel transparent Win32 layered-window animator (<c>WS_EX_LAYERED</c> +
-/// <c>UpdateLayeredWindow</c>) that plays authentic macOS Genie Effect and Scale Effect window
-/// minimize, restore, and live desktop preview transitions with zero flicker or handle leaks.
+/// <c>UpdateLayeredWindow</c>) that plays authentic macOS 6-style minimize/restore animations
+/// (<see cref="MacWindowMinimizeEffect"/>) and smooth dual-snapshot maximize/fullscreen/restore
+/// transitions (<see cref="MacWindowMaximizeEffect"/>) with zero flicker or handle leaks.
 /// </summary>
 public static class Win32GenieAnimator
 {
     private const int MaxOverlayDimension = 16384;
     private const int DefaultDurationMs = 360;
+    private const int DefaultMaximizeDurationMs = 280;
     private const int MinDurationMs = 60;
     private const int MaxDurationMs = 3000;
+    private const float MaximizeOverlayPaddingPx = 28f;
 
     /// <summary>
     /// Plays a minimize transition (<c>progress: 0 -&gt; 1</c>) pulling <paramref name="snapshot"/>
@@ -398,26 +401,144 @@ public static class Win32GenieAnimator
             onCompleted);
     }
 
-    private static void RunLayeredAnimation(
-        SKImage snapshot,
-        MacRect windowScreenRect,
-        MacRect dockTargetRect,
-        MacDockEdge edge,
-        MacWindowMinimizeEffect effect,
+    /// <summary>
+    /// Plays a smooth dual-snapshot maximize, fullscreen, or restore transition (<c>progress: 0 -&gt; 1</c>)
+    /// morphing <paramref name="fromSnapshot"/> into <paramref name="toSnapshot"/> between
+    /// <paramref name="fromScreenRect"/> and <paramref name="toScreenRect"/> at the monitor refresh rate (60–120 fps).
+    /// Invokes <paramref name="onFirstFrameShown"/> immediately after frame 0 is presented and invokes
+    /// <paramref name="onCompleted"/> immediately after the final <c>progress = 1.0f</c> frame BEFORE
+    /// destroying the layered overlay so the real window renders seamlessly underneath with zero flash.
+    /// </summary>
+    public static void PlayMaximizeTransition(
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        MacRect fromScreenRect,
+        MacRect toScreenRect,
+        MacWindowMaximizeEffect effect,
         int durationMs,
-        bool playMinimizePhase,
-        bool playRestorePhase,
+        bool isMaximizing,
+        float normalCornerRadius = 12f,
+        Action? onFirstFrameShown = null,
+        Action? onCompleted = null)
+    {
+        if (fromSnapshot == null ||
+            effect == MacWindowMaximizeEffect.None ||
+            !PlatformInfo.IsWindows)
+        {
+            onCompleted?.Invoke();
+            return;
+        }
+
+        RunMaximizeLayeredAnimation(
+            fromSnapshot,
+            toSnapshot,
+            fromScreenRect,
+            toScreenRect,
+            effect,
+            durationMs,
+            isMaximizing,
+            normalCornerRadius,
+            playReturnPhase: false,
+            pauseBetweenPhasesMs: 0,
+            onFirstFrameShown,
+            onCompleted);
+    }
+
+    /// <summary>
+    /// Plays a seamless round-trip maximize preview on the live desktop using a single layered overlay:
+    /// expands (<c>0 -&gt; 1</c>, <c>isMaximizing: true</c>), pauses briefly (<paramref name="pauseMs"/>),
+    /// then restores back (<c>0 -&gt; 1</c> from <paramref name="workAreaScreenRect"/> to
+    /// <paramref name="normalScreenRect"/>, <c>isMaximizing: false</c>, swapping
+    /// <paramref name="maximizedSnapshot"/> back into <paramref name="normalSnapshot"/>) without leaving
+    /// the real window altered.
+    /// </summary>
+    public static void PlayMaximizePreview(
+        SKImage normalSnapshot,
+        SKImage? maximizedSnapshot,
+        MacRect normalScreenRect,
+        MacRect workAreaScreenRect,
+        MacWindowMaximizeEffect effect,
+        int durationMs,
+        float normalCornerRadius = 12f,
+        Action? onFirstFrameShown = null,
+        Action? onCompleted = null,
+        int pauseMs = 180)
+    {
+        if (normalSnapshot == null ||
+            effect == MacWindowMaximizeEffect.None ||
+            !PlatformInfo.IsWindows)
+        {
+            return;
+        }
+
+        RunMaximizeLayeredAnimation(
+            normalSnapshot,
+            maximizedSnapshot,
+            normalScreenRect,
+            workAreaScreenRect,
+            effect,
+            durationMs,
+            isMaximizing: true,
+            normalCornerRadius,
+            playReturnPhase: true,
+            pauseBetweenPhasesMs: MathHelper.Clamp(pauseMs, 0, 2000),
+            onFirstFrameShown,
+            onCompleted);
+    }
+
+    internal static void PlayMaximizeRoundTripPreview(
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        MacRect fromScreenRect,
+        MacRect toScreenRect,
+        MacWindowMaximizeEffect effect,
+        int durationMs,
+        bool firstPhaseIsMaximizing,
+        float normalCornerRadius = 12f,
+        Action? onFirstFrameShown = null,
+        Action? onCompleted = null,
+        int pauseMs = 180)
+    {
+        if (fromSnapshot == null ||
+            effect == MacWindowMaximizeEffect.None ||
+            !PlatformInfo.IsWindows)
+        {
+            return;
+        }
+
+        RunMaximizeLayeredAnimation(
+            fromSnapshot,
+            toSnapshot,
+            fromScreenRect,
+            toScreenRect,
+            effect,
+            durationMs,
+            isMaximizing: firstPhaseIsMaximizing,
+            normalCornerRadius,
+            playReturnPhase: true,
+            pauseBetweenPhasesMs: MathHelper.Clamp(pauseMs, 0, 2000),
+            onFirstFrameShown,
+            onCompleted);
+    }
+
+    private static void RunMaximizeLayeredAnimation(
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        MacRect fromScreenRect,
+        MacRect toScreenRect,
+        MacWindowMaximizeEffect effect,
+        int durationMs,
+        bool isMaximizing,
+        float normalCornerRadius,
+        bool playReturnPhase,
         int pauseBetweenPhasesMs,
-        int meshCols,
-        int meshRows,
         Action? onFirstFrameShown,
         Action? onCompleted)
     {
-        MacGenieGeometry geometry = Win32GenieMathHelper.ComputeAlignedOverlayGeometry(
-            windowScreenRect,
-            dockTargetRect,
-            edge,
-            Win32GenieMathHelper.DefaultOverlayPaddingPx);
+        MacWindowMaximizeGeometry geometry = ComputeAlignedMaximizeGeometry(
+            fromScreenRect,
+            toScreenRect,
+            MaximizeOverlayPaddingPx);
 
         int overlayX = (int)Math.Round(geometry.OverlayBounds.X);
         int overlayY = (int)Math.Round(geometry.OverlayBounds.Y);
@@ -426,39 +547,54 @@ public static class Win32GenieAnimator
 
         if (overlayW <= 0 || overlayH <= 0 || overlayW > MaxOverlayDimension || overlayH > MaxOverlayDimension)
         {
-            if (!(playMinimizePhase && playRestorePhase))
+            if (!playReturnPhase)
             {
-                onFirstFrameShown?.Invoke();
                 onCompleted?.Invoke();
             }
             return;
         }
 
-        int clampedDurationMs = MathHelper.Clamp(durationMs <= 0 ? DefaultDurationMs : durationMs, MinDurationMs, MaxDurationMs);
-        int safeCols = MathHelper.Clamp(meshCols, 4, 128);
-        int safeRows = MathHelper.Clamp(meshRows, 4, 128);
+        int clampedDurationMs = MathHelper.Clamp(
+            durationMs <= 0 ? DefaultMaximizeDurationMs : durationMs,
+            MinDurationMs,
+            MaxDurationMs);
+        float safeCornerRadius = !float.IsNaN(normalCornerRadius) && !float.IsInfinity(normalCornerRadius)
+            ? Math.Max(0f, normalCornerRadius)
+            : 12f;
 
         int refreshHz = Win32Native.QueryPrimaryMonitorRefreshRate();
-        int targetFps = MathHelper.Clamp(refreshHz, 60, 120);
+        int targetFps = MathHelper.Clamp(refreshHz, 60, 240);
         double frameIntervalMs = 1000.0 / targetFps;
 
         IntPtr hInstance = Win32Native.GetModuleHandleW(null);
-        string className = $"MacUISharpGenieOverlay_{Guid.NewGuid():N}";
+        string className = $"MacUISharpMaximizeOverlay_{Guid.NewGuid():N}";
         Win32Native.WndProcDelegate overlayWndProc = OverlayWndProc;
 
         bool classRegistered = false;
+        bool highResTimerActive = false;
         IntPtr overlayHwnd = IntPtr.Zero;
         IntPtr screenDc = IntPtr.Zero;
         IntPtr memDc = IntPtr.Zero;
         IntPtr hBitmap = IntPtr.Zero;
         IntPtr oldBitmap = IntPtr.Zero;
-        SKBitmap? frameBitmap = null;
+        SKSurface? dibSurface = null;
+        SKImage? fromBlurred = null;
+        SKImage? toBlurred = null;
 
         bool firstFrameNotified = false;
         bool completedNotified = false;
 
         try
         {
+            highResTimerActive = Win32Native.TryBeginHighResolutionTimer(1);
+
+            if (effect == MacWindowMaximizeEffect.GlassBlur)
+            {
+                fromBlurred = MacWindowMaximizeRenderer.CreatePreBlurredSnapshot(fromSnapshot);
+                if (toSnapshot != null)
+                    toBlurred = MacWindowMaximizeRenderer.CreatePreBlurredSnapshot(toSnapshot);
+            }
+
             var wc = new Win32Native.WNDCLASSEXW
             {
                 cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.WNDCLASSEXW)),
@@ -515,6 +651,7 @@ public static class Win32GenieAnimator
                 return;
             }
 
+            int rowBytes = checked(overlayW * 4);
             var bmi = new Win32Native.BITMAPINFO
             {
                 bmiHeader = new Win32Native.BITMAPINFOHEADER
@@ -525,7 +662,7 @@ public static class Win32GenieAnimator
                     biPlanes = 1,
                     biBitCount = 32,
                     biCompression = Win32Native.BI_RGB,
-                    biSizeImage = unchecked((uint)(overlayW * overlayH * 4))
+                    biSizeImage = unchecked((uint)(rowBytes * overlayH))
                 }
             };
 
@@ -548,16 +685,336 @@ public static class Win32GenieAnimator
                 return;
             }
 
-            frameBitmap = new SKBitmap(new SKImageInfo(overlayW, overlayH, SKColorType.Bgra8888, SKAlphaType.Premul));
+            // Zero-copy direct-to-DIB surface: Skia draws straight into the Win32 DIB pixels with no Buffer.MemoryCopy.
+            var surfaceInfo = new SKImageInfo(overlayW, overlayH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            dibSurface = SKSurface.Create(surfaceInfo, dibBits, rowBytes);
+            if (dibSurface == null)
+            {
+                return;
+            }
 
-            // Upload initial frame BEFORE showing the layered window to guarantee zero flash.
-            float initialProgress = playMinimizePhase ? 0f : 1f;
-            RenderAndPresentFrame(
+            dibSurface.Canvas.Clear(SKColors.Transparent);
+            SKRect? prevDirtyRect = null;
+
+            // Upload frame 0 BEFORE revealing the layered overlay so hiding the real HWND has zero 1-frame gap.
+            prevDirtyRect = RenderAndPresentMaximizeFrameDirect(
                 overlayHwnd,
                 screenDc,
                 memDc,
-                dibBits,
-                frameBitmap,
+                dibSurface,
+                prevDirtyRect,
+                fromSnapshot,
+                toSnapshot,
+                fromBlurred,
+                toBlurred,
+                geometry,
+                effect,
+                progress: 0f,
+                isMaximizing,
+                safeCornerRadius,
+                overlayX,
+                overlayY,
+                overlayW,
+                overlayH);
+
+            Win32Native.ShowWindow(overlayHwnd, Win32Native.SW_SHOWNOACTIVATE);
+            PumpOverlayMessages(overlayHwnd);
+
+            firstFrameNotified = true;
+            onFirstFrameShown?.Invoke();
+
+            prevDirtyRect = RunMaximizeProgressSweep(
+                overlayHwnd,
+                screenDc,
+                memDc,
+                dibSurface,
+                prevDirtyRect,
+                fromSnapshot,
+                toSnapshot,
+                fromBlurred,
+                toBlurred,
+                geometry,
+                effect,
+                isMaximizing,
+                safeCornerRadius,
+                clampedDurationMs,
+                frameIntervalMs,
+                overlayX,
+                overlayY,
+                overlayW,
+                overlayH);
+
+            if (playReturnPhase)
+            {
+                if (pauseBetweenPhasesMs > 0)
+                {
+                    WaitWithOverlayPump(overlayHwnd, pauseBetweenPhasesMs);
+                }
+
+                var returnGeometry = new MacWindowMaximizeGeometry(
+                    geometry.OverlayBounds,
+                    geometry.ToRectLocal,
+                    geometry.FromRectLocal);
+                SKImage returnFromSnapshot = toSnapshot ?? fromSnapshot;
+                SKImage? returnToSnapshot = toSnapshot != null ? fromSnapshot : null;
+                SKImage? returnFromBlurred = toBlurred ?? fromBlurred;
+                SKImage? returnToBlurred = toBlurred != null ? fromBlurred : null;
+
+                RunMaximizeProgressSweep(
+                    overlayHwnd,
+                    screenDc,
+                    memDc,
+                    dibSurface,
+                    prevDirtyRect,
+                    returnFromSnapshot,
+                    returnToSnapshot,
+                    returnFromBlurred,
+                    returnToBlurred,
+                    returnGeometry,
+                    effect,
+                    !isMaximizing,
+                    safeCornerRadius,
+                    clampedDurationMs,
+                    frameIntervalMs,
+                    overlayX,
+                    overlayY,
+                    overlayW,
+                    overlayH);
+            }
+
+            // Invoke completion callback immediately after presenting progress = 1.0f while the overlay
+            // still covers the screen so the real HWND resizes and paints cleanly underneath before teardown.
+            completedNotified = true;
+            onCompleted?.Invoke();
+        }
+        finally
+        {
+            toBlurred?.Dispose();
+            fromBlurred?.Dispose();
+            dibSurface?.Dispose();
+
+            if (memDc != IntPtr.Zero && oldBitmap != IntPtr.Zero)
+                Win32Native.SelectObject(memDc, oldBitmap);
+
+            if (hBitmap != IntPtr.Zero)
+                Win32Native.DeleteObject(hBitmap);
+
+            if (memDc != IntPtr.Zero)
+                Win32Native.DeleteDC(memDc);
+
+            if (screenDc != IntPtr.Zero)
+                Win32Native.ReleaseDC(IntPtr.Zero, screenDc);
+
+            if (overlayHwnd != IntPtr.Zero)
+                Win32Native.DestroyWindow(overlayHwnd);
+
+            if (classRegistered)
+                Win32Native.UnregisterClassW(className, hInstance);
+
+            if (highResTimerActive)
+                Win32Native.TryEndHighResolutionTimer(1);
+
+            GC.KeepAlive(overlayWndProc);
+
+            if (!completedNotified && (!playReturnPhase || firstFrameNotified))
+                onCompleted?.Invoke();
+        }
+    }
+
+    private static MacWindowMaximizeGeometry ComputeAlignedMaximizeGeometry(
+        MacRect fromScreenRect,
+        MacRect toScreenRect,
+        float padding)
+    {
+        MacWindowMaximizeGeometry raw = MacWindowMaximizeCalculator.ComputeOverlayGeometry(
+            fromScreenRect,
+            toScreenRect,
+            padding);
+
+        float alignedX = (float)Math.Floor(raw.OverlayBounds.X);
+        float alignedY = (float)Math.Floor(raw.OverlayBounds.Y);
+        float alignedRight = (float)Math.Ceiling(raw.OverlayBounds.Right);
+        float alignedBottom = (float)Math.Ceiling(raw.OverlayBounds.Bottom);
+        float alignedW = Math.Max(1f, alignedRight - alignedX);
+        float alignedH = Math.Max(1f, alignedBottom - alignedY);
+
+        float dx = raw.OverlayBounds.X - alignedX;
+        float dy = raw.OverlayBounds.Y - alignedY;
+
+        return new MacWindowMaximizeGeometry(
+            new MacRect(alignedX, alignedY, alignedW, alignedH),
+            new MacRect(raw.FromRectLocal.X + dx, raw.FromRectLocal.Y + dy, raw.FromRectLocal.Width, raw.FromRectLocal.Height),
+            new MacRect(raw.ToRectLocal.X + dx, raw.ToRectLocal.Y + dy, raw.ToRectLocal.Width, raw.ToRectLocal.Height));
+    }
+
+    private static void RunLayeredAnimation(
+        SKImage snapshot,
+        MacRect windowScreenRect,
+        MacRect dockTargetRect,
+        MacDockEdge edge,
+        MacWindowMinimizeEffect effect,
+        int durationMs,
+        bool playMinimizePhase,
+        bool playRestorePhase,
+        int pauseBetweenPhasesMs,
+        int meshCols,
+        int meshRows,
+        Action? onFirstFrameShown,
+        Action? onCompleted)
+    {
+        MacGenieGeometry geometry = Win32GenieMathHelper.ComputeAlignedOverlayGeometry(
+            windowScreenRect,
+            dockTargetRect,
+            edge,
+            Win32GenieMathHelper.DefaultOverlayPaddingPx);
+
+        int overlayX = (int)Math.Round(geometry.OverlayBounds.X);
+        int overlayY = (int)Math.Round(geometry.OverlayBounds.Y);
+        int overlayW = (int)Math.Round(geometry.OverlayBounds.Width);
+        int overlayH = (int)Math.Round(geometry.OverlayBounds.Height);
+
+        if (overlayW <= 0 || overlayH <= 0 || overlayW > MaxOverlayDimension || overlayH > MaxOverlayDimension)
+        {
+            if (!(playMinimizePhase && playRestorePhase))
+            {
+                onFirstFrameShown?.Invoke();
+                onCompleted?.Invoke();
+            }
+            return;
+        }
+
+        int clampedDurationMs = MathHelper.Clamp(durationMs <= 0 ? DefaultDurationMs : durationMs, MinDurationMs, MaxDurationMs);
+        int safeCols = MathHelper.Clamp(meshCols, 4, 128);
+        int safeRows = MathHelper.Clamp(meshRows, 4, 128);
+
+        int refreshHz = Win32Native.QueryPrimaryMonitorRefreshRate();
+        int targetFps = MathHelper.Clamp(refreshHz, 60, 240);
+        double frameIntervalMs = 1000.0 / targetFps;
+
+        IntPtr hInstance = Win32Native.GetModuleHandleW(null);
+        string className = $"MacUISharpGenieOverlay_{Guid.NewGuid():N}";
+        Win32Native.WndProcDelegate overlayWndProc = OverlayWndProc;
+
+        bool classRegistered = false;
+        bool highResTimerActive = false;
+        IntPtr overlayHwnd = IntPtr.Zero;
+        IntPtr screenDc = IntPtr.Zero;
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr oldBitmap = IntPtr.Zero;
+        SKSurface? dibSurface = null;
+
+        bool firstFrameNotified = false;
+        bool completedNotified = false;
+
+        try
+        {
+            highResTimerActive = Win32Native.TryBeginHighResolutionTimer(1);
+
+            var wc = new Win32Native.WNDCLASSEXW
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.WNDCLASSEXW)),
+                style = 0,
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(overlayWndProc),
+                hInstance = hInstance,
+                hCursor = IntPtr.Zero,
+                hbrBackground = IntPtr.Zero,
+                lpszClassName = className
+            };
+
+            if (Win32Native.RegisterClassExW(ref wc) == 0)
+            {
+                return;
+            }
+
+            classRegistered = true;
+
+            const uint exStyle =
+                Win32Native.WS_EX_LAYERED |
+                Win32Native.WS_EX_TRANSPARENT |
+                Win32Native.WS_EX_TOOLWINDOW |
+                Win32Native.WS_EX_TOPMOST |
+                Win32Native.WS_EX_NOACTIVATE;
+
+            overlayHwnd = Win32Native.CreateWindowExW(
+                exStyle,
+                className,
+                string.Empty,
+                Win32Native.WS_POPUP,
+                overlayX,
+                overlayY,
+                overlayW,
+                overlayH,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                hInstance,
+                IntPtr.Zero);
+
+            if (overlayHwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            screenDc = Win32Native.GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero)
+            {
+                return;
+            }
+
+            memDc = Win32Native.CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero)
+            {
+                return;
+            }
+
+            int rowBytes = checked(overlayW * 4);
+            var bmi = new Win32Native.BITMAPINFO
+            {
+                bmiHeader = new Win32Native.BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf(typeof(Win32Native.BITMAPINFOHEADER)),
+                    biWidth = overlayW,
+                    biHeight = -overlayH, // Negative height = top-down premultiplied BGRA32 DIB
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = Win32Native.BI_RGB,
+                    biSizeImage = unchecked((uint)(rowBytes * overlayH))
+                }
+            };
+
+            hBitmap = Win32Native.CreateDIBSection(
+                screenDc,
+                ref bmi,
+                Win32Native.DIB_RGB_COLORS,
+                out IntPtr dibBits,
+                IntPtr.Zero,
+                0);
+
+            if (hBitmap == IntPtr.Zero || dibBits == IntPtr.Zero)
+            {
+                return;
+            }
+
+            oldBitmap = Win32Native.SelectObject(memDc, hBitmap);
+            if (oldBitmap == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var surfaceInfo = new SKImageInfo(overlayW, overlayH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            dibSurface = SKSurface.Create(surfaceInfo, dibBits, rowBytes);
+            if (dibSurface == null)
+            {
+                return;
+            }
+
+            // Upload initial frame BEFORE showing the layered window to guarantee zero flash.
+            float initialProgress = playMinimizePhase ? 0f : 1f;
+            RenderAndPresentFrameDirect(
+                overlayHwnd,
+                screenDc,
+                memDc,
+                dibSurface,
                 snapshot,
                 geometry,
                 effect,
@@ -581,8 +1038,7 @@ public static class Win32GenieAnimator
                     overlayHwnd,
                     screenDc,
                     memDc,
-                    dibBits,
-                    frameBitmap,
+                    dibSurface,
                     snapshot,
                     geometry,
                     effect,
@@ -608,8 +1064,7 @@ public static class Win32GenieAnimator
                     overlayHwnd,
                     screenDc,
                     memDc,
-                    dibBits,
-                    frameBitmap,
+                    dibSurface,
                     snapshot,
                     geometry,
                     effect,
@@ -631,7 +1086,7 @@ public static class Win32GenieAnimator
         }
         finally
         {
-            frameBitmap?.Dispose();
+            dibSurface?.Dispose();
 
             if (memDc != IntPtr.Zero && oldBitmap != IntPtr.Zero)
                 Win32Native.SelectObject(memDc, oldBitmap);
@@ -651,6 +1106,9 @@ public static class Win32GenieAnimator
             if (classRegistered)
                 Win32Native.UnregisterClassW(className, hInstance);
 
+            if (highResTimerActive)
+                Win32Native.TryEndHighResolutionTimer(1);
+
             GC.KeepAlive(overlayWndProc);
 
             bool isPreview = playMinimizePhase && playRestorePhase;
@@ -666,8 +1124,7 @@ public static class Win32GenieAnimator
         IntPtr overlayHwnd,
         IntPtr screenDc,
         IntPtr memDc,
-        IntPtr dibBits,
-        SKBitmap frameBitmap,
+        SKSurface dibSurface,
         SKImage snapshot,
         MacGenieGeometry geometry,
         MacWindowMinimizeEffect effect,
@@ -690,12 +1147,11 @@ public static class Win32GenieAnimator
             float t = (float)MathHelper.Clamp(elapsedMs / durationMs, 0.0, 1.0);
             float progress = reverse ? (1f - t) : t;
 
-            RenderAndPresentFrame(
+            RenderAndPresentFrameDirect(
                 overlayHwnd,
                 screenDc,
                 memDc,
-                dibBits,
-                frameBitmap,
+                dibSurface,
                 snapshot,
                 geometry,
                 effect,
@@ -714,33 +1170,167 @@ public static class Win32GenieAnimator
                 break;
             }
 
-            while (true)
-            {
-                double remainingMs = nextFrameMs - sw.Elapsed.TotalMilliseconds;
-                if (remainingMs <= 0.25)
-                    break;
-
-                if (remainingMs > 2.0)
-                    Thread.Sleep(1);
-                else
-                    Thread.Yield();
-
-                PumpOverlayMessages(overlayHwnd);
-            }
-
-            nextFrameMs += frameIntervalMs;
-            double nowMs = sw.Elapsed.TotalMilliseconds;
-            if (nextFrameMs <= nowMs)
-                nextFrameMs = nowMs + frameIntervalMs;
+            WaitForNextVSyncOrInterval(overlayHwnd, sw, ref nextFrameMs, frameIntervalMs);
         }
     }
 
-    private static void RenderAndPresentFrame(
+    private static SKRect? RunMaximizeProgressSweep(
         IntPtr overlayHwnd,
         IntPtr screenDc,
         IntPtr memDc,
-        IntPtr dibBits,
-        SKBitmap frameBitmap,
+        SKSurface dibSurface,
+        SKRect? prevDirtyRect,
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        SKImage? fromBlurred,
+        SKImage? toBlurred,
+        MacWindowMaximizeGeometry geometry,
+        MacWindowMaximizeEffect effect,
+        bool isMaximizing,
+        float normalCornerRadius,
+        int durationMs,
+        double frameIntervalMs,
+        int overlayX,
+        int overlayY,
+        int overlayW,
+        int overlayH)
+    {
+        var sw = Stopwatch.StartNew();
+        double nextFrameMs = frameIntervalMs;
+        SKRect? dirty = prevDirtyRect;
+
+        while (true)
+        {
+            double elapsedMs = sw.Elapsed.TotalMilliseconds;
+            float progress = (float)MathHelper.Clamp(elapsedMs / durationMs, 0.0, 1.0);
+
+            dirty = RenderAndPresentMaximizeFrameDirect(
+                overlayHwnd,
+                screenDc,
+                memDc,
+                dibSurface,
+                dirty,
+                fromSnapshot,
+                toSnapshot,
+                fromBlurred,
+                toBlurred,
+                geometry,
+                effect,
+                progress,
+                isMaximizing,
+                normalCornerRadius,
+                overlayX,
+                overlayY,
+                overlayW,
+                overlayH);
+
+            PumpOverlayMessages(overlayHwnd);
+
+            if (progress >= 1f)
+            {
+                break;
+            }
+
+            WaitForNextVSyncOrInterval(overlayHwnd, sw, ref nextFrameMs, frameIntervalMs);
+        }
+
+        return dirty;
+    }
+
+    private static void WaitForNextVSyncOrInterval(
+        IntPtr overlayHwnd,
+        Stopwatch sw,
+        ref double nextFrameMs,
+        double frameIntervalMs)
+    {
+        double beforeMs = sw.Elapsed.TotalMilliseconds;
+        bool dwmFlushed = Win32Native.TryDwmFlush();
+        double afterMs = sw.Elapsed.TotalMilliseconds;
+        if (dwmFlushed && (afterMs - beforeMs) >= 1.5)
+        {
+            PumpOverlayMessages(overlayHwnd);
+            nextFrameMs = afterMs + frameIntervalMs;
+            return;
+        }
+
+        while (true)
+        {
+            double remainingMs = nextFrameMs - sw.Elapsed.TotalMilliseconds;
+            if (remainingMs <= 0.25)
+                break;
+
+            if (remainingMs > 1.5)
+                Thread.Sleep(1);
+            else
+                Thread.Yield();
+
+            PumpOverlayMessages(overlayHwnd);
+        }
+
+        nextFrameMs += frameIntervalMs;
+        double nowMs = sw.Elapsed.TotalMilliseconds;
+        if (nextFrameMs <= nowMs)
+            nextFrameMs = nowMs + frameIntervalMs;
+    }
+
+    private static SKRect RenderAndPresentMaximizeFrameDirect(
+        IntPtr overlayHwnd,
+        IntPtr screenDc,
+        IntPtr memDc,
+        SKSurface dibSurface,
+        SKRect? prevDirtyRect,
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        SKImage? fromBlurred,
+        SKImage? toBlurred,
+        MacWindowMaximizeGeometry geometry,
+        MacWindowMaximizeEffect effect,
+        float progress,
+        bool isMaximizing,
+        float normalCornerRadius,
+        int overlayX,
+        int overlayY,
+        int overlayW,
+        int overlayH)
+    {
+        SKCanvas canvas = dibSurface.Canvas;
+        if (prevDirtyRect.HasValue)
+        {
+            SKRect clearRect = prevDirtyRect.Value;
+            clearRect.Inflate(2f, 2f);
+            canvas.Save();
+            canvas.ClipRect(clearRect, SKClipOperation.Intersect, antialias: false);
+            canvas.Clear(SKColors.Transparent);
+            canvas.Restore();
+        }
+        else
+        {
+            canvas.Clear(SKColors.Transparent);
+        }
+
+        SKRect nextDirty = MacWindowMaximizeRenderer.RenderFrameToCanvas(
+            canvas,
+            fromSnapshot,
+            toSnapshot,
+            geometry,
+            effect,
+            progress,
+            isMaximizing,
+            normalCornerRadius,
+            drawShadow: true,
+            fromBlurredSnapshot: fromBlurred,
+            toBlurredSnapshot: toBlurred);
+
+        dibSurface.Flush();
+        PresentLayeredDirect(overlayHwnd, screenDc, memDc, overlayX, overlayY, overlayW, overlayH);
+        return nextDirty;
+    }
+
+    private static void RenderAndPresentFrameDirect(
+        IntPtr overlayHwnd,
+        IntPtr screenDc,
+        IntPtr memDc,
+        SKSurface dibSurface,
         SKImage snapshot,
         MacGenieGeometry geometry,
         MacWindowMinimizeEffect effect,
@@ -752,8 +1342,10 @@ public static class Win32GenieAnimator
         int overlayW,
         int overlayH)
     {
-        MacGenieEffectRenderer.RenderFrameToBitmap(
-            frameBitmap,
+        SKCanvas canvas = dibSurface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+        MacGenieEffectRenderer.RenderFrameToCanvas(
+            canvas,
             snapshot,
             geometry,
             effect,
@@ -761,9 +1353,20 @@ public static class Win32GenieAnimator
             meshCols,
             meshRows,
             drawShadow: true);
+        dibSurface.Flush();
 
-        CopyBitmapToDib(frameBitmap, dibBits, overlayW, overlayH);
+        PresentLayeredDirect(overlayHwnd, screenDc, memDc, overlayX, overlayY, overlayW, overlayH);
+    }
 
+    private static void PresentLayeredDirect(
+        IntPtr overlayHwnd,
+        IntPtr screenDc,
+        IntPtr memDc,
+        int overlayX,
+        int overlayY,
+        int overlayW,
+        int overlayH)
+    {
         var dstPoint = new Win32Native.POINT { X = overlayX, Y = overlayY };
         var dstSize = new Win32Native.SIZE { cx = overlayW, cy = overlayH };
         var srcPoint = new Win32Native.POINT { X = 0, Y = 0 };
@@ -785,35 +1388,6 @@ public static class Win32GenieAnimator
             0,
             ref blend,
             Win32Native.ULW_ALPHA);
-    }
-
-    private static unsafe void CopyBitmapToDib(SKBitmap bitmap, IntPtr dibBits, int width, int height)
-    {
-        IntPtr srcPixels = bitmap.GetPixels();
-        if (srcPixels == IntPtr.Zero || dibBits == IntPtr.Zero || width <= 0 || height <= 0)
-            return;
-
-        int dstRowBytes = checked(width * 4);
-        int srcRowBytes = bitmap.RowBytes;
-
-        if (srcRowBytes == dstRowBytes)
-        {
-            long totalBytes = (long)dstRowBytes * height;
-            Buffer.MemoryCopy(srcPixels.ToPointer(), dibBits.ToPointer(), totalBytes, totalBytes);
-            return;
-        }
-
-        byte* srcPtr = (byte*)srcPixels.ToPointer();
-        byte* dstPtr = (byte*)dibBits.ToPointer();
-        int copyBytes = Math.Min(srcRowBytes, dstRowBytes);
-        for (int row = 0; row < height; row++)
-        {
-            Buffer.MemoryCopy(
-                srcPtr + (long)row * srcRowBytes,
-                dstPtr + (long)row * dstRowBytes,
-                dstRowBytes,
-                copyBytes);
-        }
     }
 
     private static void WaitWithOverlayPump(IntPtr overlayHwnd, int pauseMs)

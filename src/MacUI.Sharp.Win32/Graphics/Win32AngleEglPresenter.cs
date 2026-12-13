@@ -477,6 +477,57 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
             _surfaceHost.Resize(safeW, safeH, 0);
     }
 
+    /// <summary>
+    /// Renders an offscreen snapshot on the active ANGLE GPU context (running Liquid Glass blurs on GPU
+    /// in ~2–4 ms instead of ~200 ms on CPU) and returns a detached CPU raster <see cref="SKImage"/>
+    /// suitable for layered-window maximize/minimize animation overlays.
+    /// </summary>
+    internal SKImage? TryCaptureGpuRasterSnapshot(int pixelWidth, int pixelHeight, Action<IMacCanvas> renderAction)
+    {
+        if (_disposed || renderAction == null || pixelWidth <= 0 || pixelHeight <= 0)
+            return null;
+
+        GRContext? grContext = _surfaceHost.GrContext;
+        if (grContext == null || _eglMakeCurrent(_display, _surface, _surface, _context) == 0)
+            return null;
+
+        try
+        {
+            var info = new SKImageInfo(pixelWidth, pixelHeight, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using var surfaceProps = new SKSurfaceProperties(SKPixelGeometry.RgbHorizontal);
+            using SKSurface? gpuSurface = SKSurface.Create(
+                (GRRecordingContext)grContext,
+                budgeted: true,
+                info,
+                sampleCount: 0,
+                origin: GRSurfaceOrigin.TopLeft,
+                props: surfaceProps,
+                shouldCreateWithMips: false);
+            if (gpuSurface == null)
+                return null;
+
+            gpuSurface.Canvas.Clear(SKColors.Transparent);
+            using (var canvas = new SkiaMacCanvas(gpuSurface.Canvas, null, null, null, grContext))
+            {
+                renderAction(canvas);
+            }
+
+            gpuSurface.Flush();
+            grContext.Flush();
+
+            var rasterInfo = new SKImageInfo(pixelWidth, pixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var rasterBitmap = new SKBitmap(rasterInfo);
+            if (!gpuSurface.ReadPixels(rasterInfo, rasterBitmap.GetPixels(), rasterBitmap.RowBytes, 0, 0))
+                return null;
+
+            return SKImage.FromBitmap(rasterBitmap);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed)

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
@@ -66,6 +67,7 @@ public static class Win32ImeHelper
 public sealed class Win32Window : IPlatformWindow
 {
     private const float DefaultResizeBorderDip = 6f;
+    private const int ScMaximize = 0xF030;
     private const int CoENotInitialized = unchecked((int)0x800401F0);
     private static readonly Guid ClsidTaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
     private static readonly Guid IidTaskbarList3 = new("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF");
@@ -118,11 +120,14 @@ public sealed class Win32Window : IPlatformWindow
     private Win32Native.RECT _lastAppliedImeRect;
     private MacWindowMinimizeEffect _minimizeEffect;
     private int _minimizeEffectDurationMs;
+    private MacWindowMaximizeEffect _maximizeEffect;
+    private int _maximizeEffectDurationMs;
     private readonly int _meshColumns;
     private readonly int _meshRows;
     private bool _isPlayingTransition;
     private SKImage? _minimizedSnapshot;
     private MacRect _preMinimizeScreenRect;
+    private MacRect _preMaximizeScreenRect;
     private MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
     private bool _isDarkTitleBarHint;
     private IntPtr _bigIconHandle;
@@ -141,6 +146,8 @@ public sealed class Win32Window : IPlatformWindow
         MacWindowTransitionOptions transitions = _windowOptions.TransitionOptions ?? new MacWindowTransitionOptions();
         _minimizeEffect = transitions.MinimizeEffect;
         _minimizeEffectDurationMs = MathHelper.Clamp(transitions.DurationMs > 0 ? transitions.DurationMs : 360, 60, 3000);
+        _maximizeEffect = transitions.MaximizeEffect;
+        _maximizeEffectDurationMs = MathHelper.Clamp(transitions.MaximizeDurationMs > 0 ? transitions.MaximizeDurationMs : 280, 60, 3000);
         _meshColumns = MathHelper.Clamp(transitions.MeshColumns > 0 ? transitions.MeshColumns : 24, 4, 128);
         _meshRows = MathHelper.Clamp(transitions.MeshRows > 0 ? transitions.MeshRows : 32, 4, 128);
         _hInstance = Win32Native.GetModuleHandleW(null);
@@ -294,6 +301,18 @@ public sealed class Win32Window : IPlatformWindow
         set => _minimizeEffectDurationMs = MathHelper.Clamp(value, 60, 3000);
     }
 
+    public MacWindowMaximizeEffect MaximizeEffect
+    {
+        get => _maximizeEffect;
+        set => _maximizeEffect = value;
+    }
+
+    public int MaximizeEffectDurationMs
+    {
+        get => _maximizeEffectDurationMs;
+        set => _maximizeEffectDurationMs = MathHelper.Clamp(value, 60, 3000);
+    }
+
     internal bool IsClosed => _isClosed || _disposed;
     internal bool IsDisposed => _disposed;
     internal bool NeedsRender => _needsRender;
@@ -444,12 +463,156 @@ public sealed class Win32Window : IPlatformWindow
         }
     }
 
+    public void PlayMaximizeEffectPreview()
+    {
+        if (_disposed ||
+            _isClosed ||
+            !_isShown ||
+            _hwnd == IntPtr.Zero ||
+            _isPlayingTransition ||
+            _windowState == MacWindowState.Minimized ||
+            Win32Native.IsIconic(_hwnd))
+        {
+            return;
+        }
+
+        if (!Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT winRc) ||
+            winRc.Width <= 0 ||
+            winRc.Height <= 0)
+        {
+            return;
+        }
+
+        bool currentlyMaximized = Win32Native.IsZoomed(_hwnd);
+        var currentScreenRect = new MacRect(winRc.Left, winRc.Top, winRc.Width, winRc.Height);
+
+        MacRect oppositeScreenRect;
+        if (currentlyMaximized)
+        {
+            oppositeScreenRect = _preMaximizeScreenRect.Width > 0f && _preMaximizeScreenRect.Height > 0f
+                ? _preMaximizeScreenRect
+                : ComputeFallbackNormalScreenRect(currentScreenRect);
+        }
+        else if (!TryGetMonitorWorkAreaRect(_hwnd, out oppositeScreenRect))
+        {
+            int screenW = Win32Native.GetSystemMetrics(Win32Native.SM_CXSCREEN);
+            int screenH = Win32Native.GetSystemMetrics(Win32Native.SM_CYSCREEN);
+            if (screenW <= 0 || screenH <= 0)
+                return;
+            oppositeScreenRect = new MacRect(0f, 0f, screenW, screenH);
+        }
+
+        using SKImage? currentSnapshot = CaptureWindowSnapshot();
+        if (currentSnapshot == null)
+            return;
+
+        using SKImage? oppositeSnapshot = CaptureWindowSnapshotAtSize(
+            (int)Math.Round(oppositeScreenRect.Width),
+            (int)Math.Round(oppositeScreenRect.Height),
+            roundedCorners: currentlyMaximized);
+
+        MacWindowMaximizeEffect previewEffect = _maximizeEffect == MacWindowMaximizeEffect.None
+            ? MacWindowMaximizeEffect.SmoothMorph
+            : _maximizeEffect;
+
+        float cornerRadiusPx = 10f * _dpiScale;
+
+        _isPlayingTransition = true;
+        bool hiddenForPreview = false;
+
+        try
+        {
+            Win32Native.SetDwmTransitionsDisabled(_hwnd, true);
+
+            Action onFirstFrameShown = () =>
+            {
+                if (!_disposed && _hwnd != IntPtr.Zero)
+                {
+                    Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
+                    hiddenForPreview = true;
+                }
+            };
+
+            Action onCompleted = () =>
+            {
+                if (!_disposed && _hwnd != IntPtr.Zero && hiddenForPreview)
+                {
+                    Win32Native.ShowWindow(
+                        _hwnd,
+                        currentlyMaximized ? Win32Native.SW_SHOWMAXIMIZED : Win32Native.SW_SHOW);
+                    Win32Native.SetForegroundWindow(_hwnd);
+                    hiddenForPreview = false;
+                    RenderNow();
+                }
+            };
+
+            if (!currentlyMaximized)
+            {
+                Win32GenieAnimator.PlayMaximizePreview(
+                    normalSnapshot: currentSnapshot,
+                    maximizedSnapshot: oppositeSnapshot,
+                    normalScreenRect: currentScreenRect,
+                    workAreaScreenRect: oppositeScreenRect,
+                    effect: previewEffect,
+                    durationMs: _maximizeEffectDurationMs,
+                    normalCornerRadius: cornerRadiusPx,
+                    onFirstFrameShown: onFirstFrameShown,
+                    onCompleted: onCompleted,
+                    pauseMs: 180);
+            }
+            else
+            {
+                Win32GenieAnimator.PlayMaximizeRoundTripPreview(
+                    fromSnapshot: currentSnapshot,
+                    toSnapshot: oppositeSnapshot,
+                    fromScreenRect: currentScreenRect,
+                    toScreenRect: oppositeScreenRect,
+                    effect: previewEffect,
+                    durationMs: _maximizeEffectDurationMs,
+                    firstPhaseIsMaximizing: false,
+                    normalCornerRadius: cornerRadiusPx,
+                    onFirstFrameShown: onFirstFrameShown,
+                    onCompleted: onCompleted,
+                    pauseMs: 180);
+            }
+        }
+        finally
+        {
+            if (hiddenForPreview && !_disposed && _hwnd != IntPtr.Zero)
+            {
+                Win32Native.ShowWindow(
+                    _hwnd,
+                    currentlyMaximized ? Win32Native.SW_SHOWMAXIMIZED : Win32Native.SW_SHOW);
+                Win32Native.SetForegroundWindow(_hwnd);
+                RenderNow();
+            }
+
+            Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
+            _isPlayingTransition = false;
+            Invalidate();
+        }
+    }
+
     public void ToggleMaximize()
     {
         if (_disposed || _hwnd == IntPtr.Zero || !_windowOptions.Resizable)
             return;
 
         bool isMax = Win32Native.IsZoomed(_hwnd);
+        if (_maximizeEffect == MacWindowMaximizeEffect.None ||
+            MacConfig.ReduceMotion ||
+            !MacConfig.AnimationEnabled ||
+            _isPlayingTransition ||
+            !_isShown ||
+            _windowState == MacWindowState.Minimized)
+        {
+            Win32Native.ShowWindow(_hwnd, isMax ? Win32Native.SW_RESTORE : Win32Native.SW_SHOWMAXIMIZED);
+            return;
+        }
+
+        if (TryPlayAnimatedMaximizeToggle(targetMaximized: !isMax))
+            return;
+
         Win32Native.ShowWindow(_hwnd, isMax ? Win32Native.SW_RESTORE : Win32Native.SW_SHOWMAXIMIZED);
     }
 
@@ -642,7 +805,60 @@ public sealed class Win32Window : IPlatformWindow
         if (_disposed || _isClosed || _pixelWidth <= 0 || _pixelHeight <= 0)
             return null;
 
-        var info = new SKImageInfo(_pixelWidth, _pixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+        return CaptureWindowSnapshotAtSize(
+            _pixelWidth,
+            _pixelHeight,
+            roundedCorners: _windowState == MacWindowState.Normal);
+    }
+
+    internal SKImage? CaptureWindowSnapshotAtSize(int pixelWidth, int pixelHeight, bool roundedCorners)
+    {
+        if (_disposed || _isClosed || pixelWidth <= 0 || pixelHeight <= 0)
+            return null;
+
+        int safeW = MathHelper.Clamp(pixelWidth, 1, 8192);
+        int safeH = MathHelper.Clamp(pixelHeight, 1, 8192);
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        var dipSize = new MacSize(safeW / scale, safeH / scale);
+
+        void RenderSnapshotContent(IMacCanvas canvas)
+        {
+            canvas.Save();
+            if (Math.Abs(scale - 1f) > 0.001f)
+                canvas.Scale(scale, scale);
+
+            MacWindowState savedState = _windowState;
+            _windowState = roundedCorners ? MacWindowState.Normal : MacWindowState.Maximized;
+            try
+            {
+                if (_windowOptions.BorderlessCustomChrome && roundedCorners)
+                {
+                    canvas.ClipRoundRect(
+                        new MacRect(0f, 0f, dipSize.Width, dipSize.Height),
+                        new MacCornerRadius(8f),
+                        squircle: true);
+                }
+
+                RenderFrame?.Invoke(canvas, dipSize, scale);
+            }
+            finally
+            {
+                _windowState = savedState;
+                canvas.Restore();
+            }
+        }
+
+        // Fast GPU offscreen capture (~2–4 ms even on Liquid Glass pages) with automatic CPU raster fallback.
+        SKImage? gpuCaptured = _presenter switch
+        {
+            Win32AngleEglPresenter angle => angle.TryCaptureGpuRasterSnapshot(safeW, safeH, RenderSnapshotContent),
+            Win32WglPresenter wgl => wgl.TryCaptureGpuRasterSnapshot(safeW, safeH, RenderSnapshotContent),
+            _ => null
+        };
+        if (gpuCaptured != null)
+            return gpuCaptured;
+
+        var info = new SKImageInfo(safeW, safeH, SKColorType.Bgra8888, SKAlphaType.Premul);
         using SKSurface? surface = SKSurface.Create(info);
         if (surface == null)
             return null;
@@ -650,26 +866,7 @@ public sealed class Win32Window : IPlatformWindow
         surface.Canvas.Clear(SKColors.Transparent);
         using (var canvas = new SkiaMacCanvas(surface.Canvas))
         {
-            canvas.Save();
-            if (_dpiScale > 0f && Math.Abs(_dpiScale - 1f) > 0.001f)
-                canvas.Scale(_dpiScale, _dpiScale);
-
-            try
-            {
-                if (_windowOptions.BorderlessCustomChrome && _windowState == MacWindowState.Normal)
-                {
-                    canvas.ClipRoundRect(
-                        new MacRect(0f, 0f, ClientSize.Width, ClientSize.Height),
-                        new MacCornerRadius(8f),
-                        squircle: true);
-                }
-
-                RenderFrame?.Invoke(canvas, ClientSize, _dpiScale);
-            }
-            finally
-            {
-                canvas.Restore();
-            }
+            RenderSnapshotContent(canvas);
         }
 
         surface.Flush();
@@ -810,10 +1007,23 @@ public sealed class Win32Window : IPlatformWindow
                     if (TryPlayAnimatedMinimize())
                         return IntPtr.Zero;
                 }
+                else if (command == ScMaximize)
+                {
+                    if (TryPlayAnimatedMaximizeToggle(targetMaximized: true))
+                        return IntPtr.Zero;
+                }
                 else if (command == Win32Native.SC_RESTORE)
                 {
-                    if (TryPlayAnimatedRestore())
-                        return IntPtr.Zero;
+                    if (_windowState == MacWindowState.Minimized || Win32Native.IsIconic(_hwnd))
+                    {
+                        if (TryPlayAnimatedRestore())
+                            return IntPtr.Zero;
+                    }
+                    else if (Win32Native.IsZoomed(_hwnd))
+                    {
+                        if (TryPlayAnimatedMaximizeToggle(targetMaximized: false))
+                            return IntPtr.Zero;
+                    }
                 }
                 break;
             }
@@ -824,6 +1034,14 @@ public sealed class Win32Window : IPlatformWindow
 
             case Win32Native.WM_EXITSIZEMOVE:
                 _inSizeMove = false;
+                if (!Win32Native.IsZoomed(hWnd) &&
+                    !Win32Native.IsIconic(hWnd) &&
+                    Win32Native.GetWindowRect(hWnd, out Win32Native.RECT settledRc) &&
+                    settledRc.Width > 0 &&
+                    settledRc.Height > 0)
+                {
+                    _preMaximizeScreenRect = new MacRect(settledRc.Left, settledRc.Top, settledRc.Width, settledRc.Height);
+                }
                 Invalidate();
                 return IntPtr.Zero;
 
@@ -1431,6 +1649,8 @@ public sealed class Win32Window : IPlatformWindow
     private bool TryPlayAnimatedMinimize()
     {
         if (_minimizeEffect == MacWindowMinimizeEffect.None ||
+            MacConfig.ReduceMotion ||
+            !MacConfig.AnimationEnabled ||
             _isPlayingTransition ||
             !_isShown ||
             _disposed ||
@@ -1499,6 +1719,8 @@ public sealed class Win32Window : IPlatformWindow
     private bool TryPlayAnimatedRestore()
     {
         if (_minimizeEffect == MacWindowMinimizeEffect.None ||
+            MacConfig.ReduceMotion ||
+            !MacConfig.AnimationEnabled ||
             _isPlayingTransition ||
             _disposed ||
             _isClosed ||
@@ -1553,6 +1775,194 @@ public sealed class Win32Window : IPlatformWindow
         }
 
         return true;
+    }
+
+    private bool TryPlayAnimatedMaximizeToggle(bool targetMaximized)
+    {
+        if (!_windowOptions.Resizable ||
+            _maximizeEffect == MacWindowMaximizeEffect.None ||
+            MacConfig.ReduceMotion ||
+            !MacConfig.AnimationEnabled ||
+            _isPlayingTransition ||
+            !_isShown ||
+            _disposed ||
+            _isClosed ||
+            _hwnd == IntPtr.Zero ||
+            _windowState == MacWindowState.Minimized ||
+            Win32Native.IsIconic(_hwnd))
+        {
+            return false;
+        }
+
+        if (targetMaximized == Win32Native.IsZoomed(_hwnd))
+            return false;
+
+        if (!Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT winRc) ||
+            winRc.Width <= 0 ||
+            winRc.Height <= 0)
+        {
+            return false;
+        }
+
+        var fromRect = new MacRect(winRc.Left, winRc.Top, winRc.Width, winRc.Height);
+        MacRect toRect;
+
+        if (targetMaximized)
+        {
+            _preMaximizeScreenRect = fromRect;
+            if (!TryGetMonitorWorkAreaRect(_hwnd, out toRect) ||
+                toRect.Width <= 0f ||
+                toRect.Height <= 0f)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            if (_preMaximizeScreenRect.Width > 0f && _preMaximizeScreenRect.Height > 0f)
+            {
+                toRect = _preMaximizeScreenRect;
+            }
+            else
+            {
+                TryGetMonitorWorkAreaRect(_hwnd, out MacRect workRect);
+                toRect = ComputeFallbackNormalScreenRect(workRect);
+            }
+
+            if (toRect.Width <= 0f || toRect.Height <= 0f)
+                return false;
+        }
+
+        using SKImage? fromSnap = CaptureWindowSnapshot();
+        if (fromSnap == null)
+            return false;
+
+        using SKImage? toSnap = CaptureWindowSnapshotAtSize(
+            (int)Math.Round(toRect.Width),
+            (int)Math.Round(toRect.Height),
+            roundedCorners: !targetMaximized);
+
+        _isPlayingTransition = true;
+        bool hiddenForTransition = false;
+
+        try
+        {
+            Win32Native.SetDwmTransitionsDisabled(_hwnd, true);
+            Win32GenieAnimator.PlayMaximizeTransition(
+                fromSnap,
+                toSnap,
+                fromRect,
+                toRect,
+                _maximizeEffect,
+                _maximizeEffectDurationMs,
+                isMaximizing: targetMaximized,
+                normalCornerRadius: 10f * _dpiScale,
+                onFirstFrameShown: () =>
+                {
+                    if (!_disposed && _hwnd != IntPtr.Zero)
+                    {
+                        Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
+                        hiddenForTransition = true;
+                    }
+                },
+                onCompleted: () =>
+                {
+                    if (!_disposed && _hwnd != IntPtr.Zero)
+                    {
+                        Win32Native.ShowWindow(
+                            _hwnd,
+                            targetMaximized ? Win32Native.SW_SHOWMAXIMIZED : Win32Native.SW_RESTORE);
+                        Win32Native.SetForegroundWindow(_hwnd);
+                        UpdateClientMetrics();
+                        _presenter?.Resize(_pixelWidth, _pixelHeight);
+                        Resized?.Invoke(ClientSize);
+                        RenderNow();
+                        hiddenForTransition = false;
+                    }
+                });
+        }
+        finally
+        {
+            if (hiddenForTransition && !_disposed && _hwnd != IntPtr.Zero)
+            {
+                Win32Native.ShowWindow(
+                    _hwnd,
+                    targetMaximized ? Win32Native.SW_SHOWMAXIMIZED : Win32Native.SW_RESTORE);
+                Win32Native.SetForegroundWindow(_hwnd);
+                UpdateClientMetrics();
+                _presenter?.Resize(_pixelWidth, _pixelHeight);
+                Resized?.Invoke(ClientSize);
+                RenderNow();
+            }
+
+            Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
+            _isPlayingTransition = false;
+            Invalidate();
+        }
+
+        return true;
+    }
+
+    private static bool TryGetMonitorWorkAreaRect(IntPtr hwnd, out MacRect workRect)
+    {
+        workRect = MacRect.Empty;
+        if (hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return false;
+
+        try
+        {
+            IntPtr monitor = Win32Native.MonitorFromWindow(hwnd, Win32Native.MONITOR_DEFAULTTONEAREST);
+            if (monitor == IntPtr.Zero)
+                return false;
+
+            var monitorInfo = new Win32Native.MONITORINFO
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.MONITORINFO))
+            };
+
+            if (Win32Native.GetMonitorInfoW(monitor, ref monitorInfo) &&
+                monitorInfo.rcWork.Width > 0 &&
+                monitorInfo.rcWork.Height > 0)
+            {
+                workRect = new MacRect(
+                    monitorInfo.rcWork.Left,
+                    monitorInfo.rcWork.Top,
+                    monitorInfo.rcWork.Width,
+                    monitorInfo.rcWork.Height);
+                return true;
+            }
+        }
+        catch
+        {
+            // Ignore monitor query failures on headless sessions.
+        }
+
+        return false;
+    }
+
+    private MacRect ComputeFallbackNormalScreenRect(MacRect referenceArea)
+    {
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        float w = Math.Max(160f, (float)Math.Round(_windowOptions.Width * scale));
+        float h = Math.Max(120f, (float)Math.Round(_windowOptions.Height * scale));
+
+        if (referenceArea.Width > 0f && referenceArea.Height > 0f)
+        {
+            w = Math.Min(w, referenceArea.Width);
+            h = Math.Min(h, referenceArea.Height);
+            float x = referenceArea.X + (referenceArea.Width - w) * 0.5f;
+            float y = referenceArea.Y + (referenceArea.Height - h) * 0.5f;
+            return new MacRect((float)Math.Round(x), (float)Math.Round(y), w, h);
+        }
+
+        int screenW = Win32Native.GetSystemMetrics(Win32Native.SM_CXSCREEN);
+        int screenH = Win32Native.GetSystemMetrics(Win32Native.SM_CYSCREEN);
+        if (screenW <= 0) screenW = 1920;
+        if (screenH <= 0) screenH = 1080;
+
+        float sx = Math.Max(0f, (screenW - w) * 0.5f);
+        float sy = Math.Max(0f, (screenH - h) * 0.5f);
+        return new MacRect((float)Math.Round(sx), (float)Math.Round(sy), w, h);
     }
 
     private void ReplaceMinimizedSnapshot(SKImage? nextSnapshot)

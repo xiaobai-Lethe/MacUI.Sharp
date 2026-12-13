@@ -1177,6 +1177,8 @@ public class MacDataGrid : MacElement
         InvalidateVisual();
     }
 
+    public override bool HasActiveAnimation => (IsEditing && IsEnabled) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!IsEditing || !IsEnabled)

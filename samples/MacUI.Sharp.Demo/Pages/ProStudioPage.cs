@@ -34,6 +34,7 @@ public static class ProStudioPage
                 "Explore the V0.3 Transition Animation Studio, V0.2 full-color SVG, animated images, native file pickers, child windows, native control hosting, plus minimize animations, code editor, property inspector, and split panes.")));
 
         page.Add(BuildTransitionAnimationStudioCard(ctx));
+        page.Add(BuildWindowMinimizeAndMaximizeCard(ctx));
         page.Add(BuildV02PlatformAndEngineCard(ctx));
         page.Add(BuildExperimentalGenieCard(ctx));
         page.Add(BuildCodeEditorAndKeyRecorderCard(ctx));
@@ -523,6 +524,316 @@ public static class ProStudioPage
                 "Test all 8 page transitions live (synced to all 14 sidebar pages), plus modal pop, Sheet slide, theme fade & tab transitions"))
         {
             Content = studioBody
+        };
+    }
+
+    // =========================================================================
+    // Section -0.5: Window Minimize (6 Modes) & Fullscreen/Maximize (6 Modes)
+    // =========================================================================
+    private static MacElement BuildWindowMinimizeAndMaximizeCard(DemoContext ctx)
+    {
+        bool syncingWindowTransitions = false;
+
+        // --- Part 1: 6 Minimize Effects ---
+        static string FormatMinimizeStatus(MacWindowMinimizeEffect effect, int durationMs) =>
+            DemoStrings.F(
+                "{0} · {1} ms",
+                "{0} · {1} ms",
+                ShowcaseWindowFactory.GetMinimizeEffectDisplayName(effect, compact: true),
+                MathHelper.Clamp(durationMs, 120, 800));
+
+        var minimizeStatusTag = new MacTag(
+            FormatMinimizeStatus(MacConfig.MinimizeEffect, MacConfig.MinimizeDurationMs),
+            MacTagColor.Purple,
+            icon: MacIconGlyph.Sparkles);
+
+        var minimizeHeaderGrid = new MacGrid { ColumnSpacing = 10f };
+        minimizeHeaderGrid.Columns.Add(MacGridLength.Star(1f));
+        minimizeHeaderGrid.Columns.Add(MacGridLength.Auto);
+        minimizeHeaderGrid.Rows.Add(MacGridLength.Auto);
+        minimizeHeaderGrid.Add(
+            new MacStackPanel(MacOrientation.Horizontal, 8f)
+            {
+                VerticalChildAlignment = MacVerticalAlignment.Center
+            }.AddRange(
+                new MacLabel(DemoStrings.T("最小化动画选择器（6 种一键切换）", "Minimize Effect Selector (6 Modes)"), MacTypographyRole.Headline),
+                new MacTag(DemoStrings.T("最小化 / 还原", "Minimize / Restore"), MacTagColor.Purple)),
+            0, 0);
+        minimizeHeaderGrid.Add(minimizeStatusTag, 0, 1);
+
+        var minimizeButtons = new List<(MacWindowMinimizeEffect Effect, MacPushButton Button)>(ShowcaseWindowFactory.AllMinimizeEffects.Count);
+        var minimizePillWrap = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f);
+
+        void RefreshMinimizePillStyles(MacWindowMinimizeEffect active)
+        {
+            for (int i = 0; i < minimizeButtons.Count; i++)
+            {
+                bool isActive = minimizeButtons[i].Effect == active;
+                minimizeButtons[i].Button.Variant = isActive ? MacButtonVariant.Primary : MacButtonVariant.Secondary;
+            }
+        }
+
+        for (int i = 0; i < ShowcaseWindowFactory.AllMinimizeEffects.Count; i++)
+        {
+            MacWindowMinimizeEffect effect = ShowcaseWindowFactory.AllMinimizeEffects[i];
+            bool isSelected = effect == MacConfig.MinimizeEffect;
+            var pillBtn = new MacPushButton(
+                ShowcaseWindowFactory.GetMinimizeEffectDisplayName(effect),
+                isSelected ? MacButtonVariant.Primary : MacButtonVariant.Secondary,
+                ControlSize.Small);
+
+            pillBtn.Clicked += () =>
+            {
+                MacConfig.SetMinimizeEffect(effect);
+                RefreshMinimizePillStyles(effect);
+                minimizeStatusTag.Text = FormatMinimizeStatus(effect, MacConfig.MinimizeDurationMs);
+                ctx.ToastManager.Show(
+                    DemoStrings.F("窗口最小化动画已切换为：{0}", "Window minimize effect set to: {0}", ShowcaseWindowFactory.GetMinimizeEffectDisplayName(effect)),
+                    MacAlertSeverity.Info,
+                    2.2);
+            };
+
+            minimizeButtons.Add((effect, pillBtn));
+            minimizePillWrap.Add(pillBtn);
+        }
+
+        int initialMinMs = MathHelper.Clamp(MacConfig.MinimizeDurationMs, 120, 800);
+        var minimizeDurationReadout = new MacLabel(
+            DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", initialMinMs),
+            MacTypographyRole.Caption1)
+        {
+            FontWeight = MacFontWeight.SemiBold,
+            MinWidth = 112f,
+            VerticalAlignment = MacVerticalAlignment.Center
+        };
+
+        var minimizeDurationSlider = new MacSlider(120d, 800d, initialMinMs)
+        {
+            ShowTicks = true,
+            TickCount = 5
+        };
+        minimizeDurationSlider.ValueChanged += v =>
+        {
+            int ms = MathHelper.Clamp((int)Math.Round(v), 120, 800);
+            minimizeDurationReadout.Text = DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ms);
+            minimizeStatusTag.Text = FormatMinimizeStatus(MacConfig.MinimizeEffect, ms);
+            if (syncingWindowTransitions)
+                return;
+
+            MacConfig.SetMinimizeEffect(MacConfig.MinimizeEffect, ms);
+        };
+
+        var previewMinBtn = new MacPushButton(
+            DemoStrings.T("预览最小化效果", "Preview Minimize"),
+            MacButtonVariant.Primary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Sparkles
+        };
+        previewMinBtn.Clicked += () => ShowcaseWindowFactory.PlayMinimizeEffectPreview(ctx);
+
+        var minimizeControlRow = new MacGrid { ColumnSpacing = 12f };
+        minimizeControlRow.Columns.Add(MacGridLength.Auto);
+        minimizeControlRow.Columns.Add(MacGridLength.Star(1f));
+        minimizeControlRow.Columns.Add(MacGridLength.Auto);
+        minimizeControlRow.Rows.Add(MacGridLength.Auto);
+        minimizeControlRow.Add(minimizeDurationReadout, 0, 0);
+        minimizeControlRow.Add(minimizeDurationSlider, 0, 1);
+        minimizeControlRow.Add(previewMinBtn, 0, 2);
+
+        var minimizeBox = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                minimizeHeaderGrid,
+                minimizePillWrap,
+                minimizeControlRow),
+            cornerRadius: 10f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        // --- Part 2: 6 Fullscreen / Maximize Effects ---
+        static string FormatMaximizeStatus(MacWindowMaximizeEffect effect, int durationMs) =>
+            DemoStrings.F(
+                "{0} · {1} ms",
+                "{0} · {1} ms",
+                ShowcaseWindowFactory.GetMaximizeEffectDisplayName(effect, compact: true),
+                MathHelper.Clamp(durationMs, 120, 650));
+
+        var maximizeStatusTag = new MacTag(
+            FormatMaximizeStatus(MacConfig.MaximizeEffect, MacConfig.MaximizeDurationMs),
+            MacTagColor.Green,
+            icon: MacIconGlyph.Sparkles);
+
+        var maximizeHeaderGrid = new MacGrid { ColumnSpacing = 10f };
+        maximizeHeaderGrid.Columns.Add(MacGridLength.Star(1f));
+        maximizeHeaderGrid.Columns.Add(MacGridLength.Auto);
+        maximizeHeaderGrid.Rows.Add(MacGridLength.Auto);
+        maximizeHeaderGrid.Add(
+            new MacStackPanel(MacOrientation.Horizontal, 8f)
+            {
+                VerticalChildAlignment = MacVerticalAlignment.Center
+            }.AddRange(
+                new MacLabel(DemoStrings.T("全屏 / 最大化动画选择器（6 种一键切换）", "Fullscreen & Maximize Selector (6 Modes)"), MacTypographyRole.Headline),
+                new MacTag(DemoStrings.T("双帧丝滑形变", "Dual-Snapshot"), MacTagColor.Green)),
+            0, 0);
+        maximizeHeaderGrid.Add(maximizeStatusTag, 0, 1);
+
+        var maximizeButtons = new List<(MacWindowMaximizeEffect Effect, MacPushButton Button)>(ShowcaseWindowFactory.AllMaximizeEffects.Count);
+        var maximizePillWrap = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f);
+
+        void RefreshMaximizePillStyles(MacWindowMaximizeEffect active)
+        {
+            for (int i = 0; i < maximizeButtons.Count; i++)
+            {
+                bool isActive = maximizeButtons[i].Effect == active;
+                maximizeButtons[i].Button.Variant = isActive ? MacButtonVariant.Primary : MacButtonVariant.Secondary;
+            }
+        }
+
+        for (int i = 0; i < ShowcaseWindowFactory.AllMaximizeEffects.Count; i++)
+        {
+            MacWindowMaximizeEffect effect = ShowcaseWindowFactory.AllMaximizeEffects[i];
+            bool isSelected = effect == MacConfig.MaximizeEffect;
+            var pillBtn = new MacPushButton(
+                ShowcaseWindowFactory.GetMaximizeEffectDisplayName(effect),
+                isSelected ? MacButtonVariant.Primary : MacButtonVariant.Secondary,
+                ControlSize.Small);
+
+            pillBtn.Clicked += () =>
+            {
+                MacConfig.SetMaximizeEffect(effect);
+                RefreshMaximizePillStyles(effect);
+                maximizeStatusTag.Text = FormatMaximizeStatus(effect, MacConfig.MaximizeDurationMs);
+                ctx.ToastManager.Show(
+                    DemoStrings.F("全屏 / 最大化动画已切换为：{0}", "Fullscreen/maximize effect set to: {0}", ShowcaseWindowFactory.GetMaximizeEffectDisplayName(effect)),
+                    MacAlertSeverity.Info,
+                    2.2);
+            };
+
+            maximizeButtons.Add((effect, pillBtn));
+            maximizePillWrap.Add(pillBtn);
+        }
+
+        int initialMaxMs = MathHelper.Clamp(MacConfig.MaximizeDurationMs, 120, 650);
+        var maximizeDurationReadout = new MacLabel(
+            DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", initialMaxMs),
+            MacTypographyRole.Caption1)
+        {
+            FontWeight = MacFontWeight.SemiBold,
+            MinWidth = 112f,
+            VerticalAlignment = MacVerticalAlignment.Center
+        };
+
+        var maximizeDurationSlider = new MacSlider(120d, 650d, initialMaxMs)
+        {
+            ShowTicks = true,
+            TickCount = 5
+        };
+        maximizeDurationSlider.ValueChanged += v =>
+        {
+            int ms = MathHelper.Clamp((int)Math.Round(v), 120, 650);
+            maximizeDurationReadout.Text = DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ms);
+            maximizeStatusTag.Text = FormatMaximizeStatus(MacConfig.MaximizeEffect, ms);
+            if (syncingWindowTransitions)
+                return;
+
+            MacConfig.SetMaximizeEffect(MacConfig.MaximizeEffect, ms);
+        };
+
+        var previewMaxBtn = new MacPushButton(
+            DemoStrings.T("预览全屏动画", "Preview Maximize"),
+            MacButtonVariant.Primary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Sparkles
+        };
+        previewMaxBtn.Clicked += () => ShowcaseWindowFactory.PlayMaximizeEffectPreview(ctx);
+
+        var toggleMaxBtn = new MacPushButton(
+            DemoStrings.T("直接切换全屏", "Toggle Maximize"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Layers
+        };
+        toggleMaxBtn.Clicked += () => ShowcaseWindowFactory.ToggleWindowMaximize(ctx);
+
+        var maximizeActionStack = new MacStackPanel(MacOrientation.Horizontal, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(previewMaxBtn, toggleMaxBtn);
+
+        var maximizeControlRow = new MacGrid { ColumnSpacing = 12f };
+        maximizeControlRow.Columns.Add(MacGridLength.Auto);
+        maximizeControlRow.Columns.Add(MacGridLength.Star(1f));
+        maximizeControlRow.Columns.Add(MacGridLength.Auto);
+        maximizeControlRow.Rows.Add(MacGridLength.Auto);
+        maximizeControlRow.Add(maximizeDurationReadout, 0, 0);
+        maximizeControlRow.Add(maximizeDurationSlider, 0, 1);
+        maximizeControlRow.Add(maximizeActionStack, 0, 2);
+
+        var maximizeBox = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                maximizeHeaderGrid,
+                maximizePillWrap,
+                maximizeControlRow),
+            cornerRadius: 10f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        // --- Live bidirectional sync with Settings Drawer, OverviewPage & MacConfig ---
+        ShowcaseWindowFactory.RegisterMinimizeEffectSync(ctx, (effect, durationMs) =>
+        {
+            if (syncingWindowTransitions)
+                return;
+
+            syncingWindowTransitions = true;
+            try
+            {
+                RefreshMinimizePillStyles(effect);
+                int ms = MathHelper.Clamp(durationMs, 120, 800);
+                minimizeDurationSlider.Value = ms;
+                minimizeDurationReadout.Text = DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ms);
+                minimizeStatusTag.Text = FormatMinimizeStatus(effect, ms);
+            }
+            finally
+            {
+                syncingWindowTransitions = false;
+            }
+        });
+
+        ShowcaseWindowFactory.RegisterMaximizeEffectSync(ctx, (effect, durationMs) =>
+        {
+            if (syncingWindowTransitions)
+                return;
+
+            syncingWindowTransitions = true;
+            try
+            {
+                RefreshMaximizePillStyles(effect);
+                int ms = MathHelper.Clamp(durationMs, 120, 650);
+                maximizeDurationSlider.Value = ms;
+                maximizeDurationReadout.Text = DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ms);
+                maximizeStatusTag.Text = FormatMaximizeStatus(effect, ms);
+            }
+            finally
+            {
+                syncingWindowTransitions = false;
+            }
+        });
+
+        var body = new MacStackPanel(MacOrientation.Vertical, 12f).AddRange(minimizeBox, maximizeBox);
+
+        return new MacCard(
+            DemoStrings.T("窗口最小化与全屏/最大化动画", "Window Minimize & Maximize Transitions"),
+            DemoStrings.T(
+                "一键切换全部 6 种最小化动效与 6 种全屏/最大化双帧形变动效，实时同步至当前窗口与右侧设置抽屉",
+                "One-click selector for all 6 minimize effects and 6 dual-snapshot fullscreen/maximize transitions, live-synced with the window and Settings Drawer"))
+        {
+            Content = body
         };
     }
 
@@ -1288,14 +1599,14 @@ public static class ProStudioPage
     {
         bool syncingExp = false;
 
-        // --- Right Column: Live MacGenieMeshCalculator S-Curve Diagram ---
+        // --- Right Column: Live MacGenieMeshCalculator Multi-Effect Warp Diagram ---
         var previewWidget = new GenieCurvePreviewWidget
         {
             Height = 220f,
             Progress = 0.46f,
-            Effect = ctx.MinimizeEffect == MacWindowMinimizeEffect.Scale
-                ? MacWindowMinimizeEffect.Scale
-                : MacWindowMinimizeEffect.Genie
+            Effect = MacConfig.MinimizeEffect == MacWindowMinimizeEffect.None
+                ? MacWindowMinimizeEffect.Genie
+                : MacConfig.MinimizeEffect
         };
 
         var warpReadout = new MacLabel(string.Empty, MacTypographyRole.Caption1)
@@ -1307,12 +1618,13 @@ public static class ProStudioPage
         void RefreshWarpReadout(float p, MacWindowMinimizeEffect visualEffect)
         {
             int pct = (int)Math.Round(p * 100f);
-            string modeName = visualEffect == MacWindowMinimizeEffect.Scale
-                ? DemoStrings.T("缩放效果", "Scale")
-                : DemoStrings.T("神奇效果", "Genie");
+            MacWindowMinimizeEffect effective = visualEffect == MacWindowMinimizeEffect.None
+                ? MacWindowMinimizeEffect.Genie
+                : visualEffect;
+            string modeName = ShowcaseWindowFactory.GetMinimizeEffectDisplayName(effective, compact: true);
             warpReadout.Text = DemoStrings.F(
-                "动画进度 {0}% · {1}预览",
-                "Progress {0}% · {1} preview",
+                "动画进度 {0}% · {1}网格预览",
+                "Progress {0}% · {1} mesh preview",
                 pct,
                 modeName);
         }
@@ -1332,14 +1644,14 @@ public static class ProStudioPage
 
         // --- Left Column: Experimental Settings, Duration & System Tray Controls ---
         var badgesRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f).AddRange(
-            new MacTag(DemoStrings.T("实验功能", "Experimental"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles),
-            new MacTag(DemoStrings.T("神奇效果", "Genie Effect"), MacTagColor.Blue, icon: MacIconGlyph.Layers),
+            new MacTag(DemoStrings.T("6 种最小化动效", "6 Minimize Modes"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles),
+            new MacTag(DemoStrings.T("实时网格求解", "Live Mesh Solver"), MacTagColor.Blue, icon: MacIconGlyph.Layers),
             new MacTag(DemoStrings.T("系统托盘", "System Tray"), MacTagColor.Green, icon: MacIconGlyph.Bell));
 
         var expCaption = new MacLabel(
             DemoStrings.T(
-                "开启后，点击左上角黄色最小化按钮或从任务栏还原窗口时，就能看到类似 macOS 的柔和曲线收起与展开动画。",
-                "When enabled, minimizing or restoring the window plays a smooth curved macOS-style Genie animation."),
+                "拖动右侧进度条可实时观察神奇效果、缩放、轻滑淡出、旋涡吸点与轻翻折的三角网格变形轨迹，并配合系统托盘快速触发预览。",
+                "Scrub the progress slider to inspect real-time triangle-mesh geometry for Genie, Scale, Fade Slide, Suck Vortex, and Flip Collapse, paired with native system tray controls."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -1347,50 +1659,29 @@ public static class ProStudioPage
         };
 
         var genieSwitch = new MacSwitch(
-            ctx.MinimizeEffect != MacWindowMinimizeEffect.None,
-            DemoStrings.T("开启神奇最小化效果", "Enable Genie Minimize Effect"),
+            MacConfig.MinimizeEffect != MacWindowMinimizeEffect.None,
+            DemoStrings.T("启用自定义最小化动画", "Enable Custom Minimize Effect"),
             ControlSize.Regular);
         genieSwitch.SnapAnimation();
 
-        int EffectToSegmentIndex(MacWindowMinimizeEffect effect) => effect switch
-        {
-            MacWindowMinimizeEffect.Genie => 1,
-            MacWindowMinimizeEffect.Scale => 2,
-            _ => 0
-        };
-
-        MacWindowMinimizeEffect SegmentIndexToEffect(int idx) => idx switch
-        {
-            1 => MacWindowMinimizeEffect.Genie,
-            2 => MacWindowMinimizeEffect.Scale,
-            _ => MacWindowMinimizeEffect.None
-        };
-
         var modeLabel = new MacLabel(
-            DemoStrings.T("最小化动画样式", "Minimize Animation Style"),
+            DemoStrings.T("最小化动画样式（6 种）", "Minimize Animation Style (6 Modes)"),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
         };
 
-        var modeSeg = new MacSegmentedControl(
-            DemoStrings.T("关闭", "Off"),
-            DemoStrings.T("神奇效果", "Genie"),
-            DemoStrings.T("缩放效果", "Scale"))
-        {
-            Size = ControlSize.Small,
-            SelectedIndex = EffectToSegmentIndex(ctx.MinimizeEffect)
-        };
-        modeSeg.SnapAnimation();
+        MacPopUpButton modePicker = ShowcaseWindowFactory.CreateMinimizeEffectPopUp(ControlSize.Small);
 
+        int initialExpDurationMs = MathHelper.Clamp(MacConfig.MinimizeDurationMs, 120, 800);
         var durationLabel = new MacLabel(
-            DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ctx.MinimizeEffectDurationMs),
+            DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", initialExpDurationMs),
             MacTypographyRole.Caption1)
         {
             FontWeight = MacFontWeight.SemiBold
         };
 
-        var durationSlider = new MacSlider(200d, 650d, ctx.MinimizeEffectDurationMs);
+        var durationSlider = new MacSlider(120d, 800d, initialExpDurationMs);
 
         var traySwitch = new MacSwitch(
             ctx.IsTrayIconVisible,
@@ -1399,13 +1690,13 @@ public static class ProStudioPage
         traySwitch.SnapAnimation();
 
         var previewBtn = new MacPushButton(
-            DemoStrings.T("立即预览动画", "Preview Animation"),
+            DemoStrings.T("立即预览最小化", "Preview Minimize"),
             MacButtonVariant.Primary,
             ControlSize.Small)
         {
             Icon = MacIconGlyph.Sparkles
         };
-        previewBtn.Clicked += () => ctx.PlayMinimizeEffectPreview();
+        previewBtn.Clicked += () => ShowcaseWindowFactory.PlayMinimizeEffectPreview(ctx);
 
         var drawerBtn = new MacPushButton(
             DemoStrings.T("打开外观与设置", "Open Settings"),
@@ -1437,21 +1728,22 @@ public static class ProStudioPage
         {
             if (syncingExp) return;
             MacWindowMinimizeEffect next = enabled ? MacWindowMinimizeEffect.Genie : MacWindowMinimizeEffect.None;
-            ctx.SetMinimizeEffect(next);
+            MacConfig.SetMinimizeEffect(next);
         };
 
-        modeSeg.SelectedIndexChanged += idx =>
+        modePicker.SelectionChanged += opt =>
         {
-            if (syncingExp) return;
-            ctx.SetMinimizeEffect(SegmentIndexToEffect(idx));
+            if (syncingExp || opt == null) return;
+            if (Enum.TryParse<MacWindowMinimizeEffect>(opt.Value, ignoreCase: true, out MacWindowMinimizeEffect parsed))
+                MacConfig.SetMinimizeEffect(parsed);
         };
 
         durationSlider.ValueChanged += v =>
         {
-            int ms = (int)Math.Round(v);
+            int ms = MathHelper.Clamp((int)Math.Round(v), 120, 800);
             durationLabel.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ms);
             if (syncingExp) return;
-            ctx.SetMinimizeEffectDuration(ms);
+            MacConfig.SetMinimizeEffect(MacConfig.MinimizeEffect, ms);
         };
 
         traySwitch.Toggled += visible =>
@@ -1460,23 +1752,40 @@ public static class ProStudioPage
             ctx.SetTrayIconVisible(visible);
         };
 
-        ctx.RegisterExperimentalSync((effect, ms, trayOn) =>
+        ShowcaseWindowFactory.RegisterMinimizeEffectSync(ctx, (effect, ms) =>
         {
             if (syncingExp) return;
             syncingExp = true;
             try
             {
                 genieSwitch.IsOn = effect != MacWindowMinimizeEffect.None;
-                modeSeg.SelectedIndex = EffectToSegmentIndex(effect);
-                durationSlider.Value = MathHelper.Clamp(ms, 200, 650);
-                durationLabel.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ms);
-                traySwitch.IsOn = trayOn;
+                int targetIndex = ShowcaseWindowFactory.GetMinimizeEffectIndex(effect);
+                if (modePicker.SelectedIndex != targetIndex)
+                    modePicker.SelectedIndex = targetIndex;
 
-                MacWindowMinimizeEffect diagramEffect = effect == MacWindowMinimizeEffect.Scale
-                    ? MacWindowMinimizeEffect.Scale
-                    : MacWindowMinimizeEffect.Genie;
+                int clampedMs = MathHelper.Clamp(ms, 120, 800);
+                durationSlider.Value = clampedMs;
+                durationLabel.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", clampedMs);
+
+                MacWindowMinimizeEffect diagramEffect = effect == MacWindowMinimizeEffect.None
+                    ? MacWindowMinimizeEffect.Genie
+                    : effect;
                 previewWidget.Effect = diagramEffect;
                 RefreshWarpReadout(previewWidget.Progress, diagramEffect);
+            }
+            finally
+            {
+                syncingExp = false;
+            }
+        });
+
+        ctx.RegisterExperimentalSync((_, _, trayOn) =>
+        {
+            if (syncingExp) return;
+            syncingExp = true;
+            try
+            {
+                traySwitch.IsOn = trayOn;
             }
             finally
             {
@@ -1489,7 +1798,7 @@ public static class ProStudioPage
             expCaption,
             genieSwitch,
             modeLabel,
-            modeSeg,
+            modePicker,
             durationLabel,
             durationSlider,
             actionRow,
@@ -2944,25 +3253,37 @@ public static class ProStudioPage
                 strokeWidth: 0.85f,
                 squircle: true);
 
-            // 5. Render real MacGenieMeshCalculator warped geometry!
-            float opacity = MacGenieMeshCalculator.EvaluateOpacity(_effect, _progress);
+            // 5. Render real MacGenieMeshCalculator warped geometry for all animated minimize modes!
+            MacWindowMinimizeEffect effectiveVisualEffect = _effect == MacWindowMinimizeEffect.None
+                ? MacWindowMinimizeEffect.Genie
+                : _effect;
+            float opacity = MacGenieMeshCalculator.EvaluateOpacity(effectiveVisualEffect, _progress);
 
-            if (_effect == MacWindowMinimizeEffect.Scale)
+            if (effectiveVisualEffect == MacWindowMinimizeEffect.Scale ||
+                effectiveVisualEffect == MacWindowMinimizeEffect.FadeSlide)
             {
-                RenderScalePreview(canvas, sourceRect, targetDockRect, opacity);
+                RenderRectPreview(canvas, sourceRect, targetDockRect, effectiveVisualEffect, opacity);
             }
             else
             {
-                RenderGenieMeshPreview(canvas, sourceRect, targetDockRect, opacity);
+                RenderWarpedMeshPreview(canvas, sourceRect, targetDockRect, effectiveVisualEffect, opacity);
             }
 
             // 6. Top-right live progress badge
+            string shortEffectTag = effectiveVisualEffect switch
+            {
+                MacWindowMinimizeEffect.Scale => "Scale",
+                MacWindowMinimizeEffect.FadeSlide => "FadeSlide",
+                MacWindowMinimizeEffect.Suck => "Suck",
+                MacWindowMinimizeEffect.FlipCollapse => "Flip",
+                _ => "Genie"
+            };
             string badgeText = string.Format(
                 CultureInfo.InvariantCulture,
                 "{0} · {1}%",
-                _effect == MacWindowMinimizeEffect.Scale ? "Scale" : "Genie",
+                shortEffectTag,
                 (int)Math.Round(_progress * 100f));
-            MacRect badgeRect = new(Bounds.Right - 96f, menuBar.Bottom + 7f, 86f, 20f);
+            MacRect badgeRect = new(Bounds.Right - 114f, menuBar.Bottom + 7f, 104f, 20f);
             canvas.DrawRoundRect(
                 badgeRect,
                 new MacCornerRadius(10f),
@@ -2990,9 +3311,34 @@ public static class ProStudioPage
             canvas.DrawRoundRect(Bounds, corner, fill: null, stroke: ApplyElementOpacity(rim), strokeWidth: 1f, squircle: true);
         }
 
-        private void RenderScalePreview(IMacCanvas canvas, MacRect src, MacRect dst, float opacity)
+        private void RenderRectPreview(
+            IMacCanvas canvas,
+            MacRect src,
+            MacRect dst,
+            MacWindowMinimizeEffect effect,
+            float opacity)
         {
-            MacRect scaled = MacGenieMeshCalculator.EvaluateScaleRect(src, dst, _progress);
+            var geom = new MacGenieGeometry(Bounds, src, dst, MacDockEdge.Bottom);
+            MacGenieMeshCalculator.BuildTriangleMesh(
+                geom,
+                effect,
+                _progress,
+                cols: 1,
+                rows: 1,
+                textureWidth: 1f,
+                textureHeight: 1f,
+                out MacPoint[] positions,
+                out _,
+                out _,
+                out _);
+
+            MacRect scaled = positions.Length >= 4
+                ? new MacRect(
+                    positions[0].X,
+                    positions[0].Y,
+                    Math.Max(1f, positions[1].X - positions[0].X),
+                    Math.Max(1f, positions[2].Y - positions[0].Y))
+                : MacGenieMeshCalculator.EvaluateScaleRect(src, dst, _progress);
 
             // Guide lines connecting source corners to scaled rect
             MacColor guideCol = MacColor.FromRgba(125, 211, 252, 0.35);
@@ -3033,38 +3379,59 @@ public static class ProStudioPage
             }
         }
 
-        private void RenderGenieMeshPreview(IMacCanvas canvas, MacRect src, MacRect dst, float opacity)
+        private void RenderWarpedMeshPreview(
+            IMacCanvas canvas,
+            MacRect src,
+            MacRect dst,
+            MacWindowMinimizeEffect effect,
+            float opacity)
         {
             const int cols = 8;
             const int rows = 14;
+            int stride = cols + 1;
 
-            // 1. Build closed outer silhouette polygon via MacGenieMeshCalculator.EvaluateGeniePoint
+            var geom = new MacGenieGeometry(Bounds, src, dst, MacDockEdge.Bottom);
+            MacGenieMeshCalculator.BuildTriangleMesh(
+                geom,
+                effect,
+                _progress,
+                cols,
+                rows,
+                textureWidth: 1f,
+                textureHeight: 1f,
+                out MacPoint[] positions,
+                out _,
+                out _,
+                out _);
+
+            if (positions.Length < stride * (rows + 1))
+                return;
+
+            MacPoint VertexAt(int r, int c) => positions[r * stride + c];
+
+            // 1. Build closed outer silhouette polygon
             var silhouette = new MacVectorPath();
-            MacPoint p0 = MacGenieMeshCalculator.EvaluateGeniePoint(0f, 0f, _progress, src, dst, MacDockEdge.Bottom);
+            MacPoint p0 = VertexAt(0, 0);
             silhouette.MoveTo(p0.X, p0.Y);
 
-            // Top edge left -> right
             for (int c = 1; c <= cols; c++)
             {
-                MacPoint pt = MacGenieMeshCalculator.EvaluateGeniePoint(c / (float)cols, 0f, _progress, src, dst, MacDockEdge.Bottom);
+                MacPoint pt = VertexAt(0, c);
                 silhouette.LineTo(pt.X, pt.Y);
             }
-            // Right S-curve edge top -> bottom
             for (int r = 1; r <= rows; r++)
             {
-                MacPoint pt = MacGenieMeshCalculator.EvaluateGeniePoint(1f, r / (float)rows, _progress, src, dst, MacDockEdge.Bottom);
+                MacPoint pt = VertexAt(r, cols);
                 silhouette.LineTo(pt.X, pt.Y);
             }
-            // Bottom edge right -> left
             for (int c = cols - 1; c >= 0; c--)
             {
-                MacPoint pt = MacGenieMeshCalculator.EvaluateGeniePoint(c / (float)cols, 1f, _progress, src, dst, MacDockEdge.Bottom);
+                MacPoint pt = VertexAt(rows, c);
                 silhouette.LineTo(pt.X, pt.Y);
             }
-            // Left S-curve edge bottom -> top
             for (int r = rows - 1; r >= 1; r--)
             {
-                MacPoint pt = MacGenieMeshCalculator.EvaluateGeniePoint(0f, r / (float)rows, _progress, src, dst, MacDockEdge.Bottom);
+                MacPoint pt = VertexAt(r, 0);
                 silhouette.LineTo(pt.X, pt.Y);
             }
             silhouette.Close();
@@ -3074,29 +3441,41 @@ public static class ProStudioPage
                 MacColor.FromRgba(168, 120, 255, 0.28 * opacity));
             canvas.DrawPath(silhouette, glassFill, stroke: null, strokeWidth: 0f);
 
-            // 2. Warped miniature titlebar band (v = 0 .. 0.18)
+            // 2. Warped miniature titlebar band (top ~21% of rows)
+            const int titleRow = 3;
             var titleBand = new MacVectorPath();
-            MacPoint tbStart = MacGenieMeshCalculator.EvaluateGeniePoint(0f, 0f, _progress, src, dst, MacDockEdge.Bottom);
-            MacPoint tbTopRight = MacGenieMeshCalculator.EvaluateGeniePoint(1f, 0f, _progress, src, dst, MacDockEdge.Bottom);
-            MacPoint tbBotRight = MacGenieMeshCalculator.EvaluateGeniePoint(1f, 0.18f, _progress, src, dst, MacDockEdge.Bottom);
-            MacPoint tbBotLeft = MacGenieMeshCalculator.EvaluateGeniePoint(0f, 0.18f, _progress, src, dst, MacDockEdge.Bottom);
-            titleBand
-                .MoveTo(tbStart.X, tbStart.Y)
-                .LineTo(tbTopRight.X, tbTopRight.Y)
-                .LineTo(tbBotRight.X, tbBotRight.Y)
-                .LineTo(tbBotLeft.X, tbBotLeft.Y)
-                .Close();
+            titleBand.MoveTo(p0.X, p0.Y);
+            for (int c = 1; c <= cols; c++)
+            {
+                MacPoint pt = VertexAt(0, c);
+                titleBand.LineTo(pt.X, pt.Y);
+            }
+            for (int r = 1; r <= titleRow; r++)
+            {
+                MacPoint pt = VertexAt(r, cols);
+                titleBand.LineTo(pt.X, pt.Y);
+            }
+            for (int c = cols - 1; c >= 0; c--)
+            {
+                MacPoint pt = VertexAt(titleRow, c);
+                titleBand.LineTo(pt.X, pt.Y);
+            }
+            for (int r = titleRow - 1; r >= 1; r--)
+            {
+                MacPoint pt = VertexAt(r, 0);
+                titleBand.LineTo(pt.X, pt.Y);
+            }
+            titleBand.Close();
             canvas.DrawPath(titleBand, new MacSolidBrush(MacColor.FromRgba(255, 255, 255, 0.20 * opacity)));
 
-            // 3. Interior S-curve mesh grid lines (vertical iso-columns & horizontal iso-rows)
+            // 3. Interior warped mesh grid lines (vertical iso-columns & horizontal iso-rows)
             MacColor meshStroke = MacColor.FromRgba(186, 230, 253, 0.48 * opacity);
             for (int c = 1; c < cols; c++)
             {
-                float u = c / (float)cols;
                 var colPath = new MacVectorPath();
                 for (int r = 0; r <= rows; r++)
                 {
-                    MacPoint pt = MacGenieMeshCalculator.EvaluateGeniePoint(u, r / (float)rows, _progress, src, dst, MacDockEdge.Bottom);
+                    MacPoint pt = VertexAt(r, c);
                     if (r == 0) colPath.MoveTo(pt.X, pt.Y);
                     else colPath.LineTo(pt.X, pt.Y);
                 }
@@ -3105,10 +3484,14 @@ public static class ProStudioPage
 
             for (int r = 1; r < rows; r += 2)
             {
-                float v = r / (float)rows;
-                MacPoint left = MacGenieMeshCalculator.EvaluateGeniePoint(0f, v, _progress, src, dst, MacDockEdge.Bottom);
-                MacPoint right = MacGenieMeshCalculator.EvaluateGeniePoint(1f, v, _progress, src, dst, MacDockEdge.Bottom);
-                canvas.DrawLine(left, right, meshStroke, 0.70f, roundCap: false);
+                var rowPath = new MacVectorPath();
+                for (int c = 0; c <= cols; c++)
+                {
+                    MacPoint pt = VertexAt(r, c);
+                    if (c == 0) rowPath.MoveTo(pt.X, pt.Y);
+                    else rowPath.LineTo(pt.X, pt.Y);
+                }
+                canvas.DrawPath(rowPath, fill: null, stroke: meshStroke, strokeWidth: 0.70f);
             }
 
             // 4. Outer crisp specular glass silhouette stroke
@@ -3119,10 +3502,12 @@ public static class ProStudioPage
                 strokeWidth: 1.3f,
                 roundCap: true);
 
-            // 5. Warped miniature red / amber / green traffic lights
-            MacPoint rowL = MacGenieMeshCalculator.EvaluateGeniePoint(0f, 0.09f, _progress, src, dst, MacDockEdge.Bottom);
-            MacPoint rowR = MacGenieMeshCalculator.EvaluateGeniePoint(1f, 0.09f, _progress, src, dst, MacDockEdge.Bottom);
-            float rowSpan = Math.Max(0f, rowR.X - rowL.X);
+            // 5. Warped miniature red / amber / green traffic lights along row 1
+            MacPoint rowL = VertexAt(1, 0);
+            MacPoint rowR = VertexAt(1, cols);
+            float dxSpan = rowR.X - rowL.X;
+            float dySpan = rowR.Y - rowL.Y;
+            float rowSpan = (float)Math.Sqrt(dxSpan * dxSpan + dySpan * dySpan);
             if (rowSpan > 26f)
             {
                 float dotD = MathHelper.Clamp(rowSpan * 0.036f, 2.5f, 5.0f);
@@ -3135,9 +3520,15 @@ public static class ProStudioPage
                 float[] uPositions = { 0.08f, 0.145f, 0.21f };
                 for (int i = 0; i < 3; i++)
                 {
-                    MacPoint pt = MacGenieMeshCalculator.EvaluateGeniePoint(uPositions[i], 0.09f, _progress, src, dst, MacDockEdge.Bottom);
+                    float colF = uPositions[i] * cols;
+                    int c0 = MathHelper.Clamp((int)Math.Floor(colF), 0, cols - 1);
+                    float frac = colF - c0;
+                    MacPoint a = VertexAt(1, c0);
+                    MacPoint b = VertexAt(1, c0 + 1);
+                    float px = MathHelper.Lerp(a.X, b.X, frac);
+                    float py = MathHelper.Lerp(a.Y, b.Y, frac);
                     canvas.DrawEllipse(
-                        new MacRect(pt.X - dotD * 0.5f, pt.Y - dotD * 0.5f, dotD, dotD),
+                        new MacRect(px - dotD * 0.5f, py - dotD * 0.5f, dotD, dotD),
                         new MacSolidBrush(lights[i].WithOpacity(opacity)));
                 }
             }

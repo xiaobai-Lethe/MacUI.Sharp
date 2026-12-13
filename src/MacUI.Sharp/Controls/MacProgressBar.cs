@@ -77,6 +77,8 @@ public class MacProgressBar : MacElement
             ? (float)MathHelper.Clamp((_value - _minimum) / (_maximum - _minimum), 0d, 1d)
             : 0f;
 
+    public override bool HasActiveAnimation => (_isIndeterminate && IsVisible) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_isIndeterminate || !IsVisible)

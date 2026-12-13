@@ -38,6 +38,8 @@ public sealed class WaylandWindow : IPlatformWindow
     private MacRect _imeCaretRectDip;
     private MacWindowMinimizeEffect _minimizeEffect;
     private int _minimizeEffectDurationMs;
+    private MacWindowMaximizeEffect _maximizeEffect;
+    private int _maximizeEffectDurationMs;
     private MacWindowBackdropType _activeBackdrop;
     private MacTaskbarProgressState _taskbarProgressState = MacTaskbarProgressState.None;
     private double _taskbarProgressValue;
@@ -69,6 +71,8 @@ public sealed class WaylandWindow : IPlatformWindow
         MacWindowTransitionOptions transitions = _windowOptions.TransitionOptions ?? new MacWindowTransitionOptions();
         _minimizeEffect = transitions.MinimizeEffect;
         _minimizeEffectDurationMs = MathHelper.Clamp(transitions.DurationMs > 0 ? transitions.DurationMs : 360, 60, 3000);
+        _maximizeEffect = transitions.MaximizeEffect;
+        _maximizeEffectDurationMs = MathHelper.Clamp(transitions.MaximizeDurationMs > 0 ? transitions.MaximizeDurationMs : 280, 60, 3000);
 
         _dpiScale = _platformOptions.EnablePerMonitorDpi ? WaylandNative.QueryWaylandDpiScale() : 1f;
         _pixelWidth = Math.Max(1, (int)Math.Round(_windowOptions.Width * _dpiScale));
@@ -212,6 +216,20 @@ public sealed class WaylandWindow : IPlatformWindow
     {
         get => _minimizeEffectDurationMs;
         set => _minimizeEffectDurationMs = MathHelper.Clamp(value, 60, 3000);
+    }
+
+    /// <inheritdoc />
+    public MacWindowMaximizeEffect MaximizeEffect
+    {
+        get => _maximizeEffect;
+        set => _maximizeEffect = value;
+    }
+
+    /// <inheritdoc />
+    public int MaximizeEffectDurationMs
+    {
+        get => _maximizeEffectDurationMs;
+        set => _maximizeEffectDurationMs = MathHelper.Clamp(value, 60, 3000);
     }
 
     /// <inheritdoc />
@@ -371,6 +389,15 @@ public sealed class WaylandWindow : IPlatformWindow
 
     /// <inheritdoc />
     public void PlayMinimizeEffectPreview()
+    {
+        if (_disposed || _isClosed)
+            return;
+
+        Invalidate();
+    }
+
+    /// <inheritdoc />
+    public void PlayMaximizeEffectPreview()
     {
         if (_disposed || _isClosed)
             return;

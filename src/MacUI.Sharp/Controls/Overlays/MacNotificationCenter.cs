@@ -287,6 +287,23 @@ public class MacNotificationCenter : MacElement
         }
     }
 
+    public override bool HasActiveAnimation
+    {
+        get
+        {
+            for (int i = 0; i < _items.Count; i++)
+            {
+                MacNotificationItem item = _items[i];
+                if (item.IsDismissing || !item.SlideProgress.IsSettled)
+                    return true;
+                bool isHovered = string.Equals(_hoveredCardId, item.Id, StringComparison.Ordinal);
+                if (!isHovered && item.DurationSeconds > 0.0 && !double.IsInfinity(item.DurationSeconds))
+                    return true;
+            }
+            return base.HasActiveAnimation;
+        }
+    }
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0 || _items.Count == 0)

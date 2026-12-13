@@ -76,6 +76,32 @@ public static class ShowcaseWindowFactory
         MacPageTransitionKind.None
     };
 
+    /// <summary>
+    /// Canonical ordered list of all 6 window minimize/restore transition effects.
+    /// </summary>
+    public static IReadOnlyList<MacWindowMinimizeEffect> AllMinimizeEffects { get; } = new[]
+    {
+        MacWindowMinimizeEffect.Genie,
+        MacWindowMinimizeEffect.Scale,
+        MacWindowMinimizeEffect.FadeSlide,
+        MacWindowMinimizeEffect.Suck,
+        MacWindowMinimizeEffect.FlipCollapse,
+        MacWindowMinimizeEffect.None
+    };
+
+    /// <summary>
+    /// Canonical ordered list of all 6 window maximize/fullscreen/restore transition effects.
+    /// </summary>
+    public static IReadOnlyList<MacWindowMaximizeEffect> AllMaximizeEffects { get; } = new[]
+    {
+        MacWindowMaximizeEffect.SmoothMorph,
+        MacWindowMaximizeEffect.SpringZoom,
+        MacWindowMaximizeEffect.LiquidExpand,
+        MacWindowMaximizeEffect.CrossFade,
+        MacWindowMaximizeEffect.GlassBlur,
+        MacWindowMaximizeEffect.None
+    };
+
     private static readonly ConditionalWeakTable<DemoContext, TransitionSyncHub> TransitionHubs = new();
     private static readonly object GlobalHubSync = new();
     private static readonly List<WeakReference<TransitionSyncHub>> LiveTransitionHubs = new();
@@ -95,11 +121,67 @@ public static class ShowcaseWindowFactory
         _ => DemoStrings.T("无动画直切", "None")
     };
 
+    internal static string GetMinimizeEffectDisplayName(MacWindowMinimizeEffect effect, bool compact = false) => effect switch
+    {
+        MacWindowMinimizeEffect.Genie => compact
+            ? DemoStrings.T("神奇效果", "Genie")
+            : DemoStrings.T("神奇效果 (Genie)", "Genie Effect"),
+        MacWindowMinimizeEffect.Scale => compact
+            ? DemoStrings.T("经典缩放", "Scale")
+            : DemoStrings.T("经典缩放 (Scale)", "Scale Effect"),
+        MacWindowMinimizeEffect.FadeSlide => compact
+            ? DemoStrings.T("轻滑淡出", "Fade Slide")
+            : DemoStrings.T("轻滑淡出 (FadeSlide)", "Fade Slide"),
+        MacWindowMinimizeEffect.Suck => compact
+            ? DemoStrings.T("旋涡吸点", "Suck Vortex")
+            : DemoStrings.T("旋涡吸点 (Suck)", "Suck Vortex"),
+        MacWindowMinimizeEffect.FlipCollapse => compact
+            ? DemoStrings.T("轻翻折收起", "Flip Collapse")
+            : DemoStrings.T("轻翻折收起 (Flip)", "Flip Collapse"),
+        _ => compact
+            ? DemoStrings.T("系统默认", "None")
+            : DemoStrings.T("系统默认 (无动画)", "None (Native)")
+    };
+
+    internal static string GetMaximizeEffectDisplayName(MacWindowMaximizeEffect effect, bool compact = false) => effect switch
+    {
+        MacWindowMaximizeEffect.SmoothMorph => compact
+            ? DemoStrings.T("丝滑形变", "Smooth Morph")
+            : DemoStrings.T("丝滑双帧形变 (推荐)", "Smooth Morph"),
+        MacWindowMaximizeEffect.SpringZoom => DemoStrings.T("苹果弹簧缩放", "Spring Zoom"),
+        MacWindowMaximizeEffect.LiquidExpand => DemoStrings.T("液态玻璃展开", "Liquid Expand"),
+        MacWindowMaximizeEffect.CrossFade => DemoStrings.T("柔和交叉淡化", "Cross Fade"),
+        MacWindowMaximizeEffect.GlassBlur => DemoStrings.T("毛玻璃景深聚焦", "Glass Blur"),
+        _ => compact
+            ? DemoStrings.T("系统默认", "None")
+            : DemoStrings.T("系统默认 (无动画)", "None (Native)")
+    };
+
     internal static int GetTransitionIndex(MacPageTransitionKind kind)
     {
         for (int i = 0; i < AllPageTransitions.Count; i++)
         {
             if (AllPageTransitions[i] == kind)
+                return i;
+        }
+        return 0;
+    }
+
+    internal static int GetMinimizeEffectIndex(MacWindowMinimizeEffect effect)
+    {
+        for (int i = 0; i < AllMinimizeEffects.Count; i++)
+        {
+            if (AllMinimizeEffects[i] == effect)
+                return i;
+        }
+        return 0;
+    }
+
+    internal static int GetMaximizeEffectIndex(MacWindowMaximizeEffect effect)
+    {
+        for (int i = 0; i < AllMaximizeEffects.Count; i++)
+        {
+            if (AllMaximizeEffects[i] == effect)
                 return i;
         }
         return 0;
@@ -117,6 +199,131 @@ public static class ShowcaseWindowFactory
         return picker;
     }
 
+    internal static MacPopUpButton CreateMinimizeEffectPopUp(ControlSize size = ControlSize.Regular)
+    {
+        var picker = new MacPopUpButton(DemoStrings.T("窗口最小化动画", "Window Minimize Effect"), size);
+        for (int i = 0; i < AllMinimizeEffects.Count; i++)
+        {
+            MacWindowMinimizeEffect effect = AllMinimizeEffects[i];
+            picker.AddItem(new MacSelectOption(effect.ToString(), GetMinimizeEffectDisplayName(effect)));
+        }
+        picker.SelectedIndex = GetMinimizeEffectIndex(MacConfig.MinimizeEffect);
+        return picker;
+    }
+
+    internal static MacPopUpButton CreateMaximizeEffectPopUp(ControlSize size = ControlSize.Regular)
+    {
+        var picker = new MacPopUpButton(DemoStrings.T("全屏过渡动画", "Fullscreen Effect"), size);
+        for (int i = 0; i < AllMaximizeEffects.Count; i++)
+        {
+            MacWindowMaximizeEffect effect = AllMaximizeEffects[i];
+            picker.AddItem(new MacSelectOption(effect.ToString(), GetMaximizeEffectDisplayName(effect)));
+        }
+        picker.SelectedIndex = GetMaximizeEffectIndex(MacConfig.MaximizeEffect);
+        return picker;
+    }
+
+    internal static void PlayMinimizeEffectPreview(DemoContext ctx)
+    {
+        IPlatformWindow? win = ctx.Root.AttachedWindow;
+        if (win == null)
+        {
+            ctx.ToastManager.Show(
+                DemoStrings.T(
+                    "需要在桌面窗口中运行才能预览窗口最小化动画（当前为离屏预览模式）。",
+                    "Window minimize preview requires an interactive desktop window (unavailable in headless mode)."),
+                MacAlertSeverity.Warning,
+                3.2);
+            return;
+        }
+
+        MacWindowMinimizeEffect activeEffect = MacConfig.MinimizeEffect;
+        MacWindowMinimizeEffect previewEffect = activeEffect == MacWindowMinimizeEffect.None
+            ? MacWindowMinimizeEffect.Genie
+            : activeEffect;
+        int durationMs = MacConfig.MinimizeDurationMs;
+
+        win.MinimizeEffect = previewEffect;
+        win.MinimizeEffectDurationMs = durationMs;
+        try
+        {
+            win.PlayMinimizeEffectPreview();
+        }
+        finally
+        {
+            win.MinimizeEffect = activeEffect;
+        }
+
+        ctx.ToastManager.Show(
+            DemoStrings.F(
+                "已播放最小化「{0}」动画演示（{1} 毫秒）。",
+                "Played {0} minimize preview ({1} ms).",
+                GetMinimizeEffectDisplayName(previewEffect),
+                durationMs),
+            MacAlertSeverity.Info,
+            2.8);
+    }
+
+    internal static void PlayMaximizeEffectPreview(DemoContext ctx)
+    {
+        IPlatformWindow? win = ctx.Root.AttachedWindow;
+        if (win == null)
+        {
+            ctx.ToastManager.Show(
+                DemoStrings.T(
+                    "需要在桌面窗口中运行才能预览全屏 / 最大化动画（当前为离屏预览模式）。",
+                    "Fullscreen/maximize preview requires an interactive desktop window (unavailable in headless mode)."),
+                MacAlertSeverity.Warning,
+                3.2);
+            return;
+        }
+
+        MacWindowMaximizeEffect activeEffect = MacConfig.MaximizeEffect;
+        MacWindowMaximizeEffect previewEffect = activeEffect == MacWindowMaximizeEffect.None
+            ? MacWindowMaximizeEffect.SmoothMorph
+            : activeEffect;
+        int durationMs = MacConfig.MaximizeDurationMs;
+
+        win.MaximizeEffect = previewEffect;
+        win.MaximizeEffectDurationMs = durationMs;
+        try
+        {
+            win.PlayMaximizeEffectPreview();
+        }
+        finally
+        {
+            win.MaximizeEffect = activeEffect;
+        }
+
+        ctx.ToastManager.Show(
+            DemoStrings.F(
+                "已播放全屏 / 最大化「{0}」动画演示（{1} 毫秒）。",
+                "Played {0} fullscreen/maximize preview ({1} ms).",
+                GetMaximizeEffectDisplayName(previewEffect),
+                durationMs),
+            MacAlertSeverity.Info,
+            2.8);
+    }
+
+    internal static void ToggleWindowMaximize(DemoContext ctx)
+    {
+        IPlatformWindow? win = ctx.Root.AttachedWindow;
+        if (win == null)
+        {
+            ctx.ToastManager.Show(
+                DemoStrings.T(
+                    "需要在桌面窗口中运行才能切换窗口全屏 / 最大化（当前为离屏预览模式）。",
+                    "Toggling fullscreen/maximize requires an interactive desktop window (unavailable in headless mode)."),
+                MacAlertSeverity.Warning,
+                3.0);
+            return;
+        }
+
+        win.MaximizeEffect = MacConfig.MaximizeEffect;
+        win.MaximizeEffectDurationMs = MacConfig.MaximizeDurationMs;
+        win.ToggleMaximize();
+    }
+
     internal static MacTransitionContentControl? GetPageTransitionHost(DemoContext ctx) =>
         GetOrCreateTransitionHub(ctx).PageTransitionHost;
 
@@ -128,6 +335,12 @@ public static class ShowcaseWindowFactory
 
     internal static void RegisterThemeTransitionSync(DemoContext ctx, Action<bool> callback) =>
         GetOrCreateTransitionHub(ctx).RegisterThemeTransitionSync(callback);
+
+    internal static void RegisterMinimizeEffectSync(DemoContext ctx, Action<MacWindowMinimizeEffect, int> callback) =>
+        GetOrCreateTransitionHub(ctx).RegisterMinimizeEffectSync(callback);
+
+    internal static void RegisterMaximizeEffectSync(DemoContext ctx, Action<MacWindowMaximizeEffect, int> callback) =>
+        GetOrCreateTransitionHub(ctx).RegisterMaximizeEffectSync(callback);
 
     internal static void SetEnableThemeTransition(DemoContext ctx, bool enabled)
     {
@@ -163,6 +376,8 @@ public static class ShowcaseWindowFactory
             _globalTransitionHooksRegistered = true;
             MacConfig.PageTransitionChanged += OnGlobalPageTransitionChanged;
             MacConfig.ReduceMotionChanged += OnGlobalReduceMotionChanged;
+            MacConfig.MinimizeEffectChanged += OnGlobalMinimizeEffectChanged;
+            MacConfig.MaximizeEffectChanged += OnGlobalMaximizeEffectChanged;
         }
     }
 
@@ -178,6 +393,20 @@ public static class ShowcaseWindowFactory
         List<TransitionSyncHub> hubs = SnapshotLiveTransitionHubs();
         for (int i = 0; i < hubs.Count; i++)
             hubs[i].NotifyReduceMotionChanged(reduceMotion);
+    }
+
+    private static void OnGlobalMinimizeEffectChanged(MacWindowMinimizeEffect effect, int durationMs)
+    {
+        List<TransitionSyncHub> hubs = SnapshotLiveTransitionHubs();
+        for (int i = 0; i < hubs.Count; i++)
+            hubs[i].NotifyMinimizeEffectChanged(effect, durationMs);
+    }
+
+    private static void OnGlobalMaximizeEffectChanged(MacWindowMaximizeEffect effect, int durationMs)
+    {
+        List<TransitionSyncHub> hubs = SnapshotLiveTransitionHubs();
+        for (int i = 0; i < hubs.Count; i++)
+            hubs[i].NotifyMaximizeEffectChanged(effect, durationMs);
     }
 
     private static List<TransitionSyncHub> SnapshotLiveTransitionHubs()
@@ -442,6 +671,7 @@ public static class ShowcaseWindowFactory
             ctx.ClearThemeSync();
             ctx.ClearExperimentalSync();
             ClearTransitionSync(ctx);
+            RegisterWindowEffectBridge(ctx);
             ConfigureInspectorDrawer(ctx);
             ConfigureCommandPalette(ctx);
 
@@ -528,7 +758,13 @@ public static class ShowcaseWindowFactory
 
         spotlightButton.Clicked += () => context.OpenCommandPalette();
         langToggleButton.Clicked += ToggleLanguage;
-        settingsButton.Clicked += () => context.OpenDrawer();
+        settingsButton.Clicked += () =>
+        {
+            if (context.InspectorDrawer.IsOpen)
+                context.InspectorDrawer.Close();
+            else
+                context.OpenDrawer();
+        };
 
         styleToggleButton.Clicked += () =>
         {
@@ -661,83 +897,151 @@ public static class ShowcaseWindowFactory
         return (root, context);
     }
 
+    private static void RegisterWindowEffectBridge(DemoContext ctx)
+    {
+        bool syncingBridge = false;
+        MacWindowMinimizeEffect lastCtxMinimizeEffect = ctx.MinimizeEffect;
+        int lastCtxMinimizeDurationMs = ctx.MinimizeEffectDurationMs;
+
+        ctx.RegisterExperimentalSync((effect, durationMs, _) =>
+        {
+            if (syncingBridge)
+                return;
+
+            bool effectChanged = effect != lastCtxMinimizeEffect;
+            bool durationChanged = durationMs != lastCtxMinimizeDurationMs;
+            lastCtxMinimizeEffect = effect;
+            lastCtxMinimizeDurationMs = durationMs;
+
+            if (!effectChanged && !durationChanged)
+                return;
+
+            syncingBridge = true;
+            try
+            {
+                if (durationChanged)
+                    MacConfig.SetMinimizeEffect(effect, durationMs);
+                else
+                    MacConfig.SetMinimizeEffect(effect);
+            }
+            finally
+            {
+                syncingBridge = false;
+            }
+        });
+
+        RegisterMinimizeEffectSync(ctx, (effect, durationMs) =>
+        {
+            IPlatformWindow? win = ctx.Root.AttachedWindow;
+            if (win != null)
+            {
+                win.MinimizeEffect = effect;
+                win.MinimizeEffectDurationMs = durationMs;
+            }
+
+            if (syncingBridge)
+                return;
+
+            syncingBridge = true;
+            try
+            {
+                lastCtxMinimizeEffect = effect;
+                if (ctx.MinimizeEffect != effect)
+                    ctx.SetMinimizeEffect(effect, notifyToast: false);
+            }
+            finally
+            {
+                syncingBridge = false;
+            }
+        });
+
+        RegisterMaximizeEffectSync(ctx, (effect, durationMs) =>
+        {
+            IPlatformWindow? win = ctx.Root.AttachedWindow;
+            if (win != null)
+            {
+                win.MaximizeEffect = effect;
+                win.MaximizeEffectDurationMs = durationMs;
+            }
+        });
+    }
+
     private static void ConfigureInspectorDrawer(DemoContext ctx)
     {
         ctx.InspectorDrawer.Title = DemoStrings.T("外观与设置", "Appearance & Settings");
         ctx.InspectorDrawer.Subtitle = DemoStrings.T("窗口动画、界面风格与语言设置", "Window animations, theme & language");
 
         var drawerBody = new MacStackPanel(MacOrientation.Vertical, 12f);
+        bool syncingWindowEffects = false;
 
-        // --- Section 1: Experimental Features (Genie / Scale Minimize Effect) ---
-        var experimentalHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
+        // --- Section 1: Window Minimize Effects (All 6 Effects) ---
+        var minimizeHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
         {
             VerticalChildAlignment = MacVerticalAlignment.Center
         }.AddRange(
             new MacLabel(DemoStrings.T("窗口最小化动画", "Window Minimize Effect"), MacTypographyRole.Headline),
-            new MacTag(DemoStrings.T("实验功能", "Experimental"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles));
+            new MacTag(DemoStrings.T("6 种动效", "6 Effects"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles));
 
-        var experimentalHint = new MacLabel(
+        var minimizeHint = new MacLabel(
             DemoStrings.T(
-                "开启后，点击左上角黄色最小化按钮或从任务栏还原窗口时，就能看到类似 macOS 的柔和曲线收起与展开动画。",
-                "When enabled, minimizing or restoring the window plays a smooth curved macOS-style Genie animation."),
+                "支持 6 种 macOS 风格最小化与恢复动效（神奇、缩放、轻滑淡出、旋涡吸点、轻翻折与原生），点击左上角黄色最小化按钮即可体验。",
+                "Choose from 6 macOS-style minimize/restore animations (Genie, Scale, Fade Slide, Suck Vortex, Flip Collapse, or Native)."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
             WordWrap = true
         };
 
-        var genieSwitch = new MacSwitch(
-            ctx.MinimizeEffect == MacWindowMinimizeEffect.Genie,
-            DemoStrings.T("开启神奇效果", "Enable Genie Effect"));
-        genieSwitch.SnapAnimation();
-        genieSwitch.Toggled += isOn =>
+        MacPopUpButton minimizeEffectPicker = CreateMinimizeEffectPopUp(ControlSize.Regular);
+        minimizeEffectPicker.SelectionChanged += opt =>
         {
-            ctx.SetMinimizeEffect(isOn ? MacWindowMinimizeEffect.Genie : MacWindowMinimizeEffect.None);
+            if (syncingWindowEffects || opt == null)
+                return;
+
+            if (Enum.TryParse<MacWindowMinimizeEffect>(opt.Value, ignoreCase: true, out MacWindowMinimizeEffect parsed))
+            {
+                MacConfig.SetMinimizeEffect(parsed);
+                ctx.ToastManager.Show(
+                    DemoStrings.F("窗口最小化动画已设为：{0}", "Window minimize effect set to: {0}", GetMinimizeEffectDisplayName(parsed)),
+                    MacAlertSeverity.Info,
+                    2.2);
+            }
         };
 
-        var effectSegment = new MacSegmentedControl(
-            DemoStrings.T("关闭", "Off"),
-            DemoStrings.T("神奇效果", "Genie"),
-            DemoStrings.T("缩放效果", "Scale"))
-        {
-            SelectedIndex = MathHelper.Clamp((int)ctx.MinimizeEffect, 0, 2)
-        };
-        effectSegment.SnapAnimation();
-        effectSegment.SelectedIndexChanged += idx =>
-        {
-            ctx.SetMinimizeEffect((MacWindowMinimizeEffect)MathHelper.Clamp(idx, 0, 2));
-        };
-
-        var durationReadout = new MacLabel(
-            DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ctx.MinimizeEffectDurationMs),
+        int initialMinimizeMs = MathHelper.Clamp(MacConfig.MinimizeDurationMs, 120, 800);
+        var minimizeDurationReadout = new MacLabel(
+            DemoStrings.F("最小化时长：{0} 毫秒", "Minimize duration: {0} ms", initialMinimizeMs),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
         };
 
-        var durationSlider = new MacSlider(200d, 650d, MathHelper.Clamp(ctx.MinimizeEffectDurationMs, 200, 650))
+        var minimizeDurationSlider = new MacSlider(120d, 800d, initialMinimizeMs)
         {
             ShowTicks = true,
             TickCount = 5
         };
-        durationSlider.ValueChanged += val =>
+        minimizeDurationSlider.ValueChanged += val =>
         {
-            int ms = (int)Math.Round(val);
-            durationReadout.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ms);
-            ctx.SetMinimizeEffectDuration(ms);
+            int ms = MathHelper.Clamp((int)Math.Round(val), 120, 800);
+            minimizeDurationReadout.Text = DemoStrings.F("最小化时长：{0} 毫秒", "Minimize duration: {0} ms", ms);
+            if (syncingWindowEffects)
+                return;
+
+            MacConfig.SetMinimizeEffect(MacConfig.MinimizeEffect, ms);
         };
 
-        var previewGenieBtn = new MacPushButton(
-            DemoStrings.T("预览动画", "Preview Effect"),
+        var previewMinimizeBtn = new MacPushButton(
+            DemoStrings.T("立即预览最小化", "Preview Minimize"),
             MacButtonVariant.Primary,
             ControlSize.Regular)
         {
             Icon = MacIconGlyph.Sparkles
         };
-        previewGenieBtn.Clicked += () => ctx.PlayMinimizeEffectPreview();
+        previewMinimizeBtn.Clicked += () => PlayMinimizeEffectPreview(ctx);
 
         var openLabsPageBtn = new MacPushButton(
-            DemoStrings.T("更多实验功能", "More Experimental"),
+            DemoStrings.T("更多动效实验室", "Open Labs"),
             MacButtonVariant.Secondary,
             ControlSize.Regular)
         {
@@ -749,8 +1053,86 @@ public static class ShowcaseWindowFactory
             ctx.NavigateToPage(PageProStudio);
         };
 
-        var experimentalActionsRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f)
-            .AddRange(previewGenieBtn, openLabsPageBtn);
+        var minimizeActionsRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f)
+            .AddRange(previewMinimizeBtn, openLabsPageBtn);
+
+        // --- Section 1.2: Fullscreen / Maximize Effects (All 6 Effects) ---
+        var maximizeHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            new MacLabel(DemoStrings.T("全屏 / 最大化过渡动画", "Fullscreen & Maximize Effects"), MacTypographyRole.Headline),
+            new MacTag(DemoStrings.T("6 种动效", "6 Effects"), MacTagColor.Green, icon: MacIconGlyph.Sparkles));
+
+        var maximizeHint = new MacLabel(
+            DemoStrings.T(
+                "点击左上角绿色全屏按钮或双击标题栏时，双帧形变合成让窗口丝滑过渡至全屏工作区，彻底消除布局跳变与撕裂。",
+                "Smooth dual-snapshot compositing when maximizing or restoring the window, eliminating jarring jumps and layout tearing."),
+            MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        MacPopUpButton maximizeEffectPicker = CreateMaximizeEffectPopUp(ControlSize.Regular);
+        maximizeEffectPicker.SelectionChanged += opt =>
+        {
+            if (syncingWindowEffects || opt == null)
+                return;
+
+            if (Enum.TryParse<MacWindowMaximizeEffect>(opt.Value, ignoreCase: true, out MacWindowMaximizeEffect parsed))
+            {
+                MacConfig.SetMaximizeEffect(parsed);
+                ctx.ToastManager.Show(
+                    DemoStrings.F("全屏 / 最大化动画已设为：{0}", "Fullscreen/maximize effect set to: {0}", GetMaximizeEffectDisplayName(parsed)),
+                    MacAlertSeverity.Info,
+                    2.2);
+            }
+        };
+
+        int initialMaximizeMs = MathHelper.Clamp(MacConfig.MaximizeDurationMs, 120, 650);
+        var maximizeDurationReadout = new MacLabel(
+            DemoStrings.F("全屏过渡时长：{0} 毫秒", "Maximize duration: {0} ms", initialMaximizeMs),
+            MacTypographyRole.Caption1)
+        {
+            IsSecondary = true
+        };
+
+        var maximizeDurationSlider = new MacSlider(120d, 650d, initialMaximizeMs)
+        {
+            ShowTicks = true,
+            TickCount = 5
+        };
+        maximizeDurationSlider.ValueChanged += val =>
+        {
+            int ms = MathHelper.Clamp((int)Math.Round(val), 120, 650);
+            maximizeDurationReadout.Text = DemoStrings.F("全屏过渡时长：{0} 毫秒", "Maximize duration: {0} ms", ms);
+            if (syncingWindowEffects)
+                return;
+
+            MacConfig.SetMaximizeEffect(MacConfig.MaximizeEffect, ms);
+        };
+
+        var previewMaximizeBtn = new MacPushButton(
+            DemoStrings.T("立即预览全屏动画", "Preview Maximize"),
+            MacButtonVariant.Primary,
+            ControlSize.Regular)
+        {
+            Icon = MacIconGlyph.Sparkles
+        };
+        previewMaximizeBtn.Clicked += () => PlayMaximizeEffectPreview(ctx);
+
+        var toggleMaximizeBtn = new MacPushButton(
+            DemoStrings.T("直接切换全屏", "Toggle Maximize"),
+            MacButtonVariant.Secondary,
+            ControlSize.Regular)
+        {
+            Icon = MacIconGlyph.Layers
+        };
+        toggleMaximizeBtn.Clicked += () => ToggleWindowMaximize(ctx);
+
+        var maximizeActionsRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f)
+            .AddRange(previewMaximizeBtn, toggleMaximizeBtn);
 
         // --- Section 1.5: V0.3 Page & View Transition Animations ---
         bool syncingTransitionControls = false;
@@ -999,13 +1381,19 @@ public static class ShowcaseWindowFactory
             .AddItem(DemoStrings.T("界面语言", "Language"), DemoStrings.Get("app.langName"));
 
         drawerBody.AddRange(
-            experimentalHeaderRow,
-            experimentalHint,
-            genieSwitch,
-            effectSegment,
-            durationReadout,
-            durationSlider,
-            experimentalActionsRow,
+            minimizeHeaderRow,
+            minimizeHint,
+            minimizeEffectPicker,
+            minimizeDurationReadout,
+            minimizeDurationSlider,
+            minimizeActionsRow,
+            new MacDivider(),
+            maximizeHeaderRow,
+            maximizeHint,
+            maximizeEffectPicker,
+            maximizeDurationReadout,
+            maximizeDurationSlider,
+            maximizeActionsRow,
             new MacDivider(),
             transitionHeaderRow,
             transitionHint,
@@ -1045,6 +1433,8 @@ public static class ShowcaseWindowFactory
             ctx.Root.Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
             MacConfig.SetTextRenderingMode(MacTextRenderingMode.Auto);
             textRenderingSegment.SelectedIndex = 0;
+            MacConfig.SetMinimizeEffect(MacWindowMinimizeEffect.None, 360);
+            MacConfig.SetMaximizeEffect(MacWindowMaximizeEffect.SmoothMorph, 280);
             MacConfig.SetPageTransition(MacPageTransitionKind.SlideVertical, 0.28);
             SetEnableThemeTransition(ctx, true);
             MacConfig.ReduceMotion = false;
@@ -1069,12 +1459,48 @@ public static class ShowcaseWindowFactory
             accentPicker.SelectedIndex = (int)theme.Accent;
         });
 
-        ctx.RegisterExperimentalSync((effect, durationMs, _) =>
+        RegisterMinimizeEffectSync(ctx, (effect, durationMs) =>
         {
-            genieSwitch.IsOn = effect == MacWindowMinimizeEffect.Genie;
-            effectSegment.SelectedIndex = MathHelper.Clamp((int)effect, 0, 2);
-            durationSlider.Value = MathHelper.Clamp(durationMs, 200, 650);
-            durationReadout.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", durationMs);
+            if (syncingWindowEffects)
+                return;
+
+            syncingWindowEffects = true;
+            try
+            {
+                int targetIndex = GetMinimizeEffectIndex(effect);
+                if (minimizeEffectPicker.SelectedIndex != targetIndex)
+                    minimizeEffectPicker.SelectedIndex = targetIndex;
+
+                int clampedMs = MathHelper.Clamp(durationMs, 120, 800);
+                minimizeDurationSlider.Value = clampedMs;
+                minimizeDurationReadout.Text = DemoStrings.F("最小化时长：{0} 毫秒", "Minimize duration: {0} ms", clampedMs);
+            }
+            finally
+            {
+                syncingWindowEffects = false;
+            }
+        });
+
+        RegisterMaximizeEffectSync(ctx, (effect, durationMs) =>
+        {
+            if (syncingWindowEffects)
+                return;
+
+            syncingWindowEffects = true;
+            try
+            {
+                int targetIndex = GetMaximizeEffectIndex(effect);
+                if (maximizeEffectPicker.SelectedIndex != targetIndex)
+                    maximizeEffectPicker.SelectedIndex = targetIndex;
+
+                int clampedMs = MathHelper.Clamp(durationMs, 120, 650);
+                maximizeDurationSlider.Value = clampedMs;
+                maximizeDurationReadout.Text = DemoStrings.F("全屏过渡时长：{0} 毫秒", "Maximize duration: {0} ms", clampedMs);
+            }
+            finally
+            {
+                syncingWindowEffects = false;
+            }
         });
 
         RegisterTransitionSync(ctx, (kind, durationSeconds) =>
@@ -1157,9 +1583,11 @@ public static class ShowcaseWindowFactory
             new MacCommandPaletteItem("nav-layouts", DemoStrings.T("前往 布局与窗口", "Go to Layouts & Window"), nav, null, MacIconGlyph.Layers, () => ctx.NavigateToPage(PageLayouts)),
             new MacCommandPaletteItem("nav-glass", DemoStrings.T("前往 液态玻璃效果", "Go to Liquid Glass"), nav, null, MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageGlass)),
             new MacCommandPaletteItem("exp-genie-toggle", DemoStrings.T("开启/关闭神奇最小化效果", "Toggle Genie Minimize Effect"), labs, "⌥⌘G", MacIconGlyph.Sparkles,
-                () => ctx.SetMinimizeEffect(ctx.MinimizeEffect == MacWindowMinimizeEffect.Genie ? MacWindowMinimizeEffect.None : MacWindowMinimizeEffect.Genie)),
-            new MacCommandPaletteItem("exp-genie-preview", DemoStrings.T("预览神奇最小化动画", "Preview Genie Animation"), labs, null, MacIconGlyph.Sparkles,
-                () => ctx.PlayMinimizeEffectPreview()),
+                () => MacConfig.SetMinimizeEffect(MacConfig.MinimizeEffect == MacWindowMinimizeEffect.Genie ? MacWindowMinimizeEffect.None : MacWindowMinimizeEffect.Genie)),
+            new MacCommandPaletteItem("exp-genie-preview", DemoStrings.T("预览最小化动画", "Preview Minimize Animation"), labs, null, MacIconGlyph.Sparkles,
+                () => PlayMinimizeEffectPreview(ctx)),
+            new MacCommandPaletteItem("exp-maximize-preview", DemoStrings.T("预览全屏 / 最大化动画", "Preview Maximize Animation"), labs, null, MacIconGlyph.Sparkles,
+                () => PlayMaximizeEffectPreview(ctx)),
             new MacCommandPaletteItem("exp-transitions", DemoStrings.T("打开过渡动画预览实验室", "Open Transition Animation Studio"), labs, null, MacIconGlyph.Sparkles,
                 () => ctx.NavigateToPage(PageProStudio)),
             new MacCommandPaletteItem("exp-reduce-motion", DemoStrings.T("切换减弱动态效果", "Toggle Reduce Motion"), appear, null, MacIconGlyph.Sliders,
@@ -1497,6 +1925,8 @@ public static class ShowcaseWindowFactory
         private readonly List<Action<MacPageTransitionKind, double>> _transitionCallbacks = new();
         private readonly List<Action<bool>> _reduceMotionCallbacks = new();
         private readonly List<Action<bool>> _themeTransitionCallbacks = new();
+        private readonly List<Action<MacWindowMinimizeEffect, int>> _minimizeEffectCallbacks = new();
+        private readonly List<Action<MacWindowMaximizeEffect, int>> _maximizeEffectCallbacks = new();
 
         public MacTransitionContentControl? PageTransitionHost { get; set; }
 
@@ -1518,11 +1948,25 @@ public static class ShowcaseWindowFactory
                 _themeTransitionCallbacks.Add(callback);
         }
 
+        public void RegisterMinimizeEffectSync(Action<MacWindowMinimizeEffect, int> callback)
+        {
+            if (callback != null)
+                _minimizeEffectCallbacks.Add(callback);
+        }
+
+        public void RegisterMaximizeEffectSync(Action<MacWindowMaximizeEffect, int> callback)
+        {
+            if (callback != null)
+                _maximizeEffectCallbacks.Add(callback);
+        }
+
         public void ClearCallbacks()
         {
             _transitionCallbacks.Clear();
             _reduceMotionCallbacks.Clear();
             _themeTransitionCallbacks.Clear();
+            _minimizeEffectCallbacks.Clear();
+            _maximizeEffectCallbacks.Clear();
         }
 
         public void NotifyTransitionChanged(MacPageTransitionKind kind, double durationSeconds)
@@ -1541,6 +1985,18 @@ public static class ShowcaseWindowFactory
         {
             for (int i = 0; i < _themeTransitionCallbacks.Count; i++)
                 _themeTransitionCallbacks[i](enabled);
+        }
+
+        public void NotifyMinimizeEffectChanged(MacWindowMinimizeEffect effect, int durationMs)
+        {
+            for (int i = 0; i < _minimizeEffectCallbacks.Count; i++)
+                _minimizeEffectCallbacks[i](effect, durationMs);
+        }
+
+        public void NotifyMaximizeEffectChanged(MacWindowMaximizeEffect effect, int durationMs)
+        {
+            for (int i = 0; i < _maximizeEffectCallbacks.Count; i++)
+                _maximizeEffectCallbacks[i](effect, durationMs);
         }
     }
 }

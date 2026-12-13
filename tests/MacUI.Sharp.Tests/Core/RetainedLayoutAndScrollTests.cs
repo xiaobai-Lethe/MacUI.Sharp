@@ -146,6 +146,8 @@ public sealed class RetainedLayoutAndScrollTests
         public Func<bool>? HasPendingRenderCallback { get; set; }
         public MacWindowMinimizeEffect MinimizeEffect { get; set; } = MacWindowMinimizeEffect.None;
         public int MinimizeEffectDurationMs { get; set; } = 360;
+        public MacWindowMaximizeEffect MaximizeEffect { get; set; } = MacWindowMaximizeEffect.SmoothMorph;
+        public int MaximizeEffectDurationMs { get; set; } = 280;
         public IMacNativeChildHost? NativeChildHost { get; set; }
         public IMacAccessibilityProvider? AccessibilityProvider { get; set; }
 
@@ -161,6 +163,7 @@ public sealed class RetainedLayoutAndScrollTests
         public void SetCursor(MacCursorType cursor) { }
         public void Invalidate() => InvalidateCount++;
         public void PlayMinimizeEffectPreview() { }
+        public void PlayMaximizeEffectPreview() { }
         public void SetWindowIcon(MacImageSource? icon) { }
         public void SetBackdrop(MacWindowBackdropType backdrop) { }
         public void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0) { }

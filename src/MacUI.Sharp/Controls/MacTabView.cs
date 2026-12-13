@@ -32,12 +32,16 @@ public class MacTabView : MacElement
     private double _transitionDurationSeconds = DefaultTransitionDurationSeconds;
     private bool _hasRenderedOnce;
     private bool _isContentTransitioning;
+    private bool _cacheTransitionSnapshots = true;
     private int _outgoingTabIndex = -1;
     private double _transitionElapsed;
     private double _activeTransitionDuration = DefaultTransitionDurationSeconds;
     private MacPageTransitionKind _activeTransitionKind = MacPageTransitionKind.SlideHorizontal;
     private MacTransitionDirection _activeTransitionDirection = MacTransitionDirection.Forward;
     private bool _renderingOutgoingTab;
+    private IMacCanvasSnapshot? _outgoingTabSnapshot;
+    private IMacCanvasSnapshot? _incomingTabSnapshot;
+    private MacRect _cachedTabSnapshotBounds = MacRect.Empty;
 
     public event Action<MacTabItem>? SelectedTabChanged;
 
@@ -106,6 +110,24 @@ public class MacTabView : MacElement
     }
 
     /// <summary>
+    /// Gets or sets whether tab contents are captured once into HiDPI offscreen GPU/raster textures
+    /// during animated tab switches for smooth 60-240 fps compositing (default <see langword="true"/>).
+    /// </summary>
+    public bool CacheTransitionSnapshots
+    {
+        get => _cacheTransitionSnapshots;
+        set
+        {
+            if (_cacheTransitionSnapshots == value)
+                return;
+
+            _cacheTransitionSnapshots = value;
+            if (!value)
+                DisposeTabSnapshots();
+        }
+    }
+
+    /// <summary>
     /// Gets a value indicating whether a tab page content transition is currently animating.
     /// </summary>
     public bool IsContentTransitioning => _isContentTransitioning;
@@ -148,6 +170,7 @@ public class MacTabView : MacElement
         _outgoingTabIndex = -1;
         _isContentTransitioning = false;
         _transitionElapsed = 0.0;
+        DisposeTabSnapshots();
         _segmentedHeader.SetSegments(Array.Empty<string>());
         InvalidateMeasure();
         InvalidateVisual();
@@ -199,6 +222,7 @@ public class MacTabView : MacElement
 
         int oldIndex = _selectedIndex;
         _selectedIndex = newIndex;
+        DisposeTabSnapshots();
 
         bool canAnimate =
             oldIndex >= 0 &&
@@ -244,8 +268,33 @@ public class MacTabView : MacElement
         _isContentTransitioning = false;
         _outgoingTabIndex = -1;
         _transitionElapsed = _activeTransitionDuration;
+        DisposeTabSnapshots();
         UpdateTabVisibility();
         InvalidateVisual();
+    }
+
+    private void DisposeTabSnapshots()
+    {
+        _outgoingTabSnapshot?.Dispose();
+        _outgoingTabSnapshot = null;
+        _incomingTabSnapshot?.Dispose();
+        _incomingTabSnapshot = null;
+        _cachedTabSnapshotBounds = MacRect.Empty;
+    }
+
+    private static bool ContainsNativeHost(MacElement element)
+    {
+        if (element is MacNativeControlHost)
+            return true;
+
+        IReadOnlyList<MacElement> children = element.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (ContainsNativeHost(children[i]))
+                return true;
+        }
+
+        return false;
     }
 
     public override void OnAnimationTick(double deltaTime)
@@ -415,43 +464,109 @@ public class MacTabView : MacElement
                 contentRect.Size,
                 _activeTransitionDirection);
 
+            IMacCanvasSnapshotProvider? snapshotProvider = _cacheTransitionSnapshots
+                ? canvas as IMacCanvasSnapshotProvider
+                : null;
+
+            if (snapshotProvider != null &&
+                !_cachedTabSnapshotBounds.IsEmpty &&
+                !ApproximatelyRect(_cachedTabSnapshotBounds, contentRect))
+            {
+                DisposeTabSnapshots();
+            }
+
             if (_outgoingTabIndex >= 0 &&
                 _outgoingTabIndex < _tabs.Count &&
                 _outgoingTabIndex != _selectedIndex &&
                 transform.OutgoingOpacity > 0.001f)
             {
                 MacElement outgoing = _tabs[_outgoingTabIndex].Content;
-                if (outgoing is not MacNativeControlHost)
+                if (!ContainsNativeHost(outgoing))
                 {
-                    bool wasVisible = outgoing.IsVisible;
-                    _renderingOutgoingTab = true;
-                    try
+                    bool renderedFromSnapshot = false;
+                    if (snapshotProvider != null)
                     {
-                        if (!wasVisible)
+                        if (_outgoingTabSnapshot == null)
                         {
-                            outgoing.IsVisible = true;
-                            if (outgoing.Bounds.IsEmpty || !ApproximatelyRect(outgoing.Bounds, contentRect))
+                            bool wasVisible = outgoing.IsVisible;
+                            _renderingOutgoingTab = true;
+                            try
                             {
-                                outgoing.Measure(contentRect.Size);
-                                outgoing.Arrange(contentRect);
+                                if (!wasVisible)
+                                {
+                                    outgoing.IsVisible = true;
+                                    if (outgoing.Bounds.IsEmpty || !ApproximatelyRect(outgoing.Bounds, contentRect))
+                                    {
+                                        outgoing.Measure(contentRect.Size);
+                                        outgoing.Arrange(contentRect);
+                                    }
+                                }
+
+                                _outgoingTabSnapshot = snapshotProvider.CaptureSnapshot(contentRect, c => outgoing.Render(c));
+                                if (_outgoingTabSnapshot != null)
+                                    _cachedTabSnapshotBounds = contentRect;
+                            }
+                            finally
+                            {
+                                if (!wasVisible)
+                                    outgoing.IsVisible = false;
+                                _renderingOutgoingTab = false;
                             }
                         }
 
-                        MacPageTransitionEvaluator.ApplyLayerTransform(
-                            canvas,
-                            contentRect,
-                            transform.OutgoingOpacity,
-                            transform.OutgoingOffsetX,
-                            transform.OutgoingOffsetY,
-                            transform.OutgoingScaleX,
-                            transform.OutgoingScaleY,
-                            () => outgoing.Render(canvas));
+                        if (_outgoingTabSnapshot != null)
+                        {
+                            renderedFromSnapshot = MacPageTransitionEvaluator.TryApplySnapshotTransform(
+                                canvas,
+                                snapshotProvider,
+                                _outgoingTabSnapshot,
+                                contentRect,
+                                transform.OutgoingOpacity,
+                                transform.OutgoingOffsetX,
+                                transform.OutgoingOffsetY,
+                                transform.OutgoingScaleX,
+                                transform.OutgoingScaleY);
+
+                            if (!renderedFromSnapshot)
+                            {
+                                _outgoingTabSnapshot.Dispose();
+                                _outgoingTabSnapshot = null;
+                            }
+                        }
                     }
-                    finally
+
+                    if (!renderedFromSnapshot)
                     {
-                        if (!wasVisible)
-                            outgoing.IsVisible = false;
-                        _renderingOutgoingTab = false;
+                        bool wasVisible = outgoing.IsVisible;
+                        _renderingOutgoingTab = true;
+                        try
+                        {
+                            if (!wasVisible)
+                            {
+                                outgoing.IsVisible = true;
+                                if (outgoing.Bounds.IsEmpty || !ApproximatelyRect(outgoing.Bounds, contentRect))
+                                {
+                                    outgoing.Measure(contentRect.Size);
+                                    outgoing.Arrange(contentRect);
+                                }
+                            }
+
+                            MacPageTransitionEvaluator.ApplyLayerTransform(
+                                canvas,
+                                contentRect,
+                                transform.OutgoingOpacity,
+                                transform.OutgoingOffsetX,
+                                transform.OutgoingOffsetY,
+                                transform.OutgoingScaleX,
+                                transform.OutgoingScaleY,
+                                () => outgoing.Render(canvas));
+                        }
+                        finally
+                        {
+                            if (!wasVisible)
+                                outgoing.IsVisible = false;
+                            _renderingOutgoingTab = false;
+                        }
                     }
                 }
             }
@@ -460,15 +575,50 @@ public class MacTabView : MacElement
             {
                 MacElement incoming = active.Content;
                 float incomingOpacity = Math.Max(0.01f, transform.IncomingOpacity);
-                MacPageTransitionEvaluator.ApplyLayerTransform(
-                    canvas,
-                    contentRect,
-                    incomingOpacity,
-                    transform.IncomingOffsetX,
-                    transform.IncomingOffsetY,
-                    transform.IncomingScaleX,
-                    transform.IncomingScaleY,
-                    () => incoming.Render(canvas));
+                bool renderedFromSnapshot = false;
+
+                if (snapshotProvider != null && !ContainsNativeHost(incoming))
+                {
+                    if (_incomingTabSnapshot == null)
+                    {
+                        _incomingTabSnapshot = snapshotProvider.CaptureSnapshot(contentRect, c => incoming.Render(c));
+                        if (_incomingTabSnapshot != null)
+                            _cachedTabSnapshotBounds = contentRect;
+                    }
+
+                    if (_incomingTabSnapshot != null)
+                    {
+                        renderedFromSnapshot = MacPageTransitionEvaluator.TryApplySnapshotTransform(
+                            canvas,
+                            snapshotProvider,
+                            _incomingTabSnapshot,
+                            contentRect,
+                            incomingOpacity,
+                            transform.IncomingOffsetX,
+                            transform.IncomingOffsetY,
+                            transform.IncomingScaleX,
+                            transform.IncomingScaleY);
+
+                        if (!renderedFromSnapshot)
+                        {
+                            _incomingTabSnapshot.Dispose();
+                            _incomingTabSnapshot = null;
+                        }
+                    }
+                }
+
+                if (!renderedFromSnapshot)
+                {
+                    MacPageTransitionEvaluator.ApplyLayerTransform(
+                        canvas,
+                        contentRect,
+                        incomingOpacity,
+                        transform.IncomingOffsetX,
+                        transform.IncomingOffsetY,
+                        transform.IncomingScaleX,
+                        transform.IncomingScaleY,
+                        () => incoming.Render(canvas));
+                }
             }
         }
         finally

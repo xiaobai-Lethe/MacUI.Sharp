@@ -2101,6 +2101,8 @@ public class MacCodeEditor : MacElement
         InvalidateVisual();
     }
 
+    public override bool HasActiveAnimation => (IsFocused && IsEnabled && !_isReadOnly) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!IsFocused || !IsEnabled || _isReadOnly)

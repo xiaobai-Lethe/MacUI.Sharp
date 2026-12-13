@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
@@ -60,6 +61,7 @@ public sealed class X11Window : IPlatformWindow
     private const long DoubleClickThresholdMs = 400;
     private const float DoubleClickMaxDistancePx = 4f;
     private const int X11MapNotify = 19;
+    private const int MaxSnapshotDimension = 16384;
 
     private readonly IntPtr _display;
     private readonly int _screen;
@@ -82,6 +84,7 @@ public sealed class X11Window : IPlatformWindow
     private readonly IntPtr _netWmStateModalAtom;
     private readonly IntPtr _netWmMoveResizeAtom;
     private readonly IntPtr _netWmIconAtom;
+    private readonly IntPtr _netWorkareaAtom;
     private readonly IntPtr _kdeBlurBehindRegionAtom;
 
     // Xdnd v5 Drag & Drop atoms
@@ -133,11 +136,15 @@ public sealed class X11Window : IPlatformWindow
     private MacPoint _lastClickPos;
     private MacWindowMinimizeEffect _minimizeEffect;
     private int _minimizeEffectDurationMs;
+    private MacWindowMaximizeEffect _maximizeEffect;
+    private int _maximizeEffectDurationMs;
     private readonly int _meshColumns;
     private readonly int _meshRows;
     private bool _isPlayingTransition;
     private SKImage? _minimizedSnapshot;
     private MacRect _preMinimizeScreenRect;
+    private MacRect _savedNormalScreenRect;
+    private bool _hasSavedNormalScreenRect;
 
     internal X11Window(IntPtr display, MacWindowOptions windowOptions, MacPlatformOptions platformOptions)
     {
@@ -152,6 +159,8 @@ public sealed class X11Window : IPlatformWindow
         MacWindowTransitionOptions transitions = _windowOptions.TransitionOptions ?? new MacWindowTransitionOptions();
         _minimizeEffect = transitions.MinimizeEffect;
         _minimizeEffectDurationMs = MathHelper.Clamp(transitions.DurationMs > 0 ? transitions.DurationMs : 360, 60, 3000);
+        _maximizeEffect = transitions.MaximizeEffect;
+        _maximizeEffectDurationMs = MathHelper.Clamp(transitions.MaximizeDurationMs > 0 ? transitions.MaximizeDurationMs : 280, 60, 3000);
         _meshColumns = MathHelper.Clamp(transitions.MeshColumns > 0 ? transitions.MeshColumns : 24, 4, 128);
         _meshRows = MathHelper.Clamp(transitions.MeshRows > 0 ? transitions.MeshRows : 32, 4, 128);
 
@@ -247,6 +256,7 @@ public sealed class X11Window : IPlatformWindow
         _netWmStateModalAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_MODAL", false);
         _netWmMoveResizeAtom = X11Native.XInternAtom(_display, "_NET_WM_MOVERESIZE", false);
         _netWmIconAtom = X11Native.XInternAtom(_display, "_NET_WM_ICON", false);
+        _netWorkareaAtom = X11Native.XInternAtom(_display, "_NET_WORKAREA", false);
         _kdeBlurBehindRegionAtom = X11Native.XInternAtom(_display, "_KDE_NET_WM_BLUR_BEHIND_REGION", false);
 
         // Xdnd v5 protocol atoms
@@ -374,6 +384,18 @@ public sealed class X11Window : IPlatformWindow
         set => _minimizeEffectDurationMs = MathHelper.Clamp(value, 60, 3000);
     }
 
+    public MacWindowMaximizeEffect MaximizeEffect
+    {
+        get => _maximizeEffect;
+        set => _maximizeEffect = value;
+    }
+
+    public int MaximizeEffectDurationMs
+    {
+        get => _maximizeEffectDurationMs;
+        set => _maximizeEffectDurationMs = MathHelper.Clamp(value, 60, 3000);
+    }
+
     internal bool IsClosed => _isClosed || _disposed;
     internal bool NeedsRender => _needsRender;
     internal bool RenderOnDemand => _platformOptions.RenderOnDemand;
@@ -441,73 +463,84 @@ public sealed class X11Window : IPlatformWindow
         if (_disposed || _window == IntPtr.Zero)
             return;
 
-        if (_minimizeEffect != MacWindowMinimizeEffect.None &&
-            !_isPlayingTransition &&
-            _isShown &&
-            _windowState != MacWindowState.Minimized)
-        {
-            SKImage? snapshot = CaptureWindowSnapshot();
-            if (snapshot != null)
-            {
-                MacRect windowScreenRect = GetWindowScreenRect();
-                int screenW = X11Native.XDisplayWidth(_display, _screen);
-                int screenH = X11Native.XDisplayHeight(_display, _screen);
-                MacRect dockTargetRect = X11GenieAnimator.ComputeDefaultDockTarget(
-                    windowScreenRect,
-                    screenW,
-                    screenH,
-                    _dpiScale,
-                    out MacDockEdge edge);
-
-                ReplaceMinimizedSnapshot(snapshot);
-                _preMinimizeScreenRect = windowScreenRect;
-                _isPlayingTransition = true;
-                bool iconified = false;
-
-                try
-                {
-                    X11GenieAnimator.PlayMinimize(
-                        _display,
-                        _screen,
-                        _rootWindow,
-                        snapshot,
-                        windowScreenRect,
-                        dockTargetRect,
-                        edge,
-                        _minimizeEffect,
-                        _minimizeEffectDurationMs,
-                        onFirstFrameShown: () =>
-                        {
-                            if (!_disposed && _window != IntPtr.Zero)
-                            {
-                                _windowState = MacWindowState.Minimized;
-                                X11Native.XIconifyWindow(_display, _window, _screen);
-                                X11Native.XFlush(_display);
-                                iconified = true;
-                            }
-                        },
-                        meshCols: _meshColumns,
-                        meshRows: _meshRows);
-
-                    if (!iconified && !_disposed && _window != IntPtr.Zero)
-                    {
-                        _windowState = MacWindowState.Minimized;
-                        X11Native.XIconifyWindow(_display, _window, _screen);
-                        X11Native.XFlush(_display);
-                    }
-                }
-                finally
-                {
-                    _isPlayingTransition = false;
-                }
-
-                return;
-            }
-        }
+        if (TryPlayAnimatedMinimize())
+            return;
 
         _windowState = MacWindowState.Minimized;
         X11Native.XIconifyWindow(_display, _window, _screen);
         X11Native.XFlush(_display);
+    }
+
+    private bool TryPlayAnimatedMinimize()
+    {
+        if (!PlatformInfo.IsLinux ||
+            _minimizeEffect == MacWindowMinimizeEffect.None ||
+            MacConfig.ReduceMotion ||
+            !MacConfig.AnimationEnabled ||
+            _isPlayingTransition ||
+            !_isShown ||
+            _windowState == MacWindowState.Minimized)
+        {
+            return false;
+        }
+
+        SKImage? snapshot = CaptureWindowSnapshot();
+        if (snapshot == null)
+            return false;
+
+        MacRect windowScreenRect = GetWindowScreenRect();
+        int screenW = X11Native.XDisplayWidth(_display, _screen);
+        int screenH = X11Native.XDisplayHeight(_display, _screen);
+        MacRect dockTargetRect = X11GenieAnimator.ComputeDefaultDockTarget(
+            windowScreenRect,
+            screenW,
+            screenH,
+            _dpiScale,
+            out MacDockEdge edge);
+
+        ReplaceMinimizedSnapshot(snapshot);
+        _preMinimizeScreenRect = windowScreenRect;
+        _isPlayingTransition = true;
+        bool iconified = false;
+
+        try
+        {
+            X11GenieAnimator.PlayMinimize(
+                _display,
+                _screen,
+                _rootWindow,
+                snapshot,
+                windowScreenRect,
+                dockTargetRect,
+                edge,
+                _minimizeEffect,
+                _minimizeEffectDurationMs,
+                onFirstFrameShown: () =>
+                {
+                    if (!_disposed && _window != IntPtr.Zero)
+                    {
+                        _windowState = MacWindowState.Minimized;
+                        X11Native.XIconifyWindow(_display, _window, _screen);
+                        X11Native.XFlush(_display);
+                        iconified = true;
+                    }
+                },
+                meshCols: _meshColumns,
+                meshRows: _meshRows);
+
+            if (!iconified && !_disposed && _window != IntPtr.Zero)
+            {
+                _windowState = MacWindowState.Minimized;
+                X11Native.XIconifyWindow(_display, _window, _screen);
+                X11Native.XFlush(_display);
+            }
+        }
+        finally
+        {
+            _isPlayingTransition = false;
+        }
+
+        return true;
     }
 
     public void PlayMinimizeEffectPreview()
@@ -515,9 +548,12 @@ public sealed class X11Window : IPlatformWindow
         if (_disposed ||
             _isClosed ||
             !_isShown ||
+            !PlatformInfo.IsLinux ||
             _window == IntPtr.Zero ||
             _isPlayingTransition ||
-            _windowState == MacWindowState.Minimized)
+            _windowState == MacWindowState.Minimized ||
+            MacConfig.ReduceMotion ||
+            !MacConfig.AnimationEnabled)
         {
             return;
         }
@@ -566,6 +602,95 @@ public sealed class X11Window : IPlatformWindow
         }
     }
 
+    public void PlayMaximizeEffectPreview()
+    {
+        if (_disposed ||
+            _isClosed ||
+            !_isShown ||
+            !PlatformInfo.IsLinux ||
+            _window == IntPtr.Zero ||
+            _isPlayingTransition ||
+            _windowState == MacWindowState.Minimized ||
+            MacConfig.ReduceMotion ||
+            !MacConfig.AnimationEnabled)
+        {
+            return;
+        }
+
+        MacRect fromScreenRect = GetWindowScreenRect();
+        if (fromScreenRect.Width <= 0f || fromScreenRect.Height <= 0f)
+            return;
+
+        bool previewMaximizing = _windowState != MacWindowState.Maximized;
+        MacRect toScreenRect = previewMaximizing
+            ? GetMaximizeTargetScreenRect()
+            : GetRestoreTargetScreenRect();
+
+        if (toScreenRect.Width <= 0f || toScreenRect.Height <= 0f)
+            return;
+
+        MacWindowMaximizeEffect previewEffect = _maximizeEffect == MacWindowMaximizeEffect.None
+            ? MacWindowMaximizeEffect.SmoothMorph
+            : _maximizeEffect;
+
+        MacWindowState previousState = _windowState;
+        MacWindowState targetState = previewMaximizing ? MacWindowState.Maximized : MacWindowState.Normal;
+        int targetPixelW = Math.Max(1, (int)Math.Round(toScreenRect.Width));
+        int targetPixelH = Math.Max(1, (int)Math.Round(toScreenRect.Height));
+
+        SKImage? toSnapshot = null;
+        SKImage? fromSnapshot = null;
+        try
+        {
+            _windowState = targetState;
+            try
+            {
+                toSnapshot = CaptureWindowSnapshotAtSize(targetPixelW, targetPixelH);
+            }
+            finally
+            {
+                _windowState = previousState;
+            }
+
+            fromSnapshot = CaptureWindowSnapshot();
+            if (fromSnapshot == null)
+                return;
+
+            float scale = _dpiScale > 0f ? _dpiScale : 1f;
+            float normalCornerRadius = _windowOptions.BorderlessCustomChrome ? 12f * scale : 0f;
+
+            _isPlayingTransition = true;
+            try
+            {
+                X11GenieAnimator.PlayMaximizePreview(
+                    _display,
+                    _screen,
+                    _rootWindow,
+                    fromSnapshot,
+                    toSnapshot,
+                    fromScreenRect,
+                    toScreenRect,
+                    previewEffect,
+                    _maximizeEffectDurationMs,
+                    isMaximizing: previewMaximizing,
+                    normalCornerRadius: normalCornerRadius,
+                    onFirstFrameShown: null,
+                    onCompleted: () => RenderNow(),
+                    pauseMs: 140);
+            }
+            finally
+            {
+                _isPlayingTransition = false;
+                Invalidate();
+            }
+        }
+        finally
+        {
+            fromSnapshot?.Dispose();
+            toSnapshot?.Dispose();
+        }
+    }
+
     public void ToggleMaximize()
     {
         if (_disposed || _window == IntPtr.Zero || !_windowOptions.Resizable)
@@ -575,6 +700,107 @@ public sealed class X11Window : IPlatformWindow
             return;
 
         bool becomingMax = _windowState != MacWindowState.Maximized;
+        MacRect fromScreenRect = GetWindowScreenRect();
+        if (becomingMax && fromScreenRect.Width > 0f && fromScreenRect.Height > 0f)
+        {
+            _savedNormalScreenRect = fromScreenRect;
+            _hasSavedNormalScreenRect = true;
+        }
+
+        if (PlatformInfo.IsLinux &&
+            _maximizeEffect != MacWindowMaximizeEffect.None &&
+            !MacConfig.ReduceMotion &&
+            MacConfig.AnimationEnabled &&
+            !_isPlayingTransition &&
+            _isShown &&
+            _windowOptions.Resizable &&
+            fromScreenRect.Width > 0f &&
+            fromScreenRect.Height > 0f)
+        {
+            MacRect toScreenRect = becomingMax
+                ? GetMaximizeTargetScreenRect()
+                : GetRestoreTargetScreenRect();
+
+            if (toScreenRect.Width > 0f && toScreenRect.Height > 0f)
+            {
+                MacWindowState previousState = _windowState;
+                MacWindowState targetState = becomingMax ? MacWindowState.Maximized : MacWindowState.Normal;
+                int targetPixelW = Math.Max(1, (int)Math.Round(toScreenRect.Width));
+                int targetPixelH = Math.Max(1, (int)Math.Round(toScreenRect.Height));
+
+                SKImage? toSnapshot = null;
+                SKImage? fromSnapshot = null;
+                try
+                {
+                    _windowState = targetState;
+                    try
+                    {
+                        toSnapshot = CaptureWindowSnapshotAtSize(targetPixelW, targetPixelH);
+                    }
+                    finally
+                    {
+                        _windowState = previousState;
+                    }
+
+                    fromSnapshot = CaptureWindowSnapshot();
+                    if (fromSnapshot != null)
+                    {
+                        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+                        float normalCornerRadius = _windowOptions.BorderlessCustomChrome ? 12f * scale : 0f;
+
+                        _isPlayingTransition = true;
+                        bool toggled = false;
+                        try
+                        {
+                            X11GenieAnimator.PlayMaximizeTransition(
+                                _display,
+                                _screen,
+                                _rootWindow,
+                                fromSnapshot,
+                                toSnapshot,
+                                fromScreenRect,
+                                toScreenRect,
+                                _maximizeEffect,
+                                _maximizeEffectDurationMs,
+                                isMaximizing: becomingMax,
+                                normalCornerRadius: normalCornerRadius,
+                                onFirstFrameShown: null,
+                                onCompleted: () =>
+                                {
+                                    if (!_disposed && _window != IntPtr.Zero)
+                                    {
+                                        SendNetWmStateMaximizeToggle(becomingMax);
+                                        toggled = true;
+                                    }
+                                });
+
+                            if (!toggled && !_disposed && _window != IntPtr.Zero)
+                            {
+                                SendNetWmStateMaximizeToggle(becomingMax);
+                            }
+                        }
+                        finally
+                        {
+                            _isPlayingTransition = false;
+                            Invalidate();
+                        }
+
+                        return;
+                    }
+                }
+                finally
+                {
+                    fromSnapshot?.Dispose();
+                    toSnapshot?.Dispose();
+                }
+            }
+        }
+
+        SendNetWmStateMaximizeToggle(becomingMax);
+    }
+
+    private void SendNetWmStateMaximizeToggle(bool becomingMax)
+    {
         _windowState = becomingMax ? MacWindowState.Maximized : MacWindowState.Normal;
 
         var ev = new X11Native.XEvent();
@@ -1101,26 +1327,39 @@ public sealed class X11Window : IPlatformWindow
         }
     }
 
-    internal SKImage? CaptureWindowSnapshot()
-    {
-        if (_disposed || _isClosed || _pixelWidth <= 0 || _pixelHeight <= 0)
-            return null;
+    internal SKImage? CaptureWindowSnapshot() =>
+        CaptureWindowSnapshotAtSize(_pixelWidth, _pixelHeight);
 
-        var info = new SKImageInfo(_pixelWidth, _pixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+    internal SKImage? CaptureWindowSnapshotAtSize(int pixelWidth, int pixelHeight)
+    {
+        if (_disposed ||
+            _isClosed ||
+            pixelWidth <= 0 ||
+            pixelHeight <= 0 ||
+            pixelWidth > MaxSnapshotDimension ||
+            pixelHeight > MaxSnapshotDimension)
+        {
+            return null;
+        }
+
+        var info = new SKImageInfo(pixelWidth, pixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
         using SKSurface? surface = SKSurface.Create(info);
         if (surface == null)
             return null;
+
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        var dipSize = new MacSize(pixelWidth / scale, pixelHeight / scale);
 
         surface.Canvas.Clear(SKColors.Transparent);
         using (var canvas = new SkiaMacCanvas(surface.Canvas))
         {
             canvas.Save();
-            if (_dpiScale > 0f && Math.Abs(_dpiScale - 1f) > 0.001f)
-                canvas.Scale(_dpiScale, _dpiScale);
+            if (Math.Abs(scale - 1f) > 0.001f)
+                canvas.Scale(scale, scale);
 
             try
             {
-                RenderFrame?.Invoke(canvas, ClientSize, _dpiScale);
+                RenderFrame?.Invoke(canvas, dipSize, _dpiScale);
             }
             finally
             {
@@ -1501,9 +1740,83 @@ public sealed class X11Window : IPlatformWindow
         return new MacRect(x, y, Math.Max(1, _pixelWidth), Math.Max(1, _pixelHeight));
     }
 
+    private MacRect GetMaximizeTargetScreenRect()
+    {
+        int screenW = Math.Max(1, X11Native.XDisplayWidth(_display, _screen));
+        int screenH = Math.Max(1, X11Native.XDisplayHeight(_display, _screen));
+
+        if (PlatformInfo.IsLinux && _netWorkareaAtom != IntPtr.Zero && _rootWindow != IntPtr.Zero)
+        {
+            try
+            {
+                int status = X11Native.XGetWindowProperty(
+                    _display,
+                    _rootWindow,
+                    _netWorkareaAtom,
+                    IntPtr.Zero,
+                    new IntPtr(4),
+                    false,
+                    new IntPtr(X11Native.XA_CARDINAL),
+                    out _,
+                    out int actualFormat,
+                    out IntPtr nitems,
+                    out _,
+                    out IntPtr propData);
+
+                if (status == 0 && propData != IntPtr.Zero)
+                {
+                    try
+                    {
+                        if (actualFormat == 32 && nitems.ToInt64() >= 4)
+                        {
+                            int x = (int)Marshal.ReadIntPtr(propData, 0 * IntPtr.Size).ToInt64();
+                            int y = (int)Marshal.ReadIntPtr(propData, 1 * IntPtr.Size).ToInt64();
+                            int w = (int)Marshal.ReadIntPtr(propData, 2 * IntPtr.Size).ToInt64();
+                            int h = (int)Marshal.ReadIntPtr(propData, 3 * IntPtr.Size).ToInt64();
+                            if (w > 0 && h > 0 && w <= screenW && h <= screenH)
+                                return new MacRect(x, y, w, h);
+                        }
+                    }
+                    finally
+                    {
+                        X11Native.XFree(propData);
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to full display bounds when _NET_WORKAREA is unavailable.
+            }
+        }
+
+        return new MacRect(0f, 0f, screenW, screenH);
+    }
+
+    private MacRect GetRestoreTargetScreenRect()
+    {
+        if (_hasSavedNormalScreenRect &&
+            _savedNormalScreenRect.Width > 0f &&
+            _savedNormalScreenRect.Height > 0f)
+        {
+            return _savedNormalScreenRect;
+        }
+
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        int screenW = Math.Max(1, X11Native.XDisplayWidth(_display, _screen));
+        int screenH = Math.Max(1, X11Native.XDisplayHeight(_display, _screen));
+        int w = Math.Max(1, Math.Min(screenW, (int)Math.Round(_windowOptions.Width * scale)));
+        int h = Math.Max(1, Math.Min(screenH, (int)Math.Round(_windowOptions.Height * scale)));
+        int x = Math.Max(0, (screenW - w) / 2);
+        int y = Math.Max(0, (screenH - h) / 2);
+        return new MacRect(x, y, w, h);
+    }
+
     private void TryPlayAnimatedRestore()
     {
-        if (_minimizeEffect == MacWindowMinimizeEffect.None ||
+        if (!PlatformInfo.IsLinux ||
+            _minimizeEffect == MacWindowMinimizeEffect.None ||
+            MacConfig.ReduceMotion ||
+            !MacConfig.AnimationEnabled ||
             _isPlayingTransition ||
             _disposed ||
             _isClosed ||

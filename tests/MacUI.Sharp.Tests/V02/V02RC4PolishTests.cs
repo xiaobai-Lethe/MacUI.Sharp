@@ -384,6 +384,8 @@ public sealed class V02RC4PolishTests
         public Func<bool>? HasPendingRenderCallback { get; set; }
         public MacWindowMinimizeEffect MinimizeEffect { get; set; }
         public int MinimizeEffectDurationMs { get; set; } = 360;
+        public MacWindowMaximizeEffect MaximizeEffect { get; set; } = MacWindowMaximizeEffect.SmoothMorph;
+        public int MaximizeEffectDurationMs { get; set; } = 280;
         public IMacNativeChildHost? NativeChildHost => null;
         public IMacAccessibilityProvider? AccessibilityProvider { get; set; }
         public MacWindowBackdropType LastBackdrop { get; private set; }
@@ -396,6 +398,7 @@ public sealed class V02RC4PolishTests
         public void SetCursor(MacCursorType cursor) { }
         public void Invalidate() { }
         public void PlayMinimizeEffectPreview() { }
+        public void PlayMaximizeEffectPreview() { }
         public void SetImeCaretRect(MacRect dipRect) { }
         public void SetWindowIcon(MacImageSource? icon) { }
         public void SetBackdrop(MacWindowBackdropType backdrop) => LastBackdrop = backdrop;

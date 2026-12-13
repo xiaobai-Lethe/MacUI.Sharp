@@ -127,6 +127,8 @@ public class MacSwitch : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => !_knobSpring.IsSettled || !_pressStretchSpring.IsSettled || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         bool changed = false;

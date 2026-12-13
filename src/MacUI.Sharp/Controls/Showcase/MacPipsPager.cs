@@ -248,6 +248,8 @@ public sealed class MacPipsPager : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => !_activeIndexSpring.IsSettled || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_activeIndexSpring.IsSettled)

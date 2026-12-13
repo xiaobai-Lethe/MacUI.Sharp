@@ -194,6 +194,8 @@ public class MacSegmentedControl : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => !_thumbSpring.IsSettled || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_thumbSpring.IsSettled)

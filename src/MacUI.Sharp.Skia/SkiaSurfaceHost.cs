@@ -166,7 +166,7 @@ public sealed class SkiaSurfaceHost : IDisposable
     public SkiaMacCanvas CreateCanvas()
     {
         ThrowIfDisposed();
-        return new SkiaMacCanvas(_surface.Canvas);
+        return new SkiaMacCanvas(_surface.Canvas, null, null, null, _grContext);
     }
 
     /// <summary>
@@ -175,7 +175,7 @@ public sealed class SkiaSurfaceHost : IDisposable
     public SkiaMacCanvas CreateCanvas(SkiaTypefaceCache? typefaceCache)
     {
         ThrowIfDisposed();
-        return new SkiaMacCanvas(_surface.Canvas, typefaceCache);
+        return new SkiaMacCanvas(_surface.Canvas, typefaceCache, null, null, _grContext);
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
@@ -379,7 +380,7 @@ public static class OverviewPage
         togglesGrid.Add(leftSwitches, 0, 0);
         togglesGrid.Add(rightTelemetry, 0, 1);
 
-        // Compact global page transition switcher synced live with Settings Drawer & Transition Studio
+        // Compact global page transition & fullscreen maximize effect switchers synced live with Settings Drawer & Pro Studio
         bool syncingTransitionPicker = false;
         var overviewTransitionPicker = ShowcaseWindowFactory.CreatePageTransitionPopUp(ControlSize.Small);
         overviewTransitionPicker.SelectionChanged += opt =>
@@ -409,10 +410,40 @@ public static class OverviewPage
         };
         openTransitionStudioBtn.Clicked += () => ctx.NavigateToPage(ShowcaseWindowFactory.PageProStudio);
 
-        var transitionQuickRow = new MacGrid { ColumnSpacing = 10f };
+        bool syncingMaximizePicker = false;
+        var overviewMaximizePicker = ShowcaseWindowFactory.CreateMaximizeEffectPopUp(ControlSize.Small);
+        overviewMaximizePicker.SelectionChanged += opt =>
+        {
+            if (syncingMaximizePicker || opt == null)
+                return;
+
+            if (Enum.TryParse<MacWindowMaximizeEffect>(opt.Value, ignoreCase: true, out MacWindowMaximizeEffect parsed))
+            {
+                MacConfig.SetMaximizeEffect(parsed);
+                ctx.ToastManager.Show(
+                    DemoStrings.F(
+                        "全屏过渡动画已设为「{0}」，点击标题栏绿色按钮即可体验。",
+                        "Fullscreen effect set to {0} — click the green traffic-light button to try it.",
+                        ShowcaseWindowFactory.GetMaximizeEffectDisplayName(parsed)),
+                    MacAlertSeverity.Info,
+                    2.4);
+            }
+        };
+
+        var previewMaximizeQuickBtn = new MacPushButton(
+            DemoStrings.T("预览全屏", "Preview"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Sparkles
+        };
+        previewMaximizeQuickBtn.Clicked += () => ShowcaseWindowFactory.PlayMaximizeEffectPreview(ctx);
+
+        var transitionQuickRow = new MacGrid { ColumnSpacing = 10f, RowSpacing = 8f };
         transitionQuickRow.Columns.Add(MacGridLength.Auto);
         transitionQuickRow.Columns.Add(MacGridLength.Star(1f));
         transitionQuickRow.Columns.Add(MacGridLength.Auto);
+        transitionQuickRow.Rows.Add(MacGridLength.Auto);
         transitionQuickRow.Rows.Add(MacGridLength.Auto);
         transitionQuickRow.Add(
             new MacLabel(DemoStrings.T("页面切换过渡", "Page Transition"), MacTypographyRole.Subheadline)
@@ -423,6 +454,15 @@ public static class OverviewPage
             0, 0);
         transitionQuickRow.Add(overviewTransitionPicker, 0, 1);
         transitionQuickRow.Add(openTransitionStudioBtn, 0, 2);
+        transitionQuickRow.Add(
+            new MacLabel(DemoStrings.T("全屏过渡动画", "Fullscreen Effect"), MacTypographyRole.Subheadline)
+            {
+                FontWeight = MacFontWeight.SemiBold,
+                VerticalAlignment = MacVerticalAlignment.Center
+            },
+            1, 0);
+        transitionQuickRow.Add(overviewMaximizePicker, 1, 1);
+        transitionQuickRow.Add(previewMaximizeQuickBtn, 1, 2);
 
         ShowcaseWindowFactory.RegisterTransitionSync(ctx, (kind, _) =>
         {
@@ -439,6 +479,24 @@ public static class OverviewPage
             finally
             {
                 syncingTransitionPicker = false;
+            }
+        });
+
+        ShowcaseWindowFactory.RegisterMaximizeEffectSync(ctx, (effect, _) =>
+        {
+            if (syncingMaximizePicker)
+                return;
+
+            syncingMaximizePicker = true;
+            try
+            {
+                int targetIndex = ShowcaseWindowFactory.GetMaximizeEffectIndex(effect);
+                if (overviewMaximizePicker.SelectedIndex != targetIndex)
+                    overviewMaximizePicker.SelectedIndex = targetIndex;
+            }
+            finally
+            {
+                syncingMaximizePicker = false;
             }
         });
 

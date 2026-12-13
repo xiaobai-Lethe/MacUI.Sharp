@@ -314,6 +314,8 @@ public class MacStepper : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => (_pressedHalf != StepperHalf.None && IsEnabled && _pointerInsideHalfWhileHeld) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (_pressedHalf == StepperHalf.None)

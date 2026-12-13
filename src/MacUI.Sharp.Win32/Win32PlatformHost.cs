@@ -121,14 +121,19 @@ public sealed class Win32PlatformHost : IPlatformHost
         _mainWindow = win32Main;
         _exitRequested = false;
 
+        using IDisposable uiSyncContext = MacDispatcher.InstallSynchronizationContext(this);
+
         win32Main.Closed += OnMainWindowClosed;
         win32Main.Show();
 
         double frameIntervalMs = 1000.0 / Math.Max(15, _targetFps);
         uint maxActiveWaitMs = (uint)MathHelper.Clamp((int)Math.Ceiling(frameIntervalMs), 1, 16);
         const uint idleWaitMs = 100;
+        const double highResTimerHoldMs = 250.0;
         var stopwatch = Stopwatch.StartNew();
         double nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+        double lastActiveRenderAtMs = 0.0;
+        bool highResTimerActive = false;
 
         try
         {
@@ -154,13 +159,17 @@ public sealed class Win32PlatformHost : IPlatformHost
 
                 if (HasAnyPendingRender())
                 {
+                    if (!highResTimerActive)
+                        highResTimerActive = Win32Native.TryBeginHighResolutionTimer(1);
+
                     double nowMs = stopwatch.Elapsed.TotalMilliseconds;
                     if (nowMs >= nextFrameAtMs)
                     {
                         RenderActiveWindows();
+                        lastActiveRenderAtMs = stopwatch.Elapsed.TotalMilliseconds;
                         nextFrameAtMs += frameIntervalMs;
-                        if (nextFrameAtMs <= nowMs)
-                            nextFrameAtMs = nowMs + frameIntervalMs;
+                        if (nextFrameAtMs <= lastActiveRenderAtMs)
+                            nextFrameAtMs = lastActiveRenderAtMs + frameIntervalMs;
                     }
 
                     if (_uiQueue.IsEmpty)
@@ -168,14 +177,24 @@ public sealed class Win32PlatformHost : IPlatformHost
                         if (HasAnyPendingRender())
                         {
                             double remainingMs = nextFrameAtMs - stopwatch.Elapsed.TotalMilliseconds;
-                            if (remainingMs > 0.5)
+                            if (remainingMs > 1.5)
                             {
-                                uint waitMs = (uint)Math.Min(maxActiveWaitMs, Math.Max(1, (int)Math.Floor(remainingMs)));
+                                uint waitMs = (uint)Math.Min(maxActiveWaitMs, Math.Max(1, (int)Math.Floor(remainingMs - 0.8)));
                                 Win32Native.MsgWaitForMultipleObjects(0, IntPtr.Zero, false, waitMs, Win32Native.QS_ALLINPUT);
+                            }
+                            else if (remainingMs > 0.2)
+                            {
+                                Thread.Yield();
                             }
                         }
                         else
                         {
+                            if (highResTimerActive && (stopwatch.Elapsed.TotalMilliseconds - lastActiveRenderAtMs) > highResTimerHoldMs)
+                            {
+                                Win32Native.TryEndHighResolutionTimer(1);
+                                highResTimerActive = false;
+                            }
+
                             Win32Native.MsgWaitForMultipleObjects(0, IntPtr.Zero, false, idleWaitMs, Win32Native.QS_ALLINPUT);
                             nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
                         }
@@ -183,6 +202,12 @@ public sealed class Win32PlatformHost : IPlatformHost
                 }
                 else if (_uiQueue.IsEmpty)
                 {
+                    if (highResTimerActive && (stopwatch.Elapsed.TotalMilliseconds - lastActiveRenderAtMs) > highResTimerHoldMs)
+                    {
+                        Win32Native.TryEndHighResolutionTimer(1);
+                        highResTimerActive = false;
+                    }
+
                     Win32Native.MsgWaitForMultipleObjects(0, IntPtr.Zero, false, idleWaitMs, Win32Native.QS_ALLINPUT);
                     nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
                 }
@@ -190,6 +215,9 @@ public sealed class Win32PlatformHost : IPlatformHost
         }
         finally
         {
+            if (highResTimerActive)
+                Win32Native.TryEndHighResolutionTimer(1);
+
             win32Main.Closed -= OnMainWindowClosed;
             DrainUiQueue();
             DisposePendingClosedWindows();

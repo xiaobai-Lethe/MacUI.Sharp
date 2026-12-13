@@ -440,6 +440,11 @@ public sealed class MacCarousel : MacElement
         }
     }
 
+    public override bool HasActiveAnimation =>
+        !_slideProgress.IsSettled ||
+        (_autoPlay && IsEnabled && IsVisible && _slides.Count > 1 && !IsHovered) ||
+        base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (deltaTime <= 0.0 || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime))

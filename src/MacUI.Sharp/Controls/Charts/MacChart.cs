@@ -376,6 +376,8 @@ public sealed class MacChart : MacElement
         InvalidateVisual();
     }
 
+    public override bool HasActiveAnimation => !_piePopSpring.IsSettled || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         _hasAnimationTick = true;

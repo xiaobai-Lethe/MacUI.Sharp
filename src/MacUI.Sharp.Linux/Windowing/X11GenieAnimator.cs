@@ -12,15 +12,19 @@ namespace MacUI.Sharp.Linux;
 
 /// <summary>
 /// Lightweight Linux X11 <c>override_redirect</c> 32-bit ARGB TrueColor overlay animator that plays
-/// macOS Genie Effect and Scale Effect window minimize, restore, and preview transitions via
-/// <c>XCreateImage</c>/<c>XPutImage</c>. Safely degrades to a no-op when a 32-bit ARGB visual
-/// or X11 compositor is unavailable.
+/// all 6 macOS-inspired window minimize/restore effects (<see cref="MacWindowMinimizeEffect.None"/>,
+/// <see cref="MacWindowMinimizeEffect.Genie"/>, <see cref="MacWindowMinimizeEffect.Scale"/>,
+/// <see cref="MacWindowMinimizeEffect.FadeSlide"/>, <see cref="MacWindowMinimizeEffect.Suck"/>,
+/// <see cref="MacWindowMinimizeEffect.FlipCollapse"/>) and smooth dual-snapshot maximize/fullscreen/restore
+/// transitions (<see cref="MacWindowMaximizeEffect"/>) via <c>XCreateImage</c>/<c>XPutImage</c>.
+/// Safely degrades to a no-op when a 32-bit ARGB visual or X11 compositor is unavailable.
 /// </summary>
 public static class X11GenieAnimator
 {
     private const ulong CWOverrideRedirect = 1UL << 9;
     private const int MaxOverlayDimension = 16384;
     private const int DefaultDurationMs = 360;
+    private const int DefaultMaximizeDurationMs = 280;
     private const int MinDurationMs = 60;
     private const int MaxDurationMs = 3000;
     private const float DefaultDockSlotWidthDip = 56f;
@@ -28,6 +32,7 @@ public static class X11GenieAnimator
     private const float DefaultDockBarHeightDip = 48f;
     private const float DefaultEdgeMarginDip = 8f;
     private const float DefaultOverlayPaddingPx = 24f;
+    private const float DefaultMaximizeOverlayPaddingPx = 28f;
 
     [DllImport(X11Native.LibX11)]
     internal static extern int XMapRaised(IntPtr display, IntPtr window);
@@ -87,7 +92,8 @@ public static class X11GenieAnimator
     }
 
     /// <summary>
-    /// Plays a minimize transition (<c>progress: 0 -&gt; 1</c>) on a 32-bit ARGB X11 overlay window.
+    /// Plays a minimize transition (<c>progress: 0 -&gt; 1</c>) across all 6 <see cref="MacWindowMinimizeEffect"/>
+    /// styles on a 32-bit ARGB X11 overlay window.
     /// </summary>
     public static void PlayMinimize(
         IntPtr display,
@@ -133,7 +139,8 @@ public static class X11GenieAnimator
     }
 
     /// <summary>
-    /// Plays a restore transition (<c>progress: 1 -&gt; 0</c>) on a 32-bit ARGB X11 overlay window.
+    /// Plays a restore transition (<c>progress: 1 -&gt; 0</c>) across all 6 <see cref="MacWindowMinimizeEffect"/>
+    /// styles on a 32-bit ARGB X11 overlay window.
     /// </summary>
     public static void PlayRestore(
         IntPtr display,
@@ -179,7 +186,8 @@ public static class X11GenieAnimator
     }
 
     /// <summary>
-    /// Plays a seamless minimize-down + pause + restore-up preview on a 32-bit ARGB X11 overlay window.
+    /// Plays a seamless minimize-down + pause + restore-up preview across all 6
+    /// <see cref="MacWindowMinimizeEffect"/> styles on a 32-bit ARGB X11 overlay window.
     /// </summary>
     public static void PlayPreview(
         IntPtr display,
@@ -225,6 +233,107 @@ public static class X11GenieAnimator
             onCompleted);
     }
 
+    /// <summary>
+    /// Plays a smooth dual-snapshot maximize, fullscreen, or restore transition (<c>progress: 0 -&gt; 1</c>)
+    /// blending <paramref name="fromSnapshot"/> into <paramref name="toSnapshot"/> across all
+    /// <see cref="MacWindowMaximizeEffect"/> styles on a 32-bit ARGB X11 <c>override_redirect</c> overlay window.
+    /// Gracefully invokes callbacks and returns as a no-op when not running on Linux or when a 32-bit ARGB
+    /// TrueColor visual is unavailable.
+    /// </summary>
+    public static void PlayMaximizeTransition(
+        IntPtr display,
+        int screen,
+        IntPtr rootWindow,
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        MacRect fromScreenRect,
+        MacRect toScreenRect,
+        MacWindowMaximizeEffect effect,
+        int durationMs,
+        bool isMaximizing,
+        float normalCornerRadius = 12f,
+        Action? onFirstFrameShown = null,
+        Action? onCompleted = null)
+    {
+        if (!PlatformInfo.IsLinux ||
+            display == IntPtr.Zero ||
+            rootWindow == IntPtr.Zero ||
+            fromSnapshot == null ||
+            effect == MacWindowMaximizeEffect.None)
+        {
+            onFirstFrameShown?.Invoke();
+            onCompleted?.Invoke();
+            return;
+        }
+
+        RunMaximizeOverlayAnimation(
+            display,
+            screen,
+            rootWindow,
+            fromSnapshot,
+            toSnapshot,
+            fromScreenRect,
+            toScreenRect,
+            effect,
+            durationMs,
+            isMaximizing,
+            normalCornerRadius,
+            playRoundTripPreview: false,
+            pauseBetweenPhasesMs: 0,
+            onFirstFrameShown,
+            onCompleted);
+    }
+
+    /// <summary>
+    /// Plays a seamless round-trip maximize/expand + brief pause + restore-back live desktop preview
+    /// across all <see cref="MacWindowMaximizeEffect"/> styles on a 32-bit ARGB X11 <c>override_redirect</c>
+    /// overlay window. Gracefully invokes callbacks and returns as a no-op when not running on Linux or when
+    /// a 32-bit ARGB TrueColor visual is unavailable.
+    /// </summary>
+    public static void PlayMaximizePreview(
+        IntPtr display,
+        int screen,
+        IntPtr rootWindow,
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        MacRect fromScreenRect,
+        MacRect toScreenRect,
+        MacWindowMaximizeEffect effect,
+        int durationMs,
+        bool isMaximizing = true,
+        float normalCornerRadius = 12f,
+        Action? onFirstFrameShown = null,
+        Action? onCompleted = null,
+        int pauseMs = 140)
+    {
+        if (!PlatformInfo.IsLinux ||
+            display == IntPtr.Zero ||
+            rootWindow == IntPtr.Zero ||
+            fromSnapshot == null ||
+            effect == MacWindowMaximizeEffect.None)
+        {
+            onCompleted?.Invoke();
+            return;
+        }
+
+        RunMaximizeOverlayAnimation(
+            display,
+            screen,
+            rootWindow,
+            fromSnapshot,
+            toSnapshot,
+            fromScreenRect,
+            toScreenRect,
+            effect,
+            durationMs,
+            isMaximizing,
+            normalCornerRadius,
+            playRoundTripPreview: true,
+            pauseBetweenPhasesMs: MathHelper.Clamp(pauseMs, 0, 1000),
+            onFirstFrameShown,
+            onCompleted);
+    }
+
     private static void RunOverlayAnimation(
         IntPtr display,
         int screen,
@@ -263,7 +372,7 @@ public static class X11GenieAnimator
             windowScreenRect,
             dockTargetRect,
             edge,
-            DefaultOverlayPaddingPx);
+            ResolveMinimizeOverlayPadding(effect, windowScreenRect));
 
         int overlayX = (int)Math.Round(geometry.OverlayBounds.X);
         int overlayY = (int)Math.Round(geometry.OverlayBounds.Y);
@@ -630,6 +739,473 @@ public static class X11GenieAnimator
             new MacRect(dstLeft - alignedX, dstTop - alignedY, dstW, dstH),
             edge);
     }
+
+    private static void RunMaximizeOverlayAnimation(
+        IntPtr display,
+        int screen,
+        IntPtr rootWindow,
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        MacRect fromScreenRect,
+        MacRect toScreenRect,
+        MacWindowMaximizeEffect effect,
+        int durationMs,
+        bool isMaximizing,
+        float normalCornerRadius,
+        bool playRoundTripPreview,
+        int pauseBetweenPhasesMs,
+        Action? onFirstFrameShown,
+        Action? onCompleted)
+    {
+        bool firstFrameNotified = false;
+        bool completedNotified = false;
+
+        if (!IsFiniteRect(fromScreenRect) || !IsFiniteRect(toScreenRect))
+        {
+            if (!playRoundTripPreview)
+                onFirstFrameShown?.Invoke();
+            onCompleted?.Invoke();
+            return;
+        }
+
+        // Require a true 32-bit ARGB TrueColor visual; degrade cleanly to no-op if unavailable.
+        if (X11Native.XMatchVisualInfo(display, screen, 32, X11Native.TrueColor, out X11Native.XVisualInfo visualInfo) == 0 ||
+            visualInfo.visual == IntPtr.Zero)
+        {
+            if (!playRoundTripPreview)
+                onFirstFrameShown?.Invoke();
+            onCompleted?.Invoke();
+            return;
+        }
+
+        MacWindowMaximizeGeometry geometry = ComputeAlignedMaximizeOverlayGeometry(
+            fromScreenRect,
+            toScreenRect,
+            DefaultMaximizeOverlayPaddingPx);
+
+        int overlayX = (int)Math.Round(geometry.OverlayBounds.X);
+        int overlayY = (int)Math.Round(geometry.OverlayBounds.Y);
+        int overlayW = (int)Math.Round(geometry.OverlayBounds.Width);
+        int overlayH = (int)Math.Round(geometry.OverlayBounds.Height);
+
+        if (overlayW <= 0 || overlayH <= 0 || overlayW > MaxOverlayDimension || overlayH > MaxOverlayDimension)
+        {
+            if (!playRoundTripPreview)
+                onFirstFrameShown?.Invoke();
+            onCompleted?.Invoke();
+            return;
+        }
+
+        int clampedDurationMs = MathHelper.Clamp(
+            durationMs <= 0 ? DefaultMaximizeDurationMs : durationMs,
+            MinDurationMs,
+            MaxDurationMs);
+        float safeCornerRadius = IsFinite(normalCornerRadius) ? Math.Max(0f, normalCornerRadius) : 12f;
+        const double frameIntervalMs = 1000.0 / 60.0;
+
+        IntPtr colormap = IntPtr.Zero;
+        IntPtr overlayWindow = IntPtr.Zero;
+        IntPtr gc = IntPtr.Zero;
+        IntPtr nativePixelBuffer = IntPtr.Zero;
+        IntPtr xImage = IntPtr.Zero;
+        SKSurface? directSurface = null;
+        SKImage? fromBlurred = null;
+        SKImage? toBlurred = null;
+
+        try
+        {
+            if (effect == MacWindowMaximizeEffect.GlassBlur)
+            {
+                fromBlurred = MacWindowMaximizeRenderer.CreatePreBlurredSnapshot(fromSnapshot);
+                if (toSnapshot != null)
+                    toBlurred = MacWindowMaximizeRenderer.CreatePreBlurredSnapshot(toSnapshot);
+            }
+
+            colormap = X11Native.XCreateColormap(display, rootWindow, visualInfo.visual, X11Native.AllocNone);
+            if (colormap == IntPtr.Zero)
+                return;
+
+            var attrs = new X11Native.XSetWindowAttributes
+            {
+                colormap = colormap,
+                background_pixel = IntPtr.Zero,
+                border_pixel = IntPtr.Zero,
+                override_redirect = 1
+            };
+
+            ulong valueMask =
+                X11Native.CWColormap |
+                X11Native.CWBackPixel |
+                X11Native.CWBorderPixel |
+                CWOverrideRedirect;
+
+            overlayWindow = X11Native.XCreateWindow(
+                display,
+                rootWindow,
+                overlayX,
+                overlayY,
+                (uint)overlayW,
+                (uint)overlayH,
+                0,
+                32,
+                (uint)X11Native.InputOutput,
+                visualInfo.visual,
+                new UIntPtr(valueMask),
+                ref attrs);
+
+            if (overlayWindow == IntPtr.Zero)
+                return;
+
+            gc = X11Native.XCreateGC(display, overlayWindow, UIntPtr.Zero, IntPtr.Zero);
+            if (gc == IntPtr.Zero)
+                return;
+
+            int rowBytes = checked(overlayW * 4);
+            int totalBytes = checked(rowBytes * overlayH);
+            nativePixelBuffer = Marshal.AllocHGlobal(Math.Max(4, totalBytes));
+
+            xImage = X11Native.XCreateImage(
+                display,
+                visualInfo.visual,
+                32,
+                X11Native.ZPixmap,
+                0,
+                nativePixelBuffer,
+                (uint)overlayW,
+                (uint)overlayH,
+                32,
+                rowBytes);
+
+            if (xImage == IntPtr.Zero)
+                return;
+
+            // Zero-copy direct-to-XImage buffer surface (eliminates full-screen SKBitmap + Buffer.MemoryCopy per frame).
+            var surfaceInfo = new SKImageInfo(overlayW, overlayH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            directSurface = SKSurface.Create(surfaceInfo, nativePixelBuffer, rowBytes);
+            if (directSurface == null)
+                return;
+
+            directSurface.Canvas.Clear(SKColors.Transparent);
+            SKRect? prevDirtyRect = null;
+
+            XMapRaised(display, overlayWindow);
+
+            prevDirtyRect = RenderAndPresentMaximizeX11FrameDirect(
+                display,
+                overlayWindow,
+                gc,
+                xImage,
+                directSurface,
+                prevDirtyRect,
+                fromSnapshot,
+                toSnapshot,
+                fromBlurred,
+                toBlurred,
+                geometry,
+                effect,
+                progress: 0f,
+                isMaximizing,
+                safeCornerRadius,
+                overlayW,
+                overlayH);
+
+            firstFrameNotified = true;
+            onFirstFrameShown?.Invoke();
+
+            prevDirtyRect = RunMaximizeProgressSweep(
+                display,
+                overlayWindow,
+                gc,
+                xImage,
+                directSurface,
+                prevDirtyRect,
+                fromSnapshot,
+                toSnapshot,
+                fromBlurred,
+                toBlurred,
+                geometry,
+                effect,
+                isMaximizing,
+                safeCornerRadius,
+                clampedDurationMs,
+                frameIntervalMs,
+                overlayW,
+                overlayH);
+
+            if (playRoundTripPreview)
+            {
+                if (pauseBetweenPhasesMs > 0)
+                    Thread.Sleep(pauseBetweenPhasesMs);
+
+                var reversedGeometry = new MacWindowMaximizeGeometry(
+                    geometry.OverlayBounds,
+                    geometry.ToRectLocal,
+                    geometry.FromRectLocal);
+
+                SKImage returnFrom = toSnapshot ?? fromSnapshot;
+                SKImage? returnTo = toSnapshot != null ? fromSnapshot : null;
+                SKImage? returnFromBlurred = toBlurred ?? fromBlurred;
+                SKImage? returnToBlurred = toBlurred != null ? fromBlurred : null;
+
+                RunMaximizeProgressSweep(
+                    display,
+                    overlayWindow,
+                    gc,
+                    xImage,
+                    directSurface,
+                    prevDirtyRect,
+                    returnFrom,
+                    returnTo,
+                    returnFromBlurred,
+                    returnToBlurred,
+                    reversedGeometry,
+                    effect,
+                    !isMaximizing,
+                    safeCornerRadius,
+                    clampedDurationMs,
+                    frameIntervalMs,
+                    overlayW,
+                    overlayH);
+            }
+
+            completedNotified = true;
+            onCompleted?.Invoke();
+        }
+        catch
+        {
+            // Degrade safely on headless/uncomposited X11 servers.
+        }
+        finally
+        {
+            toBlurred?.Dispose();
+            fromBlurred?.Dispose();
+            directSurface?.Dispose();
+
+            if (xImage != IntPtr.Zero)
+            {
+                // Free only the XImage header struct; nativePixelBuffer is freed below.
+                X11Native.XFree(xImage);
+            }
+
+            if (nativePixelBuffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(nativePixelBuffer);
+
+            if (gc != IntPtr.Zero)
+                X11Native.XFreeGC(display, gc);
+
+            if (overlayWindow != IntPtr.Zero)
+            {
+                X11Native.XUnmapWindow(display, overlayWindow);
+                X11Native.XDestroyWindow(display, overlayWindow);
+            }
+
+            if (colormap != IntPtr.Zero)
+                X11Native.XFreeColormap(display, colormap);
+
+            X11Native.XFlush(display);
+
+            if (!firstFrameNotified && !playRoundTripPreview)
+                onFirstFrameShown?.Invoke();
+
+            if (!completedNotified)
+                onCompleted?.Invoke();
+        }
+    }
+
+    private static SKRect? RunMaximizeProgressSweep(
+        IntPtr display,
+        IntPtr overlayWindow,
+        IntPtr gc,
+        IntPtr xImage,
+        SKSurface directSurface,
+        SKRect? prevDirtyRect,
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        SKImage? fromBlurred,
+        SKImage? toBlurred,
+        MacWindowMaximizeGeometry geometry,
+        MacWindowMaximizeEffect effect,
+        bool isMaximizing,
+        float normalCornerRadius,
+        int durationMs,
+        double frameIntervalMs,
+        int overlayW,
+        int overlayH)
+    {
+        var sw = Stopwatch.StartNew();
+        double nextFrameMs = frameIntervalMs;
+        SKRect? dirty = prevDirtyRect;
+
+        while (true)
+        {
+            double elapsedMs = sw.Elapsed.TotalMilliseconds;
+            float progress = (float)MathHelper.Clamp(elapsedMs / durationMs, 0.0, 1.0);
+
+            dirty = RenderAndPresentMaximizeX11FrameDirect(
+                display,
+                overlayWindow,
+                gc,
+                xImage,
+                directSurface,
+                dirty,
+                fromSnapshot,
+                toSnapshot,
+                fromBlurred,
+                toBlurred,
+                geometry,
+                effect,
+                progress,
+                isMaximizing,
+                normalCornerRadius,
+                overlayW,
+                overlayH);
+
+            if (progress >= 1f)
+                break;
+
+            double remainingMs = nextFrameMs - sw.Elapsed.TotalMilliseconds;
+            if (remainingMs > 1.5)
+                Thread.Sleep((int)Math.Min(16, Math.Floor(remainingMs)));
+            else if (remainingMs > 0.25)
+                Thread.Yield();
+
+            nextFrameMs += frameIntervalMs;
+            double nowMs = sw.Elapsed.TotalMilliseconds;
+            if (nextFrameMs <= nowMs)
+                nextFrameMs = nowMs + frameIntervalMs;
+        }
+
+        return dirty;
+    }
+
+    private static SKRect RenderAndPresentMaximizeX11FrameDirect(
+        IntPtr display,
+        IntPtr overlayWindow,
+        IntPtr gc,
+        IntPtr xImage,
+        SKSurface directSurface,
+        SKRect? prevDirtyRect,
+        SKImage fromSnapshot,
+        SKImage? toSnapshot,
+        SKImage? fromBlurred,
+        SKImage? toBlurred,
+        MacWindowMaximizeGeometry geometry,
+        MacWindowMaximizeEffect effect,
+        float progress,
+        bool isMaximizing,
+        float normalCornerRadius,
+        int overlayW,
+        int overlayH)
+    {
+        SKCanvas canvas = directSurface.Canvas;
+        if (prevDirtyRect.HasValue)
+        {
+            SKRect clearRect = prevDirtyRect.Value;
+            clearRect.Inflate(2f, 2f);
+            canvas.Save();
+            canvas.ClipRect(clearRect, SKClipOperation.Intersect, antialias: false);
+            canvas.Clear(SKColors.Transparent);
+            canvas.Restore();
+        }
+        else
+        {
+            canvas.Clear(SKColors.Transparent);
+        }
+
+        SKRect nextDirty = MacWindowMaximizeRenderer.RenderFrameToCanvas(
+            canvas,
+            fromSnapshot,
+            toSnapshot,
+            geometry,
+            effect,
+            progress,
+            isMaximizing,
+            normalCornerRadius,
+            drawShadow: true,
+            fromBlurredSnapshot: fromBlurred,
+            toBlurredSnapshot: toBlurred);
+
+        directSurface.Flush();
+
+        X11Native.XPutImage(
+            display,
+            overlayWindow,
+            gc,
+            xImage,
+            0,
+            0,
+            0,
+            0,
+            (uint)overlayW,
+            (uint)overlayH);
+        X11Native.XFlush(display);
+        return nextDirty;
+    }
+
+    private static MacWindowMaximizeGeometry ComputeAlignedMaximizeOverlayGeometry(
+        MacRect fromScreenRect,
+        MacRect toScreenRect,
+        float padding)
+    {
+        MacWindowMaximizeGeometry raw = MacWindowMaximizeCalculator.ComputeOverlayGeometry(
+            fromScreenRect,
+            toScreenRect,
+            padding);
+
+        float alignedX = (float)Math.Floor(raw.OverlayBounds.X);
+        float alignedY = (float)Math.Floor(raw.OverlayBounds.Y);
+        float alignedRight = (float)Math.Ceiling(raw.OverlayBounds.Right);
+        float alignedBottom = (float)Math.Ceiling(raw.OverlayBounds.Bottom);
+        float alignedW = Math.Max(1f, alignedRight - alignedX);
+        float alignedH = Math.Max(1f, alignedBottom - alignedY);
+
+        float fLeft = Math.Min(fromScreenRect.Left, fromScreenRect.Right);
+        float fTop = Math.Min(fromScreenRect.Top, fromScreenRect.Bottom);
+        float fW = Math.Max(1f, Math.Abs(fromScreenRect.Right - fromScreenRect.Left));
+        float fH = Math.Max(1f, Math.Abs(fromScreenRect.Bottom - fromScreenRect.Top));
+
+        float tLeft = Math.Min(toScreenRect.Left, toScreenRect.Right);
+        float tTop = Math.Min(toScreenRect.Top, toScreenRect.Bottom);
+        float tW = Math.Max(1f, Math.Abs(toScreenRect.Right - toScreenRect.Left));
+        float tH = Math.Max(1f, Math.Abs(toScreenRect.Bottom - toScreenRect.Top));
+
+        return new MacWindowMaximizeGeometry(
+            new MacRect(alignedX, alignedY, alignedW, alignedH),
+            new MacRect(fLeft - alignedX, fTop - alignedY, fW, fH),
+            new MacRect(tLeft - alignedX, tTop - alignedY, tW, tH));
+    }
+
+    private static float ResolveMinimizeOverlayPadding(MacWindowMinimizeEffect effect, MacRect windowScreenRect)
+    {
+        switch (effect)
+        {
+            case MacWindowMinimizeEffect.Suck:
+            {
+                float span = IsFinite(windowScreenRect.Width) && IsFinite(windowScreenRect.Height)
+                    ? Math.Max(Math.Abs(windowScreenRect.Width), Math.Abs(windowScreenRect.Height))
+                    : 0f;
+                return Math.Max(DefaultOverlayPaddingPx, Math.Min(120f, span * 0.14f));
+            }
+
+            case MacWindowMinimizeEffect.FlipCollapse:
+            {
+                float height = IsFinite(windowScreenRect.Height) ? Math.Abs(windowScreenRect.Height) : 0f;
+                return Math.Max(DefaultOverlayPaddingPx, Math.Min(96f, height * 0.12f));
+            }
+
+            case MacWindowMinimizeEffect.FadeSlide:
+                return Math.Max(DefaultOverlayPaddingPx, 64f);
+
+            default:
+                return DefaultOverlayPaddingPx;
+        }
+    }
+
+    private static bool IsFiniteRect(MacRect rect) =>
+        IsFinite(rect.X) &&
+        IsFinite(rect.Y) &&
+        IsFinite(rect.Width) &&
+        IsFinite(rect.Height);
 
     private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 }

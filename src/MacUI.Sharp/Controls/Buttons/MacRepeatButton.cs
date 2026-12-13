@@ -180,6 +180,8 @@ public class MacRepeatButton : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => (_isHolding && IsEnabled && _pointerInsideWhileHeld) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_isHolding)

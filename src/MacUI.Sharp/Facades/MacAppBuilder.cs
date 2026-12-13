@@ -208,6 +208,8 @@ public sealed class MacAppBuilder
     private string? _language;
     private MacWindowMinimizeEffect? _minimizeEffect;
     private int? _minimizeDurationMs;
+    private MacWindowMaximizeEffect? _maximizeEffect;
+    private int? _maximizeDurationMs;
     private bool? _renderOnDemand;
     private int? _targetFps;
     private bool _forceSoftwareRenderer;
@@ -314,6 +316,13 @@ public sealed class MacAppBuilder
     {
         _minimizeEffect = effect;
         _minimizeDurationMs = MathHelper.Clamp(durationMs, 80, 2000);
+        return this;
+    }
+
+    public MacAppBuilder UseMaximizeEffect(MacWindowMaximizeEffect effect, int durationMs = 280)
+    {
+        _maximizeEffect = effect;
+        _maximizeDurationMs = MathHelper.Clamp(durationMs, 80, 2000);
         return this;
     }
 
@@ -504,7 +513,9 @@ public sealed class MacAppBuilder
                 TransitionOptions = new MacWindowTransitionOptions
                 {
                     MinimizeEffect = MacConfig.MinimizeEffect,
-                    DurationMs = MacConfig.MinimizeDurationMs
+                    DurationMs = MacConfig.MinimizeDurationMs,
+                    MaximizeEffect = MacConfig.MaximizeEffect,
+                    MaximizeDurationMs = MacConfig.MaximizeDurationMs
                 }
             };
 
@@ -572,6 +583,11 @@ public sealed class MacAppBuilder
             MacConfig.SetMinimizeEffect(_minimizeEffect.Value, _minimizeDurationMs);
         else if (_minimizeDurationMs.HasValue)
             MacConfig.SetMinimizeEffect(MacConfig.MinimizeEffect, _minimizeDurationMs.Value);
+
+        if (_maximizeEffect.HasValue)
+            MacConfig.SetMaximizeEffect(_maximizeEffect.Value, _maximizeDurationMs);
+        else if (_maximizeDurationMs.HasValue)
+            MacConfig.SetMaximizeEffect(MacConfig.MaximizeEffect, _maximizeDurationMs.Value);
 
         if (_renderOnDemand.HasValue)
             MacConfig.RenderOnDemand = _renderOnDemand.Value;

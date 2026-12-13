@@ -23,6 +23,7 @@ public static class Win32Native
     public const string Ole32 = "ole32.dll";
     public const string Advapi32 = "advapi32.dll";
     public const string UiAutomationCore = "uiautomationcore.dll";
+    public const string WinMm = "winmm.dll";
 
     // Special HWND constants
     public static readonly IntPtr HWND_MESSAGE = new(-3);
@@ -1604,6 +1605,69 @@ public static class Win32Native
         var fallback = new MacRect(0f, 0f, 1920f, 1080f);
         workRect = fallback;
         return fallback;
+    }
+
+    /// <summary>
+    /// Requests 1 ms multimedia timer granularity on Windows so <c>MsgWaitForMultipleObjects</c> and
+    /// <c>Thread.Sleep</c> do not quantize to 15.625 ms ticks during 60–240 Hz animations.
+    /// Must be paired with <see cref="TryEndHighResolutionTimer"/> in a <c>finally</c> block.
+    /// </summary>
+    [DllImport(WinMm, ExactSpelling = true)]
+    public static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport(WinMm, ExactSpelling = true)]
+    public static extern uint timeEndPeriod(uint uPeriod);
+
+    [DllImport(DwmApi, ExactSpelling = true)]
+    public static extern int DwmFlush();
+
+    public static bool TryBeginHighResolutionTimer(uint periodMs = 1)
+    {
+        if (!PlatformInfo.IsWindows)
+            return false;
+
+        try
+        {
+            return timeBeginPeriod(periodMs) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void TryEndHighResolutionTimer(uint periodMs = 1)
+    {
+        if (!PlatformInfo.IsWindows)
+            return;
+
+        try
+        {
+            timeEndPeriod(periodMs);
+        }
+        catch
+        {
+            // Ignore cleanup errors on minimal Windows environments.
+        }
+    }
+
+    /// <summary>
+    /// Blocks until the next Desktop Window Manager (DWM) composition VBlank so layered-window
+    /// animations present tear-free at exact display refresh cadence (60 / 120 / 144 / 240 Hz).
+    /// </summary>
+    public static bool TryDwmFlush()
+    {
+        if (!PlatformInfo.IsWindows)
+            return false;
+
+        try
+        {
+            return DwmFlush() == 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static int LowWord(IntPtr value) => unchecked((short)(value.ToInt64() & 0xFFFF));

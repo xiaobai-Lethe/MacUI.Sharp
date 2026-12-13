@@ -38,6 +38,7 @@ public class MacWindowRoot : MacElement
     private readonly Stopwatch _frameWatch = new();
     private readonly MacDirtyRectTracker _dirtyTracker = new();
     private long _lastFrameTicks;
+    private bool _wasAnimatingLastFrame;
     private bool _visualInvalidated = true;
     private bool _layoutDirty = true;
     private bool _hasRenderedFirstFrame;
@@ -625,6 +626,7 @@ public class MacWindowRoot : MacElement
 
         _frameWatch.Restart();
         _lastFrameTicks = _frameWatch.ElapsedTicks;
+        _wasAnimatingLastFrame = false;
 
         Action onClose = window.Close;
         Action onMinimize = window.Minimize;
@@ -646,12 +648,28 @@ public class MacWindowRoot : MacElement
         Action<IMacCanvas, MacSize, float> onRenderFrame = (canvas, size, _) =>
         {
             long now = _frameWatch.ElapsedTicks;
-            double dt = (now - _lastFrameTicks) / (double)Stopwatch.Frequency;
+            double rawDt = (now - _lastFrameTicks) / (double)Stopwatch.Frequency;
             _lastFrameTicks = now;
-            if (dt > 0.0 && dt < 0.25)
-                StepAnimations(dt);
+
+            bool wasAnimating = _wasAnimatingLastFrame;
+            if (wasAnimating && rawDt > 0.0)
+            {
+                // Clamp single-frame step to 1/30s so snapshot capture or transient spikes never teleport transitions.
+                double clampedDt = Math.Min(rawDt, 1.0 / 30.0);
+                StepAnimations(clampedDt);
+            }
 
             RenderToCanvas(canvas, size);
+
+            bool stillAnimating = HasActiveFrameAnimations;
+            _wasAnimatingLastFrame = stillAnimating;
+
+            // Reset frame clock right after frame 0 of a newly started animation so frame 1 advances
+            // smoothly by one monitor refresh interval instead of jumping over the idle gap or capture time.
+            if (!wasAnimating && stillAnimating)
+            {
+                _lastFrameTicks = _frameWatch.ElapsedTicks;
+            }
         };
 
         Action<MacSize> onResized = _ =>
@@ -1134,6 +1152,13 @@ public class MacWindowRoot : MacElement
         _layoutDirty = true;
         InvalidateVisual();
     }
+
+    private bool HasActiveFrameAnimations =>
+        _overlayAnimating ||
+        _exitingOverlay != null ||
+        _themeTransitionActive ||
+        AnimationClock.HasActiveAnimations ||
+        HasAnyActiveElementAnimations();
 
     private bool HasAnyActiveElementAnimations() => HasActiveAnimationInSubtree(this);
 

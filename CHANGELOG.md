@@ -4,6 +4,35 @@
 
 ---
 
+## [V0.3-RC2] - 2026-12-14
+
+**MacUI.Sharp** 动效流畅度与多线程体验全面升级版（对应 NuGet 包版本 `0.3.0-rc.2`），彻底解决全屏/最大化切换割裂、页面与全屏过渡动画掉帧、全屏动效切换区分度不足、首页点击「设置」抽屉未弹出等问题，并正式引入 UI 线程 `SynchronizationContext` 与异步后台任务调度能力。
+
+### 新增功能
+- **6 种全屏 / 最大化平滑过渡动画（`MacWindowMaximizeEffect`）与 6 种最小化动效（`MacWindowMinimizeEffect`）**：
+  - 全屏/最大化与还原全面接入双快照合成过渡，彻底消除原生切换的画面割裂与布局跳变，支持 6 种视觉鲜明的可选效果：`SmoothMorph`（丝滑双帧形变）、`SpringZoom`（苹果两段式回弹弹簧缩放）、`LiquidExpand`（macOS 26 液态玻璃圆角脉冲 + 双层青白流光边框 + 对角光扫）、`CrossFade`（零拉伸电影级交叉淡化）、`GlassBlur`（macOS 空间景深毛玻璃聚焦）与 `None`（系统原生直切）；
+  - 最小化/还原动效在原有 `Genie`、`Scale`、`None` 基础上新增 `FadeSlide`（轻滑淡出）、`Suck`（经典旋涡吸点）与 `FlipCollapse`（3D 轻翻折收起）；
+  - 统一接入 `IPlatformWindow.MaximizeEffect` / `PlayMaximizeEffectPreview()`、`MacConfig.SetMaximizeEffect(...)`、`MacAppBuilder.UseMaximizeEffect(...)`，并在 Demo 设置抽屉、首页概览与「进阶控件与实验功能」页面提供 6×6 实时切换、时长调节与一键预览。
+- **原生 UI 线程 `SynchronizationContext` 与异步防卡顿调度（`MacDispatcher` / `MacUiSynchronizationContext`）**：
+  - `Win32PlatformHost.Run` 与 `LinuxPlatformHost.Run` 自动安装 `MacUiSynchronizationContext`，在按钮回调等事件中使用 `async` / `await`（如 `await Task.Run(...)` 或 `await HttpClient.GetAsync(...)`）后自动安全切回 UI 线程，既不卡死界面也无需手写繁琐回调；
+  - 新增 `MacDispatcher.RunBackgroundAsync`（支持同步/异步委托、泛型返回值、`CancellationToken` 以及自动回切 UI 线程的 `onUiCompleted` / `onUiError`）、`InvokeTaskAsync`、`UiThreadId`、`CheckAccess()` 与 `VerifyAccess()`。
+
+### 问题修复
+- **彻底修复部分页面过渡动画与全屏动画掉帧卡顿**：
+  - **页面/标签过渡 GPU 离屏快照缓存（`IMacCanvasSnapshotProvider`）**：`SkiaMacCanvas` 实现单次 HiDPI GPU/光栅离屏纹理捕获（`CaptureSnapshot` / `TryDrawSnapshot`），`MacTransitionContentControl` 与 `MacTabView` 在过渡开始时将新旧页面各绘制一次到离屏纹理，后续帧仅以单次硬件双线性贴图合成（消除缩放过渡每帧重复触发数十次嵌套 `SaveLayer` + 液态玻璃高斯模糊造成的 GPU 阻塞）；
+  - **修复静止后首帧 `dt` 跳变**：`MacWindowRoot` 新增静止到动画状态的首帧时钟锚定与单帧步长上限（`≤ 1/30s`），彻底杜绝点击后首帧直接跳过 60%+ 动画进度；
+  - **高精计时与垂直同步**：Windows `Win32PlatformHost` 与 `Win32GenieAnimator` 接入 `winmm.dll` `timeBeginPeriod(1)` 消除默认 15.6 ms 睡眠抖动，分层窗口动画同步至 `DwmFlush()` 显示器 VBlank；Demo 默认 `TargetFps = 0` 自动匹配 60/120/144/240 Hz 原生刷新率；
+  - **分层窗口零拷贝直绘与预模糊加速**：Win32 与 X11 全屏/最小化动画改为 `SKSurface.Create` 零拷贝直绘 DIB / XImage 缓冲（省去每帧 15–33 MB 内存拷贝）+ 脏区局部清屏 + 零模糊三层柔边阴影；`GlassBlur` 改为动画前一次性生成 1/4 分辨率预模糊快照（单帧从 ~140 ms 降至 ~1.5 ms）；Win32 窗口快照优先在 ANGLE/WGL GPU 上下文离屏抓取，点击响应快 10× 以上；
+  - **修复双帧混合中心半透明穿透**：修正 `MacWindowMaximizeRenderer` 的 Porter-Duff SrcOver 合成公式，过渡中段窗口保持 100% 实心不透桌面。
+- **修复全屏动效切换后视觉区分度不足**：重塑 5 种全屏动画的运动曲线与光学表现（`CrossFade` 独立双矩形零拉伸淡化、`SpringZoom` 可见回缩+阻尼弹簧回弹、`LiquidExpand` 流光圆角与对角光扫、`GlassBlur` 高帧率景深聚焦模糊），每一种切换效果立即可辨。
+- **修复 Demo 首页概览点击「设置」无法弹出设置抽屉，点其他控件才弹出**：根因为 `MacDrawer` 未重写 `HasActiveAnimation`，在静止页面上触发 `Open()` 后首帧绘制完（`SlideProgress = 0`）按需渲染循环便进入休眠，直至其他动画唤醒才滑出；同步排查并补齐了全部 **31 个**带有 `OnAnimationTick` 控件（`MacDrawer`、`MacToastManager`、`MacNotificationCenter`、`MacTourOverlay`、`MacSwitch`、`MacSegmentedControl`、`MacProgressBar`、`MacProgressRing`、`MacSkeleton`、`MacExpander`、`MacCollapse`、`MacCarousel`、`MacStatistic` 等）的 `HasActiveAnimation` 实现，保持待机 0% CPU 同时确保任意交互动画即时流畅响应；标题栏「设置」按钮同步支持再次点击收起抽屉。
+
+### 测试与文档
+- 新增 `V03WindowTransitionsTests` 12 项全量测试（涵盖 6×6 动效数学与像素区分度验证、GPU/Skia 快照单次渲染断言、`MacDrawer` 等动画唤醒断言及 `MacDispatcher` 跨线程 `SynchronizationContext` 验证），5 个目标框架共 **2,395 项**单元测试 100% 通过。
+- 同步更新在线文档与 NuGet 模板包至 `0.3.0-rc.2`。
+
+---
+
 ## [V0.3-RC] - 2026-12-14
 
 **MacUI.Sharp** 第三代候选版本（对应 NuGet 包版本 `0.3.0-rc.1`），正式推出**全套 Apple 级页面、标签页、弹窗与主题过渡动画引擎**，并在 14 页双语 Demo 中提供开箱即用的「过渡动画预览实验室」。
@@ -155,6 +184,7 @@
 
 ---
 
+[V0.3-RC2]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC2
 [V0.3-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC
 [V0.2-RC4]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC4
 [V0.2-RC3]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC3

@@ -18,6 +18,7 @@ namespace MacUI.Sharp.Facades;
 public static class MacConfig
 {
     private const int DefaultMinimizeDurationMs = 360;
+    private const int DefaultMaximizeDurationMs = 280;
     private const int MinMinimizeDurationMs = 80;
     private const int MaxMinimizeDurationMs = 2000;
     private const double DefaultPageTransitionDurationSeconds = 0.28;
@@ -39,6 +40,8 @@ public static class MacConfig
     private static MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
     private static MacWindowMinimizeEffect _minimizeEffect = MacWindowMinimizeEffect.None;
     private static int _minimizeDurationMs = DefaultMinimizeDurationMs;
+    private static MacWindowMaximizeEffect _maximizeEffect = MacWindowMaximizeEffect.SmoothMorph;
+    private static int _maximizeDurationMs = DefaultMaximizeDurationMs;
 
     static MacConfig()
     {
@@ -54,6 +57,11 @@ public static class MacConfig
     /// Raised whenever <see cref="MinimizeEffect"/> or <see cref="MinimizeDurationMs"/> changes.
     /// </summary>
     public static event Action<MacWindowMinimizeEffect, int>? MinimizeEffectChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="MaximizeEffect"/> or <see cref="MaximizeDurationMs"/> changes.
+    /// </summary>
+    public static event Action<MacWindowMaximizeEffect, int>? MaximizeEffectChanged;
 
     /// <summary>
     /// Raised whenever <see cref="Language"/> changes via <see cref="MacConfig"/> or <see cref="MacLocalization.Current"/>.
@@ -306,6 +314,33 @@ public static class MacConfig
     }
 
     /// <summary>
+    /// Gets or sets the animated window maximize/fullscreen/restore transition effect applied to attached windows
+    /// (default <see cref="MacWindowMaximizeEffect.SmoothMorph"/>).
+    /// </summary>
+    public static MacWindowMaximizeEffect MaximizeEffect
+    {
+        get
+        {
+            lock (Sync)
+                return _maximizeEffect;
+        }
+        set => SetMaximizeEffect(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the window maximize/restore transition duration in milliseconds (clamped to <c>[80 .. 2000]</c>).
+    /// </summary>
+    public static int MaximizeDurationMs
+    {
+        get
+        {
+            lock (Sync)
+                return _maximizeDurationMs;
+        }
+        set => SetMaximizeEffect(MaximizeEffect, value);
+    }
+
+    /// <summary>
     /// Gets the number of currently live attached windows managed by <see cref="MacConfig"/>.
     /// </summary>
     public static int AttachedWindowCount
@@ -475,6 +510,49 @@ public static class MacConfig
     }
 
     /// <summary>
+    /// Updates the global maximize/fullscreen/restore transition effect and optional duration,
+    /// synchronizing all attached <see cref="IPlatformWindow"/> instances.
+    /// </summary>
+    public static void SetMaximizeEffect(MacWindowMaximizeEffect effect, int? durationMs = null)
+    {
+        List<WindowBindingSnapshot>? targets = null;
+        int resolvedDuration;
+        bool changed;
+
+        lock (Sync)
+        {
+            resolvedDuration = durationMs.HasValue
+                ? MathHelper.Clamp(durationMs.Value, MinMinimizeDurationMs, MaxMinimizeDurationMs)
+                : _maximizeDurationMs;
+
+            changed = _maximizeEffect != effect || _maximizeDurationMs != resolvedDuration;
+            _maximizeEffect = effect;
+            _maximizeDurationMs = resolvedDuration;
+
+            if (changed)
+                targets = SnapshotLiveWindowsLocked();
+        }
+
+        if (!changed)
+            return;
+
+        if (targets != null)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                IPlatformWindow? win = targets[i].Window;
+                if (win != null)
+                {
+                    win.MaximizeEffect = effect;
+                    win.MaximizeEffectDurationMs = resolvedDuration;
+                }
+            }
+        }
+
+        MaximizeEffectChanged?.Invoke(effect, resolvedDuration);
+    }
+
+    /// <summary>
     /// Updates the global default page transition kind and optional duration in seconds
     /// (clamped to <c>[0.06 .. 1.5]</c>), raising <see cref="PageTransitionChanged"/> when modified.
     /// </summary>
@@ -547,8 +625,10 @@ public static class MacConfig
 
         MacTheme currentTheme;
         MacWindowMinimizeEffect currentEffect;
+        MacWindowMaximizeEffect currentMaxEffect;
         MacWindowBackdropType currentBackdrop;
         int currentDuration;
+        int currentMaxDuration;
         int id;
 
         lock (Sync)
@@ -559,8 +639,10 @@ public static class MacConfig
 
             currentTheme = _theme;
             currentEffect = _minimizeEffect;
+            currentMaxEffect = _maximizeEffect;
             currentBackdrop = _backdrop;
             currentDuration = _minimizeDurationMs;
+            currentMaxDuration = _maximizeDurationMs;
         }
 
         root.Theme = currentTheme;
@@ -570,6 +652,8 @@ public static class MacConfig
         {
             platformWindow.MinimizeEffect = currentEffect;
             platformWindow.MinimizeEffectDurationMs = currentDuration;
+            platformWindow.MaximizeEffect = currentMaxEffect;
+            platformWindow.MaximizeEffectDurationMs = currentMaxDuration;
             if (currentBackdrop != MacWindowBackdropType.None && !ReferenceEquals(root.AttachedWindow, platformWindow))
                 platformWindow.SetBackdrop(currentBackdrop);
             MacApp.TrySyncDarkTitleBar(platformWindow, currentTheme.IsDark);
@@ -633,6 +717,7 @@ public static class MacConfig
         SetPageTransition(MacPageTransitionKind.SlideVertical, DefaultPageTransitionDurationSeconds);
         SetTheme(MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue));
         SetMinimizeEffect(MacWindowMinimizeEffect.None, DefaultMinimizeDurationMs);
+        SetMaximizeEffect(MacWindowMaximizeEffect.SmoothMorph, DefaultMaximizeDurationMs);
         SetBackdrop(MacWindowBackdropType.None);
         SetTextRenderingMode(MacTextRenderingMode.Auto);
         MacLocalization.Current.CurrentLanguage = MacLocalization.English;

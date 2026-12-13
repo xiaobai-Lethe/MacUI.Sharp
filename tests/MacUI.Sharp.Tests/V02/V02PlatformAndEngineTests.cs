@@ -1651,6 +1651,8 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         public Func<bool>? HasPendingRenderCallback { get; set; }
         public MacWindowMinimizeEffect MinimizeEffect { get; set; }
         public int MinimizeEffectDurationMs { get; set; } = 360;
+        public MacWindowMaximizeEffect MaximizeEffect { get; set; } = MacWindowMaximizeEffect.SmoothMorph;
+        public int MaximizeEffectDurationMs { get; set; } = 280;
         public IMacNativeChildHost? NativeChildHost { get; set; }
         public IMacAccessibilityProvider? AccessibilityProvider { get; set; }
 
@@ -1677,6 +1679,7 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         public void SetCursor(MacCursorType cursor) { }
         public void Invalidate() { }
         public void PlayMinimizeEffectPreview() { }
+        public void PlayMaximizeEffectPreview() { }
         public void SetImeCaretRect(MacRect dipRect) { }
         public void SetWindowIcon(MacImageSource? icon) => LastWindowIcon = icon;
         public void SetBackdrop(MacWindowBackdropType backdrop) => LastBackdrop = backdrop;

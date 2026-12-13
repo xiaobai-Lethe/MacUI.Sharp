@@ -463,6 +463,8 @@ public class MacSplitView : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => !_leadingOpenSpring.IsSettled || !_middleOpenSpring.IsSettled || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         double prevLeading = _leadingOpenSpring.Value;

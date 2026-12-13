@@ -222,6 +222,8 @@ public sealed class MacStatistic : MacElement
         InvalidateVisual();
     }
 
+    public override bool HasActiveAnimation => !_animatedValue.IsSettled || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_animatedValue.IsSettled)

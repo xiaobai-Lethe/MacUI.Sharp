@@ -268,6 +268,17 @@ public interface IPlatformWindow : IDisposable
     /// </summary>
     int MinimizeEffectDurationMs { get; set; }
 
+    /// <summary>
+    /// Gets or sets the animated transition effect applied when maximizing (fullscreen work-area)
+    /// or restoring this window back to normal bounds.
+    /// </summary>
+    MacWindowMaximizeEffect MaximizeEffect { get; set; }
+
+    /// <summary>
+    /// Gets or sets the maximize/restore transition duration in milliseconds.
+    /// </summary>
+    int MaximizeEffectDurationMs { get; set; }
+
     void Show();
     void Close();
     void Minimize();
@@ -281,6 +292,12 @@ public interface IPlatformWindow : IDisposable
     /// without leaving the window minimized.
     /// </summary>
     void PlayMinimizeEffectPreview();
+
+    /// <summary>
+    /// Plays a live maximize/fullscreen expand, brief pause, and restore-back transition preview
+    /// directly on the desktop without leaving the window's maximized state altered.
+    /// </summary>
+    void PlayMaximizeEffectPreview();
 
     /// <summary>
     /// Updates the native IME candidate/composition anchor rectangle in window DIP coordinates.

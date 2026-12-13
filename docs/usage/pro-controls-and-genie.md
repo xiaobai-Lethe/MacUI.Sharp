@@ -1,6 +1,6 @@
 # 专业开发控件、多语言与实验性 Genie 效果指南
 
-本文介绍 **MacUI.Sharp** 的几项常用进阶功能：**实验性神奇最小化 / 恢复效果（Genie Effect）**、**内置多语言支持（`MacLocalization`）**、**9 个专业开发与工作台控件**（`MacCodeEditor`、`MacPropertyGrid`、`MacSvgIcon`、`MacKeyRecorder`、`MacCascader`、`MacColumnView`、`MacSplitView`、`MacStatusBar`、`MacTrayIcon`）、**`MacScrollViewer` 双向平滑滚动**，以及 **页面、标签页与浮层过渡动画**的使用示例。
+本文介绍 **MacUI.Sharp** 的几项常用进阶功能：**6 种窗口最小化 / 恢复效果（含 macOS Genie 神奇效果）与 6 种全屏 / 最大化双帧过渡效果**、**内置多语言支持（`MacLocalization`）**、**9 个专业开发与工作台控件**（`MacCodeEditor`、`MacPropertyGrid`、`MacSvgIcon`、`MacKeyRecorder`、`MacCascader`、`MacColumnView`、`MacSplitView`、`MacStatusBar`、`MacTrayIcon`）、**`MacScrollViewer` 双向平滑滚动**，以及 **页面、标签页与浮层过渡动画**的使用示例。
 
 文中所有代码示例均兼容 `.NET Framework 4.8` 及 `.NET 8–11`，在 Windows 和 Linux 下表现一致。
 
@@ -10,7 +10,12 @@
 
 ## 目录
 
-1. [实验性功能：macOS 神奇最小化 / 恢复效果（Genie Effect）](#_1-实验性功能-macos-神奇最小化-恢复效果-genie-effect)
+1. [窗口最小化与全屏 / 最大化过渡动画（Genie 与 12 种窗口动效）](#_1-窗口最小化与全屏-最大化过渡动画-genie-与-12-种窗口动效)
+   - [1.1 6 种窗口最小化 / 恢复效果（`MacWindowMinimizeEffect`）](#_1-1-6-种窗口最小化-恢复效果-macwindowminimizeeffect)
+   - [1.2 6 种全屏 / 最大化过渡效果（`MacWindowMaximizeEffect`）](#_1-2-6-种全屏-最大化过渡效果-macwindowmaximizeeffect)
+   - [1.3 启动配置、全局联动与实时预览](#_1-3-启动配置、全局联动与实时预览)
+   - [1.4 Demo 内置开关与命令行体验](#_1-4-demo-内置开关与命令行体验)
+   - [1.5 Windows 与 Linux 平台实现说明](#_1-5-windows-与-linux-平台实现说明)
 2. [多语言国际化引擎（`MacLocalization`）](#_2-多语言国际化引擎-maclocalization)
 3. [9 个专业开发与工作台控件](#_3-9-个专业开发与工作台控件)
    - [3.1 `MacCodeEditor` — Xcode 多语言代码编辑器](#_3-1-maccodeeditor-—-xcode-多语言代码编辑器)
@@ -28,40 +33,73 @@
    - [5.2 `MacTransitionContentControl` 页面转场容器](#_5-2-mactransitioncontentcontrol-页面转场容器)
    - [5.3 `MacTabView` 标签页方向感知过渡](#_5-3-mactabview-标签页方向感知过渡)
    - [5.4 浮层、弹窗、主题切换与 `MacConfig.ReduceMotion`](#_5-4-浮层、弹窗、主题切换与-macconfig-reducemotion)
+   - [5.5 全局窗口最小化与全屏过渡联动（`MacConfig` / `MacAppBuilder`）](#_5-5-全局窗口最小化与全屏过渡联动-macconfig-macappbuilder)
 
 ---
 
-## 1. 实验性功能：macOS 神奇最小化 / 恢复效果（Genie Effect）
+## 1. 窗口最小化与全屏 / 最大化过渡动画（Genie 与 12 种窗口动效）
 
-MacUI.Sharp 在 Windows 与 Linux 上提供了可配置的 **macOS 神奇最小化 / 恢复效果（Genie Effect）** 与 **缩放效果（Scale Effect）**。该功能默认关闭（`MacWindowMinimizeEffect.None`），可通过窗口启动配置或运行时属性按需打开。
+MacUI.Sharp 在 Windows 与 Linux 上提供了一套完整的桌面窗口级过渡动效体系，涵盖 **6 种窗口最小化 / 恢复效果（`MacWindowMinimizeEffect`）** 与 **6 种全屏 / 最大化双帧形变效果（`MacWindowMaximizeEffect`）**。最小化动效默认关闭（`MacWindowMinimizeEffect.None`，可按需启用），全屏 / 最大化动效默认启用 **`MacWindowMaximizeEffect.SmoothMorph`**（`280 ms`），避免窗口最大化或还原时出现生硬跳变与排版撕裂。
 
 ![Genie Effect 两阶段 S 曲线网格变形效果](/images/genie-effect.png)
 
-### 1.1 数学原理与核心类型
+### 1.1 6 种窗口最小化 / 恢复效果（`MacWindowMinimizeEffect`）
 
-- **`MacWindowMinimizeEffect`**（`MacUI.Sharp.Abstractions`）：
-  - `None`（默认）：不接管动画，直接委托操作系统原生最小化行为；
-  - `Genie`：模拟 macOS 两阶段变形——先沿 C¹ 连续升余弦 S 曲线（`0.5 - 0.5 * cos(π * u)`）将窗口左右边缘收拢成漏斗形，再平滑滑入任务栏 / Dock 位置；
-  - `Scale`：平滑三次缓动等比缩放与平移进入目标槽位，并带尾段柔化淡出。
-- **`MacWindowTransitionOptions`**（挂接于 `MacWindowOptions.TransitionOptions`）：
-  - `MinimizeEffect`：初始效果枚举（默认 `None`）；
-  - `DurationMs`：单程动画时长（默认 `360` ms，推荐范围 `200–650` ms）；
-  - `MeshColumns` / `MeshRows`：三角网格细分密度（默认 `24 × 32`，越高越顺滑）。
-- **纯数学求解与 Skia 光栅解耦**：核心库中的 `MacGenieMeshCalculator` 负责全部四方向（`MacDockEdge.Bottom / Top / Left / Right`）索引三角网格计算，`MacUI.Sharp.Skia.MacGenieEffectRenderer` 将窗口快照纹理通过 `SKCanvas.DrawVertices` + 同步轮廓柔和投影直接绘制到复用 BGRA32 位图缓冲。
+`MacWindowMinimizeEffect`（位于 `MacUI.Sharp.Abstractions`）提供 6 种模式，纯数学网格求解由 `MacGenieMeshCalculator` 负责，支持 `MacDockEdge.Bottom / Top / Left / Right` 全部四方向任务栏自动吸附，并由 `MacUI.Sharp.Skia.MacGenieEffectRenderer` 通过 Skia `DrawVertices` + 柔和投影直接渲染到复用 BGRA32 透明缓冲：
 
-### 1.2 启动配置与运行时动态控制
+| 枚举值 | 中文名称 | 视觉表现与数学特征 |
+| :--- | :--- | :--- |
+| `Genie` | 神奇效果 (Genie) | 经典 macOS 两阶段变形：先沿 C¹ 连续升余弦 S 曲线（`0.5 - 0.5 * cos(π * u)`）将窗口左右边缘收拢成漏斗形，再平滑滑入任务栏 / Dock 槽位 |
+| `Scale` | 经典缩放 (Scale) | 平滑三次缓动（`EaseInOutCubic`）等比缩放与平移至目标槽位，并配合尾段柔和淡出 |
+| `FadeSlide` | 轻滑淡出 (FadeSlide) | 沿任务栏方向轻盈滑动（约 `14%` 缩放收缩）并伴随平滑透明度淡出，极低视觉干扰 |
+| `Suck` | 旋涡吸点 (Suck) | 经典隐藏 macOS 旋涡吸入效果：按顶点到目标槽位的径向距离分层延迟，并叠加柔和螺旋弧线将整窗径向吸入锚点 |
+| `FlipCollapse` | 轻翻折收起 (Flip) | 水平透视翻折收起：窗口宽度按余弦曲线收窄并施加轻微 3D 透视倾斜，向任务栏方向平滑折叠淡出 |
+| `None` | 系统默认 (无动画) | 默认值；不接管最小化动画，直接委托 Windows / Linux 系统原生最小化行为 |
+
+### 1.2 6 种全屏 / 最大化过渡效果（`MacWindowMaximizeEffect`）
+
+`MacWindowMaximizeEffect`（位于 `MacUI.Sharp.Abstractions`）专为无边框窗口进入全屏工作区或还原标准尺寸而设计。核心求解器 `MacWindowMaximizeCalculator` 与双帧渲染器 `MacWindowMaximizeRenderer` 在过渡期间同步混合**起始窗口快照**与**目标布局快照**，并动态平滑圆角半径（如 `12px <-> 0px`），彻底消除传统窗口缩放时的布局抖动与文字拉伸：
+
+| 枚举值 | 中文名称 | 视觉表现与适用场景 |
+| :--- | :--- | :--- |
+| `SmoothMorph` | 丝滑双帧形变 (推荐) | **默认值（280 ms）**：三次缓动平滑插值窗口边界与圆角，并交叉淡化起始/目标双帧快照，兼顾顺滑度与清晰度 |
+| `SpringZoom` | 苹果弹簧缩放 | 带有克制弹性回弹（`EaseOutBack` 约 `1.5%` 轻微过冲）的弹簧缩放与双帧交叉融合 |
+| `LiquidExpand` | 液态玻璃展开 | 在弹簧形变基础上叠加随进度正弦呼吸的液态玻璃高光描边（Specular Rim），最契合 Liquid Glass 风格 |
+| `CrossFade` | 柔和交叉淡化 | 极小几何形变（靠近目标尺寸微幅缩放）配合柔和交叉溶图，适合偏好低动感但避免闪烁的工作台 |
+| `GlassBlur` | 毛玻璃景深聚焦 | 仿 macOS 空间切换的景深过渡：中段施加平滑钟形高斯模糊脉冲（峰值 `6.5px`），到达目标边界时瞬间锐利定焦 |
+| `None` | 系统默认 (无动画) | 不接管最大化 / 还原动画，直接切换至操作系统原生状态 |
+
+### 1.3 启动配置、全局联动与实时预览
+
+`MacWindowTransitionOptions`（挂接于 `MacWindowOptions.TransitionOptions`）统一管理两类窗口动效的初始配置：
+
+- `MinimizeEffect` / `DurationMs`：最小化动效（默认 `None`）与时长（默认 `360` ms，Demo 推荐调节范围 `120–800` ms）；
+- `MaximizeEffect` / `MaximizeDurationMs`：全屏 / 最大化动效（默认 `SmoothMorph`）与时长（默认 `280` ms，Demo 推荐调节范围 `120–650` ms）；
+- `MeshColumns` / `MeshRows`：三角网格细分密度（默认 `24 × 32`，供 `Genie`、`Suck`、`FlipCollapse` 曲面变形使用）。
+
+推荐使用 `MacAppBuilder`（启动声明式配置）或 `MacConfig`（运行时全局多窗口热切换），也可直接操作 `IPlatformWindow`：
 
 ```csharp
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Linux;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Win32;
 
+// 方式 A：通过 MacAppBuilder 在启动时一步配置最小化 + 全屏/最大化动画
+MacApp.Create()
+    .UseTitle("MacUI.Sharp Studio")
+    .UseSize(1280, 820)
+    .UseMinimizeEffect(MacWindowMinimizeEffect.Suck, durationMs: 380)
+    .UseMaximizeEffect(MacWindowMaximizeEffect.LiquidExpand, durationMs: 300)
+    .UseContent(root => BuildMainContent(root))
+    .Run();
+
+// 方式 B：通过 MacWindowOptions + IPlatformWindow 精细控制并实时预览
 using IPlatformHost host = PlatformInfo.IsWindows
     ? new Win32PlatformHost()
     : new LinuxPlatformHost();
 
-// 1. 通过 MacWindowOptions.TransitionOptions 在启动时启用实验性 Genie 效果
 var windowOptions = new MacWindowOptions
 {
     Title = "MacUI.Sharp Studio",
@@ -71,6 +109,8 @@ var windowOptions = new MacWindowOptions
     {
         MinimizeEffect = MacWindowMinimizeEffect.Genie,
         DurationMs = 360,
+        MaximizeEffect = MacWindowMaximizeEffect.SmoothMorph,
+        MaximizeDurationMs = 280,
         MeshColumns = 24,
         MeshRows = 32
     }
@@ -78,21 +118,29 @@ var windowOptions = new MacWindowOptions
 
 using IPlatformWindow window = host.CreateWindow(windowOptions, new MacPlatformOptions());
 
-// 2. 运行时随时切换效果或调节时长（无需重建窗口）
-window.MinimizeEffect = MacWindowMinimizeEffect.Scale;
-window.MinimizeEffectDurationMs = 420;
-window.MinimizeEffect = MacWindowMinimizeEffect.Genie;
+// 运行时通过 MacConfig 全局热切换（自动同步所有已附加窗口并触发事件）
+MacConfig.SetMinimizeEffect(MacWindowMinimizeEffect.FlipCollapse, durationMs: 340);
+MacConfig.SetMaximizeEffect(MacWindowMaximizeEffect.GlassBlur, durationMs: 320);
 
-// 3. 在桌面上播放一次“最小化 -> 短暂停留 -> 展开恢复”的预览动画
+// 也可直接修改单个窗口实例属性
+window.MinimizeEffect = MacWindowMinimizeEffect.FadeSlide;
+window.MinimizeEffectDurationMs = 300;
+window.MaximizeEffect = MacWindowMaximizeEffect.SpringZoom;
+window.MaximizeEffectDurationMs = 280;
+
+// 在桌面上播放“最小化 -> 短暂停留 -> 恢复”或“展开全屏 -> 短暂停留 -> 还原”实时预览
 window.PlayMinimizeEffectPreview();
+window.PlayMaximizeEffectPreview();
 ```
 
-### 1.3 Demo 内置开关与命令行体验
+### 1.4 Demo 内置开关与命令行体验
 
-在官方示例程序 `MacUI.Sharp.Demo` 中，可以通过以下方式直接体验：
+在官方示例程序 `MacUI.Sharp.Demo` 中，可通过 3 个入口同步体验全部 12 种窗口动效（彼此通过 `MacConfig` 实时双向联动）：
 
-1. **界面开关**：打开侧边栏第 2 页 **「专业开发与实验室 (Pro Studio)」** 或右上角设置抽屉，开启 **「神奇最小化 / 恢复效果」**，调节时长滑块并点击 **「立即演示神奇效果」**（或直接点击标题栏黄色最小化交通灯按钮）。
-2. **命令行预开启**：
+1. **首页快速体验（Overview）**：在「快速体验」卡片中直接通过 **「全屏过渡动画」** 下拉框切换 6 种全屏动效并点击 **「预览全屏」**。
+2. **进阶控件与实验页（Pro Studio）**：在顶部 **「窗口最小化与全屏/最大化动画」** 卡片中一键切换 6 种最小化胶囊按钮与 6 种全屏胶囊按钮，调节各自时长滑块并点击 **「预览最小化效果」**、**「预览全屏动画」** 或 **「直接切换全屏」**；下方网格卡片还支持拖动进度条实时查看 5 种最小化变形网格。
+3. **右上角外观与设置抽屉（Settings Drawer）**：提供 6 种最小化动效下拉选择（`120–800 ms`）+ 6 种全屏 / 最大化动效下拉选择（`120–650 ms`），支持一键实时预览与恢复默认配置。
+4. **命令行预开启与离屏导出**：
    ```bash
    # 预开启实验性 Genie 效果启动 Demo
    dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --genie --page prostudio
@@ -104,12 +152,12 @@ window.PlayMinimizeEffectPreview();
    dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --screenshot-genie out/genie-demo.png
    ```
 
-### 1.4 Windows 与 Linux 平台实现说明
+### 1.5 Windows 与 Linux 平台实现说明
 
 | 平台 | 实现类 | 原生透明叠加与无闪烁机制 |
 | :--- | :--- | :--- |
-| **Windows (Win32)** | `Win32GenieAnimator` | 创建 `WS_EX_LAYERED` 顶层透明分层窗口并通过 `UpdateLayeredWindow`（预乘 BGRA32 + `AC_SRC_ALPHA`）逐帧上屏；自动通过 `SHAppBarMessage` 识别任务栏所处屏幕边缘（底/顶/左/右）；动画期间临时对主窗口设置 `DWMWA_TRANSITIONS_FORCEDISABLED` 屏蔽系统原生收缩动画，并在首帧可见后调用 `SW_SHOWMINNOACTIVE`，避免切换时闪烁重影。 |
-| **Linux (X11)** | `X11GenieAnimator` | 查询 32 位 ARGB TrueColor 视觉（`XMatchVisualInfo`）并创建 `override_redirect` 透明叠加窗口，以 `XCreateImage` / `XPutImage` 60 FPS 呈现网格变形帧；当运行环境缺少 32 位 ARGB 视觉或桌面合成器时安全降级为无操作，自动回退至标准 `XIconifyWindow`。 |
+| **Windows (Win32)** | `Win32GenieAnimator` / `Win32Window` | 创建 `WS_EX_LAYERED` 顶层透明分层窗口并通过 `UpdateLayeredWindow`（预乘 BGRA32 + `AC_SRC_ALPHA`）逐帧呈现 `MacGenieEffectRenderer` 与 `MacWindowMaximizeRenderer` 合成结果；最小化时通过 `SHAppBarMessage` 自动识别任务栏边缘（底/顶/左/右），最大化时捕获起始与目标双帧快照并屏蔽原生 `DWMWA_TRANSITIONS_FORCEDISABLED` 闪烁，确保丝滑无撕裂切换。 |
+| **Linux (X11)** | `X11GenieAnimator` / `X11Window` | 查询 32 位 ARGB TrueColor 视觉（`XMatchVisualInfo`）并创建 `override_redirect` 透明叠加窗口，以 `XCreateImage` / `XPutImage` 60 FPS 呈现 6 种最小化变形帧与 6 种最大化双帧形变帧；当运行环境缺少 32 位 ARGB 视觉或桌面合成器时安全降级为无操作，自动回退至标准 `XIconifyWindow` / `_NET_WM_STATE_MAXIMIZED_*`。 |
 
 ---
 
@@ -633,6 +681,34 @@ MacConfig.EnableThemeTransition = true;
 MacConfig.ReduceMotionChanged += reduced =>
     Console.WriteLine($"减弱动态效果: {reduced}");
 MacConfig.ReduceMotion = true;
+```
+
+### 5.5 全局窗口最小化与全屏过渡联动（`MacConfig` / `MacAppBuilder`）
+
+除页面与浮层转场外，`MacConfig` 还统一管理窗口级 **6 种最小化动效**（`Genie`、`Scale`、`FadeSlide`、`Suck`、`FlipCollapse`、`None`）与 **6 种全屏 / 最大化动效**（`SmoothMorph`、`SpringZoom`、`LiquidExpand`、`CrossFade`、`GlassBlur`、`None`），任何设置页、主窗口与子窗口均可通过事件实时同步：
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Facades;
+
+// 1. 订阅全局最小化 / 全屏过渡变更事件，实时同步多处设置控件
+MacConfig.MinimizeEffectChanged += (effect, durationMs) =>
+    Console.WriteLine($"最小化动效已更新: {effect} ({durationMs} ms)");
+MacConfig.MaximizeEffectChanged += (effect, durationMs) =>
+    Console.WriteLine($"全屏过渡动效已更新: {effect} ({durationMs} ms)");
+
+// 2. 运行时动态调整并同步所有已附加窗口（时长自动钳位至 80..2000 ms）
+MacConfig.SetMinimizeEffect(MacWindowMinimizeEffect.Suck, durationMs: 360);
+MacConfig.SetMaximizeEffect(MacWindowMaximizeEffect.LiquidExpand, durationMs: 280);
+
+// 3. 在桌面窗口中即时触发实时预览
+window.PlayMinimizeEffectPreview();
+window.PlayMaximizeEffectPreview();
+
+// 4. 在应用启动阶段通过 MacAppBuilder 声明默认窗口过渡配置
+MacApp.Create()
+    .UseMinimizeEffect(MacWindowMinimizeEffect.Genie, durationMs: 360)
+    .UseMaximizeEffect(MacWindowMaximizeEffect.SmoothMorph, durationMs: 280);
 ```
 
 ---

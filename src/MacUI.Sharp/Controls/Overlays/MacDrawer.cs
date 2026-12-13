@@ -2,6 +2,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
@@ -213,6 +214,8 @@ public class MacDrawer : MacElement
 
     public SpringAnimation SlideProgress { get; }
 
+    public override bool HasActiveAnimation => !SlideProgress.IsSettled || base.HasActiveAnimation;
+
     /// <summary>
     /// Opens the drawer with smooth spring motion from its configured <see cref="Placement"/> edge.
     /// </summary>
@@ -222,7 +225,14 @@ public class MacDrawer : MacElement
             return;
 
         _isOpen = true;
-        SlideProgress.SetTarget(1.0);
+        if (MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
+            SlideProgress.SnapTo(1.0);
+        else
+            SlideProgress.SetTarget(1.0);
+
+        if (!Bounds.IsEmpty)
+            ArrangeDrawerPanel(Bounds);
+
         InvalidateMeasure();
         InvalidateVisual();
         OpenChanged?.Invoke(true);
@@ -240,7 +250,14 @@ public class MacDrawer : MacElement
         _isCloseHovered = false;
         _isClosePressed = false;
         Cursor = MacCursorType.Arrow;
-        SlideProgress.SetTarget(0.0);
+        if (MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
+            SlideProgress.SnapTo(0.0);
+        else
+            SlideProgress.SetTarget(0.0);
+
+        if (!Bounds.IsEmpty)
+            ArrangeDrawerPanel(Bounds);
+
         InvalidateMeasure();
         InvalidateVisual();
         OpenChanged?.Invoke(false);

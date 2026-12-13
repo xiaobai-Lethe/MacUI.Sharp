@@ -307,6 +307,8 @@ public class MacTourOverlay : MacElement
         Skipped?.Invoke();
     }
 
+    public override bool HasActiveAnimation => (_isActive && IsVisible) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_isActive || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)

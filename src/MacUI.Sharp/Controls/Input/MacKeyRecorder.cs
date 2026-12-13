@@ -323,6 +323,8 @@ public class MacKeyRecorder : MacElement
         InvalidateVisual();
     }
 
+    public override bool HasActiveAnimation => (_isRecording && IsVisible) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_isRecording || !IsVisible)

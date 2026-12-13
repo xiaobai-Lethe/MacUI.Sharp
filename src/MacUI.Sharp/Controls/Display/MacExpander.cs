@@ -236,6 +236,8 @@ public class MacExpander : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => !_expandSpring.IsSettled || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_expandSpring.IsSettled)

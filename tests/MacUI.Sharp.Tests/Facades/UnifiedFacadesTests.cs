@@ -654,6 +654,8 @@ public sealed class UnifiedFacadesTests : IDisposable
         public Func<bool>? HasPendingRenderCallback { get; set; }
         public MacWindowMinimizeEffect MinimizeEffect { get; set; }
         public int MinimizeEffectDurationMs { get; set; } = 360;
+        public MacWindowMaximizeEffect MaximizeEffect { get; set; } = MacWindowMaximizeEffect.SmoothMorph;
+        public int MaximizeEffectDurationMs { get; set; } = 280;
         public IMacNativeChildHost? NativeChildHost { get; set; }
         public IMacAccessibilityProvider? AccessibilityProvider { get; set; }
         public MacImageSource? WindowIcon { get; private set; }
@@ -713,6 +715,10 @@ public sealed class UnifiedFacadesTests : IDisposable
         }
 
         public void PlayMinimizeEffectPreview()
+        {
+        }
+
+        public void PlayMaximizeEffectPreview()
         {
         }
 

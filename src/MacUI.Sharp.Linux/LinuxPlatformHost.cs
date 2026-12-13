@@ -146,6 +146,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
         if (mainWindow == null)
             throw new ArgumentNullException(nameof(mainWindow));
 
+        using IDisposable uiSyncContext = MacDispatcher.InstallSynchronizationContext(this);
+
         if (mainWindow is WaylandWindow waylandMain)
         {
             RunWaylandLoop(waylandMain);

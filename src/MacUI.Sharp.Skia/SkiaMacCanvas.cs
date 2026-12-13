@@ -9,13 +9,17 @@ namespace MacUI.Sharp.Skia;
 /// SkiaSharp 3.x implementation of <see cref="IMacCanvas"/> engineered for photorealistic Apple macOS
 /// rendering across GPU (OpenGL/ANGLE) and CPU Software surfaces on .NET Framework 4.8 through .NET 11.
 /// </summary>
-public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
+public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDisposable
 {
     private const float GeometryEpsilon = 0.001f;
     private const float DrawFitTolerance = 0.02f;
+    private const int MaxSnapshotDimension = 4096;
     private static readonly SKSamplingOptions HighQualityImageSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
+    private static readonly SKSamplingOptions FastAnimationSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
 
     private readonly SKCanvas _canvas;
+    private readonly GRContext? _grContext;
+    private readonly SkiaTypefaceCache _typefaceCache;
     private readonly SkiaImageCache _imageCache;
     private readonly SquirclePathCache _squircleCache;
     private readonly SkiaTextMeasurer _textMeasurer;
@@ -65,6 +69,20 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
         SkiaTypefaceCache? typefaceCache,
         SkiaImageCache? imageCache,
         SquirclePathCache? squircleCache)
+        : this(canvas, typefaceCache, imageCache, squircleCache, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="SkiaMacCanvas"/> wrapping an existing <see cref="SKCanvas"/>
+    /// with optional custom caches and GPU <see cref="GRContext"/> for zero-readback transition snapshots.
+    /// </summary>
+    public SkiaMacCanvas(
+        SKCanvas canvas,
+        SkiaTypefaceCache? typefaceCache,
+        SkiaImageCache? imageCache,
+        SquirclePathCache? squircleCache,
+        GRContext? grContext)
     {
         if (canvas is null)
         {
@@ -72,7 +90,9 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
         }
 
         _canvas = canvas;
+        _grContext = grContext;
         SkiaTypefaceCache resolvedTypefaceCache = typefaceCache ?? SkiaTypefaceCache.Shared;
+        _typefaceCache = resolvedTypefaceCache;
         _imageCache = imageCache ?? SkiaImageCache.Shared;
         _squircleCache = squircleCache ?? SkiaResourceCaches.SharedSquircleCache;
         bool isSharedTypefaceCache = ReferenceEquals(resolvedTypefaceCache, SkiaTypefaceCache.Shared);
@@ -129,6 +149,144 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
     /// Gets the underlying <see cref="SKCanvas"/>.
     /// </summary>
     public SKCanvas NativeCanvas => _canvas;
+
+    /// <inheritdoc />
+    public IMacCanvasSnapshot? CaptureSnapshot(MacRect logicalBounds, Action<IMacCanvas> renderAction)
+    {
+        ThrowIfDisposed();
+        if (renderAction is null || logicalBounds.IsEmpty || logicalBounds.Width < 1f || logicalBounds.Height < 1f)
+            return null;
+
+        SKMatrix m = _canvas.TotalMatrix;
+        float scaleX = (float)Math.Sqrt(m.ScaleX * m.ScaleX + m.SkewY * m.SkewY);
+        float scaleY = (float)Math.Sqrt(m.ScaleY * m.ScaleY + m.SkewX * m.SkewX);
+        if (float.IsNaN(scaleX) || float.IsInfinity(scaleX) || scaleX < 0.25f) scaleX = 1f;
+        if (float.IsNaN(scaleY) || float.IsInfinity(scaleY) || scaleY < 0.25f) scaleY = 1f;
+        scaleX = MathHelper.Clamp(scaleX, 0.5f, 4f);
+        scaleY = MathHelper.Clamp(scaleY, 0.5f, 4f);
+
+        int pixelW = MathHelper.Clamp((int)Math.Ceiling(logicalBounds.Width * scaleX), 1, MaxSnapshotDimension);
+        int pixelH = MathHelper.Clamp((int)Math.Ceiling(logicalBounds.Height * scaleY), 1, MaxSnapshotDimension);
+
+        float effectiveScaleX = pixelW / logicalBounds.Width;
+        float effectiveScaleY = pixelH / logicalBounds.Height;
+
+        var colorType = _grContext is not null ? SKColorType.Rgba8888 : SKColorType.Bgra8888;
+        var info = new SKImageInfo(pixelW, pixelH, colorType, SKAlphaType.Premul);
+        using var surfaceProps = new SKSurfaceProperties(SKPixelGeometry.RgbHorizontal);
+
+        SKSurface? offscreen = null;
+        GRContext? snapshotGrContext = null;
+
+        try
+        {
+            if (_grContext is not null)
+            {
+                offscreen = SKSurface.Create(
+                    (GRRecordingContext)_grContext,
+                    budgeted: true,
+                    info,
+                    sampleCount: 0,
+                    origin: GRSurfaceOrigin.TopLeft,
+                    props: surfaceProps,
+                    shouldCreateWithMips: false);
+                if (offscreen is not null)
+                    snapshotGrContext = _grContext;
+            }
+
+            if (offscreen is null)
+            {
+                var cpuInfo = new SKImageInfo(pixelW, pixelH, SKColorType.Bgra8888, SKAlphaType.Premul);
+                offscreen = SKSurface.Create(cpuInfo, surfaceProps) ?? SKSurface.Create(cpuInfo);
+            }
+
+            if (offscreen is null)
+                return null;
+
+            SKCanvas subSkCanvas = offscreen.Canvas;
+            subSkCanvas.Clear(SKColors.Transparent);
+            subSkCanvas.Save();
+            subSkCanvas.Scale(effectiveScaleX, effectiveScaleY);
+            subSkCanvas.Translate(-logicalBounds.X, -logicalBounds.Y);
+
+            using (var subMacCanvas = new SkiaMacCanvas(subSkCanvas, _typefaceCache, _imageCache, _squircleCache, snapshotGrContext))
+            {
+                renderAction(subMacCanvas);
+            }
+
+            subSkCanvas.Restore();
+            offscreen.Flush();
+
+            SKImage? image = offscreen.Snapshot();
+            if (image is null)
+                return null;
+
+            return new SkiaCanvasSnapshot(image, logicalBounds.Size, snapshotGrContext);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            offscreen?.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    public bool TryDrawSnapshot(IMacCanvasSnapshot snapshot, MacRect destinationRect, float opacity = 1f)
+    {
+        ThrowIfDisposed();
+        if (snapshot is not SkiaCanvasSnapshot skSnap || skSnap.IsDisposed || destinationRect.IsEmpty)
+            return false;
+
+        // Protect against drawing a GPU texture belonging to a different GRContext (e.g. after device reset).
+        if (skSnap.GrContext is not null && !ReferenceEquals(skSnap.GrContext, _grContext))
+            return false;
+
+        float clampedOpacity = float.IsNaN(opacity) || float.IsInfinity(opacity)
+            ? 1f
+            : MathHelper.Clamp(opacity, 0f, 1f);
+        if (clampedOpacity <= 0.001f)
+            return true;
+
+        byte alpha = (byte)MathHelper.Clamp((int)Math.Round(clampedOpacity * 255f), 0, 255);
+        if (alpha == 0)
+            return true;
+
+        _imagePaint.Color = new SKColor(255, 255, 255, alpha);
+        _imagePaint.Shader = null;
+        _imagePaint.ImageFilter = null;
+        _canvas.DrawImage(skSnap.Image, ToSKRect(destinationRect), FastAnimationSampling, _imagePaint);
+        return true;
+    }
+
+    private sealed class SkiaCanvasSnapshot : IMacCanvasSnapshot
+    {
+        private SKImage? _image;
+
+        public SkiaCanvasSnapshot(SKImage image, MacSize logicalSize, GRContext? grContext)
+        {
+            _image = image;
+            LogicalSize = logicalSize;
+            GrContext = grContext;
+            PixelWidth = image.Width;
+            PixelHeight = image.Height;
+        }
+
+        public SKImage Image => _image ?? throw new ObjectDisposedException(nameof(SkiaCanvasSnapshot));
+        public GRContext? GrContext { get; }
+        public int PixelWidth { get; }
+        public int PixelHeight { get; }
+        public MacSize LogicalSize { get; }
+        public bool IsDisposed => _image is null;
+
+        public void Dispose()
+        {
+            SKImage? img = System.Threading.Interlocked.Exchange(ref _image, null);
+            img?.Dispose();
+        }
+    }
 
     public void Save()
     {

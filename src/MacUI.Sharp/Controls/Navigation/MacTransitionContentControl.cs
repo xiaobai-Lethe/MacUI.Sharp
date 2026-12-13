@@ -30,10 +30,14 @@ public class MacTransitionContentControl : MacElement
 
     private bool _hasRenderedOnce;
     private bool _isTransitioning;
+    private bool _cacheTransitionSnapshots = true;
     private double _elapsed;
     private double _activeDuration = DefaultDurationSeconds;
     private MacPageTransitionKind _activeKind = MacPageTransitionKind.None;
     private MacTransitionDirection _activeDirection = MacTransitionDirection.Forward;
+    private IMacCanvasSnapshot? _outgoingSnapshot;
+    private IMacCanvasSnapshot? _incomingSnapshot;
+    private MacRect _cachedSnapshotBounds = MacRect.Empty;
 
     /// <summary>
     /// Raised whenever an animated content transition finishes or is snapped to completion.
@@ -105,6 +109,24 @@ public class MacTransitionContentControl : MacElement
     }
 
     /// <summary>
+    /// Gets or sets whether outgoing and incoming pages are captured once into HiDPI offscreen GPU/raster
+    /// textures for zero-re-render 60-240 fps transition compositing (default <see langword="true"/>).
+    /// </summary>
+    public bool CacheTransitionSnapshots
+    {
+        get => _cacheTransitionSnapshots;
+        set
+        {
+            if (_cacheTransitionSnapshots == value)
+                return;
+
+            _cacheTransitionSnapshots = value;
+            if (!value)
+                DisposeTransitionSnapshots();
+        }
+    }
+
+    /// <summary>
     /// Gets a value indicating whether a content transition animation is currently in progress.
     /// </summary>
     public bool IsTransitioning => _isTransitioning;
@@ -146,6 +168,7 @@ public class MacTransitionContentControl : MacElement
             nextContent == null ||
             !_hasRenderedOnce)
         {
+            DisposeTransitionSnapshots();
             RemoveOutgoingImmediately();
 
             if (_current != null)
@@ -170,6 +193,7 @@ public class MacTransitionContentControl : MacElement
         }
 
         // Rapid re-navigation: immediately dispose any still-exiting view so children never leak.
+        DisposeTransitionSnapshots();
         RemoveOutgoingImmediately();
 
         _outgoing = _current;
@@ -308,32 +332,113 @@ public class MacTransitionContentControl : MacElement
                 _activeDirection,
                 _transitionDistance);
 
+            IMacCanvasSnapshotProvider? snapshotProvider = _cacheTransitionSnapshots
+                ? canvas as IMacCanvasSnapshotProvider
+                : null;
+
+            if (snapshotProvider != null &&
+                !_cachedSnapshotBounds.IsEmpty &&
+                !ApproximatelyRect(_cachedSnapshotBounds, clipRect))
+            {
+                DisposeTransitionSnapshots();
+            }
+
             if (_outgoing != null && _outgoing.IsVisible)
             {
                 MacElement outgoing = _outgoing;
-                MacPageTransitionEvaluator.ApplyLayerTransform(
-                    canvas,
-                    clipRect,
-                    transform.OutgoingOpacity,
-                    transform.OutgoingOffsetX,
-                    transform.OutgoingOffsetY,
-                    transform.OutgoingScaleX,
-                    transform.OutgoingScaleY,
-                    () => outgoing.Render(canvas));
+                bool renderedFromSnapshot = false;
+
+                if (snapshotProvider != null && !ContainsNativeHost(outgoing))
+                {
+                    if (_outgoingSnapshot == null)
+                    {
+                        _outgoingSnapshot = snapshotProvider.CaptureSnapshot(clipRect, c => outgoing.Render(c));
+                        if (_outgoingSnapshot != null)
+                            _cachedSnapshotBounds = clipRect;
+                    }
+
+                    if (_outgoingSnapshot != null)
+                    {
+                        renderedFromSnapshot = MacPageTransitionEvaluator.TryApplySnapshotTransform(
+                            canvas,
+                            snapshotProvider,
+                            _outgoingSnapshot,
+                            clipRect,
+                            transform.OutgoingOpacity,
+                            transform.OutgoingOffsetX,
+                            transform.OutgoingOffsetY,
+                            transform.OutgoingScaleX,
+                            transform.OutgoingScaleY);
+
+                        if (!renderedFromSnapshot)
+                        {
+                            _outgoingSnapshot.Dispose();
+                            _outgoingSnapshot = null;
+                        }
+                    }
+                }
+
+                if (!renderedFromSnapshot)
+                {
+                    MacPageTransitionEvaluator.ApplyLayerTransform(
+                        canvas,
+                        clipRect,
+                        transform.OutgoingOpacity,
+                        transform.OutgoingOffsetX,
+                        transform.OutgoingOffsetY,
+                        transform.OutgoingScaleX,
+                        transform.OutgoingScaleY,
+                        () => outgoing.Render(canvas));
+                }
             }
 
             if (_current != null && _current.IsVisible)
             {
                 MacElement current = _current;
-                MacPageTransitionEvaluator.ApplyLayerTransform(
-                    canvas,
-                    clipRect,
-                    transform.IncomingOpacity,
-                    transform.IncomingOffsetX,
-                    transform.IncomingOffsetY,
-                    transform.IncomingScaleX,
-                    transform.IncomingScaleY,
-                    () => current.Render(canvas));
+                bool renderedFromSnapshot = false;
+
+                if (snapshotProvider != null && !ContainsNativeHost(current))
+                {
+                    if (_incomingSnapshot == null)
+                    {
+                        _incomingSnapshot = snapshotProvider.CaptureSnapshot(clipRect, c => current.Render(c));
+                        if (_incomingSnapshot != null)
+                            _cachedSnapshotBounds = clipRect;
+                    }
+
+                    if (_incomingSnapshot != null)
+                    {
+                        renderedFromSnapshot = MacPageTransitionEvaluator.TryApplySnapshotTransform(
+                            canvas,
+                            snapshotProvider,
+                            _incomingSnapshot,
+                            clipRect,
+                            transform.IncomingOpacity,
+                            transform.IncomingOffsetX,
+                            transform.IncomingOffsetY,
+                            transform.IncomingScaleX,
+                            transform.IncomingScaleY);
+
+                        if (!renderedFromSnapshot)
+                        {
+                            _incomingSnapshot.Dispose();
+                            _incomingSnapshot = null;
+                        }
+                    }
+                }
+
+                if (!renderedFromSnapshot)
+                {
+                    MacPageTransitionEvaluator.ApplyLayerTransform(
+                        canvas,
+                        clipRect,
+                        transform.IncomingOpacity,
+                        transform.IncomingOffsetX,
+                        transform.IncomingOffsetY,
+                        transform.IncomingScaleX,
+                        transform.IncomingScaleY,
+                        () => current.Render(canvas));
+                }
             }
         }
         finally
@@ -349,10 +454,12 @@ public class MacTransitionContentControl : MacElement
         {
             _outgoing = null;
             _isTransitioning = false;
+            DisposeTransitionSnapshots();
         }
         else if (ReferenceEquals(_current, child))
         {
             _current = null;
+            DisposeTransitionSnapshots();
         }
     }
 
@@ -363,6 +470,7 @@ public class MacTransitionContentControl : MacElement
         _current = null;
         _isTransitioning = false;
         _elapsed = 0.0;
+        DisposeTransitionSnapshots();
     }
 
     private void RemoveOutgoingImmediately()
@@ -377,6 +485,7 @@ public class MacTransitionContentControl : MacElement
 
     private void CompleteTransition()
     {
+        DisposeTransitionSnapshots();
         RemoveOutgoingImmediately();
 
         bool wasTransitioning = _isTransitioning;
@@ -389,6 +498,30 @@ public class MacTransitionContentControl : MacElement
         {
             TransitionCompleted?.Invoke();
         }
+    }
+
+    private void DisposeTransitionSnapshots()
+    {
+        _outgoingSnapshot?.Dispose();
+        _outgoingSnapshot = null;
+        _incomingSnapshot?.Dispose();
+        _incomingSnapshot = null;
+        _cachedSnapshotBounds = MacRect.Empty;
+    }
+
+    private static bool ContainsNativeHost(MacElement element)
+    {
+        if (element is MacNativeControlHost)
+            return true;
+
+        IReadOnlyList<MacElement> children = element.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (ContainsNativeHost(children[i]))
+                return true;
+        }
+
+        return false;
     }
 
     private static double ClampDuration(double value)

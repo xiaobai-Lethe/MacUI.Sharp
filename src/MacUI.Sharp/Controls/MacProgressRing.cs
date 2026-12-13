@@ -63,6 +63,8 @@ public class MacProgressRing : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => (_isAnimating && IsVisible) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_isAnimating || !IsVisible)

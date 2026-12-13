@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.3.0-rc.1</Version>
+    <Version>0.3.0-rc.2</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.3-RC (0.3.0-rc.1): 新增全套 Apple 级过渡动画引擎！补齐 IMacCanvas/SkiaMacCanvas 图层透明度合成 SaveLayer、新增 MacTransitionContentControl 支持 8 种过渡效果（上下轻滑/左右推进/柔和淡入/微缩放淡入/苹果弹簧/景深卡片/轻翻页/无动画）、MacTabView 方向感知标签滑切、MacWindowRoot 弹窗微缩放与顶部 Sheet 滑出进出场动画、MacPopupLayer 菜单轻弹、主题平滑过渡、MacConfig.ReduceMotion 无障碍开关，以及 Demo 14 页导航联动与内置「过渡动画预览实验室」。 | Full Apple-grade transition animation system: GPU-accelerated IMacCanvas.SaveLayer opacity compositing, MacTransitionContentControl with 8 transition modes (SlideVertical, SlideHorizontal, CrossFade, ZoomFade, SpringReveal, ScalePush, FlipFade, None), directional MacTabView content sliding, MacWindowRoot modal spring-pop / top Sheet slide enter-exit &amp; theme cross-veil, MacPopupLayer pop-in, MacConfig.ReduceMotion accessibility switch, and live Transition Animation Studio in the 14-page bilingual Demo.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.3-RC2 (0.3.0-rc.2): 全屏与最小化 6×6 多风格动效体系、120–240 Hz 丝滑帧率全面优化、Settings 抽屉与 31 个控件动画唤醒修复，以及 UI 线程 SynchronizationContext 与异步后台调度！新增 6 种全屏/最大化平滑过渡（丝滑双帧形变/苹果弹簧弹跳/液态玻璃展开光扫/柔和交叉淡化/毛玻璃景深聚焦/原生）与 6 种最小化动效（神奇/缩放/轻滑淡出/旋涡吸点/轻翻折/原生）；新增 IMacCanvasSnapshotProvider GPU 离屏快照缓存消除液态玻璃页面切换掉帧；Win32 分层动画零拷贝直绘 DIB + 脏区局部清屏 + 1/4 分辨率预模糊 + timeBeginPeriod(1)/DwmFlush 垂直同步；修复 MacDrawer 等 31 个控件缺失 HasActiveAnimation 导致静止页点击「设置」不弹出的问题；新增 MacUiSynchronizationContext 与 MacDispatcher.RunBackgroundAsync 防止耗时同步调用卡死 UI。 | Smooth 6x6 window minimize &amp; fullscreen/maximize animation system, locked 60-240 fps frame pacing &amp; GPU transition snapshot caching, fix for Settings Drawer &amp; 30 other controls missing HasActiveAnimation on idle pages, and first-class UI-thread SynchronizationContext + MacDispatcher.RunBackgroundAsync background worker helpers.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

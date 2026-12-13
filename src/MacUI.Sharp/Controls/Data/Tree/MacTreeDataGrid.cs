@@ -1138,6 +1138,8 @@ public sealed class MacTreeDataGrid : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => _chevronSprings.Count > 0 || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (_chevronSprings.Count == 0)

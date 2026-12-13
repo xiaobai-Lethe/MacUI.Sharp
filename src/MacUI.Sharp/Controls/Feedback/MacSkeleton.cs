@@ -102,6 +102,8 @@ public class MacSkeleton : MacElement
         }
     }
 
+    public override bool HasActiveAnimation => (_isAnimated && IsVisible) || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (!_isAnimated || !IsVisible || deltaTime <= 0.0 || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime))

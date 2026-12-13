@@ -638,6 +638,19 @@ public sealed class MacCollapse : MacElement
         }
     }
 
+    public override bool HasActiveAnimation
+    {
+        get
+        {
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (!_items[i].ExpandSpring.IsSettled)
+                    return true;
+            }
+            return base.HasActiveAnimation;
+        }
+    }
+
     public override void OnAnimationTick(double deltaTime)
     {
         bool anyStepped = false;

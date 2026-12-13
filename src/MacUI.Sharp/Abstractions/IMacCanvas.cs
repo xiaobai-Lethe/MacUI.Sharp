@@ -67,3 +67,35 @@ public interface IMacCanvas
         MacCornerRadius? clipRadius = null,
         bool squircle = true);
 }
+
+/// <summary>
+/// Represents a cached offscreen GPU or raster texture snapshot captured from an <see cref="IMacCanvasSnapshotProvider"/>
+/// so animated page and tab transitions composite at 60-240 fps without re-rendering full Liquid Glass subtrees.
+/// </summary>
+public interface IMacCanvasSnapshot : IDisposable
+{
+    int PixelWidth { get; }
+    int PixelHeight { get; }
+    MacSize LogicalSize { get; }
+}
+
+/// <summary>
+/// Optional capability interface implemented by hardware/software <see cref="IMacCanvas"/> implementations
+/// (such as <c>SkiaMacCanvas</c>) enabling single-capture, multi-frame GPU-textured transition compositing.
+/// </summary>
+public interface IMacCanvasSnapshotProvider
+{
+    /// <summary>
+    /// Captures the drawing commands emitted by <paramref name="renderAction"/> within <paramref name="logicalBounds"/>
+    /// into a reusable HiDPI-matched offscreen GPU or raster snapshot. Returns <see langword="null"/> if capture is
+    /// unavailable for the current surface or bounds.
+    /// </summary>
+    IMacCanvasSnapshot? CaptureSnapshot(MacRect logicalBounds, Action<IMacCanvas> renderAction);
+
+    /// <summary>
+    /// Composites a previously captured <paramref name="snapshot"/> into <paramref name="destinationRect"/>
+    /// with the specified <paramref name="opacity"/> (<c>0..1</c>) using fast hardware bilinear filtering.
+    /// Returns <see langword="false"/> if the snapshot is no longer compatible with this canvas context.
+    /// </summary>
+    bool TryDrawSnapshot(IMacCanvasSnapshot snapshot, MacRect destinationRect, float opacity = 1f);
+}

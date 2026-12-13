@@ -391,4 +391,63 @@ public static class MacPageTransitionEvaluator
             canvas.Restore();
         }
     }
+
+    /// <summary>
+    /// Composites a pre-captured <see cref="IMacCanvasSnapshot"/> with group opacity, offset translation,
+    /// and center-pivoted scaling around <paramref name="bounds"/> in a single textured draw call with
+    /// zero offscreen <see cref="IMacCanvas.SaveLayer"/> allocations or per-frame backdrop re-blurs.
+    /// Returns <see langword="false"/> if the snapshot could not be drawn so the caller can fall back cleanly.
+    /// </summary>
+    public static bool TryApplySnapshotTransform(
+        IMacCanvas canvas,
+        IMacCanvasSnapshotProvider provider,
+        IMacCanvasSnapshot snapshot,
+        MacRect bounds,
+        float opacity,
+        float offsetX,
+        float offsetY,
+        float scaleX,
+        float scaleY)
+    {
+        if (canvas == null || provider == null || snapshot == null || bounds.IsEmpty)
+            return false;
+
+        float safeOpacity = float.IsNaN(opacity) || float.IsInfinity(opacity)
+            ? 1f
+            : MathHelper.Clamp(opacity, 0f, 1f);
+        if (safeOpacity <= 0.001f)
+            return true;
+
+        float safeOx = float.IsNaN(offsetX) || float.IsInfinity(offsetX) ? 0f : offsetX;
+        float safeOy = float.IsNaN(offsetY) || float.IsInfinity(offsetY) ? 0f : offsetY;
+        float safeSx = float.IsNaN(scaleX) || float.IsInfinity(scaleX) || scaleX <= 0.0001f ? 1f : scaleX;
+        float safeSy = float.IsNaN(scaleY) || float.IsInfinity(scaleY) || scaleY <= 0.0001f ? 1f : scaleY;
+
+        bool hasTranslate = Math.Abs(safeOx) > 0.01f || Math.Abs(safeOy) > 0.01f;
+        bool hasScale = Math.Abs(safeSx - 1f) > 0.0005f || Math.Abs(safeSy - 1f) > 0.0005f;
+
+        if (!hasTranslate && !hasScale)
+            return provider.TryDrawSnapshot(snapshot, bounds, safeOpacity);
+
+        canvas.Save();
+        try
+        {
+            if (hasTranslate)
+                canvas.Translate(safeOx, safeOy);
+
+            if (hasScale)
+            {
+                MacPoint center = bounds.Center;
+                canvas.Translate(center.X, center.Y);
+                canvas.Scale(safeSx, safeSy);
+                canvas.Translate(-center.X, -center.Y);
+            }
+
+            return provider.TryDrawSnapshot(snapshot, bounds, safeOpacity);
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
 }

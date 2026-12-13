@@ -202,6 +202,24 @@ public class MacToastManager : MacElement
         }
     }
 
+    public override bool HasActiveAnimation
+    {
+        get
+        {
+            for (int i = 0; i < _items.Count; i++)
+            {
+                MacToastItem item = _items[i];
+                if (item.IsDismissing || !item.EnterProgress.IsSettled)
+                    return true;
+                if (item.DurationSeconds > 0.0 &&
+                    !double.IsInfinity(item.DurationSeconds) &&
+                    !string.Equals(_hoveredId, item.Id, StringComparison.Ordinal))
+                    return true;
+            }
+            return base.HasActiveAnimation;
+        }
+    }
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0 || _items.Count == 0)

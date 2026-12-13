@@ -1235,6 +1235,8 @@ public class MacTreeView : MacElement
         return -1;
     }
 
+    public override bool HasActiveAnimation => _chevronSprings.Count > 0 || base.HasActiveAnimation;
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (_chevronSprings.Count == 0)

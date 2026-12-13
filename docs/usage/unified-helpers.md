@@ -253,30 +253,54 @@ using IDisposable contextScope = MacUIContext.Register(
 
 ---
 
-## 4. 线程调度、防抖与节流：`MacDispatcher`
+## 4. 异步多线程防卡顿、防抖与节流：`MacDispatcher`
 
-在 `MacApp.Run()` 运行期间，`MacDispatcher` 会自动绑定到当前的 `IPlatformHost`；在没有宿主的单元测试环境下，则会直接在当前线程内联执行，方便编写同步断言。
+MacUI.Sharp 采用标准的桌面 UI 单线程渲染 + 后台异步线程模型（与 WPF / Avalonia 一致）：在 `Win32PlatformHost.Run` 和 `LinuxPlatformHost.Run` 启动期间，框架会自动安装 **`MacUiSynchronizationContext`** 并绑定 `MacDispatcher`。
 
-### 4.1 后台线程切回 UI 线程
+- **原生 `async` / `await` 自动回切 UI 线程**：在按钮点击等事件里 `await Task.Run(...)` 或 `await httpClient.GetStringAsync(...)` 后，代码会自动恢复在 UI 线程上，直接更新控件即可，既不会阻塞窗口消息循环，也无需手写繁琐的线程切换；
+- **一键后台卸载（`RunBackgroundAsync`）**：把同步耗时操作（数据库查询、文件读写、大数组计算）扔进线程池执行，完成后自动把结果或异常安全切回 UI 线程；
+- **线程安全检查**：提供 `MacDispatcher.CheckAccess()`、`MacDispatcher.VerifyAccess()` 与 `MacDispatcher.UiThreadId`；在无头单元测试环境下则自动内联执行。
+
+### 4.1 推荐写法：直接 `async / await` 或 `RunBackgroundAsync`
 
 ```csharp
 using System.Threading.Tasks;
 using MacUI.Sharp.Facades;
 
-// 投递到 UI 线程，不等待结果
-Task.Run(() =>
+// 方式 1：直接在事件中 async/await（自动由 MacUiSynchronizationContext 切回 UI 线程）
+loadButton.Clicked += async () =>
 {
-    string data = LoadDataFromDisk();
-    MacDispatcher.Post(() =>
+    loadButton.IsEnabled = false;
+    try
+    {
+        string result = await Task.Run(() => HeavySyncQuery());
+        statusLabel.Text = result;      // 已安全回到 UI 线程！
+        MacMessage.Success("加载完成");
+    }
+    finally
+    {
+        loadButton.IsEnabled = true;
+    }
+};
+
+// 方式 2：使用 MacDispatcher.RunBackgroundAsync 一行卸载耗时任务并自动回切 UI
+await MacDispatcher.RunBackgroundAsync(
+    work: () => LoadDataFromDisk(),
+    onUiCompleted: data =>
     {
         statusLabel.Text = data;
         MacMessage.Success("加载完成");
-    });
-});
+    },
+    onUiError: ex => MacMessage.Error($"加载失败：{ex.Message}"));
 
-// 异步等待 UI 线程执行并取回返回值（Task / Task<T>）
+// 方式 3：在任意后台线程手动投递或异步等待 UI 线程执行
+MacDispatcher.Post(() => statusLabel.Text = "后台推送更新");
 string title = await MacDispatcher.InvokeAsync(() => root.TitleBar.Title);
-await MacDispatcher.InvokeAsync(() => statusLabel.Text = "已更新");
+await MacDispatcher.InvokeTaskAsync(async () =>
+{
+    await Task.Delay(100);
+    statusLabel.Text = "异步 UI 操作完成";
+});
 ```
 
 ### 4.2 输入防抖（`Debounce`）与高频节流（`Throttle`）
