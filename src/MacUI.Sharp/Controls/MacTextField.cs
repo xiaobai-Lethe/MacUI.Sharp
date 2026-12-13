@@ -1,6 +1,7 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Localization;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Text;
 using MacUI.Sharp.Theme;
@@ -141,6 +142,11 @@ public class MacTextField : MacElement
     public bool CanUndo => _undoStack.CanUndo;
 
     public bool CanRedo => _undoStack.CanRedo;
+
+    /// <summary>
+    /// Enables the built-in bilingual right-click edit context menu (Undo, Redo, Cut, Copy, Paste, Select All).
+    /// </summary>
+    public bool EnableDefaultContextMenu { get; set; } = true;
 
     /// <summary>
     /// Current in-progress native IME pre-edit composition text, or empty when not composing.
@@ -309,7 +315,37 @@ public class MacTextField : MacElement
 
     public override void OnPointerPressed(MacPointerEventArgs e)
     {
-        if (e.Button != MacPointerButton.Left || !IsEnabled)
+        if (e == null || !IsEnabled)
+            return;
+
+        if (e.Button == MacPointerButton.Right)
+        {
+            if (EnableDefaultContextMenu)
+            {
+                bool hasSelection = !_selection.IsEmpty;
+                if (MacTextEditContextMenu.TryShow(
+                    this,
+                    e.Position,
+                    canUndo: CanUndo,
+                    canRedo: CanRedo,
+                    canCut: !_isPassword && hasSelection,
+                    canCopy: !_isPassword && hasSelection,
+                    canPaste: MacTextEditContextMenu.HasClipboardText(ResolveClipboard()),
+                    canSelectAll: _text.Length > 0,
+                    onUndo: () => Undo(),
+                    onRedo: () => Redo(),
+                    onCut: Cut,
+                    onCopy: Copy,
+                    onPaste: Paste,
+                    onSelectAll: SelectAll))
+                {
+                    e.Handled = true;
+                }
+            }
+            return;
+        }
+
+        if (e.Button != MacPointerButton.Left)
             return;
 
         ClearImeCompositionState();
@@ -928,5 +964,68 @@ public class MacTextField : MacElement
         ResetCaretBlink();
         InvalidateVisual();
         TextChanged?.Invoke(_text);
+    }
+}
+
+internal static class MacTextEditContextMenu
+{
+    public static bool TryShow(
+        MacElement owner,
+        MacPoint position,
+        bool canUndo,
+        bool canRedo,
+        bool canCut,
+        bool canCopy,
+        bool canPaste,
+        bool canSelectAll,
+        Action onUndo,
+        Action onRedo,
+        Action onCut,
+        Action onCopy,
+        Action onPaste,
+        Action onSelectAll)
+    {
+        MacWindowRoot? root = MacWindowRoot.FindFor(owner);
+        if (root == null)
+            return false;
+
+        MacLocalization loc = MacLocalization.Current;
+        Action Wrap(Action action) => () =>
+        {
+            root.FocusManager.SetFocus(owner);
+            action();
+        };
+
+        var menu = new MacContextMenu
+        {
+            LocalTheme = owner.LocalTheme
+        };
+
+        menu.AddItem(loc.Pick("撤销", "Undo"), Wrap(onUndo), "Ctrl+Z", isEnabled: canUndo, id: "edit.undo");
+        menu.AddItem(loc.Pick("重做", "Redo"), Wrap(onRedo), "Ctrl+Y", isEnabled: canRedo, id: "edit.redo");
+        menu.AddSeparator();
+        menu.AddItem(loc.Pick("剪切", "Cut"), Wrap(onCut), "Ctrl+X", isEnabled: canCut, id: "edit.cut");
+        menu.AddItem(loc.Pick("复制", "Copy"), Wrap(onCopy), "Ctrl+C", isEnabled: canCopy, id: "edit.copy");
+        menu.AddItem(loc.Pick("粘贴", "Paste"), Wrap(onPaste), "Ctrl+V", isEnabled: canPaste, id: "edit.paste");
+        menu.AddSeparator();
+        menu.AddItem(loc.Pick("全选", "Select All"), Wrap(onSelectAll), "Ctrl+A", isEnabled: canSelectAll, id: "edit.selectAll");
+
+        menu.Show(root.PopupLayer, position);
+        return true;
+    }
+
+    public static bool HasClipboardText(IMacClipboard clipboard)
+    {
+        if (clipboard == null)
+            return false;
+
+        try
+        {
+            return !string.IsNullOrEmpty(clipboard.GetText());
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

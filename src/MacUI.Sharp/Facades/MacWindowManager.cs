@@ -325,8 +325,32 @@ public static class MacWindowManager
                 "MacWindowManager is not bound to an IPlatformHost. Call MacWindowManager.BindHost(host) or launch via MacApp.Create().Run().");
         }
 
-        if (options.Backdrop == MacWindowBackdropType.None && MacConfig.Backdrop != MacWindowBackdropType.None)
-            options.Backdrop = MacConfig.Backdrop;
+        MacWindowOptions effectiveOptions = new()
+        {
+            Title = options.Title,
+            Width = options.Width,
+            Height = options.Height,
+            MinWidth = options.MinWidth,
+            MinHeight = options.MinHeight,
+            BorderlessCustomChrome = options.BorderlessCustomChrome,
+            Resizable = options.Resizable,
+            StartCentered = options.StartCentered,
+            TitleBarHeight = options.TitleBarHeight,
+            TransitionOptions = options.TransitionOptions,
+            Icon = options.Icon,
+            Backdrop = options.Backdrop != MacWindowBackdropType.None ? options.Backdrop : MacConfig.Backdrop,
+            OwnerHandle = options.OwnerHandle,
+            IsModal = modal || options.IsModal
+        };
+
+        if (owner != null && effectiveOptions.OwnerHandle == IntPtr.Zero)
+        {
+            IPlatformWindow? ownerWindow = ResolveOwnerWindow(owner);
+            if (ownerWindow != null && ownerWindow.NativeHandle != IntPtr.Zero)
+            {
+                effectiveOptions.OwnerHandle = ownerWindow.NativeHandle;
+            }
+        }
 
         var platformOptions = new MacPlatformOptions
         {
@@ -335,14 +359,14 @@ public static class MacWindowManager
             EnablePerMonitorDpi = true
         };
 
-        IPlatformWindow window = host.CreateWindow(options, platformOptions);
+        IPlatformWindow window = host.CreateWindow(effectiveOptions, platformOptions);
         var root = new MacWindowRoot(MacConfig.Theme);
-        root.TitleBar.Title = options.Title ?? string.Empty;
+        root.TitleBar.Title = effectiveOptions.Title ?? string.Empty;
 
-        if (options.Icon != null)
-            root.SetWindowIcon(options.Icon);
-        if (options.Backdrop != MacWindowBackdropType.None)
-            root.SetBackdrop(options.Backdrop);
+        if (effectiveOptions.Icon != null)
+            root.SetWindowIcon(effectiveOptions.Icon);
+        if (effectiveOptions.Backdrop != MacWindowBackdropType.None)
+            root.SetBackdrop(effectiveOptions.Backdrop);
 
         var feedbackHost = new MacFeedbackHost();
         IDisposable configBinding = MacConfig.AttachWindow(root, window);
@@ -361,7 +385,7 @@ public static class MacWindowManager
                 window,
                 feedbackHost,
                 binding: configBinding,
-                isModal: modal,
+                isModal: effectiveOptions.IsModal,
                 owner: owner,
                 ownsWindow: true);
 
@@ -505,6 +529,23 @@ public static class MacWindowManager
         {
             WindowClosed?.Invoke(managed);
         }
+    }
+
+    private static IPlatformWindow? ResolveOwnerWindow(MacWindowRoot owner)
+    {
+        lock (Sync)
+        {
+            for (int i = ManagedWindows.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(ManagedWindows[i].Root, owner))
+                    return ManagedWindows[i].Window;
+            }
+        }
+
+        if (ReferenceEquals(MacUIContext.Root, owner) && MacUIContext.Window != null)
+            return MacUIContext.Window;
+
+        return owner.AttachedWindow;
     }
 
     private static void SwitchUiContext(MacManagedWindow managed, IPlatformHost? host)

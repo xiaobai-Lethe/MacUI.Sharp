@@ -620,6 +620,34 @@ public class MacTagInput : MacElement
         return y + ChipHeight;
     }
 
+    public override MacRect? GetImeCaretRect()
+    {
+        if (!IsFocused || !IsEnabled || Bounds.IsEmpty)
+            return null;
+
+        UpdateLayoutHitRects(Bounds);
+        if (_inputRect.IsEmpty)
+            return null;
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle textStyle = BuildInputStyle(theme, theme.LabelColor);
+        int clampedCaret = MathHelper.Clamp(_caretIndex, 0, _inputText.Length);
+        float caretOffsetX = _inputText.Length > 0
+            ? MacTextMetrics.MeasurePrefixWidth(_inputText, clampedCaret, textStyle)
+            : 0.5f;
+        float scrollShift = caretOffsetX > _inputRect.Width - 4f
+            ? caretOffsetX - (_inputRect.Width - 4f)
+            : 0f;
+
+        float caretX = MathHelper.Clamp(_inputRect.X + caretOffsetX - scrollShift, _inputRect.Left, _inputRect.Right);
+        float caretH = Math.Min(Math.Max(1f, _inputRect.Height - 4f), textStyle.FontSize * 1.2f);
+        float rawCaretY = _inputRect.Y + (_inputRect.Height - caretH) * 0.5f;
+        float minY = Bounds.Top + FieldPadY;
+        float maxY = Math.Max(minY, Bounds.Bottom - FieldPadY - caretH);
+        float caretY = MathHelper.Clamp(rawCaretY, minY, maxY);
+        return new MacRect(caretX, caretY, 1.5f, Math.Max(1f, caretH));
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
         base.ArrangeOverride(bounds);

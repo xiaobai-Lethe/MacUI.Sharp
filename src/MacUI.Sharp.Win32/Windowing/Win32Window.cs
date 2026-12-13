@@ -103,6 +103,8 @@ public sealed class Win32Window : IPlatformWindow
     private bool _isShown;
     private bool _isClosed;
     private bool _disposed;
+    private bool _inSizeMove;
+    private bool _ownerDisabledByModal;
     private char _pendingHighSurrogate;
     private int _pressedButtonMask;
     private MacPointerButton _lastClickButton = MacPointerButton.None;
@@ -169,8 +171,13 @@ public sealed class Win32Window : IPlatformWindow
             y = Math.Max(0, (screenH - initialH) / 2);
         }
 
+        IntPtr ownerHandle = _windowOptions.OwnerHandle != IntPtr.Zero && Win32Native.IsWindow(_windowOptions.OwnerHandle)
+            ? _windowOptions.OwnerHandle
+            : IntPtr.Zero;
+        uint exStyle = ownerHandle != IntPtr.Zero ? 0u : Win32Native.WS_EX_APPWINDOW;
+
         _hwnd = Win32Native.CreateWindowExW(
-            Win32Native.WS_EX_APPWINDOW,
+            exStyle,
             _className,
             _title,
             style,
@@ -178,7 +185,7 @@ public sealed class Win32Window : IPlatformWindow
             y,
             initialW,
             initialH,
-            IntPtr.Zero,
+            ownerHandle,
             IntPtr.Zero,
             _hInstance,
             IntPtr.Zero);
@@ -229,7 +236,8 @@ public sealed class Win32Window : IPlatformWindow
             _hwnd,
             Math.Max(1, _pixelWidth),
             Math.Max(1, _pixelHeight),
-            _platformOptions);
+            _platformOptions,
+            preferDirectComposition: _windowOptions.Backdrop != MacWindowBackdropType.None);
 
         _presenter = presenter;
         BackendDiagnostics = diagnostics;
@@ -241,7 +249,7 @@ public sealed class Win32Window : IPlatformWindow
 
     public float DpiScale => _dpiScale;
 
-    public bool SupportsPerPixelTransparency => false;
+    public bool SupportsPerPixelTransparency => _backdrop != MacWindowBackdropType.None;
 
     public MacWindowState WindowState => _windowState;
 
@@ -287,6 +295,7 @@ public sealed class Win32Window : IPlatformWindow
     }
 
     internal bool IsClosed => _isClosed || _disposed;
+    internal bool IsDisposed => _disposed;
     internal bool NeedsRender => _needsRender;
     internal bool RenderOnDemand => _platformOptions.RenderOnDemand;
     internal bool CanRender => !_disposed && !_isClosed && _isShown && _hwnd != IntPtr.Zero &&
@@ -317,6 +326,15 @@ public sealed class Win32Window : IPlatformWindow
             return;
 
         _isShown = true;
+
+        if (_windowOptions.IsModal &&
+            _windowOptions.OwnerHandle != IntPtr.Zero &&
+            !_ownerDisabledByModal &&
+            Win32Native.IsWindow(_windowOptions.OwnerHandle))
+        {
+            Win32Native.EnableWindow(_windowOptions.OwnerHandle, false);
+            _ownerDisabledByModal = true;
+        }
 
         // Pre-render the first frame into the swap chain before revealing the HWND so DWM
         // never flashes an uninitialized blank white frame on window startup.
@@ -554,6 +572,7 @@ public sealed class Win32Window : IPlatformWindow
             return;
 
         Win32Native.ApplyDwmBackdrop(_hwnd, backdrop);
+        Invalidate();
     }
 
     /// <summary>
@@ -663,6 +682,7 @@ public sealed class Win32Window : IPlatformWindow
             return;
 
         _disposed = true;
+        RestoreModalOwner();
         ReplaceMinimizedSnapshot(null);
         ReleaseTaskbarList3();
         _uiaProvider = null;
@@ -677,6 +697,19 @@ public sealed class Win32Window : IPlatformWindow
 
         DestroyOwnedIcons();
         Win32Native.UnregisterClassW(_className, _hInstance);
+    }
+
+    private void RestoreModalOwner()
+    {
+        if (!_ownerDisabledByModal || _windowOptions.OwnerHandle == IntPtr.Zero)
+            return;
+
+        _ownerDisabledByModal = false;
+        if (Win32Native.IsWindow(_windowOptions.OwnerHandle))
+        {
+            Win32Native.EnableWindow(_windowOptions.OwnerHandle, true);
+            Win32Native.SetForegroundWindow(_windowOptions.OwnerHandle);
+        }
     }
 
     private void RegisterWindowClass()
@@ -785,6 +818,15 @@ public sealed class Win32Window : IPlatformWindow
                 break;
             }
 
+            case Win32Native.WM_ENTERSIZEMOVE:
+                _inSizeMove = true;
+                return IntPtr.Zero;
+
+            case Win32Native.WM_EXITSIZEMOVE:
+                _inSizeMove = false;
+                Invalidate();
+                return IntPtr.Zero;
+
             case Win32Native.WM_SIZE:
             {
                 int sizeType = wParam.ToInt32();
@@ -806,7 +848,10 @@ public sealed class Win32Window : IPlatformWindow
                     _pixelHeight = newH;
                     _presenter?.Resize(_pixelWidth, _pixelHeight);
                     Resized?.Invoke(ClientSize);
-                    Invalidate();
+                    if (_inSizeMove && _isShown)
+                        RenderNow();
+                    else
+                        Invalidate();
                 }
                 return IntPtr.Zero;
             }
@@ -1066,11 +1111,13 @@ public sealed class Win32Window : IPlatformWindow
                 if (closingArgs.Cancel)
                     return IntPtr.Zero;
 
+                RestoreModalOwner();
                 Win32Native.DestroyWindow(hWnd);
                 return IntPtr.Zero;
             }
 
             case Win32Native.WM_DESTROY:
+                RestoreModalOwner();
                 if (!_isClosed)
                 {
                     _isClosed = true;

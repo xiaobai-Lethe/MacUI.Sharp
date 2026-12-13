@@ -201,6 +201,8 @@ public static class X11Native
     public const string XNInputStyle = "inputStyle";
     public const string XNClientWindow = "clientWindow";
     public const string XNFocusWindow = "focusWindow";
+    public const string XNPreeditAttributes = "preeditAttributes";
+    public const string XNSpotLocation = "spotLocation";
 
     // Xutf8LookupString status_return values
     public const int XBufferOverflow = -1;
@@ -293,6 +295,13 @@ public static class X11Native
         public IntPtr decorations;
         public IntPtr input_mode;
         public IntPtr status;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XPoint
+    {
+        public short x;
+        public short y;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -655,6 +664,9 @@ public static class X11Native
     public static extern void XSetWMNormalHints(IntPtr display, IntPtr window, ref XSizeHints hints);
 
     [DllImport(LibX11)]
+    public static extern int XSetTransientForHint(IntPtr display, IntPtr w, IntPtr propWindow);
+
+    [DllImport(LibX11)]
     public static extern int XChangeProperty(
         IntPtr display,
         IntPtr window,
@@ -804,6 +816,20 @@ public static class X11Native
 
     [DllImport(LibX11, EntryPoint = "XDestroyIC")]
     public static extern void XDestroyIC(IntPtr ic);
+
+    [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XVaCreateNestedList", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XVaCreateNestedList(
+        int unused,
+        string name1,
+        IntPtr value1,
+        IntPtr terminator);
+
+    [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XSetICValues", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XSetICValues(
+        IntPtr ic,
+        string name1,
+        IntPtr value1,
+        IntPtr terminator);
 
     [DllImport(LibX11, EntryPoint = "XSetICFocus")]
     public static extern void XSetICFocus(IntPtr ic);

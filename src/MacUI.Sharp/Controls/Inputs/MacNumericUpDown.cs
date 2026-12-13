@@ -582,6 +582,32 @@ public class MacNumericUpDown : MacElement
         }
     }
 
+    public override MacRect? GetImeCaretRect()
+    {
+        if (!IsFocused || !IsEnabled || Bounds.IsEmpty)
+            return null;
+
+        MacRect fieldRect = GetFieldRect();
+        if (fieldRect.IsEmpty)
+            return null;
+
+        MacRect textRect = fieldRect.Deflate(new MacThickness(FieldHorizontalPadding, 0f));
+        if (textRect.IsEmpty)
+            return null;
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
+        string numericText = _isEditingText ? _editBuffer : FormatNumericValue(_value);
+        string fullText = _prefix + numericText + _suffix;
+        int clampedCaret = MathHelper.Clamp(_caretIndex, 0, numericText.Length);
+
+        float caretOffset = MacTextMetrics.MeasurePrefixWidth(fullText, _prefix.Length + clampedCaret, style);
+        float caretX = MathHelper.Clamp(textRect.X + caretOffset, textRect.Left, textRect.Right);
+        float caretH = Math.Min(Math.Max(1f, textRect.Height - 8f), style.FontSize * 1.25f);
+        float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
+        return new MacRect(caretX, caretY, 1.5f, Math.Max(1f, caretH));
+    }
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         float controlH = GetControlHeight();

@@ -418,6 +418,29 @@ public class MacOtpInput : MacElement
         }
     }
 
+    public override MacRect? GetImeCaretRect()
+    {
+        if (!IsFocused || !IsEnabled || Bounds.IsEmpty)
+            return null;
+
+        MacRect[] boxRects = ComputeBoxRects();
+        if (boxRects.Length == 0)
+            return null;
+
+        int activeIdx = MathHelper.Clamp(_activeIndex, 0, boxRects.Length - 1);
+        MacRect box = boxRects[activeIdx];
+        if (box.IsEmpty)
+            return null;
+
+        float caretH = Math.Max(1f, Math.Min(box.Height * 0.48f, 22f));
+        float caretX = MathHelper.Clamp(box.CenterX, Bounds.Left, Bounds.Right);
+        float caretY = MathHelper.Clamp(
+            box.CenterY - caretH * 0.5f,
+            Bounds.Top,
+            Math.Max(Bounds.Top, Bounds.Bottom - caretH));
+        return new MacRect(caretX, caretY, 1.75f, caretH);
+    }
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         float totalGap = (_length - 1) * BoxGap + (HasMidGroupGap ? MidGroupExtraGap : 0f);

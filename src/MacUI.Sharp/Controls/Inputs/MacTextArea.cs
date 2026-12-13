@@ -224,6 +224,11 @@ public class MacTextArea : MacElement
 
     public bool CanRedo => _undoStack.CanRedo;
 
+    /// <summary>
+    /// Enables the built-in bilingual right-click edit context menu (Undo, Redo, Cut, Copy, Paste, Select All).
+    /// </summary>
+    public bool EnableDefaultContextMenu { get; set; } = true;
+
     public MacScrollBar ScrollBar => _scrollBar;
 
     /// <summary>
@@ -310,7 +315,38 @@ public class MacTextArea : MacElement
 
     public override void OnPointerPressed(MacPointerEventArgs e)
     {
-        if (e.Button != MacPointerButton.Left || !IsEnabled)
+        if (e == null || !IsEnabled)
+            return;
+
+        if (e.Button == MacPointerButton.Right)
+        {
+            if (EnableDefaultContextMenu)
+            {
+                bool editable = !_isReadOnly;
+                bool hasSelection = !_selection.IsEmpty;
+                if (MacTextEditContextMenu.TryShow(
+                    this,
+                    e.Position,
+                    canUndo: editable && CanUndo,
+                    canRedo: editable && CanRedo,
+                    canCut: editable && hasSelection,
+                    canCopy: hasSelection,
+                    canPaste: editable && MacTextEditContextMenu.HasClipboardText(ResolveClipboard()),
+                    canSelectAll: _text.Length > 0,
+                    onUndo: () => Undo(),
+                    onRedo: () => Redo(),
+                    onCut: Cut,
+                    onCopy: Copy,
+                    onPaste: Paste,
+                    onSelectAll: SelectAll))
+                {
+                    e.Handled = true;
+                }
+            }
+            return;
+        }
+
+        if (e.Button != MacPointerButton.Left)
             return;
 
         ClearImeCompositionState();

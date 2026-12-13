@@ -11,6 +11,46 @@ using SkiaSharp;
 namespace MacUI.Sharp.Linux;
 
 /// <summary>
+/// Pure helper methods for converting device-independent IME caret anchor rectangles
+/// into physical X11 XIM <c>XNSpotLocation</c> pixel coordinates.
+/// </summary>
+public static class X11ImeHelper
+{
+    /// <summary>
+    /// Converts a DIP-space caret rectangle into physical client pixel coordinates (<see cref="X11Native.XPoint"/>)
+    /// anchored at the caret bottom-left <c>(X, Bottom)</c> for XIM <c>XNSpotLocation</c>.
+    /// </summary>
+    public static X11Native.XPoint ComputePhysicalSpotPoint(MacRect dipRect, float dpiScale)
+    {
+        float scale = float.IsNaN(dpiScale) || float.IsInfinity(dpiScale) || dpiScale <= 0f
+            ? 1f
+            : dpiScale;
+
+        float safeX = float.IsNaN(dipRect.X) || float.IsInfinity(dipRect.X) ? 0f : dipRect.X;
+        float safeY = float.IsNaN(dipRect.Y) || float.IsInfinity(dipRect.Y) ? 0f : dipRect.Y;
+        float safeH = float.IsNaN(dipRect.Height) || float.IsInfinity(dipRect.Height) || dipRect.Height < 0f
+            ? 0f
+            : dipRect.Height;
+
+        float bottom = safeY + safeH;
+        if (float.IsNaN(bottom) || float.IsInfinity(bottom))
+            bottom = 0f;
+
+        double scaledX = Math.Round((double)safeX * scale);
+        double scaledY = Math.Round((double)bottom * scale);
+
+        int clampedX = (int)MathHelper.Clamp(scaledX, 0.0, short.MaxValue);
+        int clampedY = (int)MathHelper.Clamp(scaledY, 0.0, short.MaxValue);
+
+        return new X11Native.XPoint
+        {
+            x = (short)clampedX,
+            y = (short)clampedY
+        };
+    }
+}
+
+/// <summary>
 /// Native Linux X11 desktop window supporting 32-bit ARGB TrueColor visuals, borderless CSD chrome,
 /// <c>_NET_WM_MOVERESIZE</c> drag/resize, DPI scaling, and GPU/CPU presentation.
 /// </summary>
@@ -39,6 +79,7 @@ public sealed class X11Window : IPlatformWindow
     private readonly IntPtr _netWmStateAtom;
     private readonly IntPtr _netWmStateMaxHorzAtom;
     private readonly IntPtr _netWmStateMaxVertAtom;
+    private readonly IntPtr _netWmStateModalAtom;
     private readonly IntPtr _netWmMoveResizeAtom;
     private readonly IntPtr _netWmIconAtom;
     private readonly IntPtr _kdeBlurBehindRegionAtom;
@@ -73,6 +114,8 @@ public sealed class X11Window : IPlatformWindow
     private MacRect _imeCaretRectDip;
     private int _imeSpotX;
     private int _imeSpotY;
+    private bool _hasAppliedImeSpot;
+    private X11Native.XPoint _lastAppliedImeSpot;
     private int _pixelWidth;
     private int _pixelHeight;
     private float _dpiScale;
@@ -201,6 +244,7 @@ public sealed class X11Window : IPlatformWindow
         _netWmStateAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE", false);
         _netWmStateMaxHorzAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_MAXIMIZED_HORZ", false);
         _netWmStateMaxVertAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_MAXIMIZED_VERT", false);
+        _netWmStateModalAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_MODAL", false);
         _netWmMoveResizeAtom = X11Native.XInternAtom(_display, "_NET_WM_MOVERESIZE", false);
         _netWmIconAtom = X11Native.XInternAtom(_display, "_NET_WM_ICON", false);
         _kdeBlurBehindRegionAtom = X11Native.XInternAtom(_display, "_KDE_NET_WM_BLUR_BEHIND_REGION", false);
@@ -224,6 +268,7 @@ public sealed class X11Window : IPlatformWindow
 
         AdvertiseXdndAware();
         ApplySizeHints();
+        ApplyOwnerAndModalHints();
 
         if (_windowOptions.BorderlessCustomChrome)
             ApplyBorderlessMotifHints();
@@ -588,6 +633,7 @@ public sealed class X11Window : IPlatformWindow
     {
         _imeCaretRectDip = dipRect;
         UpdateImeSpotCoordinates();
+        ApplyXimSpotLocation();
     }
 
     /// <inheritdoc />
@@ -814,6 +860,7 @@ public sealed class X11Window : IPlatformWindow
                 if (_xic != IntPtr.Zero)
                 {
                     try { X11Native.XSetICFocus(_xic); } catch { }
+                    ApplyXimSpotLocation();
                 }
                 if (_windowState == MacWindowState.Minimized)
                 {
@@ -1174,6 +1221,53 @@ public sealed class X11Window : IPlatformWindow
         X11Native.XSetWMNormalHints(_display, _window, ref hints);
     }
 
+    private void ApplyOwnerAndModalHints()
+    {
+        if (_window == IntPtr.Zero)
+            return;
+
+        if (_windowOptions.OwnerHandle != IntPtr.Zero)
+        {
+            try
+            {
+                X11Native.XSetTransientForHint(_display, _window, _windowOptions.OwnerHandle);
+            }
+            catch
+            {
+                // Ignore transient-for failures on minimal X11 window managers.
+            }
+        }
+
+        if (_windowOptions.IsModal && _netWmStateAtom != IntPtr.Zero && _netWmStateModalAtom != IntPtr.Zero)
+        {
+            try
+            {
+                IntPtr mem = Marshal.AllocHGlobal(IntPtr.Size);
+                try
+                {
+                    Marshal.WriteIntPtr(mem, _netWmStateModalAtom);
+                    X11Native.XChangeProperty(
+                        _display,
+                        _window,
+                        _netWmStateAtom,
+                        new IntPtr(X11Native.XA_ATOM),
+                        32,
+                        X11Native.PropModeReplace,
+                        mem,
+                        1);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(mem);
+                }
+            }
+            catch
+            {
+                // Ignore modal state hint failures on minimal X11 window managers.
+            }
+        }
+    }
+
     private void BeginMoveResize(int direction, int? rootX = null, int? rootY = null)
     {
         if (_disposed || _window == IntPtr.Zero || _netWmMoveResizeAtom == IntPtr.Zero)
@@ -1286,6 +1380,7 @@ public sealed class X11Window : IPlatformWindow
         {
             _dpiScale = dpiScale;
             UpdateImeSpotCoordinates();
+            ApplyXimSpotLocation();
             DpiChanged?.Invoke(_dpiScale);
             Resized?.Invoke(ClientSize);
             Invalidate();
@@ -1326,9 +1421,59 @@ public sealed class X11Window : IPlatformWindow
 
     private void UpdateImeSpotCoordinates()
     {
-        float scale = _dpiScale > 0f ? _dpiScale : 1f;
-        _imeSpotX = Math.Max(0, (int)Math.Round(_imeCaretRectDip.X * scale));
-        _imeSpotY = Math.Max(0, (int)Math.Round(_imeCaretRectDip.Bottom * scale));
+        X11Native.XPoint spot = X11ImeHelper.ComputePhysicalSpotPoint(_imeCaretRectDip, _dpiScale);
+        _imeSpotX = spot.x;
+        _imeSpotY = spot.y;
+    }
+
+    private void ApplyXimSpotLocation()
+    {
+        if (_disposed || _isClosed || !PlatformInfo.IsLinux || _xic == IntPtr.Zero || _display == IntPtr.Zero)
+            return;
+
+        X11Native.XPoint spot = X11ImeHelper.ComputePhysicalSpotPoint(_imeCaretRectDip, _dpiScale);
+        if (_hasAppliedImeSpot && _lastAppliedImeSpot.x == spot.x && _lastAppliedImeSpot.y == spot.y)
+            return;
+
+        IntPtr spotPtr = IntPtr.Zero;
+        IntPtr preeditAttr = IntPtr.Zero;
+        try
+        {
+            spotPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(X11Native.XPoint)));
+            Marshal.StructureToPtr(spot, spotPtr, false);
+
+            preeditAttr = X11Native.XVaCreateNestedList(
+                0,
+                X11Native.XNSpotLocation,
+                spotPtr,
+                IntPtr.Zero);
+
+            if (preeditAttr == IntPtr.Zero)
+                return;
+
+            X11Native.XSetICValues(
+                _xic,
+                X11Native.XNPreeditAttributes,
+                preeditAttr,
+                IntPtr.Zero);
+
+            _lastAppliedImeSpot = spot;
+            _hasAppliedImeSpot = true;
+        }
+        catch
+        {
+            // Safely ignore missing XIM extensions or unsupported XSetICValues calls.
+        }
+        finally
+        {
+            if (preeditAttr != IntPtr.Zero)
+            {
+                try { X11Native.XFree(preeditAttr); } catch { }
+            }
+
+            if (spotPtr != IntPtr.Zero)
+                Marshal.FreeHGlobal(spotPtr);
+        }
     }
 
     private MacRect GetWindowScreenRect()

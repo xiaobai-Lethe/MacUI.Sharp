@@ -14,7 +14,10 @@ namespace MacUI.Sharp.Win32;
 public sealed class Win32PlatformHost : IPlatformHost
 {
     private readonly ConcurrentQueue<Action> _uiQueue = new();
+    private readonly object _windowsLock = new();
     private readonly List<Win32Window> _windows = new();
+    private readonly List<Win32Window> _pendingDisposeWindows = new();
+    private readonly List<Win32Window> _renderSnapshot = new();
     private Win32Window? _mainWindow;
     private int _targetFps = 60;
     private bool _exitRequested;
@@ -92,7 +95,18 @@ public sealed class Win32PlatformHost : IPlatformHost
             Win32Native.TryEnablePerMonitorDpiAwareness();
 
         var window = new Win32Window(windowOptions, effectiveOptions);
-        _windows.Add(window);
+        void OnWindowClosed()
+        {
+            window.Closed -= OnWindowClosed;
+            HandleWindowClosed(window);
+        }
+
+        window.Closed += OnWindowClosed;
+        lock (_windowsLock)
+        {
+            _windows.Add(window);
+        }
+
         return window;
     }
 
@@ -136,6 +150,7 @@ public sealed class Win32PlatformHost : IPlatformHost
                     break;
 
                 DrainUiQueue();
+                DisposePendingClosedWindows();
 
                 if (HasAnyPendingRender())
                 {
@@ -177,6 +192,7 @@ public sealed class Win32PlatformHost : IPlatformHost
         {
             win32Main.Closed -= OnMainWindowClosed;
             DrainUiQueue();
+            DisposePendingClosedWindows();
         }
     }
 
@@ -193,8 +209,31 @@ public sealed class Win32PlatformHost : IPlatformHost
             return;
 
         _uiQueue.Enqueue(action);
-        if (_mainWindow != null && _mainWindow.NativeHandle != IntPtr.Zero)
-            Win32Native.PostMessageW(_mainWindow.NativeHandle, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
+
+        IntPtr wakeHwnd = IntPtr.Zero;
+        Win32Window? mainWindow = _mainWindow;
+        if (mainWindow != null && !mainWindow.IsClosed && mainWindow.NativeHandle != IntPtr.Zero)
+        {
+            wakeHwnd = mainWindow.NativeHandle;
+        }
+        else
+        {
+            lock (_windowsLock)
+            {
+                for (int i = 0; i < _windows.Count; i++)
+                {
+                    Win32Window candidate = _windows[i];
+                    if (!candidate.IsClosed && candidate.NativeHandle != IntPtr.Zero)
+                    {
+                        wakeHwnd = candidate.NativeHandle;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (wakeHwnd != IntPtr.Zero)
+            Win32Native.PostMessageW(wakeHwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
     }
 
     public void Dispose()
@@ -203,10 +242,26 @@ public sealed class Win32PlatformHost : IPlatformHost
             return;
 
         _disposed = true;
-        foreach (Win32Window window in _windows)
-            window.Dispose();
+        List<Win32Window> toDispose;
+        lock (_windowsLock)
+        {
+            toDispose = new List<Win32Window>(_windows.Count + _pendingDisposeWindows.Count);
+            toDispose.AddRange(_windows);
+            for (int i = 0; i < _pendingDisposeWindows.Count; i++)
+            {
+                Win32Window pending = _pendingDisposeWindows[i];
+                if (!toDispose.Contains(pending))
+                    toDispose.Add(pending);
+            }
 
-        _windows.Clear();
+            _windows.Clear();
+            _pendingDisposeWindows.Clear();
+        }
+
+        _renderSnapshot.Clear();
+        for (int i = 0; i < toDispose.Count; i++)
+            toDispose[i].Dispose();
+
         _mainWindow = null;
     }
 
@@ -214,6 +269,42 @@ public sealed class Win32PlatformHost : IPlatformHost
     {
         _exitRequested = true;
         Win32Native.PostQuitMessage(0);
+    }
+
+    private void HandleWindowClosed(Win32Window window)
+    {
+        if (_disposed || ReferenceEquals(window, _mainWindow))
+            return;
+
+        bool shouldScheduleDispose = false;
+        lock (_windowsLock)
+        {
+            _windows.Remove(window);
+            if (!window.IsDisposed && !_pendingDisposeWindows.Contains(window))
+            {
+                _pendingDisposeWindows.Add(window);
+                shouldScheduleDispose = true;
+            }
+        }
+
+        if (shouldScheduleDispose)
+            PostToUiThread(DisposePendingClosedWindows);
+    }
+
+    private void DisposePendingClosedWindows()
+    {
+        List<Win32Window> toDispose;
+        lock (_windowsLock)
+        {
+            if (_pendingDisposeWindows.Count == 0)
+                return;
+
+            toDispose = new List<Win32Window>(_pendingDisposeWindows);
+            _pendingDisposeWindows.Clear();
+        }
+
+        for (int i = 0; i < toDispose.Count; i++)
+            toDispose[i].Dispose();
     }
 
     private void DrainUiQueue()
@@ -224,25 +315,76 @@ public sealed class Win32PlatformHost : IPlatformHost
         }
     }
 
+    private void FillRenderSnapshot()
+    {
+        _renderSnapshot.Clear();
+        bool hasClosedSecondary = false;
+        lock (_windowsLock)
+        {
+            for (int i = 0; i < _windows.Count; i++)
+            {
+                Win32Window w = _windows[i];
+                if (w.IsClosed)
+                {
+                    if (!ReferenceEquals(w, _mainWindow))
+                        hasClosedSecondary = true;
+                    continue;
+                }
+
+                _renderSnapshot.Add(w);
+            }
+
+            if (hasClosedSecondary)
+            {
+                for (int i = _windows.Count - 1; i >= 0; i--)
+                {
+                    Win32Window w = _windows[i];
+                    if (w.IsClosed && !ReferenceEquals(w, _mainWindow))
+                    {
+                        _windows.RemoveAt(i);
+                        if (!w.IsDisposed && !_pendingDisposeWindows.Contains(w))
+                            _pendingDisposeWindows.Add(w);
+                    }
+                }
+            }
+        }
+    }
+
     private bool HasAnyPendingRender()
     {
-        for (int i = 0; i < _windows.Count; i++)
+        FillRenderSnapshot();
+        try
         {
-            Win32Window w = _windows[i];
-            if (!w.IsClosed && w.CanRender && (!w.RenderOnDemand || w.ShouldRenderFrame))
-                return true;
-        }
+            for (int i = 0; i < _renderSnapshot.Count; i++)
+            {
+                Win32Window w = _renderSnapshot[i];
+                if (!w.IsClosed && w.CanRender && (!w.RenderOnDemand || w.ShouldRenderFrame))
+                    return true;
+            }
 
-        return false;
+            return false;
+        }
+        finally
+        {
+            _renderSnapshot.Clear();
+        }
     }
 
     private void RenderActiveWindows()
     {
-        for (int i = 0; i < _windows.Count; i++)
+        FillRenderSnapshot();
+        try
         {
-            Win32Window w = _windows[i];
-            if (!w.IsClosed && w.CanRender && (!w.RenderOnDemand || w.ShouldRenderFrame))
-                w.RenderNow();
+            for (int i = 0; i < _renderSnapshot.Count; i++)
+            {
+                Win32Window w = _renderSnapshot[i];
+                if (!w.IsClosed && w.CanRender && (!w.RenderOnDemand || w.ShouldRenderFrame))
+                    w.RenderNow();
+            }
+        }
+        finally
+        {
+            _renderSnapshot.Clear();
         }
     }
 }

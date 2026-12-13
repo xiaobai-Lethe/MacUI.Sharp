@@ -12,6 +12,7 @@ namespace MacUI.Sharp.Win32;
 /// </summary>
 public sealed class Win32AngleEglPresenter : ISurfacePresenter
 {
+    private const int EGL_TRUE = 1;
     private const int EGL_NONE = 0x3038;
     private const int EGL_RED_SIZE = 0x3024;
     private const int EGL_GREEN_SIZE = 0x3023;
@@ -30,6 +31,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
     private const int EGL_PLATFORM_ANGLE_TYPE_ANGLE = 0x3203;
     private const int EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE = 0x3208;
     private const int EGL_PLATFORM_ANGLE_TYPE_D3D9_ANGLE = 0x3207;
+    private const int EGL_DIRECT_COMPOSITION_ANGLE = 0x33A5;
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Ansi)]
     private delegate IntPtr EglGetProcAddressDelegate(string procName);
@@ -147,7 +149,8 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
         IntPtr hwnd,
         int width,
         int height,
-        MacPlatformOptions options)
+        MacPlatformOptions options,
+        bool preferDirectComposition = false)
     {
         if (!PlatformInfo.IsWindows)
             return (null, string.Empty, "ANGLE EGL is only supported on Windows.");
@@ -300,7 +303,21 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
             }
 
             IntPtr config = configs[0];
-            surface = eglCreateWindowSurface(display, config, hwnd, null);
+            bool usingDirectComposition = false;
+            if (preferDirectComposition)
+            {
+                int[] directCompositionAttribs =
+                {
+                    EGL_DIRECT_COMPOSITION_ANGLE, EGL_TRUE,
+                    EGL_NONE
+                };
+                surface = eglCreateWindowSurface(display, config, hwnd, directCompositionAttribs);
+                usingDirectComposition = surface != IntPtr.Zero;
+            }
+
+            if (surface == IntPtr.Zero)
+                surface = eglCreateWindowSurface(display, config, hwnd, null);
+
             if (surface == IntPtr.Zero)
             {
                 int err = eglGetError != null ? eglGetError() : 0;
@@ -346,7 +363,8 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
 
             eglSwapInterval?.Invoke(display, 1);
 
-            string description = $"ANGLE {angleBackendName} EGL {major}.{minor} ({renderer})";
+            string dcompTag = usingDirectComposition ? " DirectComposition" : string.Empty;
+            string description = $"ANGLE {angleBackendName}{dcompTag} EGL {major}.{minor} ({renderer})";
             var presenter = new Win32AngleEglPresenter(
                 hwnd,
                 hdc,
@@ -480,23 +498,46 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
             Win32Native.FreeLibrary(_angleModule);
     }
 
-    private static IntPtr TryLoadAngleModule()
+    /// <summary>
+    /// Returns ordered architecture-matched candidate paths for <c>av_libglesv2.dll</c> so both
+    /// <c>net48</c> and <c>net8+</c> prefer the architecture-specific native binary before falling
+    /// back to root output or standard DLL search paths.
+    /// </summary>
+    public static IReadOnlyList<string> GetCandidateAngleLibraryPaths(string baseDir, Architecture processArch)
     {
-        IntPtr handle = Win32Native.LoadLibraryW("av_libGLESv2.dll");
-        if (handle != IntPtr.Zero)
-            return handle;
-
-        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        string ridArch = RuntimeInformation.ProcessArchitecture switch
+        (string ridArch, string shortArch) = processArch switch
         {
-            Architecture.Arm64 => "win-arm64",
-            Architecture.X86 => "win-x86",
-            _ => "win-x64"
+            Architecture.Arm64 => ("win-arm64", "arm64"),
+            Architecture.X86 => ("win-x86", "x86"),
+            _ => ("win-x64", "x64")
         };
 
-        string candidate = Path.Combine(baseDir, "runtimes", ridArch, "native", "av_libglesv2.dll");
-        if (File.Exists(candidate))
-            return Win32Native.LoadLibraryW(candidate);
+        var candidates = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(baseDir))
+        {
+            candidates.Add(Path.Combine(baseDir, "runtimes", ridArch, "native", "av_libglesv2.dll"));
+            candidates.Add(Path.Combine(baseDir, shortArch, "av_libglesv2.dll"));
+            candidates.Add(Path.Combine(baseDir, "av_libglesv2.dll"));
+        }
+
+        candidates.Add("av_libGLESv2.dll");
+        return candidates;
+    }
+
+    private static IntPtr TryLoadAngleModule()
+    {
+        string baseDir = AppDomain.CurrentDomain.BaseDirectory ?? string.Empty;
+        IReadOnlyList<string> candidates = GetCandidateAngleLibraryPaths(baseDir, RuntimeInformation.ProcessArchitecture);
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            string candidate = candidates[i];
+            if (Path.IsPathRooted(candidate) && !File.Exists(candidate))
+                continue;
+
+            IntPtr handle = Win32Native.LoadLibraryW(candidate);
+            if (handle != IntPtr.Zero)
+                return handle;
+        }
 
         return IntPtr.Zero;
     }

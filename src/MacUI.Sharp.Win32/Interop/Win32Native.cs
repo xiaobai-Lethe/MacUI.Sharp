@@ -113,6 +113,8 @@ public static class Win32Native
     public const uint WM_MOUSEWHEEL = 0x020A;
     public const uint WM_MOUSEHWHEEL = 0x020E;
     public const uint WM_CAPTURECHANGED = 0x0215;
+    public const uint WM_ENTERSIZEMOVE = 0x0231;
+    public const uint WM_EXITSIZEMOVE = 0x0232;
     public const uint WM_DROPFILES = 0x0233;
     public const uint WM_IME_SETCONTEXT = 0x0281;
     public const uint WM_IME_NOTIFY = 0x0282;
@@ -790,6 +792,10 @@ public static class Win32Native
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport(User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnableWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool bEnable);
 
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]

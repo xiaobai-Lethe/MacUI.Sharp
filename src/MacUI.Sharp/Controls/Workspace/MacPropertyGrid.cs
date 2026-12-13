@@ -993,6 +993,59 @@ public class MacPropertyGrid : MacElement
         }
     }
 
+    public override MacRect? GetImeCaretRect()
+    {
+        if (!IsFocused || !IsEnabled || _editingTextItem == null || Bounds.IsEmpty)
+            return null;
+
+        ComputeLayoutRects();
+        RebuildRowsIfNeeded();
+        if (_listViewportRect.IsEmpty)
+            return null;
+
+        DisplayRow? activeRow = null;
+        for (int i = 0; i < _rows.Count; i++)
+        {
+            DisplayRow row = _rows[i];
+            if (!row.IsCategoryHeader && ReferenceEquals(row.Item, _editingTextItem))
+            {
+                activeRow = row;
+                break;
+            }
+        }
+
+        if (!activeRow.HasValue)
+            return null;
+
+        MacRect rowRect = GetRowScreenRect(activeRow.Value);
+        MacRect editorRect = GetEditorRect(rowRect);
+        MacRect textRect = editorRect.Deflate(new MacThickness(7f, 0f));
+        if (textRect.IsEmpty)
+            return null;
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle style = theme.Typography.GetStyle(
+            MacTypographyRole.Callout,
+            ApplyElementOpacity(theme.LabelColor),
+            MacTextAlignment.Start) with
+        {
+            VerticalAlignment = MacVerticalAlignment.Center,
+            Trimming = MacTextTrimming.None
+        };
+
+        string text = _editingTextItem.Value?.ToString() ?? string.Empty;
+        int pos = MathHelper.Clamp(_inlineCaretIndex, 0, text.Length);
+        float prefixW = pos > 0 ? MacTextMetrics.MeasurePrefixWidth(text, pos, style) : 0f;
+        float caretX = MathHelper.Clamp(textRect.X + prefixW, textRect.Left, textRect.Right);
+        float caretH = Math.Max(1f, editorRect.Height - 8f);
+        float caretTop = editorRect.Y + 4f;
+        float clampedY = MathHelper.Clamp(
+            caretTop,
+            _listViewportRect.Top,
+            Math.Max(_listViewportRect.Top, _listViewportRect.Bottom - caretH));
+        return new MacRect(caretX, clampedY, 1.5f, caretH);
+    }
+
     public override void OnFocusChanged(bool isFocused)
     {
         if (!isFocused)

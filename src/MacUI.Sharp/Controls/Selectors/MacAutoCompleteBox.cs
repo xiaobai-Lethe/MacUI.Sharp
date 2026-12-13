@@ -698,6 +698,31 @@ public class MacAutoCompleteBox : MacElement
         }
     }
 
+    public override MacRect? GetImeCaretRect()
+    {
+        if (!IsFocused || !IsEnabled || Bounds.IsEmpty)
+            return null;
+
+        MacRect textRect = GetTextContentRect();
+        if (textRect.IsEmpty)
+            return null;
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
+        int clampedCaret = MathHelper.Clamp(_caretIndex, 0, _text.Length);
+        float caretOffsetX = _text.Length > 0
+            ? MacTextMetrics.MeasurePrefixWidth(_text, clampedCaret, style)
+            : 0.5f;
+        float scrollShift = caretOffsetX > textRect.Width - 4f
+            ? caretOffsetX - (textRect.Width - 4f)
+            : 0f;
+
+        float caretX = MathHelper.Clamp(textRect.X + caretOffsetX - scrollShift, textRect.Left, textRect.Right);
+        float caretH = Math.Min(Math.Max(1f, textRect.Height - 8f), style.FontSize * 1.25f);
+        float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
+        return new MacRect(caretX, caretY, 1.5f, Math.Max(1f, caretH));
+    }
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         float h = MacSelectorChrome.GetSelectorHeight(_controlSize);

@@ -67,7 +67,8 @@ public static class Win32PresenterFactory
         IntPtr hwnd,
         int width,
         int height,
-        MacPlatformOptions options)
+        MacPlatformOptions options,
+        bool preferDirectComposition = false)
     {
         options ??= new MacPlatformOptions();
         IReadOnlyList<RenderBackendType> candidates = GetDefaultOrder(options);
@@ -76,7 +77,7 @@ public static class Win32PresenterFactory
             candidates,
             backend => backend switch
             {
-                RenderBackendType.AngleEgl => TryCreateAngle(hwnd, width, height, options),
+                RenderBackendType.AngleEgl => TryCreateAngle(hwnd, width, height, options, preferDirectComposition),
                 RenderBackendType.Wgl => TryCreateWgl(hwnd, width, height, options),
                 RenderBackendType.Vulkan => TryCreateVulkan(hwnd, width, height, options),
                 RenderBackendType.Software => CreateSoftware(hwnd, width, height),
@@ -99,9 +100,15 @@ public static class Win32PresenterFactory
         IntPtr hwnd,
         int width,
         int height,
-        MacPlatformOptions options)
+        MacPlatformOptions options,
+        bool preferDirectComposition)
     {
-        var (presenter, description, failure) = Win32AngleEglPresenter.TryCreate(hwnd, width, height, options);
+        var (presenter, description, failure) = Win32AngleEglPresenter.TryCreate(
+            hwnd,
+            width,
+            height,
+            options,
+            preferDirectComposition);
         return (presenter, description, failure);
     }
 

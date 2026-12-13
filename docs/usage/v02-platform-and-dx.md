@@ -456,7 +456,7 @@ V0.2 同步发布了独立的官方模板 NuGet 包 **`MacUI.Sharp.Templates`**�
 
 ```bash
 # 1. 安装官方模板包
-dotnet new install MacUI.Sharp.Templates::0.2.0-rc.3
+dotnet new install MacUI.Sharp.Templates::0.2.0-rc.4
 
 # 2. 创建标准桌面应用（默认 net10.0、简体中文）
 dotnet new macui-app -n MyMacApp

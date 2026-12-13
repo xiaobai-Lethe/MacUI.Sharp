@@ -163,6 +163,33 @@ public class MacWindowRoot : MacElement
     }
 
     /// <summary>
+    /// Resolves the window base surface fill color for the requested OS backdrop material so native
+    /// Mica, MicaAlt/Tabbed, and Acrylic translucency shines through with balanced theme tinting.
+    /// </summary>
+    public static MacColor ResolveBackdropSurfaceColor(
+        MacColor baseBackground,
+        MacWindowBackdropType backdrop,
+        MacThemeMode mode)
+    {
+        switch (backdrop)
+        {
+            case MacWindowBackdropType.Mica:
+                return baseBackground.WithAlpha((byte)(mode == MacThemeMode.Dark ? 204 : 210));
+
+            case MacWindowBackdropType.MicaAlt:
+            case MacWindowBackdropType.Tabbed:
+                return baseBackground.WithAlpha((byte)(mode == MacThemeMode.Dark ? 192 : 198));
+
+            case MacWindowBackdropType.Acrylic:
+                return baseBackground.WithAlpha((byte)(mode == MacThemeMode.Dark ? 156 : 168));
+
+            case MacWindowBackdropType.None:
+            default:
+                return baseBackground;
+        }
+    }
+
+    /// <summary>
     /// Gets or sets the OS taskbar and titlebar window icon.
     /// </summary>
     public MacImageSource? WindowIcon
@@ -629,7 +656,8 @@ public class MacWindowRoot : MacElement
         {
             LastFrameDirtyRect = viewportRect;
             LastFrameWasPartialRepaint = false;
-            canvas.Clear(transparentCorners ? MacColor.Transparent : _theme.WindowBackground);
+            bool clearTransparent = transparentCorners || _backdrop != MacWindowBackdropType.None;
+            canvas.Clear(clearTransparent ? MacColor.Transparent : _theme.WindowBackground);
             Render(canvas);
         }
 
@@ -655,7 +683,8 @@ public class MacWindowRoot : MacElement
             canvas.ClipRoundRect(windowRect, windowCorner, squircle: true);
 
         // 1. Window base surface
-        canvas.DrawRect(windowRect, new MacSolidBrush(theme.WindowBackground));
+        MacColor baseSurfaceColor = ResolveBackdropSurfaceColor(theme.WindowBackground, _backdrop, theme.Mode);
+        canvas.DrawRect(windowRect, new MacSolidBrush(baseSurfaceColor));
 
         // 2. Sidebar + crisp vertical divider
         if (_sidebar != null && _sidebar.IsVisible)

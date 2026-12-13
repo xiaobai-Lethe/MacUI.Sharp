@@ -4,6 +4,24 @@
 
 ---
 
+## [V0.2-RC4] - 2026-12-14
+
+**MacUI.Sharp** 平台与交互全面完善版（对应 NuGet 包版本 `0.2.0-rc.4`），一次性解决 Windows/Linux 原生材质、`.NET 4.8` GPU 后端、全控件中文 IME、多窗口资源回收与模态阻塞、拖拽缩放及右键菜单等 P0/P1 核心体验问题。
+
+### 问题修复
+- **修复 Windows 11 `Mica / Acrylic / Tabbed` 透明材质被窗体底色遮挡**：`MacWindowRoot` 新增 `ResolveBackdropSurfaceColor` 按深浅模式自动应用半透明窗体着色彩度并透明清屏；`Win32Window` 在开启材质时透传透明支持并启用 `ANGLE` 的 `EGL_DIRECT_COMPOSITION_ANGLE`（不支持时自动回退），让 Windows 11 桌面原生玻璃材质真实显现。
+- **修复 `.NET Framework 4.8` 下 `ANGLE D3D11` 未命中而回退 `WGL`**：为 Demo 与官方模板项目配置 `<Prefer32Bit>false</Prefer32Bit>`，并在 `Win32AngleEglPresenter.GetCandidateAngleLibraryPaths` 中按当前进程架构优先加载 `runtimes/<rid>/native/av_libglesv2.dll` 与 `<arch>/av_libglesv2.dll`。
+- **补齐全部 9 个输入控件的中文 IME 光标跟随**：为 `MacCodeEditor`、`MacCommandPalette`、`MacAutoCompleteBox`、`MacEditableComboBox`、`MacTagInput`、`MacPropertyGrid`、`MacDataGrid`、`MacNumericUpDown` 与 `MacOtpInput` 完整实现 `GetImeCaretRect()`，彻底消除候选框停留在左上角或旧位置的问题；同时为 `MacCodeEditor` 补齐 `OnImeComposition` 内联中文预编辑下划线绘制。
+- **修复多窗口关闭后句柄/上下文泄漏与原生模态父窗未禁用**：`Win32PlatformHost` 与 `LinuxPlatformHost` 自动移除并释放已关闭的子窗口；`MacWindowOptions` 新增 `OwnerHandle` / `IsModal` 并由 `MacWindowManager.OpenDialog` 自动透传——Windows 端调用 `EnableWindow` 真正禁用/恢复父窗体输入，Linux X11 端设置 `XSetTransientForHint` 与 `_NET_WM_STATE_MODAL`。
+- **修复 Linux Wayland 会话下的无窗保护与 X11 跨线程唤醒**：`LinuxPlatformHost.ShouldUseNativeWayland` 在检测到 XWayland `DISPLAY` 且未显式指定 `WaylandShm/WaylandEgl` 时自动保护性回退至交互完备的 `X11Window`；`PostToUiThread` 补齐 X11 `_MACUI_WAKE` `ClientMessage` 即时唤醒与 XIM `XNSpotLocation` 光标同步。
+
+### 优化与更新
+- **Win32 拖拽边框缩放同步重绘（Live Resize）**：监听 `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE`，缩放拖拽期间在 `WM_SIZE` 同步执行 `RenderNow()`，显著提升高分屏缩放跟手度。
+- **文本框内置中英文右键菜单**：`MacTextField`、`MacTextArea` 与 `MacCodeEditor` 默认内置右键编辑菜单（撤销/重做/剪切/复制/粘贴/全选），自动随 `MacLocalization` 切换简中与英文，并经 `PopupPositioner` 自动防裁切定位。
+- **CI 模板端到端构建验证与全面回归测试**：`.github/workflows/ci.yml` 新增 `dotnet new install` → `macui-app` / `macui-mvvm` 脚手架生成与构建实测；新增 `V02RC4PolishTests` 8 项回归测试，5 个目标框架共 **2,275 项**测试 100% 通过。
+
+---
+
 ## [V0.2-RC3] - 2026-12-14
 
 **MacUI.Sharp** 热修复候选版本（对应 NuGet 包版本 `0.2.0-rc.3`），彻底修复 GPU 多缓冲交换链闪烁与窗口启动白屏闪动问题，并补齐 WGL 垂直同步。
@@ -113,6 +131,7 @@
 
 ---
 
+[V0.2-RC4]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC4
 [V0.2-RC3]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC3
 [V0.2-RC2]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC2
 [V0.2-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC

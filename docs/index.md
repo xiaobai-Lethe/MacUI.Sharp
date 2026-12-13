@@ -39,7 +39,7 @@ features:
     details: 可在设置里体验仿 macOS 的窗口最小化/还原曲线动画（Genie Effect），同时提供 Windows 与 Linux 系统托盘和桌面通知。
   - icon: ⬡
     title: 兼顾老项目与最新 .NET
-    details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，单套代码编译运行，配套 2,235 项跨版本自动化单元测试。
+    details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，单套代码编译运行，配套 2,275 项跨版本自动化单元测试。
   - icon: ⚡
     title: 静止低占用，中文排版顺手
     details: 界面无操作时自动休眠减少耗电；内置路径与模糊缓存，基于真实字体测量处理中文换行、光标定位与输入法候选框跟随。
@@ -66,7 +66,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp 实验性神奇最小化效果" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.2-RC3 · 平台与实验功能</span>
+        <span class="macui-badge">V0.2-RC4 · 平台与实验功能</span>
         <h3 class="macui-card-title">仿 macOS 神奇最小化效果与专业新控件</h3>
         <p class="macui-card-desc">
           窗口最小化或从任务栏恢复时沿 S 形曲线流畅吸入与展开，可在 Demo 设置中一键开关并随时预览，同时新增代码编辑器、属性面板与系统托盘等组件。

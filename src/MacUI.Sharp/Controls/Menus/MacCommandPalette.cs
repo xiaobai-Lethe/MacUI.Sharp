@@ -398,9 +398,18 @@ public class MacCommandPalette : MacElement
         if (!_isOpen && _activeEntry == null && _hostLayer == null)
             return;
 
+        MacPopupLayer? previousLayer = _hostLayer;
         _isOpen = false;
         _activeEntry = null;
         _hostLayer = null;
+
+        if (previousLayer != null)
+        {
+            MacWindowRoot? root = MacWindowRoot.FindFor(previousLayer);
+            if (root != null && ReferenceEquals(root.FocusManager.FocusedElement, this))
+                root.FocusManager.ClearFocus();
+        }
+
         InvalidateVisual();
         DismissRequested?.Invoke();
     }
@@ -858,6 +867,31 @@ public class MacCommandPalette : MacElement
                 e.Handled = true;
                 break;
         }
+    }
+
+    public override MacRect? GetImeCaretRect()
+    {
+        if (!IsFocused || !IsEnabled || Bounds.IsEmpty || (!_isOpen && Parent == null))
+            return null;
+
+        MacRect textRect = GetQueryTextRect();
+        if (textRect.IsEmpty)
+            return null;
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle style = BuildQueryTextStyle(theme, theme.LabelColor);
+        int clampedCaret = MathHelper.Clamp(_caretIndex, 0, _query.Length);
+        float caretOffsetX = _query.Length > 0
+            ? MacTextMetrics.MeasurePrefixWidth(_query, clampedCaret, style)
+            : 0.5f;
+        float scrollShift = caretOffsetX > textRect.Width - 6f
+            ? caretOffsetX - (textRect.Width - 6f)
+            : 0f;
+
+        float caretX = MathHelper.Clamp(textRect.X + caretOffsetX - scrollShift, textRect.Left, textRect.Right);
+        float caretH = Math.Min(Math.Max(1f, textRect.Height - 4f), 22f);
+        float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
+        return new MacRect(caretX, caretY, 1.8f, Math.Max(1f, caretH));
     }
 
     public override void OnFocusChanged(bool isFocused)

@@ -80,6 +80,10 @@ _ReSharper*/
 shots/
 screenshots/
 tmp/
+*.mp4
+*.mov
+*.wav
+*.mkv
 
 ## VitePress / Node.js documentation site
 node_modules/

@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.2.0-rc.3</Version>
+    <Version>0.2.0-rc.4</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.2-RC3 (0.2.0-rc.3): 彻底修复 WGL / ANGLE D3D11 / EGL / GLX 等 GPU 多缓冲交换链在开启脏矩形局部重绘时前后帧交替闪烁（如切换经典 Sequoia 与液态玻璃、悬停按钮或聚焦输入框时界面来回闪动）的问题，消除 Win32 窗口启动首帧白屏闪烁并为 WGL 启用 VSync；并包含 V0.2-RC2 的 Win32 IME 栈溢出与中文上屏修复及 V0.2 全部桌面原生能力。 | Fixes GPU multi-buffered swap-chain flickering (WGL / ANGLE / EGL / GLX / Wayland) caused by partial dirty-rect clipping on unpreserved back buffers, eliminates Win32 startup white-frame flash, enables WGL VSync, and includes the V0.2-RC2 Win32 IME StackOverflowException fix plus all V0.2 features.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.2-RC4 (0.2.0-rc.4): 全面完善 Win32 与 Linux 平台体验：修复 Windows 11 Mica/Acrylic 半透明窗体合成与 DirectComposition 探测、修复 .NET Framework 4.8 ANGLE D3D11 64 位加载、补齐全部 9 个输入控件的 IME 光标跟随与 MacCodeEditor 中文预编辑下划线、新增文本框内置中英文右键菜单、完善多窗口原生模态禁用父窗与关闭回收、优化 Win32 拖拽缩放跟手度、补齐 Linux X11 跨线程唤醒/XIM 光标/XWayland 保护回退，并在 CI 中新增官方模板端到端构建验证。 | Comprehensive Win32 &amp; Linux polish: true translucent Windows 11 Mica/Acrylic compositing &amp; ANGLE DirectComposition, .NET 4.8 64-bit ANGLE D3D11 loading, full IME caret tracking across all 9 remaining input controls + MacCodeEditor inline pre-edit, bilingual right-click edit context menus, native modal owner blocking &amp; multi-window cleanup, smooth Win32 live resize, Linux X11 wakeup/XIM spot/XWayland fallback, and CI template E2E verification.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

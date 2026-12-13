@@ -1191,6 +1191,50 @@ public class MacDataGrid : MacElement
         }
     }
 
+    public override MacRect? GetImeCaretRect()
+    {
+        if (!IsFocused || !IsEnabled || !IsEditing || Bounds.IsEmpty)
+            return null;
+
+        int colIndex = _editingColumnKey != null ? FindColumnIndex(_editingColumnKey) : -1;
+        if (_editingRowIndex < 0 || _editingRowIndex >= _viewItems.Count || colIndex < 0 || colIndex >= _columns.Count)
+            return null;
+
+        MacRect bodyRect = GetBodyViewportRect();
+        if (bodyRect.IsEmpty)
+            return null;
+
+        MacRect cellRect = ComputeCellRect(_editingRowIndex, colIndex);
+        MacRect textRect = GetInlineEditorTextRect(cellRect);
+        if (textRect.IsEmpty)
+            return null;
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle editStyle = BuildCellTextStyle(
+            theme,
+            ApplyElementOpacity(theme.LabelColor),
+            MacTextAlignment.Start,
+            isSelected: false) with
+        {
+            Trimming = MacTextTrimming.None
+        };
+
+        int clampedCaret = MathHelper.Clamp(_editCaretIndex, 0, _editingText.Length);
+        float caretOffsetX = _editingText.Length > 0
+            ? MacTextMetrics.MeasurePrefixWidth(_editingText, clampedCaret, editStyle)
+            : 0f;
+        float scrollShift = caretOffsetX > textRect.Width - 4f
+            ? caretOffsetX - (textRect.Width - 4f)
+            : 0f;
+
+        float rawCaretX = MathHelper.Clamp(textRect.X + caretOffsetX - scrollShift, textRect.Left, textRect.Right);
+        float caretX = MathHelper.Clamp(rawCaretX, bodyRect.Left, bodyRect.Right);
+        float caretH = Math.Min(Math.Max(1f, textRect.Height - 6f), editStyle.FontSize * 1.24f);
+        float rawCaretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
+        float caretY = MathHelper.Clamp(rawCaretY, bodyRect.Top, Math.Max(bodyRect.Top, bodyRect.Bottom - caretH));
+        return new MacRect(caretX, caretY, 1.5f, Math.Max(1f, caretH));
+    }
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         float totalColsW = ComputeTotalColumnsWidth();

@@ -80,6 +80,42 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem ./nupkgs
 
+      - name: Verify dotnet new templates end-to-end (macui-app & macui-mvvm)
+        shell: pwsh
+        run: |
+          $pkgPath = (Get-ChildItem ./nupkgs/MacUI.Sharp.Templates.*.nupkg | Select-Object -First 1).FullName
+          $localFeed = (Resolve-Path ./nupkgs).Path
+          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "macui-tpl-ci"
+          if (Test-Path $tmpDir) { Remove-Item -Recurse -Force $tmpDir }
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+
+          $nugetCfg = @(
+            '<?xml version="1.0" encoding="utf-8"?>',
+            '<configuration>',
+            '  <packageSources>',
+            "    <add key=`"local-ci`" value=`"$localFeed`" />",
+            '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />',
+            '  </packageSources>',
+            '</configuration>'
+          ) -join "`n"
+          Set-Content -Path (Join-Path $tmpDir "NuGet.Config") -Value $nugetCfg -Encoding UTF8
+
+          dotnet new install $pkgPath --force
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet new macui-app -o (Join-Path $tmpDir "AppSmoke") -f net10.0 --lang zh-CN
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build (Join-Path $tmpDir "AppSmoke/AppSmoke.csproj") -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet new macui-mvvm -o (Join-Path $tmpDir "MvvmSmoke") -f net10.0 --lang en-US
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build (Join-Path $tmpDir "MvvmSmoke/MvvmSmoke.csproj") -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet new uninstall MacUI.Sharp.Templates
+          Remove-Item -Recurse -Force $tmpDir
+
       - name: Upload NuGet packages artifact
         uses: actions/upload-artifact@v7
         with:

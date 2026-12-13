@@ -64,9 +64,21 @@ public sealed class MacWindowOptions
     public MacImageSource? Icon { get; set; }
 
     /// <summary>
-    /// Optional OS-level translucent window backdrop material (e.g. Windows 11 Mica/Acrylic or macOS vibrancy).
+    /// Optional OS-level translucent window backdrop material (e.g. Windows 11 Mica/Acrylic or Linux blur).
     /// </summary>
     public MacWindowBackdropType Backdrop { get; set; } = MacWindowBackdropType.None;
+
+    /// <summary>
+    /// Optional native handle (<c>HWND</c> on Windows, X11 <c>Window</c> on Linux) of the owner window.
+    /// When set, the OS keeps this window ordered above its owner.
+    /// </summary>
+    public IntPtr OwnerHandle { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/> and <see cref="OwnerHandle"/> is specified, disables native input on the
+    /// owner window (Win32 <c>EnableWindow</c> / X11 <c>_NET_WM_STATE_MODAL</c>) until this window closes.
+    /// </summary>
+    public bool IsModal { get; set; }
 }
 
 public sealed class MacPlatformOptions

@@ -1255,6 +1255,8 @@ public class MacCodeEditor : MacElement
     private bool _isSelectingWithPointer;
     private double _caretTimer;
     private bool _caretVisible = true;
+    private string _imeCompositionText = string.Empty;
+    private int _imeCursorIndex;
 
     public event Action<string>? TextChanged;
     public event Action<int, int>? CaretMoved;
@@ -1286,6 +1288,7 @@ public class MacCodeEditor : MacElement
                 return;
 
             _text = next;
+            ClearImeCompositionState();
             RebuildLineIndex();
             _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
             _selection = MacTextSelection.CaretAt(_caretIndex);
@@ -1488,6 +1491,21 @@ public class MacCodeEditor : MacElement
 
     public bool CanRedo => _undoStack.CanRedo;
 
+    /// <summary>
+    /// Enables the built-in bilingual right-click edit context menu (Undo, Redo, Cut, Copy, Paste, Select All).
+    /// </summary>
+    public bool EnableDefaultContextMenu { get; set; } = true;
+
+    /// <summary>
+    /// Current in-progress native IME pre-edit composition text, or empty when not composing.
+    /// </summary>
+    public string ImeCompositionText => _imeCompositionText;
+
+    /// <summary>
+    /// Indicates whether a native IME composition session is currently active in this editor.
+    /// </summary>
+    public bool IsImeComposing => _imeCompositionText.Length > 0;
+
     public MacScrollBar ScrollBar => _scrollBar;
 
     /// <summary>
@@ -1675,8 +1693,41 @@ public class MacCodeEditor : MacElement
 
     public override void OnPointerPressed(MacPointerEventArgs e)
     {
-        if (e.Button != MacPointerButton.Left || !IsEnabled)
+        if (e == null || !IsEnabled)
             return;
+
+        if (e.Button == MacPointerButton.Right)
+        {
+            if (EnableDefaultContextMenu)
+            {
+                bool editable = !_isReadOnly;
+                bool hasSelection = !_selection.IsEmpty;
+                if (MacTextEditContextMenu.TryShow(
+                    this,
+                    e.Position,
+                    canUndo: editable && CanUndo,
+                    canRedo: editable && CanRedo,
+                    canCut: editable && hasSelection,
+                    canCopy: hasSelection,
+                    canPaste: editable && MacTextEditContextMenu.HasClipboardText(ResolveClipboard()),
+                    canSelectAll: _text.Length > 0,
+                    onUndo: () => Undo(),
+                    onRedo: () => Redo(),
+                    onCut: Cut,
+                    onCopy: Copy,
+                    onPaste: Paste,
+                    onSelectAll: SelectAll))
+                {
+                    e.Handled = true;
+                }
+            }
+            return;
+        }
+
+        if (e.Button != MacPointerButton.Left)
+            return;
+
+        ClearImeCompositionState();
 
         int hitIndex = HitTestCharacterIndex(e.Position);
         if (e.ClickCount >= 3)
@@ -1751,12 +1802,112 @@ public class MacCodeEditor : MacElement
         if (!IsEnabled || _isReadOnly || string.IsNullOrEmpty(e.Text))
             return;
 
+        ClearImeCompositionState();
+
         string sanitized = MacInputHelpers.SanitizeMultiLineText(e.Text);
         if (sanitized.Length == 0)
             return;
 
         CommitEdit(_selection.ReplaceSelection(_text, sanitized, out int newCaret), newCaret);
         e.Handled = true;
+    }
+
+    public override void OnImeComposition(MacImeCompositionEventArgs e)
+    {
+        if (e == null || !IsEnabled || !IsFocused || _isReadOnly)
+            return;
+
+        if (e.IsCommitted)
+        {
+            ClearImeCompositionState();
+
+            if (!string.IsNullOrEmpty(e.CompositionText))
+            {
+                string sanitized = MacInputHelpers.SanitizeMultiLineText(e.CompositionText);
+                if (sanitized.Length > 0)
+                {
+                    CommitEdit(_selection.ReplaceSelection(_text, sanitized, out int newCaret), newCaret);
+                }
+            }
+            else
+            {
+                ResetCaretBlink();
+                InvalidateVisual();
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (e.IsActive)
+        {
+            string composition = MacInputHelpers.SanitizeSingleLineText(e.CompositionText);
+            _imeCompositionText = composition;
+            _imeCursorIndex = MathHelper.Clamp(e.CursorIndex, 0, composition.Length);
+            ResetCaretBlink();
+            EnsureCaretVisible();
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+
+        if (_imeCompositionText.Length > 0)
+        {
+            ClearImeCompositionState();
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+
+        e.Handled = true;
+    }
+
+    public override MacRect? GetImeCaretRect()
+    {
+        if (!IsFocused || !IsEnabled || _isReadOnly || Bounds.IsEmpty)
+            return null;
+
+        float lineHeight = ResolveLineHeight();
+        float gutterW = GetGutterWidth();
+        MacRect codeViewport = GetCodeViewportRect(gutterW);
+        if (codeViewport.IsEmpty)
+            return null;
+
+        bool hasComposition = _imeCompositionText.Length > 0;
+        int anchorIndex = hasComposition && !_selection.IsEmpty
+            ? MathHelper.Clamp(_selection.Start, 0, _text.Length)
+            : MathHelper.Clamp(_caretIndex, 0, _text.Length);
+
+        int activeLine = FindLineForIndex(anchorIndex);
+        LineRecord rec = _lines[activeLine];
+        string lineText = rec.Length > 0 ? _text.Substring(rec.Start, rec.Length) : string.Empty;
+
+        string measuredLine;
+        int visualCol;
+        if (hasComposition)
+        {
+            int insertStart = MathHelper.Clamp(anchorIndex - rec.Start, 0, lineText.Length);
+            int insertEnd = !_selection.IsEmpty
+                ? MathHelper.Clamp(Math.Min(_selection.End, rec.End) - rec.Start, insertStart, lineText.Length)
+                : insertStart;
+            measuredLine = lineText.Substring(0, insertStart) + _imeCompositionText + lineText.Substring(insertEnd);
+            visualCol = insertStart + MathHelper.Clamp(_imeCursorIndex, 0, _imeCompositionText.Length);
+        }
+        else
+        {
+            measuredLine = lineText;
+            visualCol = MathHelper.Clamp(_caretIndex - rec.Start, 0, lineText.Length);
+        }
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle baseStyle = BuildCodeTextStyle(theme, theme.LabelColor);
+        float caretOffsetX = MacTextMetrics.MeasurePrefixWidth(measuredLine, visualCol, baseStyle);
+        float caretX = MathHelper.Clamp(codeViewport.X + caretOffsetX, codeViewport.Left, codeViewport.Right);
+        float lineY = codeViewport.Y + activeLine * lineHeight - _scrollOffsetY;
+        float caretH = Math.Min(lineHeight - 2f, _fontSize * 1.28f);
+        float caretY = lineY + (lineHeight - caretH) * 0.5f;
+        float clampedY = MathHelper.Clamp(caretY, codeViewport.Top, Math.Max(codeViewport.Top, codeViewport.Bottom - caretH));
+
+        return new MacRect(caretX, clampedY, 1.6f, Math.Max(1f, caretH));
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
@@ -1944,6 +2095,7 @@ public class MacCodeEditor : MacElement
         {
             _caretVisible = false;
             _isSelectingWithPointer = false;
+            ClearImeCompositionState();
         }
 
         InvalidateVisual();
@@ -2105,7 +2257,13 @@ public class MacCodeEditor : MacElement
                     : theme.AccentColor.WithOpacity(0.16));
             MacColor bracketStroke = ApplyElementOpacity(theme.AccentColor.WithOpacity(0.75));
 
-            if (_text.Length == 0)
+            bool hasComposition = IsFocused && IsEnabled && !_isReadOnly && _imeCompositionText.Length > 0;
+            int compositionAnchor = hasComposition && !_selection.IsEmpty
+                ? MathHelper.Clamp(_selection.Start, 0, _text.Length)
+                : MathHelper.Clamp(_caretIndex, 0, _text.Length);
+            int compositionLine = hasComposition ? FindLineForIndex(compositionAnchor) : -1;
+
+            if (_text.Length == 0 && !hasComposition)
             {
                 if (_highlightCurrentLine)
                 {
@@ -2137,7 +2295,7 @@ public class MacCodeEditor : MacElement
                     if (y + lineHeight < Bounds.Top - lineHeight || y > Bounds.Bottom + lineHeight)
                         continue;
 
-                    bool isActiveLine = lineIdx == _caretLine;
+                    bool isActiveLine = hasComposition ? (lineIdx == compositionLine) : (lineIdx == _caretLine);
                     if (_highlightCurrentLine && isActiveLine)
                     {
                         canvas.DrawRect(
@@ -2151,6 +2309,47 @@ public class MacCodeEditor : MacElement
                     }
 
                     string lineText = rec.Length > 0 ? _text.Substring(rec.Start, rec.Length) : string.Empty;
+                    bool isCompositionLine = hasComposition && lineIdx == compositionLine;
+
+                    if (isCompositionLine)
+                    {
+                        int insertStart = MathHelper.Clamp(compositionAnchor - rec.Start, 0, lineText.Length);
+                        int insertEnd = !_selection.IsEmpty
+                            ? MathHelper.Clamp(Math.Min(_selection.End, rec.End) - rec.Start, insertStart, lineText.Length)
+                            : insertStart;
+
+                        string composedLine = lineText.Substring(0, insertStart) + _imeCompositionText + lineText.Substring(insertEnd);
+                        if (composedLine.Length > 0)
+                        {
+                            IReadOnlyList<MacCodeToken> composedTokens = MacCodeSyntaxTokenizer.TokenizeLine(
+                                composedLine,
+                                _language,
+                                rec.StartsInMultiLineState,
+                                out _);
+                            DrawTokenList(canvas, composedLine, composedTokens, codeViewport, y, lineHeight, baseStyle, theme);
+                        }
+
+                        // Crisp macOS IME pre-edit underline under the active composition span
+                        float u0 = MeasurePrefix(canvas, composedLine, insertStart, baseStyle);
+                        float u1 = Math.Max(u0 + 2f, MeasurePrefix(canvas, composedLine, insertStart + _imeCompositionText.Length, baseStyle));
+                        float underlineY = y + lineHeight - 2.5f;
+                        MacColor underlineColor = theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
+                        canvas.DrawLine(
+                            new MacPoint(codeViewport.X + u0, underlineY),
+                            new MacPoint(codeViewport.X + u1, underlineY),
+                            ApplyElementOpacity(underlineColor),
+                            1.5f,
+                            roundCap: true);
+
+                        if (_caretVisible)
+                        {
+                            int visualCol = insertStart + MathHelper.Clamp(_imeCursorIndex, 0, _imeCompositionText.Length);
+                            float caretX = codeViewport.X + MeasurePrefix(canvas, composedLine, visualCol, baseStyle);
+                            DrawCaret(canvas, caretX, y, lineHeight, theme.AccentColor);
+                        }
+
+                        continue;
+                    }
 
                     // Search query amber highlights
                     if (!string.IsNullOrEmpty(_highlightQuery) && lineText.Length > 0)
@@ -2159,7 +2358,7 @@ public class MacCodeEditor : MacElement
                     }
 
                     // Selection highlight
-                    if (!_selection.IsEmpty)
+                    if (!hasComposition && !_selection.IsEmpty)
                     {
                         DrawLineSelection(canvas, rec, lineText, codeViewport, y, lineHeight, baseStyle, selectionFill);
                     }
@@ -2207,6 +2406,19 @@ public class MacCodeEditor : MacElement
         MacTheme theme)
     {
         IReadOnlyList<MacCodeToken> tokens = GetOrTokenizeLine(lineIndex, rec, lineText);
+        DrawTokenList(canvas, lineText, tokens, codeViewport, y, lineHeight, baseStyle, theme);
+    }
+
+    private void DrawTokenList(
+        IMacCanvas canvas,
+        string lineText,
+        IReadOnlyList<MacCodeToken> tokens,
+        MacRect codeViewport,
+        float y,
+        float lineHeight,
+        MacTextStyle baseStyle,
+        MacTheme theme)
+    {
         float cursorX = codeViewport.X;
 
         for (int t = 0; t < tokens.Count; t++)
@@ -2556,6 +2768,7 @@ public class MacCodeEditor : MacElement
 
     private void CommitEdit(string nextText, int newCaret)
     {
+        ClearImeCompositionState();
         string normalized = MacInputHelpers.NormalizeLineEndings(nextText);
         if (string.Equals(_text, normalized, StringComparison.Ordinal))
         {
@@ -2579,6 +2792,7 @@ public class MacCodeEditor : MacElement
 
     private void ApplySnapshot(CodeSnapshot snapshot)
     {
+        ClearImeCompositionState();
         _text = MacInputHelpers.NormalizeLineEndings(snapshot.Text);
         RebuildLineIndex();
         _caretIndex = MathHelper.Clamp(snapshot.CaretIndex, 0, _text.Length);
@@ -2697,6 +2911,12 @@ public class MacCodeEditor : MacElement
 
         _scrollOffsetY = MathHelper.Clamp(offset, 0f, ComputeMaxScrollOffsetY());
         InvalidateVisual();
+    }
+
+    private void ClearImeCompositionState()
+    {
+        _imeCompositionText = string.Empty;
+        _imeCursorIndex = 0;
     }
 
     private void ResetCaretBlink()

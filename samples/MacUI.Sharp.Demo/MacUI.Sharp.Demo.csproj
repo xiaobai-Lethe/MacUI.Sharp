@@ -3,6 +3,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <Prefer32Bit>false</Prefer32Bit>
     <RootNamespace>MacUI.Sharp.Demo</RootNamespace>
     <AssemblyName>MacUI.Sharp.Demo</AssemblyName>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
