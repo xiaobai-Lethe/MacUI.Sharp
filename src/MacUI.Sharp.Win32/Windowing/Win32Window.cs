@@ -45,6 +45,18 @@ public static class Win32ImeHelper
             Bottom = top + height
         };
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> only for <c>WM_IME_NOTIFY</c> commands where repositioning the
+    /// candidate window is safe and needed (<see cref="Win32Native.IMN_OPENCANDIDATE"/> and
+    /// <see cref="Win32Native.IMN_CHANGECANDIDATE"/>). Commands synchronously raised by
+    /// <c>ImmSetCompositionWindow</c> / <c>ImmSetCandidateWindow</c> themselves (such as
+    /// <see cref="Win32Native.IMN_SETCOMPOSITIONWINDOW"/> and <see cref="Win32Native.IMN_SETCANDIDATEPOS"/>)
+    /// MUST return <see langword="false"/> to prevent infinite recursion and <see cref="StackOverflowException"/>.
+    /// </summary>
+    public static bool ShouldUpdateImePositionOnNotify(int notifyCommand) =>
+        notifyCommand == Win32Native.IMN_OPENCANDIDATE ||
+        notifyCommand == Win32Native.IMN_CHANGECANDIDATE;
 }
 
 /// <summary>
@@ -99,6 +111,9 @@ public sealed class Win32Window : IPlatformWindow
     private MacPoint _lastClickPos;
     private MacRect _imeCaretRectDip = new(0f, 0f, 1f, 20f);
     private bool _hasImeCaretRect;
+    private bool _isApplyingImePosition;
+    private bool _hasLastAppliedImeRect;
+    private Win32Native.RECT _lastAppliedImeRect;
     private MacWindowMinimizeEffect _minimizeEffect;
     private int _minimizeEffectDurationMs;
     private readonly int _meshColumns;
@@ -812,7 +827,7 @@ public sealed class Win32Window : IPlatformWindow
 
                     UpdateClientMetrics();
                     _presenter?.Resize(_pixelWidth, _pixelHeight);
-                    ApplyWin32ImePosition();
+                    ApplyWin32ImePosition(force: true);
                     DpiChanged?.Invoke(_dpiScale);
                     Resized?.Invoke(ClientSize);
                     Invalidate();
@@ -977,13 +992,15 @@ public sealed class Win32Window : IPlatformWindow
 
             case Win32Native.WM_IME_NOTIFY:
             {
-                ApplyWin32ImePosition();
+                int notifyCmd = unchecked((int)wParam.ToInt64());
+                if (Win32ImeHelper.ShouldUpdateImePositionOnNotify(notifyCmd))
+                    ApplyWin32ImePosition(force: true);
                 break;
             }
 
             case Win32Native.WM_IME_STARTCOMPOSITION:
             {
-                ApplyWin32ImePosition();
+                ApplyWin32ImePosition(force: true);
                 ImeComposition?.Invoke(new MacImeCompositionEventArgs(string.Empty, 0, isActive: true, isCommitted: false));
                 return IntPtr.Zero;
             }
@@ -1206,11 +1223,25 @@ public sealed class Win32Window : IPlatformWindow
             _trackingMouse = true;
     }
 
-    private void ApplyWin32ImePosition()
+    private void ApplyWin32ImePosition(bool force = false)
     {
-        if (_disposed || _hwnd == IntPtr.Zero || !_hasImeCaretRect)
+        // Re-entrancy guard: imm32.dll synchronously dispatches WM_IME_NOTIFY during
+        // ImmSetCompositionWindow / ImmSetCandidateWindow; never re-enter on the same stack.
+        if (_isApplyingImePosition || _disposed || _hwnd == IntPtr.Zero || !_hasImeCaretRect)
             return;
 
+        Win32Native.RECT phys = Win32ImeHelper.ComputePhysicalCaretRect(_imeCaretRectDip, _dpiScale);
+        if (!force &&
+            _hasLastAppliedImeRect &&
+            _lastAppliedImeRect.Left == phys.Left &&
+            _lastAppliedImeRect.Top == phys.Top &&
+            _lastAppliedImeRect.Right == phys.Right &&
+            _lastAppliedImeRect.Bottom == phys.Bottom)
+        {
+            return;
+        }
+
+        _isApplyingImePosition = true;
         try
         {
             IntPtr hImc = Win32Native.ImmGetContext(_hwnd);
@@ -1219,8 +1250,6 @@ public sealed class Win32Window : IPlatformWindow
 
             try
             {
-                Win32Native.RECT phys = Win32ImeHelper.ComputePhysicalCaretRect(_imeCaretRectDip, _dpiScale);
-
                 var compForm = new Win32Native.COMPOSITIONFORM
                 {
                     dwStyle = Win32Native.CFS_POINT,
@@ -1241,6 +1270,9 @@ public sealed class Win32Window : IPlatformWindow
                     candForm.dwStyle = Win32Native.CFS_CANDIDATEPOS;
                     Win32Native.ImmSetCandidateWindow(hImc, ref candForm);
                 }
+
+                _lastAppliedImeRect = phys;
+                _hasLastAppliedImeRect = true;
             }
             finally
             {
@@ -1250,6 +1282,10 @@ public sealed class Win32Window : IPlatformWindow
         catch
         {
             // Ignore when IME / imm32 is disabled or unavailable.
+        }
+        finally
+        {
+            _isApplyingImePosition = false;
         }
     }
 
@@ -1285,7 +1321,7 @@ public sealed class Win32Window : IPlatformWindow
                             isActive: false,
                             isCommitted: true);
                         ImeComposition?.Invoke(committedArgs);
-                        if (!committedArgs.Handled && ImeComposition == null)
+                        if (!committedArgs.Handled)
                             TextInput?.Invoke(new MacTextInputEventArgs(resultText));
                     }
                 }
@@ -1301,7 +1337,6 @@ public sealed class Win32Window : IPlatformWindow
                             cursorPos = Math.Min(rawCursor, compText.Length);
                     }
 
-                    ApplyWin32ImePosition();
                     handledComp = true;
                     ImeComposition?.Invoke(new MacImeCompositionEventArgs(
                         compText,
@@ -1314,6 +1349,9 @@ public sealed class Win32Window : IPlatformWindow
             {
                 Win32Native.ImmReleaseContext(hWnd, hImc);
             }
+
+            if (handledComp)
+                ApplyWin32ImePosition(force: true);
         }
         catch
         {

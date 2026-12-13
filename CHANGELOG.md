@@ -4,6 +4,20 @@
 
 ---
 
+## [V0.2-RC2] - 2026-12-14
+
+**MacUI.Sharp** 热修复候选版本（对应 NuGet 包版本 `0.2.0-rc.2`），修复 Windows 文本输入时的 IME 递归溢出崩溃。
+
+### 问题修复
+- **修复 Windows 输入文字时触发 `StackOverflowException` 卡死/闪退**：Windows `imm32.dll` 在 `ImmSetCompositionWindow` / `ImmSetCandidateWindow` 内部会同步发送 `WM_IME_NOTIFY (IMN_SETCOMPOSITIONWINDOW / IMN_SETCANDIDATEPOS)`；此前 `Win32Window.WndProc` 对所有 `WM_IME_NOTIFY` 无条件回调 `ApplyWin32ImePosition()` 导致无限递归栈溢出。现已加入三层防护：
+  1. `ApplyWin32ImePosition` 重入保护标志（`_isApplyingImePosition`）；
+  2. `WM_IME_NOTIFY` 仅响应 `IMN_OPENCANDIDATE` 与 `IMN_CHANGECANDIDATE`（`Win32ImeHelper.ShouldUpdateImePositionOnNotify`）；
+  3. 缓存上次物理像素光标区域避免重复无效调用，并将 `HandleImeComposition` 中的位置更新移至释放 `hImc` 之后。
+- **修复未覆写 `OnImeComposition` 控件的中文 IME 上屏丢失**：修正 `Win32Window` 与 `X11Window` 在提交 IME 结果时的回退条件（仅检查 `!committedArgs.Handled`，不再错误要求 `ImeComposition == null`），确保 `MacCodeEditor`、`MacCommandPalette`、`MacAutoCompleteBox`、`MacTagInput`、`MacPropertyGrid` 等仅覆写 `OnTextInput` 的控件也能正常接收中文输入法上屏，同时 `MacTextField` / `MacTextArea` 不会重复输入。
+- 新增 3 项回归测试（含 Windows 真实显示 `Win32Window` 后连续调用 `SetImeCaretRect`、同步派发 `WM_IME_STARTCOMPOSITION` / `WM_IME_NOTIFY` 与 IME 上屏回退验证），5 个目标框架共 **2,230 项**测试全部通过。
+
+---
+
 ## [V0.2-RC] - 2026-12-14
 
 **MacUI.Sharp** 第二候选版本（对应 NuGet 包版本 `0.2.0-rc.1`），聚焦 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 桌面原生集成、渲染引擎效率升级、无障碍访问、轻量 MVVM 与官方 `dotnet new` 脚手架模板，持续全量支持 `.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`。
@@ -82,5 +96,6 @@
 
 ---
 
+[V0.2-RC2]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC2
 [V0.2-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC
 [V0.1-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.1-RC

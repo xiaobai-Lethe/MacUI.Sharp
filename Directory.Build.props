@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.2.0-rc.1</Version>
+    <Version>0.2.0-rc.2</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.2-RC (0.2.0-rc.1): 面向 Windows 与 Linux 的重要平台与引擎升级，新增系统原生文件选择器（MacFileDialog）、操作系统文件拖放、多窗口协调（MacWindowManager）、窗口关闭拦截（Closing）、窗口图标/任务栏进度/Win11 Mica 与 Acrylic 材质/跟随系统外观、原生子控件嵌入（MacNativeControlHost）、窗口快捷键（MacHotkeyManager）、脏矩形局部重绘、HarfBuzz 复杂文字塑形、多帧动图（GIF/WebP）、完整多图层彩色 SVG、UIA/AT-SPI2 无障碍访问、可选 Linux 原生 Wayland、轻量 MVVM 绑定（MacBindableObject）与官方 dotnet new 脚手架包（MacUI.Sharp.Templates）。 | Major Windows &amp; Linux platform &amp; engine upgrade adding native OS file/folder pickers (MacFileDialog), OS file drag-and-drop, multi-window orchestration (MacWindowManager), cancellable Closing, window icon / taskbar progress / Win11 Mica &amp; Acrylic backdrop / Follow System Theme, MacNativeControlHost (WebView2/VLC), MacHotkeyManager, dirty-rect partial repaint, HarfBuzz shaping, animated GIF/WebP, full-color multi-layer SVG, UIA/AT-SPI2 accessibility, opt-in native Linux Wayland, MacBindableObject MVVM helpers, and official MacUI.Sharp.Templates dotnet new templates.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.2-RC2 (0.2.0-rc.2): 修复 Windows 文本输入时调用 SetImeCaretRect 导致 ImmSetCompositionWindow 与 WM_IME_NOTIFY 循环递归触发 StackOverflowException 卡死的问题，并包含 V0.2 全部原生文件框、拖放、多窗口、Win11 Mica/Acrylic、脏矩形局部重绘、HarfBuzz、动图/彩色 SVG、无障碍与官方模板。 | Hotfix fixing Win32 StackOverflowException freeze during text input caused by ImmSetCompositionWindow synchronously re-entering WM_IME_NOTIFY, plus all V0.2 platform, rendering, accessibility, and template features.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

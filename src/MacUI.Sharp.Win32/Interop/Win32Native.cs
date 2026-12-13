@@ -275,6 +275,19 @@ public static class Win32Native
     public const uint CFS_CANDIDATEPOS = 0x0040;
     public const uint CFS_EXCLUDE = 0x0080;
 
+    // WM_IME_NOTIFY wParam command codes (imm.h)
+    public const int IMN_CLOSESTATUSWINDOW = 0x0001;
+    public const int IMN_OPENSTATUSWINDOW = 0x0002;
+    public const int IMN_CHANGECANDIDATE = 0x0003;
+    public const int IMN_CLOSECANDIDATE = 0x0004;
+    public const int IMN_OPENCANDIDATE = 0x0005;
+    public const int IMN_SETCONVERSIONMODE = 0x0006;
+    public const int IMN_SETSENTENCEMODE = 0x0007;
+    public const int IMN_SETOPENSTATUS = 0x0008;
+    public const int IMN_SETCANDIDATEPOS = 0x0009;
+    public const int IMN_SETCOMPOSITIONFONT = 0x000A;
+    public const int IMN_SETCOMPOSITIONWINDOW = 0x000B;
+
     public const long ISC_SHOWUICOMPOSITIONWINDOW = 0x80000000L;
 
     // System Tray (Shell_NotifyIconW) & Popup Menu Constants

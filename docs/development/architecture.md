@@ -1,6 +1,6 @@
 # MacUI.Sharp 架构设计指南
 
-本文介绍 **MacUI.Sharp（V0.1-RC）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译方案，以及仓库目录结构。
+本文介绍 **MacUI.Sharp（V0.2-RC2）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译方案，以及仓库目录结构。
 
 ---
 
@@ -57,7 +57,7 @@ flowchart TB
 | `src/MacUI.Sharp.Win32` | `MacUI.Sharp.Win32` | Windows 原生窗口循环（按需休眠）、`WM_NCCALCSIZE` / `WM_NCHITTEST` 无边框自绘、`Imm32` IME 候选跟随、`Win32TrayIcon`、`Win32GenieAnimator`、Per-Monitor V2 DPI、ANGLE/WGL/Vulkan/DIBSection 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives` |
 | `src/MacUI.Sharp.Linux` | `MacUI.Sharp.Linux` | Linux X11 原生事件循环（按需等待）、32 位 ARGB 视觉、`_MOTIF_WM_HINTS` / `_NET_WM_MOVERESIZE`、`XIM` UTF-8 IME、`LinuxTrayIcon`、`X11GenieAnimator`、EGL/GLX/Vulkan/XPutImage 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | 系统原生 `libX11` / `libEGL` / `libGL` |
 | `samples/MacUI.Sharp.Demo` | `MacUI.Sharp.Demo` | 14 页中英文交互式示例程序（展示全部 125 个控件，支持 `--lang`、`--genie`、`--screenshot-all` 与 `--screenshot-genie`） | 上述全部 4 个核心项目 | 继承自项目引用 |
-| `tests/MacUI.Sharp.Tests` | `MacUI.Sharp.Tests` | 覆盖 `.NET Framework 4.8` 及 `.NET 8–11` 的单元测试套件（2,215 项），涵盖色彩、排版、字体测量、脏标志布局、虚拟化、全部 125 个控件、Genie 网格计算、Skia 缓存与驱动降级策略 | 上述全部 4 个核心项目 | `xunit.v3.mtp-v1` (Microsoft Testing Platform) |
+| `tests/MacUI.Sharp.Tests` | `MacUI.Sharp.Tests` | 覆盖 `.NET Framework 4.8` 及 `.NET 8–11` 的单元测试套件（2,230 项），涵盖色彩、排版、字体测量、脏标志布局、虚拟化、全部 125 个控件、Genie 网格计算、Skia 缓存与驱动降级策略 | 上述全部 4 个核心项目 | `xunit.v3.mtp-v1` (Microsoft Testing Platform) |
 
 ---
 

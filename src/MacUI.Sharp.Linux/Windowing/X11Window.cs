@@ -975,7 +975,7 @@ public sealed class X11Window : IPlatformWindow
                                 isActive: false,
                                 isCommitted: true);
                             ImeComposition?.Invoke(imeArgs);
-                            if (!imeArgs.Handled && ImeComposition == null)
+                            if (!imeArgs.Handled)
                                 TextInput?.Invoke(new MacTextInputEventArgs(committedText));
                         }
                     }

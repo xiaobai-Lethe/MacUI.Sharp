@@ -1308,6 +1308,119 @@ public sealed class V02PlatformAndEngineTests : IDisposable
     }
 
     // -------------------------------------------------------------------------
+    // 15. Win32 IME Re-entrancy Regression (StackOverflowException Prevention)
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public void Win32ImeHelper_ShouldUpdateImePositionOnNotify_RejectsSelfTriggeredCommands()
+    {
+        // Self-triggered notifications sent synchronously by ImmSetCompositionWindow / ImmSetCandidateWindow
+        // MUST be ignored so WndProc never infinitely recurses into ApplyWin32ImePosition().
+        Assert.False(Win32ImeHelper.ShouldUpdateImePositionOnNotify(Win32Native.IMN_SETCOMPOSITIONWINDOW));
+        Assert.False(Win32ImeHelper.ShouldUpdateImePositionOnNotify(Win32Native.IMN_SETCANDIDATEPOS));
+        Assert.False(Win32ImeHelper.ShouldUpdateImePositionOnNotify(Win32Native.IMN_SETCOMPOSITIONFONT));
+        Assert.False(Win32ImeHelper.ShouldUpdateImePositionOnNotify(Win32Native.IMN_SETOPENSTATUS));
+        Assert.False(Win32ImeHelper.ShouldUpdateImePositionOnNotify(Win32Native.IMN_SETCONVERSIONMODE));
+        Assert.False(Win32ImeHelper.ShouldUpdateImePositionOnNotify(Win32Native.IMN_CLOSECANDIDATE));
+
+        // Only candidate-window open/change notifications should trigger repositioning.
+        Assert.True(Win32ImeHelper.ShouldUpdateImePositionOnNotify(Win32Native.IMN_OPENCANDIDATE));
+        Assert.True(Win32ImeHelper.ShouldUpdateImePositionOnNotify(Win32Native.IMN_CHANGECANDIDATE));
+    }
+
+    [Fact]
+    public void Win32Window_SetImeCaretRect_DoesNotStackOverflowOnLiveNativeWindow()
+    {
+        if (!PlatformInfo.IsWindows)
+            return;
+
+        using var host = new Win32PlatformHost();
+        using IPlatformWindow window = host.CreateWindow(
+            new MacWindowOptions
+            {
+                Title = "IME Regression Test",
+                Width = 320,
+                Height = 200,
+                StartCentered = false
+            },
+            new MacPlatformOptions
+            {
+                PreferredBackends = new[] { RenderBackendType.Software },
+                EnablePerMonitorDpi = true
+            });
+
+        Assert.NotEqual(IntPtr.Zero, window.NativeHandle);
+
+        // Show the native window first (matching real interactive usage where imm32 attaches the default IME context).
+        window.Show();
+
+        // Exercise repeated caret updates (exact repro that previously caused StackOverflowException via
+        // ImmSetCompositionWindow -> WM_IME_NOTIFY(IMN_SETCOMPOSITIONWINDOW) -> ApplyWin32ImePosition).
+        for (int i = 0; i < 20; i++)
+        {
+            window.SetImeCaretRect(new MacRect(24f + i * 4f, 48f, 2f, 20f));
+        }
+
+        // Also send synchronous WM_IME_STARTCOMPOSITION and WM_IME_NOTIFY messages directly to WndProc
+        // to verify the command filter and re-entrancy guard under live IMM32 activity.
+        Win32Native.SendMessageW(
+            window.NativeHandle,
+            Win32Native.WM_IME_STARTCOMPOSITION,
+            IntPtr.Zero,
+            IntPtr.Zero);
+        Win32Native.SendMessageW(
+            window.NativeHandle,
+            Win32Native.WM_IME_NOTIFY,
+            new IntPtr(Win32Native.IMN_SETCOMPOSITIONWINDOW),
+            IntPtr.Zero);
+        Win32Native.SendMessageW(
+            window.NativeHandle,
+            Win32Native.WM_IME_NOTIFY,
+            new IntPtr(Win32Native.IMN_SETCANDIDATEPOS),
+            IntPtr.Zero);
+        Win32Native.SendMessageW(
+            window.NativeHandle,
+            Win32Native.WM_IME_NOTIFY,
+            new IntPtr(Win32Native.IMN_OPENCANDIDATE),
+            IntPtr.Zero);
+        Win32Native.SendMessageW(
+            window.NativeHandle,
+            Win32Native.WM_IME_NOTIFY,
+            new IntPtr(Win32Native.IMN_CHANGECANDIDATE),
+            IntPtr.Zero);
+        Win32Native.SendMessageW(
+            window.NativeHandle,
+            Win32Native.WM_IME_ENDCOMPOSITION,
+            IntPtr.Zero,
+            IntPtr.Zero);
+    }
+
+    [Fact]
+    public void MacWindowRoot_ImeCommittedText_FallsBackToTextInputWhenControlDoesNotOverrideOnImeComposition()
+    {
+        var textField = new MacTextField { Width = 220f, Height = 30f };
+        var codeEditor = new MacCodeEditor { Width = 320f, Height = 120f };
+        var panel = new MacStackPanel(MacOrientation.Vertical, 8f);
+        panel.AddChild(textField);
+        panel.AddChild(codeEditor);
+
+        var root = new MacWindowRoot(MacTheme.Light()) { Content = panel };
+        var window = new TestPlatformWindow();
+        root.AttachPlatformWindow(window);
+        root.RenderToCanvas(new RecordingCanvas(), new MacSize(640f, 400f));
+
+        // 1. Control overriding OnImeComposition (MacTextField): handles commit once without duplicate TextInput.
+        root.FocusManager.SetFocus(textField);
+        window.SimulateImeCommitWithFallback("你好");
+        Assert.Equal("你好", textField.Text);
+
+        // 2. Control only overriding OnTextInput (MacCodeEditor): receives committed IME text via fallback TextInput.
+        root.FocusManager.SetFocus(codeEditor);
+        window.SimulateImeCommitWithFallback("世界");
+        Assert.Contains("世界", codeEditor.Text);
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers & Mocks
     // -------------------------------------------------------------------------
 
@@ -1528,6 +1641,14 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         public void RaiseFilesDropped(MacFileDropEventArgs e) => FilesDropped?.Invoke(e);
         public void RaiseSystemThemeChanged(MacThemeMode mode) => SystemThemeChanged?.Invoke(mode);
 
+        public void SimulateImeCommitWithFallback(string committedText)
+        {
+            var args = new MacImeCompositionEventArgs(committedText, committedText.Length, isActive: false, isCommitted: true);
+            ImeComposition?.Invoke(args);
+            if (!args.Handled)
+                TextInput?.Invoke(new MacTextInputEventArgs(committedText));
+        }
+
         public void RaiseActivationChanged(bool isActive)
         {
             IsActive = isActive;
@@ -1549,8 +1670,8 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         public event Action<MacScrollEventArgs>? ScrollWheel { add { } remove { } }
         public event Action<MacKeyEventArgs>? KeyDown;
         public event Action<MacKeyEventArgs>? KeyUp { add { } remove { } }
-        public event Action<MacTextInputEventArgs>? TextInput { add { } remove { } }
-        public event Action<MacImeCompositionEventArgs>? ImeComposition { add { } remove { } }
+        public event Action<MacTextInputEventArgs>? TextInput;
+        public event Action<MacImeCompositionEventArgs>? ImeComposition;
         public event Action<bool>? ActivationChanged;
         public event Action<MacWindowClosingEventArgs>? Closing;
         public event Action<MacFileDropEventArgs>? FilesDropped;
