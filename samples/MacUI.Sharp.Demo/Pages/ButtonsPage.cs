@@ -19,12 +19,12 @@ public static class ButtonsPage
         page.Add(DemoChrome.CreatePageTitleHeader(
             DemoStrings.T("按钮与开关", "Buttons & Toggles"),
             DemoStrings.T(
-                "完整呈现 Apple macOS 按钮样式、控件尺寸、工具栏图标、拆分与下拉按钮、按住连发、步进器、切换组、弹簧开关、复选框、单选框与分段控制器。",
-                "Every Apple macOS button variant, control size, toolbar icon action, split/dropdown button, hold-to-repeat trigger, stepper, toggle group, switch, checkbox, radio, and segmented control.")));
+                "展示常用 macOS 风格按钮、尺寸规格、工具栏图标、下拉与拆分按钮、按住连发、步进器、切换组、开关、复选框、单选框与分段控制。",
+                "Explore macOS button styles, sizes, toolbar icons, split & dropdown buttons, repeat triggers, steppers, toggle groups, switches, checkboxes, radios, and segmented controls.")));
 
         int clickCount = 0;
         var feedback = new MacLabel(
-            DemoStrings.T("点击下方任意按钮，实时查看交互状态反馈。", "Interact with any button below to see live state updates."),
+            DemoStrings.T("点击下方任意按钮，查看实时操作反馈。", "Click any button below to see live feedback."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -41,8 +41,8 @@ public static class ButtonsPage
             {
                 clickCount++;
                 feedback.Text = DemoStrings.F(
-                    "已点击「{0}」（{1}，{2}）· 累计触发 {3} 次",
-                    "Clicked \"{0}\" ({1}, {2}) · total activations: {3}",
+                    "刚刚点击了「{0}」（{1} · {2}）· 共点击 {3} 次",
+                    "Clicked \"{0}\" ({1}, {2}) · {3} total",
                     label,
                     variant,
                     size,
@@ -67,8 +67,8 @@ public static class ButtonsPage
 
         pushStack.AddRange(variantRow, sizeRow, feedback);
         page.Add(new MacCard(
-            DemoStrings.T("MacPushButton · 5 种样式与 4 种尺寸", "MacPushButton · 5 Variants & 4 Control Sizes"),
-            DemoStrings.T("苹果蓝渐变主按钮、柔和斜角次按钮、警示红、液态玻璃与无边框按钮", "Primary gradient, secondary bevel, destructive red, Liquid Glass & borderless"))
+            DemoStrings.T("常用按钮（MacPushButton）· 5 种样式与 4 种尺寸", "Push Buttons · 5 Styles & 4 Sizes"),
+            DemoStrings.T("主按钮、次按钮、警示红、液态玻璃与无边框样式", "Primary, secondary, destructive, Liquid Glass & borderless styles"))
         {
             Content = pushStack
         });
@@ -107,29 +107,29 @@ public static class ButtonsPage
         ic1.Clicked += () => ctx.OpenCommandPalette();
         ic2.Clicked += () => ctx.OpenDrawer();
         ic3.Clicked += () => ctx.ToastManager.Show(
-            DemoStrings.T("已触发圆形强调色 MacIconButton。", "Triggered circular accent MacIconButton."),
+            DemoStrings.T("点击了圆形强调色图标按钮。", "Clicked circular accent icon button."),
             MacAlertSeverity.Info,
             2.2);
         ic4.Clicked += () => ctx.ToastManager.Success(
             DemoStrings.T("系统通知提醒已启用。", "Notifications are enabled."));
 
-        var backPlain = new MacBackButton(DemoStrings.T("工作台", "Studio"));
+        var backPlain = new MacBackButton(DemoStrings.T("首页", "Home"));
         backPlain.Clicked += () => ctx.NavigateToPage(ShowcaseWindowFactory.PageOverview);
 
         var backBg = new MacBackButton(DemoStrings.T("返回", "Back"), ControlSize.Regular) { ShowBackground = true };
         backBg.Clicked += () => feedback.Text = DemoStrings.T(
-            "已点击带胶囊底色的 MacBackButton。",
-            "Clicked MacBackButton (with capsule background).");
+            "点击了带背景的返回按钮。",
+            "Clicked capsule back button.");
 
         var helpReg = new MacHelpButton(ControlSize.Regular);
         helpReg.Clicked += () => ctx.ToastManager.Show(
-            DemoStrings.T("macOS 帮助（?）：任意页面按下 Cmd+K 即可唤出聚光灯指令面板。", "macOS Help (?): Press ⌘K anywhere to open Spotlight."),
+            DemoStrings.T("小提示：在任意页面按下 ⌘K 都可以打开快捷搜索。", "Tip: Press ⌘K anywhere to open Quick Search."),
             MacAlertSeverity.Info,
             3.0);
         var helpSmall = new MacHelpButton(ControlSize.Small);
         helpSmall.Clicked += () => feedback.Text = DemoStrings.T(
-            "已点击紧凑型 MacHelpButton。",
-            "Clicked compact MacHelpButton.");
+            "点击了小号帮助按钮。",
+            "Clicked compact help button.");
 
         var disclosureState = new MacLabel(DemoStrings.T("已收起", "Collapsed"), MacTypographyRole.Caption1) { IsSecondary = true };
         var discTriangle = new MacDisclosureButton(isExpanded: true, showCircularBezel: false);
@@ -179,20 +179,20 @@ public static class ButtonsPage
             BadgeText = "3"
         };
         floatGlass.Clicked += () => ctx.ToastManager.Show(
-            DemoStrings.T("已点击毛玻璃悬浮胶囊 MacFloatButton！", "Clicked frosted MacFloatButton pill!"),
+            DemoStrings.T("点击了毛玻璃悬浮按钮。", "Clicked floating pill button."),
             MacAlertSeverity.Info,
             2.4);
 
         var floatFab = new MacFloatButton(MacIconGlyph.Plus, diameter: 42f, useAccent: true);
         floatFab.Clicked += () => ctx.ToastManager.Success(
-            DemoStrings.T("已通过强调色悬浮按钮新建工作台文档。", "Created new studio document via accent FAB."));
+            DemoStrings.T("已新建一份空白文档。", "Created a new document."));
 
         linkFloatRow.AddRange(linkHover, linkAlways, linkVisited, floatGlass, floatFab);
 
         navStack.AddRange(iconStrip, new MacDivider(), linkFloatRow);
         page.Add(new MacCard(
             DemoStrings.T("图标、返回、帮助、展开箭头、超链接与悬浮按钮", "Icon, Navigation, Help, Disclosure, Hyperlink & Float Buttons"),
-            DemoStrings.T("macOS 工具栏操作图标、圆形帮助按钮、弹簧展开指示器与悬浮操作按钮", "macOS toolbar actions, circular help bezel, spring disclosure chevrons & floating action buttons"))
+            DemoStrings.T("工具栏图标、圆形帮助按钮、折叠箭头与悬浮快捷按钮", "Toolbar icon actions, circular help buttons, disclosure chevrons & floating actions"))
         {
             Content = navStack
         });
@@ -208,7 +208,7 @@ public static class ButtonsPage
             MacButtonVariant.Primary,
             ControlSize.Regular);
         splitPrimary.PrimaryClicked += () => ctx.ToastManager.Success(
-            DemoStrings.T("正在以 Release 配置构建 MacUI.Sharp Studio…", "Building MacUI.Sharp Studio (Release)…"));
+            DemoStrings.T("正在开始构建示例项目…", "Building demo project…"));
         splitPrimary.DropDownClicked += () =>
         {
             var menu = new MacContextMenu();
@@ -305,8 +305,8 @@ public static class ButtonsPage
         compoundRow.AddRange(splitPrimary, splitSecondary, dropBtn, repeatBtn, repeatReadout, stepper, stepperReadout, smallStepper);
         compoundBody.Add(compoundRow);
         page.Add(new MacCard(
-            DemoStrings.T("拆分按钮、下拉菜单按钮、连发按钮与步进器", "Split, DropDown, Repeat & Stepper Controls"),
-            DemoStrings.T("双区域 MacSplitButton、菜单锚定 MacDropDownButton、按住连发 MacRepeatButton 与 NSStepper", "Dual-zone MacSplitButton, menu-anchored MacDropDownButton, hold-to-repeat MacRepeatButton & NSStepper"))
+            DemoStrings.T("拆分按钮、下拉按钮、连发按钮与步进器", "Split, DropDown, Repeat & Stepper Controls"),
+            DemoStrings.T("带下拉菜单的拆分按钮、菜单按钮、按住连加按钮与数值步进器", "Split buttons, menu triggers, hold-to-repeat buttons & steppers"))
         {
             Content = compoundBody
         });
@@ -361,8 +361,8 @@ public static class ButtonsPage
         toggleBody.AddRange(toggleStrip, groupsRow);
 
         page.Add(new MacCard(
-            DemoStrings.T("切换按钮与连体切换按钮组", "Toggle Buttons & Connected Toggle Groups"),
-            DemoStrings.T("独立高亮 MacToggleButton 胶囊，以及单选/多选连体 MacToggleButtonGroup", "Standalone illuminated MacToggleButton pills and single/multi-select MacToggleButtonGroup strips"))
+            DemoStrings.T("切换按钮与连体按钮组", "Toggle Buttons & Button Groups"),
+            DemoStrings.T("可保持选中状态的切换按钮，以及单选和多选连体按钮组", "Stateful toggle pills and single/multi-select button strips"))
         {
             Content = toggleBody
         });
@@ -385,21 +385,21 @@ public static class ButtonsPage
             IsIndeterminate = true
         };
         checkRadioStack.AddRange(
-            new MacCheckBox(DemoStrings.T("启用 Apple Squircle 曲率圆角", "Enable Squircle Corner Smoothing"), true),
-            new MacCheckBox(DemoStrings.T("显示窗口工具栏副标题", "Show Window Toolbar Subtitles"), false),
+            new MacCheckBox(DemoStrings.T("启用圆润平滑边角风格", "Use smooth rounded corners"), true),
+            new MacCheckBox(DemoStrings.T("显示窗口工具栏副标题", "Show window toolbar subtitles"), false),
             indeterminateCheck,
-            new MacRadioButton(DemoStrings.T("ProMotion 120 Hz 自适应帧率", "ProMotion 120 Hz Pacing"), "buttons-refresh", true),
-            new MacRadioButton(DemoStrings.T("标准 60 Hz 刷新节拍", "Standard 60 Hz Pacing"), "buttons-refresh", false),
-            new MacRadioButton(DemoStrings.T("低功耗 30 Hz 节能刷新", "Low Power 30 Hz Pacing"), "buttons-refresh", false));
+            new MacRadioButton(DemoStrings.T("流畅 120Hz 动画", "Smooth 120 Hz"), "buttons-refresh", true),
+            new MacRadioButton(DemoStrings.T("标准 60Hz 动画", "Standard 60 Hz"), "buttons-refresh", false),
+            new MacRadioButton(DemoStrings.T("省电模式 (30Hz)", "Power Saver (30 Hz)"), "buttons-refresh", false));
 
         page.Add(DemoChrome.CreateTwoColumnGrid(
             new MacCard(
-                DemoStrings.T("弹簧切换开关", "Spring Toggle Switches"),
-                DemoStrings.T("RK4 弹簧物理动画与触感滑块微拉伸", "RK4 spring physics with tactile thumb stretch"))
+                DemoStrings.T("开关（MacSwitch）", "Toggle Switches"),
+                DemoStrings.T("自然顺滑的弹性切换动效", "Smooth animated macOS switches"))
             { Content = switchStack },
             new MacCard(
                 DemoStrings.T("复选框与单选按钮", "Checkboxes & Radio Buttons"),
-                DemoStrings.T("选中、未选、半选态以及互斥单选分组", "Checked, unchecked, indeterminate & mutually exclusive groups"))
+                DemoStrings.T("选中、未选、半选态以及互斥单选分组", "Checked, unchecked, indeterminate & radio groups"))
             { Content = checkRadioStack }));
 
         var segStack = new MacStackPanel(MacOrientation.Vertical, 12f)
@@ -423,8 +423,8 @@ public static class ButtonsPage
         segStack.AddRange(seg1, seg2);
 
         page.Add(new MacCard(
-            DemoStrings.T("分段控制器 · MacSegmentedControl", "Segmented Controls"),
-            DemoStrings.T("弹簧驱动的平滑滑动选中胶囊", "Spring-animated sliding selection pill"))
+            DemoStrings.T("分段按钮（MacSegmentedControl）", "Segmented Controls"),
+            DemoStrings.T("滑块柔和跟随的选项卡切换条", "Smooth sliding pill selector"))
         { Content = segStack });
 
         return page;

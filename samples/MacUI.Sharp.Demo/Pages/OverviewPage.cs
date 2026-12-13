@@ -31,15 +31,15 @@ public static class OverviewPage
             VerticalChildAlignment = MacVerticalAlignment.Center
         };
         titleRow.Add(new MacLabel(
-            DemoStrings.T("MacUI.Sharp 拟真工作台", "MacUI.Sharp Studio"),
+            DemoStrings.T("MacUI.Sharp 示例", "MacUI.Sharp Demo"),
             MacTypographyRole.Title1));
         titleRow.Add(new MacTag("macOS 26 Tahoe", MacTagColor.Blue, icon: MacIconGlyph.Sparkles));
         heroTextCol.Add(titleRow);
 
         heroTextCol.Add(new MacLabel(
             DemoStrings.T(
-                "面向 Windows 与 Linux 的高拟真 Apple macOS Sequoia & Tahoe 液态玻璃 UI 框架，原生覆盖 .NET 4.8 至 .NET 11。",
-                "Photorealistic Apple macOS Sequoia & Tahoe Liquid Glass UI framework for Windows & Linux across .NET 4.8 through .NET 11."),
+                "在 Windows 与 Linux 上呈现 macOS Sequoia 和液态玻璃风格的 C# 桌面界面库，支持 .NET 4.8 到 .NET 11。",
+                "A C# desktop UI library bringing macOS Sequoia and Liquid Glass styling to Windows and Linux, from .NET 4.8 to .NET 11."),
             MacTypographyRole.Subheadline)
         {
             IsSecondary = true,
@@ -51,11 +51,11 @@ public static class OverviewPage
 
         var stylePill = new DemoChrome.StatusChip(
             ctx.Root.Theme.IsLiquidGlass
-                ? DemoStrings.T("macOS 26 液态玻璃", "macOS 26 Liquid Glass")
-                : DemoStrings.T("macOS 经典风格", "macOS Classic"),
+                ? DemoStrings.T("液态玻璃风格", "Liquid Glass")
+                : DemoStrings.T("经典风格", "Classic Style"),
             highlight: true)
         {
-            MinWidth = DemoStrings.IsChinese ? 132f : 148f
+            MinWidth = DemoStrings.IsChinese ? 104f : 112f
         };
         var runtimePill = new DemoChrome.StatusChip(ctx.RuntimeLabel, highlight: false);
         var osPill = new DemoChrome.StatusChip(
@@ -72,7 +72,7 @@ public static class OverviewPage
             .WithMargin(0f, 8f, 0f, 0f);
 
         var cmdBtn = new MacPushButton(
-            DemoStrings.T("聚光灯 Cmd+K", "Spotlight ⌘K"),
+            DemoStrings.T("快捷搜索 ⌘K", "Quick Search ⌘K"),
             MacButtonVariant.Primary,
             ControlSize.Regular)
         {
@@ -81,7 +81,7 @@ public static class OverviewPage
         cmdBtn.Clicked += () => ctx.OpenCommandPalette();
 
         var genieLabsBtn = new MacPushButton(
-            DemoStrings.T("实验性功能 · 神奇效果", "Experimental · Genie"),
+            DemoStrings.T("窗口最小化动画", "Genie Effect"),
             MacButtonVariant.Glass,
             ControlSize.Regular)
         {
@@ -99,7 +99,7 @@ public static class OverviewPage
         langBtn.Clicked += () => ctx.ToggleLanguage();
 
         var alertBtn = new MacPushButton(
-            DemoStrings.T("提示框", "Alert"),
+            DemoStrings.T("对话框", "Alert"),
             MacButtonVariant.Glass,
             ControlSize.Regular)
         {
@@ -108,7 +108,7 @@ public static class OverviewPage
         alertBtn.Clicked += () => ctx.ShowDemoAlert();
 
         var sheetBtn = new MacPushButton(
-            DemoStrings.T("表单", "Sheet"),
+            DemoStrings.T("弹窗表单", "Sheet"),
             MacButtonVariant.Glass,
             ControlSize.Regular)
         {
@@ -131,18 +131,18 @@ public static class OverviewPage
             string msg = sev switch
             {
                 MacAlertSeverity.Success => DemoStrings.F(
-                    "第 #{0} 次构建已通过全部 5 个 .NET 目标框架验证。",
-                    "Build #{0} verified across all 5 .NET TFMs.",
+                    "已保存当前示例配置（第 {0} 次）。",
+                    "Saved demo preferences (#{0}).",
                     toastCounter),
                 MacAlertSeverity.Warning => DemoStrings.T(
-                    "GPU 驱动回退探测已在 2.4 ms 内完成。",
-                    "GPU driver fallback probe completed in 2.4 ms."),
+                    "当前环境已自动切换到兼容渲染模式。",
+                    "Switched automatically to compatible rendering mode."),
                 MacAlertSeverity.Error => DemoStrings.T(
-                    "模拟公证检查需要有效的代码签名证书。",
-                    "Simulated notarization check requires code-sign key."),
+                    "导出已暂停，请先选择一个保存文件夹。",
+                    "Export paused — please choose a destination folder first."),
                 _ => DemoStrings.F(
-                    "第 #{0} 张液态玻璃 2x 视网膜快照已加入渲染队列。",
-                    "Liquid Glass snapshot #{0} queued at 2x Retina DPI.",
+                    "第 {0} 张高清界面预览图已准备就绪。",
+                    "High-res preview snapshot #{0} is ready.",
                     toastCounter)
             };
             ctx.ToastManager.Show(msg, sev, 3.5);
@@ -158,12 +158,12 @@ public static class OverviewPage
         notifyBtn.Clicked += () =>
         {
             ctx.NotificationCenter.Show(new MacNotificationItem(
-                title: DemoStrings.T("MacUI.Sharp 构建成功", "MacUI.Sharp Build Succeeded"),
+                title: DemoStrings.T("MacUI.Sharp 示例已就绪", "MacUI.Sharp Demo Ready"),
                 message: DemoStrings.T(
-                    "已完成 net48、net8.0、net9.0、net10.0 与 net11.0 零警告编译。",
-                    "Compiled net48, net8.0, net9.0, net10.0, and net11.0 with 0 warnings."),
+                    "已加载全部 14 个分类示例页，支持在 Windows 与 Linux 上流畅运行。",
+                    "All 14 showcase pages are loaded and ready on Windows & Linux."),
                 severity: MacAlertSeverity.Success,
-                appName: "Xcode Studio",
+                appName: "MacUI.Sharp",
                 timestampText: DemoStrings.T("刚刚", "now"),
                 actionText: DemoStrings.T("查看图表", "Open Charts"),
                 onAction: () => ctx.NavigateToPage(ShowcaseWindowFactory.PageCharts),
@@ -201,7 +201,7 @@ public static class OverviewPage
         };
 
         var statusCaption = new MacLabel(
-            DemoStrings.T("Apple Studio Display · 6016×3384 @ 2x", "Apple Studio Display · 6016×3384 @ 2x"),
+            DemoStrings.T("Studio Display · 2x 高清显示", "Studio Display · 2x Retina"),
             MacTypographyRole.Caption2)
         {
             IsSecondary = true,
@@ -209,7 +209,7 @@ public static class OverviewPage
         };
 
         var inspectorBtn = new MacPushButton(
-            DemoStrings.T("设置与实验功能", "Settings & Labs"),
+            DemoStrings.T("外观与设置", "Settings"),
             MacButtonVariant.Secondary,
             ControlSize.Small)
         {
@@ -240,15 +240,15 @@ public static class OverviewPage
                 Content = stat
             };
 
-        var controlsStat = new MacStatistic(DemoStrings.T("原生控件总数", "Native Controls"), 125d)
+        var controlsStat = new MacStatistic(DemoStrings.T("内置控件", "Built-in Controls"), 125d)
         {
-            TrendText = DemoStrings.T("14 页 100% 全覆盖", "100% · 14 Pages"),
+            TrendText = DemoStrings.T("14 个示例页", "14 Demo Pages"),
             TrendDirection = MacTrendDirection.Up,
             Icon = MacIconGlyph.Sparkles,
             AccentColor = MacColor.FromHex("#007AFF")
         };
 
-        var tfmStat = new MacStatistic(DemoStrings.T(".NET 目标框架", ".NET Frameworks"), 5d)
+        var tfmStat = new MacStatistic(DemoStrings.T(".NET 版本支持", ".NET Versions"), 5d)
         {
             TrendText = "net48 – net11",
             TrendDirection = MacTrendDirection.Up,
@@ -256,17 +256,17 @@ public static class OverviewPage
             AccentColor = MacColor.FromHex("#AF52DE")
         };
 
-        var rowsStat = new MacStatistic(DemoStrings.T("虚拟表格行数", "Virtual Grid Rows"), 100000d)
+        var rowsStat = new MacStatistic(DemoStrings.T("大列表承载", "Large Lists"), 100000d)
         {
-            TrendText = DemoStrings.T("O(1) 视口虚拟化", "O(1) Viewport"),
+            TrendText = DemoStrings.T("流畅大列表", "Smooth virtual scroll"),
             TrendDirection = MacTrendDirection.Up,
             Icon = MacIconGlyph.Sliders,
             AccentColor = MacColor.FromHex("#34C759")
         };
 
-        var springStat = new MacStatistic(DemoStrings.T("弹簧物理引擎", "Spring Physics"), 120d, suffix: " Hz")
+        var springStat = new MacStatistic(DemoStrings.T("流畅动效", "Smooth Animations"), 120d, suffix: " fps")
         {
-            TrendText = DemoStrings.T("RK4 子步积分", "RK4 Sub-stepped"),
+            TrendText = DemoStrings.T("丝滑动画", "Fluid motion"),
             TrendDirection = MacTrendDirection.Up,
             Icon = MacIconGlyph.Check,
             AccentColor = MacColor.FromHex("#FF9500")
@@ -284,7 +284,7 @@ public static class OverviewPage
 
         var styleSegment = new MacSegmentedControl(
             DemoStrings.T("经典 Sequoia", "Classic Sequoia"),
-            DemoStrings.T("macOS 26 液态玻璃", "macOS 26 Liquid Glass"))
+            DemoStrings.T("液态玻璃", "Liquid Glass"))
         {
             SelectedIndex = ctx.Root.Theme.IsLiquidGlass ? 1 : 0
         };
@@ -304,7 +304,7 @@ public static class OverviewPage
 
         var glassSwitch = new MacSwitch(
             ctx.Root.Theme.IsLiquidGlass,
-            DemoStrings.T("液态玻璃半透明材质", "Liquid Glass vibrancy"));
+            DemoStrings.T("液态玻璃效果", "Liquid Glass"));
         glassSwitch.Toggled += isOn =>
         {
             if (ctx.IsSyncingTheme()) return;
@@ -313,7 +313,7 @@ public static class OverviewPage
 
         var darkSwitch = new MacSwitch(
             ctx.Root.Theme.IsDark,
-            DemoStrings.T("深色外观模式", "Dark Appearance"));
+            DemoStrings.T("深色模式", "Dark Mode"));
         darkSwitch.Toggled += isOn =>
         {
             if (ctx.IsSyncingTheme()) return;
@@ -322,12 +322,12 @@ public static class OverviewPage
 
         var gpuSwitch = new MacSwitch(
             true,
-            DemoStrings.T("GPU 硬件加速渲染", "GPU Hardware Acceleration"));
+            DemoStrings.T("硬件加速显示", "Hardware Acceleration"));
         gpuSwitch.Toggled += isOn =>
             ctx.ToastManager.Show(
                 isOn
-                    ? DemoStrings.T("已优先启用 GPU 硬件加速呈现（ANGLE / EGL）。", "GPU hardware presentation preferred (ANGLE / EGL).")
-                    : DemoStrings.T("已切换至 Skia CPU 软件光栅渲染器。", "Skia CPU software rasterizer selected."),
+                    ? DemoStrings.T("已开启硬件加速，动画和模糊效果会更流畅。", "Hardware acceleration enabled for smoother blur and animations.")
+                    : DemoStrings.T("已切换为软件兼容渲染模式。", "Switched to software compatibility rendering."),
                 MacAlertSeverity.Info,
                 2.5);
 
@@ -340,7 +340,7 @@ public static class OverviewPage
         sliderTitleRow.Columns.Add(MacGridLength.Auto);
         sliderTitleRow.Rows.Add(MacGridLength.Auto);
 
-        var fidelityLabel = new MacLabel(DemoStrings.T("着色器渲染精度", "Shader Fidelity"), MacTypographyRole.Headline);
+        var fidelityLabel = new MacLabel(DemoStrings.T("模糊强度", "Blur quality"), MacTypographyRole.Headline);
         var fidelityValue = new MacLabel("78%", MacTypographyRole.Headline) { TextAlignment = MacTextAlignment.End };
         var spinner = new MacProgressRing(16f, isAnimating: true);
         sliderTitleRow.Add(fidelityLabel, 0, 0);
@@ -376,18 +376,18 @@ public static class OverviewPage
             return b;
         }
         quickNavRow.AddRange(
-            MakeJumpBtn(DemoStrings.T("专业与实验功能", "Pro & Labs"), ShowcaseWindowFactory.PageProStudio, MacIconGlyph.Sparkles),
-            MakeJumpBtn(DemoStrings.T("布局与窗口外观", "Layouts & Chrome"), ShowcaseWindowFactory.PageLayouts, MacIconGlyph.Overview),
-            MakeJumpBtn(DemoStrings.T("10 万行表格", "100k DataGrid"), ShowcaseWindowFactory.PageDataGrid, MacIconGlyph.Layers),
-            MakeJumpBtn(DemoStrings.T("健康图表", "Health Charts"), ShowcaseWindowFactory.PageCharts, MacIconGlyph.Sliders),
-            MakeJumpBtn(DemoStrings.T("Xcode 工作区", "Xcode Dock"), ShowcaseWindowFactory.PageWorkspace, MacIconGlyph.Folder),
-            MakeJumpBtn(DemoStrings.T("液态玻璃实验室", "Liquid Glass"), ShowcaseWindowFactory.PageGlass, MacIconGlyph.Sparkles));
+            MakeJumpBtn(DemoStrings.T("进阶控件与实验功能", "Pro & Experimental"), ShowcaseWindowFactory.PageProStudio, MacIconGlyph.Sparkles),
+            MakeJumpBtn(DemoStrings.T("布局与窗口", "Layouts & Window"), ShowcaseWindowFactory.PageLayouts, MacIconGlyph.Overview),
+            MakeJumpBtn(DemoStrings.T("表格与树列表", "Tables & Trees"), ShowcaseWindowFactory.PageDataGrid, MacIconGlyph.Layers),
+            MakeJumpBtn(DemoStrings.T("数据图表", "Charts"), ShowcaseWindowFactory.PageCharts, MacIconGlyph.Sliders),
+            MakeJumpBtn(DemoStrings.T("工作区与消息", "Workspace & Chat"), ShowcaseWindowFactory.PageWorkspace, MacIconGlyph.Folder),
+            MakeJumpBtn(DemoStrings.T("液态玻璃效果", "Liquid Glass"), ShowcaseWindowFactory.PageGlass, MacIconGlyph.Sparkles));
 
         controlsBody.AddRange(styleSegment, togglesGrid, new MacDivider(), quickNavRow);
 
         var interactiveCard = new MacCard(
-            DemoStrings.T("工作台控制面板", "Studio Control Surface"),
-            DemoStrings.T("实时主题切换、弹簧开关、联动遥测滑块与快捷页面跳转", "Live theme switcher, spring toggles, linked telemetry slider & quick navigation"))
+            DemoStrings.T("快速体验", "Quick Controls"),
+            DemoStrings.T("随时切换界面风格与深浅模式，拖动滑块体验控件联动", "Switch styles, toggle dark mode, and test linked controls live"))
         {
             Content = controlsBody
         };
@@ -396,27 +396,27 @@ public static class OverviewPage
         var backendList = new MacListView { RowHeight = 38f }
             .AddItem(new MacListItem(
                 "angle",
-                "ANGLE Direct3D 11",
-                DemoStrings.T("默认 Win32 GPU 硬件桥接", "Default Win32 GPU bridge"),
+                "Direct3D 11 (ANGLE)",
+                DemoStrings.T("Windows 默认硬件加速", "Default GPU acceleration on Windows"),
                 "Win32",
                 MacIconGlyph.Sparkles))
             .AddItem(new MacListItem(
                 "egl",
-                "X11 EGL / GLX",
-                DemoStrings.T("带驱动黑名单保护的 Linux GPU", "Driver-blacklisted Linux GPU"),
+                "OpenGL (EGL / GLX)",
+                DemoStrings.T("Linux 桌面硬件加速", "Hardware acceleration on Linux"),
                 "Linux",
                 MacIconGlyph.Layers))
             .AddItem(new MacListItem(
                 "wgl",
-                "Native OpenGL (WGL)",
-                DemoStrings.T("Windows 平台硬件 OpenGL 回退", "Hardware fallback on Windows"),
+                "OpenGL (WGL)",
+                DemoStrings.T("Windows 备用硬件加速", "Fallback hardware mode on Windows"),
                 "Win32",
                 MacIconGlyph.Settings))
             .AddItem(new MacListItem(
                 "sw",
-                "Skia Software Raster",
-                DemoStrings.T("零闪烁 CPU 软件光栅保底路径", "Guaranteed zero-flicker CPU path"),
-                DemoStrings.T("保底", "Fallback"),
+                DemoStrings.T("软件兼容渲染", "Software Renderer"),
+                DemoStrings.T("无独立显卡时也能稳定显示", "Reliable fallback without GPU"),
+                DemoStrings.T("通用", "Fallback"),
                 MacIconGlyph.Shield));
         backendList.SelectedIndex = 0;
         backendList.SelectionChanged += item =>
@@ -425,8 +425,8 @@ public static class OverviewPage
             {
                 ctx.ToastManager.Show(
                     DemoStrings.F(
-                        "已查看渲染后端：{0}（{1}）",
-                        "Inspected backend: {0} ({1})",
+                        "已选择渲染方式：{0}（{1}）",
+                        "Selected renderer: {0} ({1})",
                         item.Title,
                         item.TrailingText ?? string.Empty),
                     MacAlertSeverity.Info,
@@ -435,8 +435,8 @@ public static class OverviewPage
         };
 
         var listCard = new MacCard(
-            DemoStrings.T("渲染管线与后端探测", "Rendering Pipeline & Backends"),
-            DemoStrings.T("Finder 风格列表视图，支持键盘与指针选择", "Finder-style list view with keyboard & pointer selection"))
+            DemoStrings.T("图形渲染方式", "Graphics Renderer"),
+            DemoStrings.T("按平台自动选择最合适的绘制方式，点击可查看说明", "Automatically picks the best backend on each platform"))
         {
             Content = backendList
         };
@@ -446,8 +446,8 @@ public static class OverviewPage
         ctx.RegisterThemeSync(theme =>
         {
             stylePill.Text = theme.IsLiquidGlass
-                ? DemoStrings.T("macOS 26 液态玻璃", "macOS 26 Liquid Glass")
-                : DemoStrings.T("macOS 经典风格", "macOS Classic");
+                ? DemoStrings.T("液态玻璃风格", "Liquid Glass")
+                : DemoStrings.T("经典风格", "Classic Style");
             styleSegment.SelectedIndex = theme.IsLiquidGlass ? 1 : 0;
             glassSwitch.IsOn = theme.IsLiquidGlass;
             darkSwitch.IsOn = theme.IsDark;

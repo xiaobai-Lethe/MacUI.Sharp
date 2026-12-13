@@ -21,10 +21,10 @@ public static class LayoutsPage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("布局容器与窗口外观", "Layouts & Window Chrome"),
+            DemoStrings.T("布局与窗口", "Layouts & Window"),
             DemoStrings.T(
-                "全量展示原生 macOS 标题栏、红黄绿交通灯、工具栏、分段标签页、可拖拽分栏面板、停靠布局、自适应缩放视图、胶囊滚动条、流式换行与等分网格。",
-                "Complete interactive gallery of macOS window titlebars, traffic lights, toolbars, segmented tab views, draggable split panes, dock layout, proportional Viewbox scaling, capsule scrollbars, wrap panels, and uniform grids.")));
+                "展示 macOS 风格标题栏、红黄绿窗口按钮、工具栏、分段标签页、可拖拽分栏、边缘停靠、自适应缩放、滚动条、自动换行与等分网格。",
+                "Interactive gallery of macOS titlebars, window buttons, toolbars, segmented tabs, draggable split panes, edge docking, proportional scaling, scrollbars, wrap panels, and uniform grids.")));
 
         page.Add(BuildWindowChromeCard(ctx));
         page.Add(BuildTabViewCard(ctx));
@@ -44,8 +44,8 @@ public static class LayoutsPage
 
         var chromeLog = new MacLabel(
             DemoStrings.T(
-                "悬停上方红黄绿交通灯可预览 × / − / + 图标，点击交通灯或微型标题栏按钮即可查看事件响应。",
-                "Hover the traffic lights to reveal native × / − / + glyphs, or click any traffic light or toolbar action below."),
+                "将鼠标移到红黄绿按钮上可看到 × / − / + 图标，点击按钮或工具栏试试看。",
+                "Hover the red/yellow/green buttons to reveal × / − / + glyphs, or click any control below."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -54,20 +54,20 @@ public static class LayoutsPage
 
         void ReportChromeEvent(string message, MacAlertSeverity severity = MacAlertSeverity.Info)
         {
-            chromeLog.Text = DemoStrings.F("窗口外观事件：{0}", "Window Chrome Event: {0}", message);
+            chromeLog.Text = DemoStrings.F("触发操作：{0}", "Action: {0}", message);
             ctx.ToastManager.Show(message, severity, 2.2);
         }
 
         // Active vs Inactive MacTrafficLights comparison gallery
         var activeLights = new MacTrafficLights { IsWindowActive = true };
-        activeLights.CloseClicked += () => ReportChromeEvent(DemoStrings.T("活跃交通灯：点击了关闭 (×)", "Active Traffic Lights: Close (×) clicked"), MacAlertSeverity.Warning);
-        activeLights.MinimizeClicked += () => ReportChromeEvent(DemoStrings.T("活跃交通灯：点击了最小化 (−)", "Active Traffic Lights: Minimize (−) clicked"));
-        activeLights.MaximizeClicked += () => ReportChromeEvent(DemoStrings.T("活跃交通灯：点击了缩放/全屏 (+)", "Active Traffic Lights: Zoom / Fullscreen (+) clicked"), MacAlertSeverity.Success);
+        activeLights.CloseClicked += () => ReportChromeEvent(DemoStrings.T("当前窗口：点击了关闭 (×)", "Active Window: Close (×) clicked"), MacAlertSeverity.Warning);
+        activeLights.MinimizeClicked += () => ReportChromeEvent(DemoStrings.T("当前窗口：点击了最小化 (−)", "Active Window: Minimize (−) clicked"));
+        activeLights.MaximizeClicked += () => ReportChromeEvent(DemoStrings.T("当前窗口：点击了缩放/全屏 (+)", "Active Window: Zoom (+) clicked"), MacAlertSeverity.Success);
 
         var inactiveLights = new MacTrafficLights { IsWindowActive = false };
-        inactiveLights.CloseClicked += () => ReportChromeEvent(DemoStrings.T("非活跃交通灯：悬停激活并点击了关闭 (×)", "Inactive Traffic Lights: Close (×) clicked"), MacAlertSeverity.Warning);
-        inactiveLights.MinimizeClicked += () => ReportChromeEvent(DemoStrings.T("非活跃交通灯：点击了最小化 (−)", "Inactive Traffic Lights: Minimize (−) clicked"));
-        inactiveLights.MaximizeClicked += () => ReportChromeEvent(DemoStrings.T("非活跃交通灯：点击了缩放 (+)", "Inactive Traffic Lights: Zoom (+) clicked"), MacAlertSeverity.Success);
+        inactiveLights.CloseClicked += () => ReportChromeEvent(DemoStrings.T("后台窗口：点击了关闭 (×)", "Inactive Window: Close (×) clicked"), MacAlertSeverity.Warning);
+        inactiveLights.MinimizeClicked += () => ReportChromeEvent(DemoStrings.T("后台窗口：点击了最小化 (−)", "Inactive Window: Minimize (−) clicked"));
+        inactiveLights.MaximizeClicked += () => ReportChromeEvent(DemoStrings.T("后台窗口：点击了缩放 (+)", "Inactive Window: Zoom (+) clicked"), MacAlertSeverity.Success);
 
         MacElement MakeTrafficPill(MacTrafficLights lights, string title, string subtitle)
         {
@@ -89,28 +89,28 @@ public static class LayoutsPage
         var trafficCompare = DemoChrome.CreateTwoColumnGrid(
             MakeTrafficPill(
                 activeLights,
-                DemoStrings.T("活跃窗口交通灯", "Active MacTrafficLights"),
-                DemoStrings.T("鲜明红黄绿高光圆点 · 悬停显示 ×/−/+", "Vibrant red/amber/green dots · hover for ×/−/+")),
+                DemoStrings.T("前台窗口按钮", "Active Window Buttons"),
+                DemoStrings.T("鲜明红黄绿圆点 · 悬停显示 ×/−/+", "Colorful red/amber/green dots · hover for ×/−/+")),
             MakeTrafficPill(
                 inactiveLights,
-                DemoStrings.T("非活跃窗口交通灯", "Inactive MacTrafficLights"),
-                DemoStrings.T("失焦柔和石墨灰 · 鼠标移入即刻点亮", "Dimmed unfocused state · illuminates on hover")),
+                DemoStrings.T("后台窗口按钮", "Inactive Window Buttons"),
+                DemoStrings.T("未聚焦时柔和灰色 · 移入后恢复亮色", "Soft gray when unfocused · lights up on hover")),
             12f);
 
         // Live Embedded Miniature MacTitleBar + MacToolbar Window Preview
         var miniTitleBar = new MacTitleBar
         {
-            Title = DemoStrings.T("Xcode 工作区 · MainWindow.cs", "Xcode Studio · MainWindow.cs"),
-            Subtitle = DemoStrings.T("macOS 26 统一标题栏与工具栏预览", "Unified 52px MacTitleBar + MacToolbar"),
+            Title = DemoStrings.T("我的项目 · MainWindow.cs", "My Project · MainWindow.cs"),
+            Subtitle = DemoStrings.T("内嵌标题栏与工具栏预览", "Embedded TitleBar & Toolbar Preview"),
             IsWindowActive = true
         };
 
         miniTitleBar.TrafficLights.CloseClicked += () =>
-            ReportChromeEvent(DemoStrings.T("微型窗口：收到关闭请求 (CloseClicked)", "Mini Window: CloseClicked raised"), MacAlertSeverity.Warning);
+            ReportChromeEvent(DemoStrings.T("示例窗口：点击了关闭", "Mini Window: Close clicked"), MacAlertSeverity.Warning);
         miniTitleBar.TrafficLights.MinimizeClicked += () =>
-            ReportChromeEvent(DemoStrings.T("微型窗口：收到最小化请求 (MinimizeClicked)", "Mini Window: MinimizeClicked raised"));
+            ReportChromeEvent(DemoStrings.T("示例窗口：点击了最小化", "Mini Window: Minimize clicked"));
         miniTitleBar.TrafficLights.MaximizeClicked += () =>
-            ReportChromeEvent(DemoStrings.T("微型窗口：切换全屏缩放 (MaximizeClicked)", "Mini Window: MaximizeClicked raised"), MacAlertSeverity.Success);
+            ReportChromeEvent(DemoStrings.T("示例窗口：点击了全屏缩放", "Mini Window: Zoom clicked"), MacAlertSeverity.Success);
 
         var leadSidebarBtn = new MacIconButton(
             MacIconGlyph.Overview,
@@ -171,15 +171,15 @@ public static class LayoutsPage
 
         var activeToggle = new MacSwitch(
             true,
-            DemoStrings.T("微型窗口处于活跃焦点状态 (IsWindowActive)", "Mini Window Active State (IsWindowActive)"),
+            DemoStrings.T("模拟当前窗口获得焦点", "Window Is Active"),
             ControlSize.Small);
         activeToggle.SnapAnimation();
         activeToggle.Toggled += active =>
         {
             miniTitleBar.IsWindowActive = active;
             chromeLog.Text = active
-                ? DemoStrings.T("微型标题栏已切换为活跃窗口状态。", "Mini MacTitleBar switched to Active window state.")
-                : DemoStrings.T("微型标题栏已切换为非活跃失焦状态。", "Mini MacTitleBar switched to Inactive dimmed state.");
+                ? DemoStrings.T("示例标题栏已切换为前台活跃状态。", "Mini titlebar switched to Active state.")
+                : DemoStrings.T("示例标题栏已切换为后台未聚焦状态。", "Mini titlebar switched to Inactive state.");
         };
 
         var miniBodyStrip = new MacGrid { ColumnSpacing = 12f }
@@ -201,8 +201,8 @@ public static class LayoutsPage
         body.AddRange(trafficCompare, miniWindowFrame);
 
         return new MacCard(
-            DemoStrings.T("MacTitleBar · MacTrafficLights · MacToolbar 窗口外观画廊", "MacTitleBar, MacTrafficLights & MacToolbar"),
-            DemoStrings.T("活跃与非活跃交通灯对比，以及内嵌真实可交互 52px 统一标题栏与工具栏", "Active vs. Inactive traffic lights comparison and live embedded 52px macOS titlebar with leading/trailing toolbars"))
+            DemoStrings.T("标题栏、窗口按钮与工具栏（MacTitleBar · MacToolbar）", "TitleBar, Window Buttons & Toolbar"),
+            DemoStrings.T("对比前台与后台窗口按钮状态，并体验可交互的内嵌标题栏", "Compare active vs. inactive window buttons with a live embedded titlebar"))
         {
             Content = body
         };
@@ -223,8 +223,8 @@ public static class LayoutsPage
         var overviewTabBody = new MacStackPanel(MacOrientation.Vertical, 10f);
         overviewTabBody.Add(new MacLabel(
             DemoStrings.T(
-                "MacTabView 将苹果原生弹簧驱动的 MacSegmentedControl 页眉与多页面内容呈现器结合，在切换标签时自动同步可见性与布局测量。",
-                "MacTabView pairs a spring-animated MacSegmentedControl header with an active content presenter, automatically coordinating visibility and layout passes on switch."),
+                "MacTabView 将顶部分段切换栏与多页内容组合在一起，点击标签即可平滑切换不同页面。",
+                "MacTabView pairs a smooth segmented header with tabbed content panels for quick switching."),
             MacTypographyRole.Subheadline)
         {
             IsSecondary = true,
@@ -233,13 +233,13 @@ public static class LayoutsPage
 
         var overviewTags = new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f).AddRange(
             new MacTag("MacTabView", MacTagColor.Blue, icon: MacIconGlyph.Layers),
-            new MacTag(DemoStrings.T("弹簧分段页眉", "Spring Header"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles),
-            new MacTag(DemoStrings.T("零闪烁切换", "Zero-Flicker"), MacTagColor.Green, icon: MacIconGlyph.Check),
-            new MacTag(DemoStrings.T("双向语言支持", "Live Bilingual"), MacTagColor.Orange, icon: MacIconGlyph.Palette));
+            new MacTag(DemoStrings.T("平滑切换", "Smooth Tabs"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles),
+            new MacTag(DemoStrings.T("清晰排版", "Clean Layout"), MacTagColor.Green, icon: MacIconGlyph.Check),
+            new MacTag(DemoStrings.T("中英双语", "Bilingual"), MacTagColor.Orange, icon: MacIconGlyph.Palette));
 
         var overviewActionRow = new MacWrapPanel(MacOrientation.Horizontal, 10f, 8f);
         var gotoMetricsBtn = new MacPushButton(
-            DemoStrings.T("跳转到「性能指标」标签", "Jump to Metrics Tab"),
+            DemoStrings.T("查看「运行表现」", "Jump to Performance"),
             MacButtonVariant.Primary,
             ControlSize.Small)
         {
@@ -248,7 +248,7 @@ public static class LayoutsPage
         gotoMetricsBtn.Clicked += () => tabView.SelectTab("metrics");
 
         var gotoSettingsBtn = new MacPushButton(
-            DemoStrings.T("跳转到「布局设置」标签", "Jump to Settings Tab"),
+            DemoStrings.T("查看「样式调整」", "Jump to Settings"),
             MacButtonVariant.Secondary,
             ControlSize.Small)
         {
@@ -282,23 +282,23 @@ public static class LayoutsPage
 
         metricsGrid.AddRange(
             MakeMiniMetric(
-                DemoStrings.T("布局测量耗时", "Layout Pass"),
+                DemoStrings.T("布局响应", "Layout Speed"),
                 "0.38 ms",
-                DemoStrings.T("极速响应", "Sub-ms"),
+                DemoStrings.T("极快", "Fast"),
                 MacTagColor.Green),
             MakeMiniMetric(
-                DemoStrings.T("动画目标帧率", "Frame Pacing"),
-                "120 Hz",
-                "ProMotion",
+                DemoStrings.T("动画帧率", "Animation"),
+                "120 fps",
+                DemoStrings.T("丝滑", "Smooth"),
                 MacTagColor.Blue),
             MakeMiniMetric(
-                DemoStrings.T("框架控件覆盖", "Control Coverage"),
-                "117 / 117",
+                DemoStrings.T("内置控件", "Controls"),
+                "125 / 125",
                 "100%",
                 MacTagColor.Purple));
 
         var budgetLabel = new MacLabel(
-            DemoStrings.T("渲染帧预算余量（8.3 ms 帧周期内仅占用 18%）", "Frame Budget Headroom (18% utilized of 8.3 ms window)"),
+            DemoStrings.T("每帧渲染余量充足，界面保持轻快跟手（82% 富余）", "Plenty of frame headroom keeps the UI light and responsive (82% free)"),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
@@ -315,21 +315,21 @@ public static class LayoutsPage
         var settingsBody = new MacStackPanel(MacOrientation.Vertical, 10f);
 
         var centerHeaderCheck = new MacCheckBox(
-            DemoStrings.T("分段页眉居中对齐（CenterHeader = true）", "Center Segmented Header (CenterHeader = true)"),
+            DemoStrings.T("顶部标签栏居中显示", "Center Tab Header"),
             isChecked: true);
         centerHeaderCheck.CheckedChanged += centered =>
         {
             tabView.CenterHeader = centered;
             ctx.ToastManager.Show(
                 centered
-                    ? DemoStrings.T("已启用 MacTabView 页眉居中对齐。", "MacTabView header aligned to Center.")
-                    : DemoStrings.T("MacTabView 页眉已切换为全宽拉伸模式。", "MacTabView header stretched to full width."),
+                    ? DemoStrings.T("顶部标签栏已居中显示。", "Tab header centered.")
+                    : DemoStrings.T("顶部标签栏已切换为撑满宽度。", "Tab header stretched to full width."),
                 MacAlertSeverity.Info,
                 2.0);
         };
 
         var spacingReadout = new MacLabel(
-            DemoStrings.F("页眉与内容区间距（HeaderSpacing）：{0} px", "Header-to-Content Spacing (HeaderSpacing): {0} px", 14),
+            DemoStrings.F("标签栏与内容间距：{0} px", "Spacing Below Header: {0} px", 14),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
@@ -340,8 +340,8 @@ public static class LayoutsPage
             int px = (int)Math.Round(v);
             tabView.HeaderSpacing = px;
             spacingReadout.Text = DemoStrings.F(
-                "页眉与内容区间距（HeaderSpacing）：{0} px",
-                "Header-to-Content Spacing (HeaderSpacing): {0} px",
+                "标签栏与内容间距：{0} px",
+                "Spacing Below Header: {0} px",
                 px);
         };
 
@@ -352,24 +352,24 @@ public static class LayoutsPage
         };
 
         tabView
-            .AddTab("overview", DemoStrings.T("总览", "Overview"), overviewPane)
-            .AddTab("metrics", DemoStrings.T("性能指标", "Metrics"), metricsPane)
-            .AddTab("settings", DemoStrings.T("布局设置", "Settings"), settingsPane);
+            .AddTab("overview", DemoStrings.T("概览", "Overview"), overviewPane)
+            .AddTab("metrics", DemoStrings.T("运行表现", "Performance"), metricsPane)
+            .AddTab("settings", DemoStrings.T("样式调整", "Settings"), settingsPane);
 
         var activeTabCaption = new MacLabel(
-            DemoStrings.F("当前选中标签：{0}（Id: {1}）", "Active Tab: {0} (Id: {1})", DemoStrings.T("总览", "Overview"), "overview"),
+            DemoStrings.F("当前标签：{0}", "Active Tab: {0}", DemoStrings.T("概览", "Overview")),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
         };
         tabView.SelectedTabChanged += tab =>
-            activeTabCaption.Text = DemoStrings.F("当前选中标签：{0}（Id: {1}）", "Active Tab: {0} (Id: {1})", tab.Title, tab.Id);
+            activeTabCaption.Text = DemoStrings.F("当前标签：{0}", "Active Tab: {0}", tab.Title);
 
         var cardBody = new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(tabView, activeTabCaption);
 
         return new MacCard(
-            DemoStrings.T("MacTabView · 分段标签页容器", "MacTabView · Segmented Tab View"),
-            DemoStrings.T("点击顶部分段胶囊在「总览」「性能指标」「布局设置」三个内容页间实时切换", "Interactive macOS segmented tab view switching between Overview, Metrics, and Settings"))
+            DemoStrings.T("分段标签页（MacTabView）", "Segmented Tabs (MacTabView)"),
+            DemoStrings.T("点击顶部分段按钮在「概览」「运行表现」「样式调整」之间切换", "Click the top pill tabs to switch between Overview, Performance, and Settings"))
         {
             Content = cardBody
         };
@@ -387,7 +387,7 @@ public static class LayoutsPage
         const float InitialW = 210f;
 
         var widthReadout = new MacLabel(
-            DemoStrings.F("左侧栏实时宽度：{0} px（可拖拽范围 140–320 px）", "Left Pane Width: {0} px (Draggable Range: 140–320 px)", (int)InitialW),
+            DemoStrings.F("左侧栏宽度：{0} px（可拖动范围 140–320 px）", "Left Pane Width: {0} px (Range: 140–320 px)", (int)InitialW),
             MacTypographyRole.Callout)
         {
             FontWeight = MacFontWeight.SemiBold
@@ -396,12 +396,12 @@ public static class LayoutsPage
         var splitProgress = new MacProgressBar((InitialW - MinW) / (MaxW - MinW) * 100d, 100d);
 
         var detailTitle = new MacLabel(
-            DemoStrings.T("视觉树层次结构", "Visual Tree Hierarchy"),
+            DemoStrings.T("可拖拽分栏布局", "Draggable Split Layout"),
             MacTypographyRole.Headline);
         var detailDesc = new MacLabel(
             DemoStrings.T(
-                "向左右拖动中间 1px 细分隔线，体验类似 Finder 与 Xcode 导航栏的平滑分栏缩放，悬停时光标将自动切换为水平双向调整箭头。",
-                "Drag the vertical hairline divider left or right just like Finder and Xcode split views. Hovering switches the pointer to a horizontal resize cursor."),
+                "左右拖动中间的细分隔线即可调整侧栏宽度，就像 macOS 访达一样顺手自然。",
+                "Drag the thin vertical divider left or right to resize the sidebar just like Finder."),
             MacTypographyRole.Subheadline)
         {
             IsSecondary = true,
@@ -409,37 +409,37 @@ public static class LayoutsPage
         };
 
         var sideList = new MacListView { RowHeight = 32f }
-            .AddItem(new MacListItem("tree", DemoStrings.T("视觉树", "Visual Tree"), null, "13", MacIconGlyph.Layers))
-            .AddItem(new MacListItem("tokens", DemoStrings.T("主题令牌", "Theme Tokens"), null, "8", MacIconGlyph.Palette))
-            .AddItem(new MacListItem("springs", DemoStrings.T("弹簧物理", "Spring RK4"), null, "120", MacIconGlyph.Sparkles));
+            .AddItem(new MacListItem("tree", DemoStrings.T("页面结构", "Layout Tree"), null, "14", MacIconGlyph.Layers))
+            .AddItem(new MacListItem("tokens", DemoStrings.T("外观主题", "Theme Styles"), null, "8", MacIconGlyph.Palette))
+            .AddItem(new MacListItem("springs", DemoStrings.T("流畅动效", "Smooth Motion"), null, "120", MacIconGlyph.Sparkles));
         sideList.SelectedIndex = 0;
         sideList.SelectionChanged += item =>
         {
             if (item == null) return;
             detailTitle.Text = item.Id switch
             {
-                "tokens" => DemoStrings.T("Apple 系统主题令牌", "Apple System Theme Tokens"),
-                "springs" => DemoStrings.T("RK4 弹簧物理引擎", "RK4 Spring Physics Engine"),
-                _ => DemoStrings.T("视觉树层次结构", "Visual Tree Hierarchy")
+                "tokens" => DemoStrings.T("浅色与深色外观", "Light & Dark Themes"),
+                "springs" => DemoStrings.T("自然流畅的过渡动效", "Natural Smooth Animations"),
+                _ => DemoStrings.T("可拖拽分栏布局", "Draggable Split Layout")
             };
             detailDesc.Text = item.Id switch
             {
                 "tokens" => DemoStrings.T(
-                    "统一管理浅色/深色外观、8 种 Apple 强调色、液态玻璃折射参数与 SF Pro 排版层级。",
-                    "Centralized Light/Dark semantic tokens, 8 Apple accent colors, Liquid Glass blur optics, and SF Pro typography."),
+                    "支持浅色与深色自动切换、8 种系统强调色，以及经典与液态玻璃两种界面风格。",
+                    "Includes Light and Dark modes, 8 system accent colors, and both Classic and Liquid Glass styles."),
                 "springs" => DemoStrings.T(
-                    "采用四阶龙格-库塔（RK4）子步积分，让开关、分段胶囊与手风琴过渡顺滑自然。",
-                    "Sub-stepped 4th-order Runge-Kutta spring integration powering switches, segmented pills, and smooth disclosures."),
+                    "开关、分段按钮与折叠面板都带有柔和的弹性过渡，点击与滑动都更跟手。",
+                    "Switches, segmented controls, and collapsible panels animate with gentle, responsive motion."),
                 _ => DemoStrings.T(
-                    "向左右拖动中间 1px 细分隔线，体验类似 Finder 与 Xcode 导航栏的平滑分栏缩放，悬停时光标将自动切换为水平双向调整箭头。",
-                    "Drag the vertical hairline divider left or right just like Finder and Xcode split views. Hovering switches the pointer to a horizontal resize cursor.")
+                    "左右拖动中间的细分隔线即可调整侧栏宽度，就像 macOS 访达一样顺手自然。",
+                    "Drag the thin vertical divider left or right to resize the sidebar just like Finder.")
             };
         };
 
         var sideContent = new MacStackPanel(MacOrientation.Vertical, 6f)
             .WithPadding(10f, 10f)
             .AddRange(
-                new MacLabel(DemoStrings.T("侧边导航栏", "SIDEBAR PANE"), MacTypographyRole.Caption2)
+                new MacLabel(DemoStrings.T("侧边栏", "SIDEBAR"), MacTypographyRole.Caption2)
                 {
                     IsSecondary = true,
                     FontWeight = MacFontWeight.SemiBold
@@ -451,7 +451,7 @@ public static class LayoutsPage
             .AddRange(
                 detailTitle,
                 detailDesc,
-                new MacLabel(DemoStrings.T("当前左侧栏占比进度条", "Left Pane Split Ratio"), MacTypographyRole.Caption1) { IsSecondary = true },
+                new MacLabel(DemoStrings.T("左侧栏宽度占比", "Left Pane Width Ratio"), MacTypographyRole.Caption1) { IsSecondary = true },
                 splitProgress);
 
         var splitPane = new MacResizablePane
@@ -468,8 +468,8 @@ public static class LayoutsPage
         {
             int px = (int)Math.Round(w);
             widthReadout.Text = DemoStrings.F(
-                "左侧栏实时宽度：{0} px（可拖拽范围 140–320 px）",
-                "Left Pane Width: {0} px (Draggable Range: 140–320 px)",
+                "左侧栏宽度：{0} px（可拖动范围 140–320 px）",
+                "Left Pane Width: {0} px (Range: 140–320 px)",
                 px);
             splitProgress.Value = MathHelper.Clamp(((w - MinW) / (MaxW - MinW)) * 100d, 0d, 100d);
         };
@@ -504,8 +504,8 @@ public static class LayoutsPage
         body.AddRange(headerBar, splitFrame);
 
         return new MacCard(
-            DemoStrings.T("MacResizablePane · 可拖拽水平分栏容器", "MacResizablePane · Interactive Split Pane"),
-            DemoStrings.T("拖拽中间细分隔线可在 140px – 320px 间实时调整左侧栏宽度", "Drag the vertical hairline splitter between 140 px and 320 px with live width readout"))
+            DemoStrings.T("可拖拽分栏（MacResizablePane）", "Draggable Split Pane (MacResizablePane)"),
+            DemoStrings.T("拖动分隔线或点击右侧快捷按钮，实时调整侧栏宽度", "Drag the divider or use preset buttons to resize the left pane"))
         {
             Content = body
         };
@@ -525,7 +525,7 @@ public static class LayoutsPage
         dockHeaderRow.Columns.Add(MacGridLength.Auto);
         dockHeaderRow.Rows.Add(MacGridLength.Auto);
 
-        dockHeaderRow.Add(new MacLabel(DemoStrings.T("MacDockPanel · 边缘停靠布局", "MacDockPanel · Edge Docking"), MacTypographyRole.Headline), 0, 0);
+        dockHeaderRow.Add(new MacLabel(DemoStrings.T("边缘停靠布局（MacDockPanel）", "Edge Docking (MacDockPanel)"), MacTypographyRole.Headline), 0, 0);
 
         var dockPanel = new MacDockPanel
         {
@@ -534,7 +534,7 @@ public static class LayoutsPage
             Padding = new MacThickness(6f)
         };
 
-        var fillToggle = new MacSwitch(true, "LastChildFill", ControlSize.Small);
+        var fillToggle = new MacSwitch(true, DemoStrings.T("末项填满中间", "Fill Center"), ControlSize.Small);
         fillToggle.SnapAnimation();
         fillToggle.Toggled += fill => dockPanel.LastChildFill = fill;
         dockHeaderRow.Add(fillToggle, 0, 1);
@@ -551,11 +551,11 @@ public static class LayoutsPage
         }
 
         dockPanel
-            .Add(MakeDockRegion(DemoStrings.T("Top · 顶部工具栏", "Top · Header"), MacColor.FromHex("#007AFF"), height: 32f), MacDock.Top)
-            .Add(MakeDockRegion(DemoStrings.T("Bottom · 底部状态栏", "Bottom · Status"), MacColor.FromHex("#AF52DE"), height: 28f), MacDock.Bottom)
+            .Add(MakeDockRegion(DemoStrings.T("顶部导航栏", "Top · Header"), MacColor.FromHex("#007AFF"), height: 32f), MacDock.Top)
+            .Add(MakeDockRegion(DemoStrings.T("底部状态栏", "Bottom · Status"), MacColor.FromHex("#AF52DE"), height: 28f), MacDock.Bottom)
             .Add(MakeDockRegion(DemoStrings.T("左侧", "Left"), MacColor.FromHex("#34C759"), width: 64f), MacDock.Left)
             .Add(MakeDockRegion(DemoStrings.T("右侧", "Right"), MacColor.FromHex("#FF9500"), width: 64f), MacDock.Right)
-            .Add(MakeDockRegion(DemoStrings.T("Fill · 自适应工作区", "Fill · Center"), MacColor.FromHex("#FF2D55")), MacDock.Left);
+            .Add(MakeDockRegion(DemoStrings.T("中间内容区", "Center Content"), MacColor.FromHex("#FF2D55")), MacDock.Left);
 
         var dockFrame = new ThemedSurfaceBox(dockPanel, cornerRadius: 10f, useSubtleTint: true)
         {
@@ -566,13 +566,13 @@ public static class LayoutsPage
             dockHeaderRow,
             dockFrame,
             new MacLabel(
-                DemoStrings.T("按添加顺序依次贴合上、下、左、右边缘，并由末尾元素填充中心区。", "Docks Top, Bottom, Left, and Right edges sequentially while the last child fills center space."),
+                DemoStrings.T("子元素按顺序贴合上、下、左、右边缘，最后一个元素自动填满中间区域。", "Children dock to the Top, Bottom, Left, and Right edges while the last item fills the center."),
                 MacTypographyRole.Caption1)
             { IsSecondary = true, WordWrap = true });
 
         // --- Sub-section B (Right): MacViewbox ---
         var viewboxCol = new MacStackPanel(MacOrientation.Vertical, 8f);
-        viewboxCol.Add(new MacLabel(DemoStrings.T("MacViewbox · 矢量自适应缩放容器", "MacViewbox · Vector Scaling"), MacTypographyRole.Headline));
+        viewboxCol.Add(new MacLabel(DemoStrings.T("等比缩放容器（MacViewbox）", "Proportional Scaling (MacViewbox)"), MacTypographyRole.Headline));
 
         var badgeContent = new VectorStudioBadge();
         var viewbox = new MacViewbox(badgeContent, MacImageStretch.Uniform)
@@ -582,7 +582,7 @@ public static class LayoutsPage
         };
 
         var viewboxStatus = new MacLabel(
-            DemoStrings.T("当前缩放模式：Uniform（保持纵横比完整居中）", "Stretch Mode: Uniform (preserves aspect ratio cleanly)"),
+            DemoStrings.T("缩放方式：等比适应（保持比例完整居中）", "Mode: Uniform (keeps aspect ratio centered)"),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -590,9 +590,9 @@ public static class LayoutsPage
         };
 
         var stretchSeg = new MacSegmentedControl(
-            DemoStrings.T("等比 Uniform", "Uniform"),
-            DemoStrings.T("拉伸 Fill", "Fill"),
-            DemoStrings.T("原始 None", "None"))
+            DemoStrings.T("等比适应", "Uniform"),
+            DemoStrings.T("拉伸铺满", "Fill"),
+            DemoStrings.T("原始大小", "None"))
         {
             Size = ControlSize.Small,
             SelectedIndex = 0
@@ -604,15 +604,15 @@ public static class LayoutsPage
             {
                 case 1:
                     viewbox.Stretch = MacImageStretch.Fill;
-                    viewboxStatus.Text = DemoStrings.T("当前缩放模式：Fill（非等比铺满整个视口边界）", "Stretch Mode: Fill (stretches non-uniformly to viewport edges)");
+                    viewboxStatus.Text = DemoStrings.T("缩放方式：拉伸铺满（填满整个区域）", "Mode: Fill (stretches to fill the box)");
                     break;
                 case 2:
                     viewbox.Stretch = MacImageStretch.None;
-                    viewboxStatus.Text = DemoStrings.T("当前缩放模式：None（保持 1:1 原始逻辑像素尺寸）", "Stretch Mode: None (1:1 natural unscaled DIP dimensions)");
+                    viewboxStatus.Text = DemoStrings.T("缩放方式：原始大小（不缩放）", "Mode: None (original unscaled size)");
                     break;
                 default:
                     viewbox.Stretch = MacImageStretch.Uniform;
-                    viewboxStatus.Text = DemoStrings.T("当前缩放模式：Uniform（保持纵横比完整居中）", "Stretch Mode: Uniform (preserves aspect ratio cleanly)");
+                    viewboxStatus.Text = DemoStrings.T("缩放方式：等比适应（保持比例完整居中）", "Mode: Uniform (keeps aspect ratio centered)");
                     break;
             }
         };
@@ -646,8 +646,8 @@ public static class LayoutsPage
                 ? (int)Math.Round(MathHelper.Clamp(offset / DemoMaxOffset, 0f, 1f) * 100f)
                 : 0;
             scrollProgressLabel.Text = DemoStrings.F(
-                "胶囊滚动条同步进度：{0} / {1} px（{2}%）",
-                "Synchronized Scrollbar Progress: {0} / {1} px ({2}%)",
+                "滚动条位置：{0} / {1} px（{2}%）",
+                "Scroll Position: {0} / {1} px ({2}%)",
                 (int)Math.Round(offset),
                 (int)Math.Round(DemoMaxOffset),
                 pct);
@@ -687,8 +687,8 @@ public static class LayoutsPage
         for (int i = 1; i <= 12; i++)
         {
             string rowTitle = DemoStrings.F(
-                "渲染帧 #{0:00} · Skia 视口合成与胶囊滚动条同步测试行",
-                "Frame #{0:00} · Skia viewport & macOS capsule scrollbar sync entry",
+                "示例条目 #{0:00} · 拖动任意滚动条即可查看联动效果",
+                "Sample Row #{0:00} · Drag any scrollbar to test live sync",
                 i);
             var rowLabel = new MacLabel(rowTitle, MacTypographyRole.Caption1)
             {
@@ -747,7 +747,7 @@ public static class LayoutsPage
 
         var autoHideSwitch = new MacSwitch(
             false,
-            DemoStrings.T("启用自动淡隐 (AutoHide)", "Enable Auto-Hide"),
+            DemoStrings.T("空闲时自动隐藏", "Auto-Hide When Idle"),
             ControlSize.Small);
         autoHideSwitch.SnapAnimation();
         autoHideSwitch.Toggled += hide =>
@@ -800,12 +800,12 @@ public static class LayoutsPage
         }
 
         scrollStage.Add(viewerFrame, 0, 0);
-        scrollStage.Add(MakeVerticalBarShowcase(verticalAlwaysBar, DemoStrings.T("垂直 · 常驻", "Vertical · Solid")), 0, 1);
-        scrollStage.Add(MakeVerticalBarShowcase(verticalAutoHideBar, DemoStrings.T("垂直 · 淡隐", "Vertical · Overlay")), 0, 2);
+        scrollStage.Add(MakeVerticalBarShowcase(verticalAlwaysBar, DemoStrings.T("常驻显示", "Always On")), 0, 1);
+        scrollStage.Add(MakeVerticalBarShowcase(verticalAutoHideBar, DemoStrings.T("自动淡隐", "Auto-Hide")), 0, 2);
 
         var horizRow = new MacStackPanel(MacOrientation.Vertical, 4f).AddRange(
             new MacLabel(
-                DemoStrings.T("水平胶囊滚动条（拖拽滑块或点击轨道可与上方垂直 MacScrollBar 与视口实时联动）", "Horizontal Capsule Scrollbar (drag thumb or click track — synced live with Vertical MacScrollBar & viewport)"),
+                DemoStrings.T("水平滚动条（拖动滑块可与上方列表和垂直滚动条实时联动）", "Horizontal Scrollbar (drag thumb to sync with the list and vertical bars above)"),
                 MacTypographyRole.Caption2)
             { IsSecondary = true },
             new ThemedSurfaceBox(horizontalCapsuleBar, cornerRadius: 9f, useSubtleTint: true)
@@ -817,8 +817,8 @@ public static class LayoutsPage
         cardStack.Add(scrollSection);
 
         return new MacCard(
-            DemoStrings.T("MacDockPanel · MacViewbox · MacScrollBar", "MacDockPanel, MacViewbox & MacScrollBar"),
-            DemoStrings.T("五区边缘停靠容器、矢量等比缩放视图，以及垂直/水平联动 macOS 胶囊滚动条", "Five-region edge docking, crisp vector Viewbox scaling, and synchronized vertical/horizontal capsule scrollbars"))
+            DemoStrings.T("停靠布局、自适应缩放与滚动条", "Dock Layout, Scaling & Scrollbars"),
+            DemoStrings.T("边缘停靠、等比缩放容器，以及相互联动的垂直与水平滚动条", "Edge docking, proportional scaling, and synchronized vertical & horizontal scrollbars"))
         {
             Content = cardStack
         };
@@ -832,7 +832,7 @@ public static class LayoutsPage
         // --- Left: MacWrapPanel Tag Chips ---
         var wrapStack = new MacStackPanel(MacOrientation.Vertical, 10f);
         wrapStack.Add(new MacLabel(
-            DemoStrings.T("MacWrapPanel · 自动换行流式芯片", "MacWrapPanel · Wrapping Tag Chips"),
+            DemoStrings.T("自动换行布局（MacWrapPanel）", "Auto-Wrapping Tags (MacWrapPanel)"),
             MacTypographyRole.Headline));
 
         var wrapPanel = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f);
@@ -840,15 +840,15 @@ public static class LayoutsPage
 
         var tagSpecs = new (string Zh, string En, MacTagColor Color, MacIconGlyph Icon, bool Selected)[]
         {
-            ("液态玻璃 26", "Liquid Glass 26", MacTagColor.Blue, MacIconGlyph.Sparkles, true),
-            ("Squircle 圆角", "Squircle Curves", MacTagColor.Purple, MacIconGlyph.Layers, true),
-            ("RK4 弹簧", "RK4 Springs", MacTagColor.Green, MacIconGlyph.Check, false),
-            ("ANGLE D3D11", "ANGLE D3D11", MacTagColor.Orange, MacIconGlyph.Settings, false),
-            ("Skia 模糊", "Skia Blur", MacTagColor.Pink, MacIconGlyph.Palette, false),
-            ("ProMotion 120Hz", "ProMotion 120Hz", MacTagColor.Accent, MacIconGlyph.Sliders, true),
-            ("视网膜 2x", "Retina 2x DPI", MacTagColor.Blue, MacIconGlyph.Overview, false),
-            ("Win32 宿主", "Win32 Host", MacTagColor.Neutral, MacIconGlyph.Folder, false),
-            ("Linux X11", "Linux X11", MacTagColor.Neutral, MacIconGlyph.Shield, false),
+            ("液态玻璃", "Liquid Glass", MacTagColor.Blue, MacIconGlyph.Sparkles, true),
+            ("圆润边角", "Smooth Corners", MacTagColor.Purple, MacIconGlyph.Layers, true),
+            ("丝滑动画", "Smooth Motion", MacTagColor.Green, MacIconGlyph.Check, false),
+            ("硬件加速", "GPU Boost", MacTagColor.Orange, MacIconGlyph.Settings, false),
+            ("背景模糊", "Backdrop Blur", MacTagColor.Pink, MacIconGlyph.Palette, false),
+            ("高刷新率", "High Refresh", MacTagColor.Accent, MacIconGlyph.Sliders, true),
+            ("高清显示", "Retina 2x", MacTagColor.Blue, MacIconGlyph.Overview, false),
+            ("Windows", "Windows", MacTagColor.Neutral, MacIconGlyph.Folder, false),
+            ("Linux", "Linux", MacTagColor.Neutral, MacIconGlyph.Shield, false),
             ("中英双语", "Bilingual", MacTagColor.Red, MacIconGlyph.Info, false)
         };
 
@@ -863,8 +863,8 @@ public static class LayoutsPage
                     selected++;
             }
             wrapStatus.Text = DemoStrings.F(
-                "点击任意芯片切换选中态 · 已选 {0} / {1} 项",
-                "Click chips to toggle selection · {0} of {1} selected",
+                "点击任意标签切换选中状态 · 已选 {0} / {1} 项",
+                "Click tags to toggle selection · {0} of {1} selected",
                 selected,
                 tags.Count);
         }
@@ -874,8 +874,7 @@ public static class LayoutsPage
             var spec = tagSpecs[i];
             var tag = new MacTag(DemoStrings.T(spec.Zh, spec.En), spec.Color, icon: spec.Icon)
             {
-                IsSelected = spec.Selected,
-                MinWidth = spec.Zh == "Win32 宿主" ? 106f : 0f
+                IsSelected = spec.Selected
             };
             tag.Clicked += () =>
             {
@@ -890,7 +889,7 @@ public static class LayoutsPage
         var wrapBtnRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f);
         int extraChipIndex = 1;
         var addChipBtn = new MacPushButton(
-            DemoStrings.T("追加芯片", "Add Chip"),
+            DemoStrings.T("添加标签", "Add Tag"),
             MacButtonVariant.Secondary,
             ControlSize.Small)
         {
@@ -900,7 +899,7 @@ public static class LayoutsPage
         {
             MacTagColor color = (MacTagColor)((extraChipIndex % 7) + 1);
             var chip = new MacTag(
-                DemoStrings.F("动态芯片 #{0}", "Dynamic #{0}", extraChipIndex++),
+                DemoStrings.F("新标签 #{0}", "Tag #{0}", extraChipIndex++),
                 color,
                 isClosable: true,
                 icon: MacIconGlyph.Sparkles)
@@ -924,7 +923,7 @@ public static class LayoutsPage
         };
 
         var selectAllBtn = new MacPushButton(
-            DemoStrings.T("全选芯片", "Select All"),
+            DemoStrings.T("全部选中", "Select All"),
             MacButtonVariant.Borderless,
             ControlSize.Small);
         selectAllBtn.Clicked += () =>
@@ -940,20 +939,20 @@ public static class LayoutsPage
         // --- Right: MacUniformGrid (8 Apple System Accent Swatch Grid) ---
         var gridStack = new MacStackPanel(MacOrientation.Vertical, 10f);
         gridStack.Add(new MacLabel(
-            DemoStrings.T("MacUniformGrid · 8 色 Apple 强调色等分网格", "MacUniformGrid · Equal-Cell Apple Swatch Grid"),
+            DemoStrings.T("等分网格（MacUniformGrid）· 系统强调色", "Uniform Grid · Accent Colors"),
             MacTypographyRole.Headline));
 
         var uniformGrid = new MacUniformGrid(columns: 4, rows: 2, spacing: 8f);
 
         var accentDefs = new (MacAccentColor Accent, string Zh, string En)[]
         {
-            (MacAccentColor.Blue, "苹果蓝", "Blue"),
-            (MacAccentColor.Purple, "优雅紫", "Purple"),
-            (MacAccentColor.Pink, "樱花粉", "Pink"),
-            (MacAccentColor.Red, "珊瑚红", "Red"),
-            (MacAccentColor.Orange, "活力橙", "Orange"),
-            (MacAccentColor.Yellow, "日光黄", "Yellow"),
-            (MacAccentColor.Green, "翡翠绿", "Green"),
+            (MacAccentColor.Blue, "蓝色", "Blue"),
+            (MacAccentColor.Purple, "紫色", "Purple"),
+            (MacAccentColor.Pink, "粉色", "Pink"),
+            (MacAccentColor.Red, "红色", "Red"),
+            (MacAccentColor.Orange, "橙色", "Orange"),
+            (MacAccentColor.Yellow, "黄色", "Yellow"),
+            (MacAccentColor.Green, "绿色", "Green"),
             (MacAccentColor.Graphite, "石墨灰", "Graphite")
         };
 
@@ -969,7 +968,7 @@ public static class LayoutsPage
             {
                 ctx.Root.Theme = ctx.Root.Theme.WithAccent(def.Accent);
                 ctx.ToastManager.Show(
-                    DemoStrings.F("系统强调色已切换为：{0}", "System Accent updated to: {0}", DemoStrings.T(def.Zh, def.En)),
+                    DemoStrings.F("已切换强调色为：{0}", "Accent color set to {0}", DemoStrings.T(def.Zh, def.En)),
                     MacAlertSeverity.Info,
                     2.0);
             };
@@ -986,13 +985,13 @@ public static class LayoutsPage
         gridStack.AddRange(
             uniformGrid,
             new MacLabel(
-                DemoStrings.T("4×2 等宽等高网格：点击任意色块可实时切换整个工作台的系统强调色。", "4×2 equal-cell grid: click any swatch to apply its Apple accent color live across the Studio."),
+                DemoStrings.T("4×2 等分网格：点击任意色块即可实时更换整个界面的强调色。", "4×2 equal-cell grid: click any swatch to update the accent color live."),
                 MacTypographyRole.Caption1)
             { IsSecondary = true, WordWrap = true });
 
         return new MacCard(
-            DemoStrings.T("MacWrapPanel 与 MacUniformGrid 容器", "MacWrapPanel & MacUniformGrid"),
-            DemoStrings.T("自动换行流式芯片排布与等分网格 Apple 色彩选择器", "Flow-wrapping interactive tag chips & equal-cell Apple system accent swatch grid"))
+            DemoStrings.T("自动换行与等分网格", "Wrap Panel & Uniform Grid"),
+            DemoStrings.T("空间不足时自动换行的标签排布，以及整齐等分的强调色网格", "Flow-wrapping tag chips and an equal-cell accent color grid"))
         {
             Content = DemoChrome.CreateTwoColumnGrid(wrapStack, gridStack, 18f)
         };
@@ -1216,7 +1215,7 @@ public static class LayoutsPage
             };
 
             canvas.DrawText("MacViewbox", new MacRect(Bounds.X + 60f, Bounds.Y + 18f, Bounds.Width - 70f, 18f), titleStyle);
-            canvas.DrawText("SF Vector · 2x", new MacRect(Bounds.X + 60f, Bounds.Y + 37f, Bounds.Width - 70f, 15f), subStyle);
+            canvas.DrawText("Vector · 2x", new MacRect(Bounds.X + 60f, Bounds.Y + 37f, Bounds.Width - 70f, 15f), subStyle);
 
             // Bottom calibration rule ticks
             float ruleY = Bounds.Bottom - 16f;

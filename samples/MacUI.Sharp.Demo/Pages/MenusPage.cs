@@ -20,13 +20,13 @@ public static class MenusPage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("菜单、弹出层与聚光灯", "Menus, Popovers, Popups & Spotlight"),
+            DemoStrings.T("菜单与弹窗", "Menus & Popups"),
             DemoStrings.T(
-                "原生 macOS 顶部菜单栏与滑过无缝切换、毛玻璃多级上下文菜单、带指向尖角的 Popover 气泡、轻量液态玻璃 MacPopup 浮层、Cmd+K 聚光灯指令面板与快捷键提示胶囊。",
-                "Native macOS top menu bar with hover-while-open traversal, frosted cascading context menus, directional beak popovers, lightweight frosted MacPopup containers, ⌘K Spotlight command palette, and tooltips.")));
+                "展示 macOS 顶部菜单栏、多级右键菜单、带尖角的气泡弹窗、轻巧毛玻璃浮层、⌘K 快捷搜索与快捷键提示标签。",
+                "Explore the macOS top menu bar, nested context menus, beak popovers, frosted popups, ⌘K quick search, and shortcut tooltips.")));
 
         var commandLog = new MacLabel(
-            DemoStrings.T("点击下方任意菜单栏项、上下文菜单按钮、Popover 锚点、MacPopup 或聚光灯按钮体验交互。", "Click any menu bar header, context menu trigger, popover anchor, MacPopup, or Spotlight launcher below."),
+            DemoStrings.T("点击下方任意菜单、弹窗按钮或快捷搜索，体验不同浮层交互。", "Click any menu item, popover trigger, popup, or quick search button below."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -35,7 +35,7 @@ public static class MenusPage
 
         void LogAction(string description, MacAlertSeverity severity = MacAlertSeverity.Info)
         {
-            commandLog.Text = DemoStrings.F("最近执行指令：{0}", "Last Command: {0}", description);
+            commandLog.Text = DemoStrings.F("刚刚执行：{0}", "Last Action: {0}", description);
             ctx.ToastManager.Show(description, severity, 2.5);
         }
 
@@ -47,17 +47,17 @@ public static class MenusPage
             new[]
             {
                 MacMenuItem.Action(
-                    DemoStrings.T("关于 MacUI.Sharp 工作台", "About MacUI.Sharp Studio"),
+                    DemoStrings.T("关于 MacUI.Sharp 示例", "About MacUI.Sharp Demo"),
                     () => ctx.ShowDemoAlert(),
                     icon: MacIconGlyph.Sparkles),
                 MacMenuItem.Separator(),
                 MacMenuItem.Action(
-                    DemoStrings.T("偏好设置…", "Settings…"),
+                    DemoStrings.T("设置…", "Settings…"),
                     () => ctx.ShowDemoSheet(),
                     "⌘,",
                     MacIconGlyph.Settings),
                 MacMenuItem.Action(
-                    DemoStrings.T("聚光灯快捷指令…", "Spotlight Commands…"),
+                    DemoStrings.T("快捷搜索…", "Quick Search…"),
                     () => ctx.OpenCommandPalette(),
                     "⌘K",
                     MacIconGlyph.Search),
@@ -68,7 +68,7 @@ public static class MenusPage
                     MacIconGlyph.Palette),
                 MacMenuItem.Separator(),
                 MacMenuItem.Action(
-                    DemoStrings.T("恢复工作台默认设置", "Reset Studio Defaults"),
+                    DemoStrings.T("恢复默认设置", "Reset Defaults"),
                     () => ctx.ShowDestructiveAlert(),
                     isDestructive: true)
             },
@@ -79,12 +79,12 @@ public static class MenusPage
             new[]
             {
                 MacMenuItem.Action(
-                    DemoStrings.T("新建工作台画布", "New Studio Canvas"),
-                    () => LogAction(DemoStrings.T("已新建工作台画布 (Cmd+N)", "Created new Studio Canvas (⌘N)"), MacAlertSeverity.Success),
+                    DemoStrings.T("新建页面", "New Canvas"),
+                    () => LogAction(DemoStrings.T("已新建空白页面 (⌘N)", "Created new canvas (⌘N)"), MacAlertSeverity.Success),
                     "⌘N",
                     MacIconGlyph.Plus),
                 MacMenuItem.Action(
-                    DemoStrings.T("打开 Xcode 工作区…", "Open Workspace…"),
+                    DemoStrings.T("打开工作区示例…", "Open Workspace…"),
                     () => ctx.NavigateToPage(ShowcaseWindowFactory.PageWorkspace),
                     "⌘O",
                     MacIconGlyph.Folder),
@@ -99,12 +99,12 @@ public static class MenusPage
                     MacIconGlyph.Folder),
                 MacMenuItem.Separator(),
                 MacMenuItem.Action(
-                    DemoStrings.T("保存视网膜快照", "Save Snapshot"),
-                    () => LogAction(DemoStrings.T("已保存 2x 视网膜 PNG 快照 (Cmd+S)", "Saved 2x Retina PNG snapshot (⌘S)"), MacAlertSeverity.Success),
+                    DemoStrings.T("保存高清截图", "Save Snapshot"),
+                    () => LogAction(DemoStrings.T("已保存 2x 高清 PNG 截图 (⌘S)", "Saved 2x Retina PNG snapshot (⌘S)"), MacAlertSeverity.Success),
                     "⌘S"),
                 MacMenuItem.Action(
-                    DemoStrings.T("导出全部 13 个展示页…", "Export All 13 Pages…"),
-                    () => LogAction(DemoStrings.T("已加入 13 页全景导出队列 (Shift+Cmd+E)", "Queued panoramic 13-page export (⇧⌘E)")),
+                    DemoStrings.T("导出全部 14 个页面…", "Export All 14 Pages…"),
+                    () => LogAction(DemoStrings.T("已加入 14 页截图导出任务 (⇧⌘E)", "Queued 14-page snapshot export (⇧⌘E)")),
                     "⇧⌘E")
             }));
 
@@ -119,7 +119,7 @@ public static class MenusPage
                 MacMenuItem.Action(DemoStrings.T("拷贝", "Copy"), () => LogAction(DemoStrings.T("已拷贝选中内容 (Cmd+C)", "Copied selection (⌘C)")), "⌘C"),
                 MacMenuItem.Action(DemoStrings.T("粘贴", "Paste"), () => LogAction(DemoStrings.T("已从剪贴板粘贴 (Cmd+V)", "Pasted from clipboard (⌘V)")), "⌘V"),
                 MacMenuItem.Separator(),
-                MacMenuItem.Action(DemoStrings.T("在工作台中查找…", "Find in Workspace…"), () => ctx.OpenCommandPalette(), "⌘F", MacIconGlyph.Search)
+                MacMenuItem.Action(DemoStrings.T("全局搜索…", "Search Everything…"), () => ctx.OpenCommandPalette(), "⌘F", MacIconGlyph.Search)
             }));
 
         menuBar.AddMenu(new MacMenuBarItem(
@@ -139,16 +139,16 @@ public static class MenusPage
                     MacIconGlyph.Moon,
                     isChecked: ctx.Root.Theme.IsDark),
                 MacMenuItem.Separator(),
-                MacMenuItem.Action(DemoStrings.T("打开检查器抽屉", "Open Inspector Drawer"), () => ctx.OpenDrawer(), "⌥⌘I", MacIconGlyph.Sliders),
+                MacMenuItem.Action(DemoStrings.T("打开外观与设置", "Open Appearance & Settings"), () => ctx.OpenDrawer(), "⌥⌘I", MacIconGlyph.Sliders),
                 MacMenuItem.Submenu(
-                    DemoStrings.T("系统强调色", "Accent Color"),
+                    DemoStrings.T("强调色", "Accent Color"),
                     new[]
                     {
-                        MacMenuItem.Action(DemoStrings.T("苹果蓝", "Apple Blue"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Blue), icon: MacIconGlyph.Palette),
-                        MacMenuItem.Action(DemoStrings.T("优雅紫", "Purple"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Purple), icon: MacIconGlyph.Palette),
-                        MacMenuItem.Action(DemoStrings.T("樱花粉", "Pink"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Pink), icon: MacIconGlyph.Palette),
-                        MacMenuItem.Action(DemoStrings.T("活力橙", "Orange"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Orange), icon: MacIconGlyph.Palette),
-                        MacMenuItem.Action(DemoStrings.T("翡翠绿", "Green"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Green), icon: MacIconGlyph.Palette)
+                        MacMenuItem.Action(DemoStrings.T("蓝色", "Blue"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Blue), icon: MacIconGlyph.Palette),
+                        MacMenuItem.Action(DemoStrings.T("紫色", "Purple"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Purple), icon: MacIconGlyph.Palette),
+                        MacMenuItem.Action(DemoStrings.T("粉色", "Pink"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Pink), icon: MacIconGlyph.Palette),
+                        MacMenuItem.Action(DemoStrings.T("橙色", "Orange"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Orange), icon: MacIconGlyph.Palette),
+                        MacMenuItem.Action(DemoStrings.T("绿色", "Green"), () => ctx.Root.Theme = ctx.Root.Theme.WithAccent(MacAccentColor.Green), icon: MacIconGlyph.Palette)
                     },
                     MacIconGlyph.Palette)
             }));
@@ -157,13 +157,13 @@ public static class MenusPage
             DemoStrings.T("窗口", "Window"),
             new[]
             {
-                MacMenuItem.Action(DemoStrings.T("最小化", "Minimize"), () => LogAction(DemoStrings.T("最小化窗口 (Cmd+M)", "Minimize window (⌘M)")), "⌘M"),
+                MacMenuItem.Action(DemoStrings.T("最小化", "Minimize"), () => LogAction(DemoStrings.T("最小化窗口 (⌘M)", "Minimize window (⌘M)")), "⌘M"),
                 MacMenuItem.Action(DemoStrings.T("缩放", "Zoom"), () => LogAction(DemoStrings.T("切换窗口缩放状态", "Toggle Zoom")), null),
                 MacMenuItem.Separator(),
-                MacMenuItem.Action(DemoStrings.T("虚拟表格与百万列表", "DataGrid & Virtualization"), () => ctx.NavigateToPage(ShowcaseWindowFactory.PageDataGrid)),
-                MacMenuItem.Action(DemoStrings.T("健康与活动原生图表", "Health & Activity Charts"), () => ctx.NavigateToPage(ShowcaseWindowFactory.PageCharts)),
-                MacMenuItem.Action(DemoStrings.T("Xcode 停靠工作区", "Xcode Dock Workspace"), () => ctx.NavigateToPage(ShowcaseWindowFactory.PageWorkspace)),
-                MacMenuItem.Action(DemoStrings.T("布局容器与窗口外观", "Layouts & Window Chrome"), () => ctx.NavigateToPage(ShowcaseWindowFactory.PageLayouts))
+                MacMenuItem.Action(DemoStrings.T("表格与树列表", "Tables & Trees"), () => ctx.NavigateToPage(ShowcaseWindowFactory.PageDataGrid)),
+                MacMenuItem.Action(DemoStrings.T("数据图表", "Charts"), () => ctx.NavigateToPage(ShowcaseWindowFactory.PageCharts)),
+                MacMenuItem.Action(DemoStrings.T("工作区与消息", "Workspace & Chat"), () => ctx.NavigateToPage(ShowcaseWindowFactory.PageWorkspace)),
+                MacMenuItem.Action(DemoStrings.T("布局与窗口", "Layouts & Window"), () => ctx.NavigateToPage(ShowcaseWindowFactory.PageLayouts))
             }));
 
         menuBar.AddMenu(new MacMenuBarItem(
@@ -195,8 +195,8 @@ public static class MenusPage
             commandLog);
 
         page.Add(new MacCard(
-            DemoStrings.T("MacMenuBar · 原生 macOS 应用菜单栏", "MacMenuBar · Native macOS Application Menu Bar"),
-            DemoStrings.T("28 DIP 半透明顶部菜单栏，支持多级子菜单、勾选状态与 Command 快捷键提示", "28 DIP translucent bar with nested submenus, checkmarks & ⌘ shortcut hints"))
+            DemoStrings.T("顶部菜单栏（MacMenuBar）", "Top Menu Bar (MacMenuBar)"),
+            DemoStrings.T("经典顶部菜单栏，支持多级子菜单、勾选标记与快捷键显示", "Classic top menu bar with nested submenus, checkmarks & shortcut hints"))
         {
             Content = menuBarCardBody
         });
@@ -205,8 +205,8 @@ public static class MenusPage
         var ctxMenuBody = new MacStackPanel(MacOrientation.Vertical, 11f);
         ctxMenuBody.Add(new MacLabel(
             DemoStrings.T(
-                "毛玻璃 Squircle 上下文菜单，支持悬停展开多级子菜单、SF 图标、勾选标记、快捷键提示与警示红操作项。",
-                "Frosted Squircle context menus with hover-activated cascading submenus, SF-style icons, checkmarks, ⌘ keycaps, and destructive red actions."),
+                "半透明圆角右键菜单，支持滑过展开子菜单、图标、勾选标记、快捷键提示与红色警示操作。",
+                "Frosted rounded context menus with cascading submenus, icons, checkmarks, shortcut hints, and destructive actions."),
             MacTypographyRole.Subheadline)
         {
             IsSecondary = true,
@@ -222,8 +222,8 @@ public static class MenusPage
                 "Space",
                 MacIconGlyph.Search);
             menu.AddItem(
-                DemoStrings.T("复制资源副本", "Duplicate Asset"),
-                () => LogAction(DemoStrings.T("已创建工作台资源副本 (Cmd+D)", "Duplicated selected studio asset (⌘D)")),
+                DemoStrings.T("创建副本", "Duplicate"),
+                () => LogAction(DemoStrings.T("已创建文件副本 (⌘D)", "Duplicated selected item (⌘D)")),
                 "⌘D",
                 MacIconGlyph.Layers);
             menu.AddSeparator();
@@ -281,10 +281,10 @@ public static class MenusPage
                 "⇧⌥F",
                 MacIconGlyph.Sparkles);
             quick.AddItem(
-                DemoStrings.T("检查视觉树", "Inspect Visual Tree"),
+                DemoStrings.T("打开外观与设置", "Open Appearance & Settings"),
                 () => ctx.OpenDrawer(
-                    DemoStrings.T("视觉树检查器", "Visual Tree"),
-                    DemoStrings.T("实时检视当前保留模式视觉树", "Inspecting active retained tree")),
+                    DemoStrings.T("外观与设置", "Appearance & Settings"),
+                    DemoStrings.T("随时调整界面风格与动画效果", "Customize style and animations")),
                 "⌥⌘I",
                 MacIconGlyph.Layers);
             quick.AddItem(
@@ -293,8 +293,8 @@ public static class MenusPage
                 isChecked: true);
             quick.AddSeparator();
             quick.AddItem(
-                DemoStrings.T("清除着色器缓存", "Clear Cache"),
-                () => LogAction(DemoStrings.T("已清除字形与着色器缓存", "Cleared glyph & shader cache"), MacAlertSeverity.Warning),
+                DemoStrings.T("清除本地缓存", "Clear Cache"),
+                () => LogAction(DemoStrings.T("已清除本地缓存", "Cleared local cache"), MacAlertSeverity.Warning),
                 isDestructive: true);
             quick.Show(ctx.Root.PopupLayer, openQuickMenuBtn.Bounds, MacPopupPlacement.BottomStart, 4f);
         };
@@ -306,8 +306,8 @@ public static class MenusPage
         var popBody = new MacStackPanel(MacOrientation.Vertical, 11f);
         popBody.Add(new MacLabel(
             DemoStrings.T(
-                "NSPopover 风格液态玻璃气泡，配备指向锚点的三角尖角，并在触及窗口边缘时自动翻转定位。",
-                "NSPopover frosted Liquid Glass bubbles with directional beaks aimed cleanly at their anchor and automatic viewport-edge flipping."),
+                "带指向小尖角的毛玻璃气泡弹窗，空间不足时会自动换方向显示。",
+                "Frosted popovers with a directional arrow that automatically flips near window edges."),
             MacTypographyRole.Subheadline)
         {
             IsSecondary = true,
@@ -317,7 +317,7 @@ public static class MenusPage
         void ShowBeakPopover(MacElement anchor, MacPopupPlacement placement, string title)
         {
             var popSlider = new MacSlider(0, 100, 68);
-            var popSwitch = new MacSwitch(true, DemoStrings.T("折射高光边框", "Refractive Specular Rim"));
+            var popSwitch = new MacSwitch(true, DemoStrings.T("柔光边框", "Soft Highlight Edge"));
             popSwitch.SnapAnimation();
 
             MacPopover? popRef = null;
@@ -325,20 +325,20 @@ public static class MenusPage
             doneBtn.Clicked += () =>
             {
                 popRef?.Close();
-                LogAction(DemoStrings.F("已应用 Popover 参数（定位：{0}）", "Applied popover configuration ({0})", placement), MacAlertSeverity.Success);
+                LogAction(DemoStrings.F("已保存弹窗设置（方向：{0}）", "Applied popover settings ({0})", placement), MacAlertSeverity.Success);
             };
 
             var content = new MacStackPanel(MacOrientation.Vertical, 10f)
                 .WithWidth(242f)
                 .AddRange(
-                    new MacLabel(DemoStrings.T("背景模糊强度", "Blur Intensity"), MacTypographyRole.Caption1) { IsSecondary = true },
+                    new MacLabel(DemoStrings.T("背景模糊度", "Blur Strength"), MacTypographyRole.Caption1) { IsSecondary = true },
                     popSlider,
                     popSwitch,
                     doneBtn);
 
             popRef = new MacPopover(title, content)
             {
-                Subtitle = DemoStrings.F("尖角方向 · {0}", "Beak Placement · {0}", placement),
+                Subtitle = DemoStrings.F("弹出方向 · {0}", "Placement · {0}", placement),
                 Placement = placement,
                 ShowArrow = true
             };
@@ -347,7 +347,7 @@ public static class MenusPage
 
         var popBtnRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f);
         var popBottom = new MacPushButton(DemoStrings.T("底部气泡", "Bottom Beak"), MacButtonVariant.Secondary, ControlSize.Regular);
-        popBottom.Clicked += () => ShowBeakPopover(popBottom, MacPopupPlacement.BottomCenter, DemoStrings.T("显示光学参数", "Display Optics"));
+        popBottom.Clicked += () => ShowBeakPopover(popBottom, MacPopupPlacement.BottomCenter, DemoStrings.T("显示效果", "Display Style"));
 
         var popTop = new MacPushButton(DemoStrings.T("顶部气泡", "Top Beak"), MacButtonVariant.Secondary, ControlSize.Regular);
         popTop.Clicked += () => ShowBeakPopover(popTop, MacPopupPlacement.TopCenter, DemoStrings.T("音频平衡设置", "Audio Balance"));
@@ -375,8 +375,8 @@ public static class MenusPage
         var popupStack = new MacStackPanel(MacOrientation.Vertical, 11f);
         popupStack.Add(new MacLabel(
             DemoStrings.T(
-                "MacPopup 是轻量级托管毛玻璃浮层容器（无尖角），拥有 Squircle 圆角、顶部折射高光线、多层柔和阴影，支持点击外部自动关闭（LightDismiss）与 Esc 键关闭。",
-                "MacPopup is a lightweight managed frosted floating surface (beak-free) featuring Squircle corners, top specular rim light, multi-layer elevation shadow, light-dismiss, and Escape closing."),
+                "MacPopup 是轻巧的悬浮弹窗（不带尖角），支持点击空白处或按 Esc 自动关闭，适合用来做快捷设置面板。",
+                "MacPopup is a clean floating surface without an arrow — click outside or press Esc to close it, great for mini settings."),
             MacTypographyRole.Subheadline)
         {
             IsSecondary = true,
@@ -384,7 +384,7 @@ public static class MenusPage
         });
 
         var popupStateLabel = new MacLabel(
-            DemoStrings.T("MacPopup 状态：已关闭 — 点击下方按钮通过 popup.Open(anchor) 弹出微型设置卡片。", "MacPopup State: Closed — click a launcher below to open via popup.Open(anchor)."),
+            DemoStrings.T("弹窗状态：已关闭 — 点击下方按钮试试弹出快捷设置卡片。", "Popup State: Closed — click a button below to open a mini settings card."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -425,7 +425,7 @@ public static class MenusPage
             headerRow.Columns.Add(MacGridLength.Auto);
             headerRow.Rows.Add(MacGridLength.Auto);
             headerRow.Add(
-                new MacLabel(DemoStrings.T("控制中心快速设置", "Quick Studio Settings"), MacTypographyRole.Headline),
+                new MacLabel(DemoStrings.T("快捷设置", "Quick Settings"), MacTypographyRole.Headline),
                 0,
                 0);
             headerRow.Add(new MacTag("MacPopup", MacTagColor.Accent, icon: MacIconGlyph.Sparkles), 0, 1);
@@ -436,14 +436,14 @@ public static class MenusPage
             spatialSw.SnapAnimation();
 
             var blurCaption = new MacLabel(
-                DemoStrings.F("液态玻璃折射模糊：{0}%", "Liquid Glass Blur: {0}%", 76),
+                DemoStrings.F("背景模糊度：{0}%", "Glass Blur: {0}%", 76),
                 MacTypographyRole.Caption1)
             {
                 IsSecondary = true
             };
             var blurSlider = new MacSlider(0d, 100d, 76d);
             blurSlider.ValueChanged += v =>
-                blurCaption.Text = DemoStrings.F("液态玻璃折射模糊：{0}%", "Liquid Glass Blur: {0}%", (int)Math.Round(v));
+                blurCaption.Text = DemoStrings.F("背景模糊度：{0}%", "Glass Blur: {0}%", (int)Math.Round(v));
 
             var qualitySeg = new MacSegmentedControl(
                 DemoStrings.T("标准", "Standard"),
@@ -529,7 +529,7 @@ public static class MenusPage
         spotRow.Rows.Add(MacGridLength.Auto);
 
         var openSpotBtn = new MacPushButton(
-            DemoStrings.T("启动聚光灯指令面板 (Cmd+K)", "Launch Spotlight Command Palette (⌘K)"),
+            DemoStrings.T("打开快捷搜索 (⌘K)", "Open Quick Search (⌘K)"),
             MacButtonVariant.Primary,
             ControlSize.Large)
         {
@@ -539,8 +539,8 @@ public static class MenusPage
 
         var spotHint = new MacLabel(
             DemoStrings.T(
-                "600px 毛玻璃液态玻璃聚光灯搜索框，支持实时模糊匹配、分类胶囊标签、方向键导航与即时执行全部 13 页跳转及工作台指令。",
-                "600px frosted Liquid Glass Spotlight launcher with live fuzzy filtering, category pills, keyboard arrow navigation & instant execution."),
+                "居中弹出的毛玻璃搜索框，输入关键词就能快速跳转到 14 个页面或执行常用操作，支持键盘上下选择。",
+                "Centered frosted search box — type to jump to any of the 14 pages or run quick actions with full keyboard navigation."),
             MacTypographyRole.Subheadline)
         {
             IsSecondary = true,
@@ -550,20 +550,20 @@ public static class MenusPage
         spotRow.Add(spotHint, 0, 1);
 
         var tooltipLabel = new MacLabel(
-            DemoStrings.T("MacTooltip · 原生 macOS 暗玻璃快捷键提示胶囊", "MacTooltip · Authentic macOS Dark Glass Keycap Tooltips"),
+            DemoStrings.T("快捷键提示标签（MacTooltip）", "Shortcut Tooltips (MacTooltip)"),
             MacTypographyRole.Headline);
         var tooltipRow = new MacWrapPanel(MacOrientation.Horizontal, 10f, 8f).AddRange(
-            new MacTooltip(DemoStrings.T("聚光灯搜索", "Spotlight Search"), "⌘K") { MinWidth = 154f },
-            new MacTooltip(DemoStrings.T("深色外观", "Toggle Dark"), "⌘D") { MinWidth = 140f },
+            new MacTooltip(DemoStrings.T("快捷搜索", "Quick Search"), "⌘K") { MinWidth = 154f },
+            new MacTooltip(DemoStrings.T("深色模式", "Dark Mode"), "⌘D") { MinWidth = 140f },
             new MacTooltip(DemoStrings.T("液态玻璃", "Liquid Glass"), "⌘G") { MinWidth = 144f },
             new MacTooltip(DemoStrings.T("导出高清图", "Export Retina"), "⇧⌘E") { MinWidth = 158f },
-            new MacTooltip(DemoStrings.T("检查器", "Inspector"), "⌘I") { MinWidth = 144f });
+            new MacTooltip(DemoStrings.T("外观设置", "Settings"), "⌘I") { MinWidth = 144f });
 
         spotlightStack.AddRange(spotRow, new MacDivider(), tooltipLabel, tooltipRow);
 
         page.Add(new MacCard(
-            DemoStrings.T("MacCommandPalette (Cmd+K) 与 MacTooltip 提示胶囊", "MacCommandPalette (⌘K) & MacTooltip Showcase"),
-            DemoStrings.T("全局聚光灯快捷指令面板与原生 macOS 快捷键提示气泡", "Global Spotlight command launcher and native macOS shortcut tooltip pills"))
+            DemoStrings.T("快捷搜索 (⌘K) 与提示标签", "Quick Search (⌘K) & Tooltips"),
+            DemoStrings.T("全局快捷搜索面板与 macOS 风格快捷键提示胶囊", "Global quick search palette and macOS-style shortcut tooltips"))
         {
             Content = spotlightStack
         });

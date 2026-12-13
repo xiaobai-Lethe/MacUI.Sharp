@@ -1,0 +1,698 @@
+using System.Threading;
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Layout;
+using MacUI.Sharp.Localization;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Theme;
+
+namespace MacUI.Sharp.Facades;
+
+/// <summary>
+/// Full-viewport composite overlay container automatically mounted by <see cref="MacAppBuilder"/>
+/// to host application content beneath window-level <see cref="MacDrawer"/>, <see cref="MacNotificationCenter"/>,
+/// and <see cref="MacToastManager"/> feedback layers without blocking pointer hit-testing outside active overlays.
+/// </summary>
+public sealed class MacFeedbackHost : MacElement
+{
+    private MacElement? _content;
+
+    public MacFeedbackHost(MacElement? content = null)
+    {
+        Drawer = new MacDrawer();
+        NotificationCenter = new MacNotificationCenter();
+        ToastManager = new MacToastManager();
+
+        AddChild(Drawer);
+        AddChild(NotificationCenter);
+        AddChild(ToastManager);
+
+        if (content != null)
+            Content = content;
+    }
+
+    /// <summary>
+    /// Gets or sets the primary application content displayed beneath the feedback overlay layers.
+    /// </summary>
+    public MacElement? Content
+    {
+        get => _content;
+        set
+        {
+            if (ReferenceEquals(_content, value))
+                return;
+
+            if (_content != null)
+                RemoveChild(_content);
+
+            _content = value;
+            if (_content != null)
+                InsertChild(0, _content);
+
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    public MacDrawer Drawer { get; }
+
+    public MacNotificationCenter NotificationCenter { get; }
+
+    public MacToastManager ToastManager { get; }
+
+    public override bool HasActiveAnimation =>
+        ToastManager.Items.Count > 0 ||
+        NotificationCenter.Items.Count > 0 ||
+        Drawer.IsOpen ||
+        !Drawer.SlideProgress.IsSettled ||
+        Drawer.SlideProgress.Value > 0.004;
+
+    protected override bool HitTestSelf(MacPoint point) => false;
+
+    protected override MacSize MeasureOverride(MacSize availableSize)
+    {
+        MacSize contentDesired = MacSize.Zero;
+        if (_content != null && _content.IsVisible)
+            contentDesired = _content.Measure(availableSize);
+
+        Drawer.Measure(availableSize);
+        NotificationCenter.Measure(availableSize);
+        ToastManager.Measure(availableSize);
+
+        float w = float.IsInfinity(availableSize.Width) ? contentDesired.Width : availableSize.Width;
+        float h = float.IsInfinity(availableSize.Height) ? contentDesired.Height : availableSize.Height;
+        return new MacSize(w, h);
+    }
+
+    protected override void ArrangeOverride(MacRect bounds)
+    {
+        if (_content != null && _content.IsVisible)
+            _content.Arrange(bounds);
+
+        Drawer.Arrange(bounds);
+        NotificationCenter.Arrange(bounds);
+        ToastManager.Arrange(bounds);
+    }
+}
+
+/// <summary>
+/// Holds the active window shell and feedback hosts used by <see cref="MacMessage"/>,
+/// <see cref="MacNotification"/>, <see cref="MacModal"/>, and <see cref="MacDrawerHost"/>.
+/// Automatically registered by <see cref="MacAppBuilder"/> or manually via <see cref="Register"/>.
+/// </summary>
+public static class MacUIContext
+{
+    private static readonly object Sync = new();
+    private static ContextState _current = ContextState.Empty;
+    private static int _nextToken;
+
+    public static MacWindowRoot? Root
+    {
+        get
+        {
+            lock (Sync)
+                return _current.Root;
+        }
+    }
+
+    public static MacToastManager? ToastManager
+    {
+        get
+        {
+            lock (Sync)
+                return _current.ToastManager;
+        }
+    }
+
+    public static MacNotificationCenter? NotificationCenter
+    {
+        get
+        {
+            lock (Sync)
+                return _current.NotificationCenter;
+        }
+    }
+
+    public static MacDrawer? Drawer
+    {
+        get
+        {
+            lock (Sync)
+                return _current.Drawer;
+        }
+    }
+
+    public static IPlatformWindow? Window
+    {
+        get
+        {
+            lock (Sync)
+                return _current.Window;
+        }
+    }
+
+    public static IPlatformHost? Host
+    {
+        get
+        {
+            lock (Sync)
+                return _current.Host;
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether an active <see cref="MacWindowRoot"/> is currently registered.
+    /// </summary>
+    public static bool IsRegistered => Root != null;
+
+    /// <summary>
+    /// Registers the active window root and optional overlay managers.
+    /// Disposing the returned scope restores the previous context (or clears it when top-level).
+    /// </summary>
+    public static IDisposable Register(
+        MacWindowRoot root,
+        MacToastManager? toastManager = null,
+        MacNotificationCenter? notificationCenter = null,
+        MacDrawer? drawer = null,
+        IPlatformWindow? window = null,
+        IPlatformHost? host = null)
+    {
+        if (root == null)
+            throw new ArgumentNullException(nameof(root));
+
+        ContextState previous;
+        int token;
+        lock (Sync)
+        {
+            previous = _current;
+            token = ++_nextToken;
+            _current = new ContextState(token, root, toastManager, notificationCenter, drawer, window, host);
+        }
+
+        return new RegistrationScope(token, previous);
+    }
+
+    /// <summary>
+    /// Clears all active window and feedback references.
+    /// </summary>
+    public static void Clear()
+    {
+        lock (Sync)
+            _current = ContextState.Empty;
+    }
+
+    internal static ContextState Snapshot()
+    {
+        lock (Sync)
+            return _current;
+    }
+
+    private static void RestoreIfCurrent(int token, ContextState previous)
+    {
+        lock (Sync)
+        {
+            if (_current.Token == token)
+                _current = previous;
+        }
+    }
+
+    internal readonly struct ContextState
+    {
+        public static readonly ContextState Empty = new(0, null, null, null, null, null, null);
+
+        public ContextState(
+            int token,
+            MacWindowRoot? root,
+            MacToastManager? toastManager,
+            MacNotificationCenter? notificationCenter,
+            MacDrawer? drawer,
+            IPlatformWindow? window,
+            IPlatformHost? host)
+        {
+            Token = token;
+            Root = root;
+            ToastManager = toastManager;
+            NotificationCenter = notificationCenter;
+            Drawer = drawer;
+            Window = window;
+            Host = host;
+        }
+
+        public int Token { get; }
+        public MacWindowRoot? Root { get; }
+        public MacToastManager? ToastManager { get; }
+        public MacNotificationCenter? NotificationCenter { get; }
+        public MacDrawer? Drawer { get; }
+        public IPlatformWindow? Window { get; }
+        public IPlatformHost? Host { get; }
+    }
+
+    private sealed class RegistrationScope : IDisposable
+    {
+        private int _token;
+        private readonly ContextState _previous;
+
+        public RegistrationScope(int token, ContextState previous)
+        {
+            _token = token;
+            _previous = previous;
+        }
+
+        public void Dispose()
+        {
+            int token = Interlocked.Exchange(ref _token, 0);
+            if (token != 0)
+                RestoreIfCurrent(token, _previous);
+        }
+    }
+}
+
+/// <summary>
+/// AntdUI-style one-line static facade for top-center floating macOS toast pills (<see cref="MacToastManager"/>).
+/// Degrades safely to a no-op returning <see langword="false"/> when no window context is registered.
+/// </summary>
+public static class MacMessage
+{
+    public static bool Success(string text, double durationSeconds = 3.0) =>
+        Show(text, MacAlertSeverity.Success, durationSeconds);
+
+    public static bool Info(string text, double durationSeconds = 3.0) =>
+        Show(text, MacAlertSeverity.Info, durationSeconds);
+
+    public static bool Warning(string text, double durationSeconds = 3.5) =>
+        Show(text, MacAlertSeverity.Warning, durationSeconds);
+
+    public static bool Error(string text, double durationSeconds = 4.0) =>
+        Show(text, MacAlertSeverity.Error, durationSeconds);
+
+    public static bool Show(
+        string text,
+        MacAlertSeverity severity = MacAlertSeverity.Info,
+        double durationSeconds = 3.0)
+    {
+        MacUIContext.ContextState ctx = MacUIContext.Snapshot();
+        if (ctx.ToastManager == null)
+            return false;
+
+        ctx.ToastManager.Show(text ?? string.Empty, severity, durationSeconds);
+        ctx.Root?.InvalidateVisual();
+        return true;
+    }
+
+    public static bool Dismiss(string id)
+    {
+        MacUIContext.ContextState ctx = MacUIContext.Snapshot();
+        if (ctx.ToastManager == null)
+            return false;
+
+        bool dismissed = ctx.ToastManager.Dismiss(id);
+        if (dismissed)
+            ctx.Root?.InvalidateVisual();
+        return dismissed;
+    }
+
+    public static bool Clear()
+    {
+        MacUIContext.ContextState ctx = MacUIContext.Snapshot();
+        if (ctx.ToastManager == null)
+            return false;
+
+        ctx.ToastManager.Clear();
+        ctx.Root?.InvalidateVisual();
+        return true;
+    }
+}
+
+/// <summary>
+/// AntdUI-style one-line static facade for top-right macOS Notification Center banners (<see cref="MacNotificationCenter"/>).
+/// Degrades safely to a no-op returning <see langword="false"/> when no window context is registered.
+/// </summary>
+public static class MacNotification
+{
+    public static bool Show(
+        string title,
+        string message,
+        MacAlertSeverity severity = MacAlertSeverity.Info,
+        double durationSeconds = 4.5,
+        string? actionText = null,
+        Action? onAction = null)
+    {
+        MacUIContext.ContextState ctx = MacUIContext.Snapshot();
+        if (ctx.NotificationCenter == null)
+            return false;
+
+        string appName = ctx.Root != null && !string.IsNullOrWhiteSpace(ctx.Root.TitleBar.Title)
+            ? ctx.Root.TitleBar.Title
+            : "MacUI.Sharp";
+
+        var item = new MacNotificationItem(
+            title: title ?? string.Empty,
+            message: message ?? string.Empty,
+            severity: severity,
+            appName: appName,
+            timestampText: MacLocalization.Current.Pick("刚刚", "now"),
+            actionText: actionText,
+            onAction: onAction,
+            durationSeconds: durationSeconds);
+
+        ctx.NotificationCenter.Show(item);
+        ctx.Root?.InvalidateVisual();
+        return true;
+    }
+
+    public static bool Success(
+        string title,
+        string message,
+        double durationSeconds = 4.5,
+        string? actionText = null,
+        Action? onAction = null) =>
+        Show(title, message, MacAlertSeverity.Success, durationSeconds, actionText, onAction);
+
+    public static bool Info(
+        string title,
+        string message,
+        double durationSeconds = 4.5,
+        string? actionText = null,
+        Action? onAction = null) =>
+        Show(title, message, MacAlertSeverity.Info, durationSeconds, actionText, onAction);
+
+    public static bool Warning(
+        string title,
+        string message,
+        double durationSeconds = 5.0,
+        string? actionText = null,
+        Action? onAction = null) =>
+        Show(title, message, MacAlertSeverity.Warning, durationSeconds, actionText, onAction);
+
+    public static bool Error(
+        string title,
+        string message,
+        double durationSeconds = 5.5,
+        string? actionText = null,
+        Action? onAction = null) =>
+        Show(title, message, MacAlertSeverity.Error, durationSeconds, actionText, onAction);
+
+    public static bool Dismiss(string id)
+    {
+        MacUIContext.ContextState ctx = MacUIContext.Snapshot();
+        if (ctx.NotificationCenter == null)
+            return false;
+
+        bool dismissed = ctx.NotificationCenter.Dismiss(id);
+        if (dismissed)
+            ctx.Root?.InvalidateVisual();
+        return dismissed;
+    }
+
+    public static bool Clear()
+    {
+        MacUIContext.ContextState ctx = MacUIContext.Snapshot();
+        if (ctx.NotificationCenter == null)
+            return false;
+
+        ctx.NotificationCenter.Clear();
+        ctx.Root?.InvalidateVisual();
+        return true;
+    }
+}
+
+/// <summary>
+/// AntdUI-style one-line static facade for macOS modal alert dialogs (<see cref="MacAlertDialog"/>)
+/// and top-attached sheets (<see cref="MacSheet"/>).
+/// Degrades safely to a no-op returning <see langword="false"/> when no window context is registered.
+/// </summary>
+public static class MacModal
+{
+    public static bool Info(
+        string title,
+        string message,
+        string? okText = null,
+        Action? onOk = null)
+    {
+        MacWindowRoot? root = MacUIContext.Root;
+        if (root == null)
+            return false;
+
+        string primaryLabel = okText ?? MacLocalization.Current.Get("common.ok", "OK");
+        var dialog = new MacAlertDialog(
+            title: title,
+            message: message ?? string.Empty,
+            primaryButtonText: primaryLabel,
+            icon: MacIconGlyph.Info)
+        {
+            IconTint = MacSystemColors.SystemBlue.Resolve(root.Theme.IsDark)
+        };
+
+        if (onOk != null)
+            dialog.PrimaryClicked += onOk;
+
+        root.ShowOverlay(dialog);
+        return true;
+    }
+
+    public static bool Warning(
+        string title,
+        string message,
+        string? okText = null,
+        Action? onOk = null)
+    {
+        MacWindowRoot? root = MacUIContext.Root;
+        if (root == null)
+            return false;
+
+        string primaryLabel = okText ?? MacLocalization.Current.Get("common.ok", "OK");
+        var dialog = new MacAlertDialog(
+            title: title,
+            message: message ?? string.Empty,
+            primaryButtonText: primaryLabel,
+            icon: MacIconGlyph.Warning)
+        {
+            IconTint = MacSystemColors.SystemOrange.Resolve(root.Theme.IsDark)
+        };
+
+        if (onOk != null)
+            dialog.PrimaryClicked += onOk;
+
+        root.ShowOverlay(dialog);
+        return true;
+    }
+
+    public static bool Confirm(
+        string title,
+        string message,
+        Action? onConfirm = null,
+        Action? onCancel = null,
+        string? confirmText = null,
+        string? cancelText = null)
+    {
+        MacWindowRoot? root = MacUIContext.Root;
+        if (root == null)
+            return false;
+
+        string primaryLabel = confirmText ?? MacLocalization.Current.Get("common.ok", "OK");
+        string secondaryLabel = cancelText ?? MacLocalization.Current.Get("common.cancel", "Cancel");
+
+        var dialog = new MacAlertDialog(
+            title: title,
+            message: message ?? string.Empty,
+            primaryButtonText: primaryLabel,
+            secondaryButtonText: secondaryLabel,
+            icon: MacIconGlyph.Info)
+        {
+            StackedButtons = false,
+            IconTint = root.Theme.AccentColor
+        };
+
+        if (onConfirm != null)
+            dialog.PrimaryClicked += onConfirm;
+        if (onCancel != null)
+            dialog.SecondaryClicked += onCancel;
+
+        root.ShowOverlay(dialog);
+        return true;
+    }
+
+    public static bool Destructive(
+        string title,
+        string message,
+        Action? onConfirm = null,
+        Action? onCancel = null,
+        string? destructiveText = null,
+        string? cancelText = null)
+    {
+        MacWindowRoot? root = MacUIContext.Root;
+        if (root == null)
+            return false;
+
+        string dangerLabel = destructiveText ?? MacLocalization.Current.Pick("删除", "Delete");
+        string secondaryLabel = cancelText ?? MacLocalization.Current.Get("common.cancel", "Cancel");
+
+        var dialog = new MacAlertDialog(
+            title: title,
+            message: message ?? string.Empty,
+            primaryButtonText: string.Empty,
+            secondaryButtonText: secondaryLabel,
+            destructiveButtonText: dangerLabel,
+            icon: MacIconGlyph.Warning)
+        {
+            StackedButtons = false,
+            IconTint = MacSystemColors.SystemRed.Resolve(root.Theme.IsDark)
+        };
+
+        if (onConfirm != null)
+            dialog.DestructiveClicked += onConfirm;
+        if (onCancel != null)
+            dialog.SecondaryClicked += onCancel;
+
+        root.ShowOverlay(dialog);
+        return true;
+    }
+
+    public static bool ShowSheet(
+        string title,
+        MacElement content,
+        string? subtitle = null,
+        Action? onConfirm = null,
+        Action? onCancel = null,
+        string? confirmText = null,
+        string? cancelText = null)
+    {
+        if (content == null)
+            throw new ArgumentNullException(nameof(content));
+
+        MacWindowRoot? root = MacUIContext.Root;
+        if (root == null)
+            return false;
+
+        var sheet = new MacSheet(title, subtitle)
+        {
+            Content = content
+        };
+
+        var footerGrid = new MacGrid
+        {
+            ColumnSpacing = 8f
+        };
+        footerGrid.Rows.Add(MacGridLength.Auto);
+        footerGrid.Columns.Add(MacGridLength.Star(1f));
+
+        bool hasConfirmAction = onConfirm != null || !string.IsNullOrWhiteSpace(confirmText);
+        if (hasConfirmAction)
+        {
+            footerGrid.Columns.Add(MacGridLength.Auto);
+            footerGrid.Columns.Add(MacGridLength.Auto);
+
+            var cancelBtn = new MacPushButton(
+                cancelText ?? MacLocalization.Current.Get("common.cancel", "Cancel"),
+                MacButtonVariant.Secondary);
+            cancelBtn.Clicked += () =>
+            {
+                onCancel?.Invoke();
+                sheet.RequestDismiss();
+            };
+
+            var confirmBtn = new MacPushButton(
+                confirmText ?? MacLocalization.Current.Get("common.ok", "OK"),
+                MacButtonVariant.Primary);
+            confirmBtn.Clicked += () =>
+            {
+                onConfirm?.Invoke();
+                sheet.RequestDismiss();
+            };
+
+            footerGrid.Add(cancelBtn, row: 0, col: 1);
+            footerGrid.Add(confirmBtn, row: 0, col: 2);
+        }
+        else
+        {
+            footerGrid.Columns.Add(MacGridLength.Auto);
+
+            var doneBtn = new MacPushButton(
+                cancelText ?? MacLocalization.Current.Get("common.done", "Done"),
+                MacButtonVariant.Primary);
+            doneBtn.Clicked += () =>
+            {
+                onCancel?.Invoke();
+                sheet.RequestDismiss();
+            };
+
+            footerGrid.Add(doneBtn, row: 0, col: 1);
+        }
+
+        sheet.Footer = footerGrid;
+        root.ShowOverlay(sheet);
+        return true;
+    }
+
+    public static bool Dismiss()
+    {
+        MacWindowRoot? root = MacUIContext.Root;
+        if (root == null || root.ActiveOverlay == null)
+            return false;
+
+        root.DismissOverlay();
+        return true;
+    }
+}
+
+/// <summary>
+/// AntdUI-style static facade for opening and closing the window-level sliding <see cref="MacDrawer"/>.
+/// Degrades safely to a no-op returning <see langword="false"/> when no drawer host is registered.
+/// </summary>
+public static class MacDrawerHost
+{
+    public static bool IsOpen => MacUIContext.Drawer?.IsOpen ?? false;
+
+    public static bool Open(
+        string title,
+        MacElement content,
+        string? subtitle = null,
+        MacDrawerPlacement placement = MacDrawerPlacement.Right,
+        float size = 360f,
+        MacElement? footer = null)
+    {
+        if (content == null)
+            throw new ArgumentNullException(nameof(content));
+
+        MacUIContext.ContextState ctx = MacUIContext.Snapshot();
+        MacDrawer? drawer = ctx.Drawer;
+        if (drawer == null)
+            return false;
+
+        drawer.Title = title;
+        drawer.Subtitle = subtitle;
+        drawer.Placement = placement;
+        drawer.DrawerSize = size;
+        drawer.Content = content;
+        drawer.Footer = footer;
+
+        if (!drawer.IsOpen)
+            drawer.Open();
+        else
+        {
+            drawer.InvalidateMeasure();
+            drawer.InvalidateVisual();
+        }
+
+        ctx.Root?.FocusManager.SetFocus(drawer);
+        ctx.Root?.InvalidateMeasure();
+        ctx.Root?.InvalidateVisual();
+        return true;
+    }
+
+    public static bool Close()
+    {
+        MacUIContext.ContextState ctx = MacUIContext.Snapshot();
+        MacDrawer? drawer = ctx.Drawer;
+        if (drawer == null || !drawer.IsOpen)
+            return false;
+
+        drawer.Close();
+        if (ctx.Root != null && ReferenceEquals(ctx.Root.FocusManager.FocusedElement, drawer))
+            ctx.Root.FocusManager.ClearFocus();
+
+        ctx.Root?.InvalidateVisual();
+        return true;
+    }
+}

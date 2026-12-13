@@ -23,10 +23,10 @@ public static class ChartsPage
         headerGrid.Rows.Add(MacGridLength.Auto);
 
         headerGrid.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("Apple 健康与活动原生图表", "Apple Health & Activity Native Charts"),
+            DemoStrings.T("数据图表", "Charts"),
             DemoStrings.T(
-                "平滑 Catmull-Rom 贝塞尔面积与折线图、苹果超椭圆圆角柱状与堆叠柱状图，以及矢量环形图——支持点击图例胶囊切换系列与毛玻璃悬停读数。",
-                "Smooth Catmull-Rom Bezier Area & Line curves, Squircle rounded Bar & StackedBar series, and vector Donut rings with clickable legend pills and frosted hover tooltips.")), 0, 0);
+                "内置面积图、折线图、柱状图、堆叠柱图和环形图——悬停可查看具体数值，点击图例可随时显示或隐藏对应系列。",
+                "Built-in Area, Line, Bar, Stacked Bar, and Donut charts — hover for live values and click legend pills to toggle series.")), 0, 0);
 
         string label7d = DemoStrings.T("近 7 天", "7 Days");
         string label30d = DemoStrings.T("近 30 天", "30 Days");
@@ -48,8 +48,8 @@ public static class ChartsPage
 
         // --- 1. Area Chart: GPU Frame Rate & Render Budget ---
         var areaChart = new MacChart(
-            title: DemoStrings.T("ProMotion 实时帧率 (FPS)", "ProMotion Frame Rate (FPS)"),
-            subtitle: DemoStrings.T("平滑面积图 · 悬停数据点或点击图例胶囊切换系列", "Smooth Area · Hover points or click legend pills to toggle series"),
+            title: DemoStrings.T("画面流畅度 (FPS)", "Frame Rate (FPS)"),
+            subtitle: DemoStrings.T("面积图 · 悬停查看数值，点击图例可切换显示", "Area Chart · Hover points or click legend pills to toggle"),
             chartType: MacChartType.Area)
         {
             Height = 272f,
@@ -61,8 +61,8 @@ public static class ChartsPage
 
         // --- 2. Line Chart: Apple Health Active & Resting Energy ---
         var lineChart = new MacChart(
-            title: DemoStrings.T("Apple 健康 · 活动能量 (千卡)", "Apple Health · Active Energy (kcal)"),
-            subtitle: DemoStrings.T("多系列平滑贝塞尔折线图 · 健身记录圆环遥测", "Multi-Series Smooth Bezier Line · Activity Rings Telemetry"),
+            title: DemoStrings.T("健康活动 · 能量消耗 (千卡)", "Health · Active Energy (kcal)"),
+            subtitle: DemoStrings.T("多系列平滑折线图 · 每日运动记录", "Multi-Series Line Chart · Daily Activity"),
             chartType: MacChartType.Line)
         {
             Height = 272f,
@@ -74,8 +74,8 @@ public static class ChartsPage
 
         // --- 3. Bar Chart: Compilation & Frame Benchmarks Across 5 .NET TFMs ---
         var barChart = new MacChart(
-            title: DemoStrings.T("各 .NET 目标框架渲染吞吐量", "Build & Render Throughput by .NET TFM"),
-            subtitle: DemoStrings.T("分组超椭圆柱状图 · 万行表格压测帧率 (FPS)", "Grouped Squircle Bars · Frames per Second (10k Grid Stress)"),
+            title: DemoStrings.T("各 .NET 版本运行帧率", "Frame Rate by .NET Version"),
+            subtitle: DemoStrings.T("分组圆角柱状图 · 万行表格滚动表现 (FPS)", "Grouped Bars · 10k Table Scroll Performance (FPS)"),
             chartType: MacChartType.Bar)
         {
             Height = 272f,
@@ -86,8 +86,8 @@ public static class ChartsPage
 
         // --- 4. StackedBar Chart: GPU & Memory Footprint Breakdown ---
         var stackedBarChart = new MacChart(
-            title: DemoStrings.T("内存占用构成分析 (MB)", "Memory Allocation Breakdown (MB)"),
-            subtitle: DemoStrings.T("堆叠超椭圆柱状图 · 离屏纹理、字形图集与视觉树", "Stacked Squircle Bars · Shaders, Glyph Atlas & Retained Tree"),
+            title: DemoStrings.T("内存使用分布 (MB)", "Memory Usage (MB)"),
+            subtitle: DemoStrings.T("堆叠柱状图 · 图像缓存、字体与界面元素", "Stacked Bars · Image Cache, Fonts & UI Elements"),
             chartType: MacChartType.StackedBar)
         {
             Height = 272f,
@@ -98,8 +98,8 @@ public static class ChartsPage
 
         // --- 5. Feature Donut Chart: Studio Asset & Binary Distribution ---
         var donutChart = new MacChart(
-            title: DemoStrings.T("macOS 工作台资源占用分布", "macOS Studio Resource Footprint"),
-            subtitle: DemoStrings.T("交互式环形图 · 点击图例芯片开关扇区", "Interactive Donut Ring · Click legend chips to slice-toggle"),
+            title: DemoStrings.T("应用资源占比", "App Resource Breakdown"),
+            subtitle: DemoStrings.T("交互式环形图 · 点击图例可开关对应分类", "Interactive Donut · Click legend pills to toggle slices"),
             chartType: MacChartType.Donut)
         {
             Height = 276f,
@@ -151,7 +151,7 @@ public static class ChartsPage
 
             areaChart.ClearSeries();
             areaChart.AddSeries(
-                DemoStrings.T("ANGLE / EGL GPU 加速", "ANGLE / EGL GPU"),
+                DemoStrings.T("硬件加速 (GPU)", "Hardware GPU"),
                 new[]
                 {
                     new MacChartPoint(days[0], Math.Min(120, 114 * scale)),
@@ -164,7 +164,7 @@ public static class ChartsPage
                 },
                 MacColor.FromHex("#007AFF"));
             areaChart.AddSeries(
-                DemoStrings.T("软件 CPU 光栅化", "Software CPU"),
+                DemoStrings.T("软件渲染 (CPU)", "Software CPU"),
                 new[]
                 {
                     new MacChartPoint(days[0], 62),
@@ -244,7 +244,7 @@ public static class ChartsPage
 
             stackedBarChart.ClearSeries();
             stackedBarChart.AddSeries(
-                DemoStrings.T("Skia 离屏纹理", "Skia Textures"),
+                DemoStrings.T("图像缓存", "Image Cache"),
                 new[]
                 {
                     new MacChartPoint(q1, Math.Round(18 * scale)),
@@ -254,7 +254,7 @@ public static class ChartsPage
                 },
                 MacColor.FromHex("#007AFF"));
             stackedBarChart.AddSeries(
-                DemoStrings.T("字形图集缓存", "Glyph Atlas"),
+                DemoStrings.T("字体缓存", "Font Cache"),
                 new[]
                 {
                     new MacChartPoint(q1, 11),
@@ -264,7 +264,7 @@ public static class ChartsPage
                 },
                 MacColor.FromHex("#FF9500"));
             stackedBarChart.AddSeries(
-                DemoStrings.T("保留视觉树", "Visual Tree"),
+                DemoStrings.T("界面控件", "UI Elements"),
                 new[]
                 {
                     new MacChartPoint(q1, 7),
@@ -276,14 +276,14 @@ public static class ChartsPage
 
             donutChart.ClearSeries();
             donutChart.AddSeries(
-                DemoStrings.T("资源占比", "Footprint"),
+                DemoStrings.T("资源占比", "Breakdown"),
                 new[]
                 {
-                    new MacChartPoint(DemoStrings.T("UI 控件核心 (38%)", "UI Controls (38%)"), 38, MacColor.FromHex("#007AFF")),
-                    new MacChartPoint(DemoStrings.T("Skia 模糊着色器 (24%)", "Skia Blur Shaders (24%)"), 24, MacColor.FromHex("#AF52DE")),
-                    new MacChartPoint(DemoStrings.T("SF 矢量字形 (16%)", "SF Vector Glyphs (16%)"), 16, MacColor.FromHex("#34C759")),
-                    new MacChartPoint(DemoStrings.T("排版与缓存 (13%)", "Typography & Cache (13%)"), 13, MacColor.FromHex("#FF9500")),
-                    new MacChartPoint(DemoStrings.T("Win32/X11 宿主 (9%)", "Win32/X11 Hosts (9%)"), 9, MacColor.FromHex("#FF2D55"))
+                    new MacChartPoint(DemoStrings.T("界面控件 (38%)", "UI Controls (38%)"), 38, MacColor.FromHex("#007AFF")),
+                    new MacChartPoint(DemoStrings.T("模糊与动效 (24%)", "Blur & Motion (24%)"), 24, MacColor.FromHex("#AF52DE")),
+                    new MacChartPoint(DemoStrings.T("图标与字体 (16%)", "Icons & Fonts (16%)"), 16, MacColor.FromHex("#34C759")),
+                    new MacChartPoint(DemoStrings.T("布局与缓存 (13%)", "Layout & Cache (13%)"), 13, MacColor.FromHex("#FF9500")),
+                    new MacChartPoint(DemoStrings.T("窗口支持 (9%)", "Window Hosts (9%)"), 9, MacColor.FromHex("#FF2D55"))
                 });
         }
 
@@ -293,7 +293,7 @@ public static class ChartsPage
             PopulateCharts(idx);
             string label = idx == 0 ? label7d : idx == 1 ? label30d : labelQuarter;
             ctx.ToastManager.Show(
-                DemoStrings.F("遥测图表已切换至「{0}」视图。", "Updated telemetry charts to {0} view.", label),
+                DemoStrings.F("图表时间范围已切换为「{0}」。", "Updated charts to {0} view.", label),
                 MacAlertSeverity.Info,
                 2.0);
         };
@@ -311,32 +311,32 @@ public static class ChartsPage
         grid2x2.Add(stackedBarChart, 1, 1);
         page.Add(grid2x2);
 
-        // --- Feature Bottom Row: Donut Chart + Telemetry Highlights ---
-        var donutHighlights = new MacDescriptions(DemoStrings.T("图表引擎核心特性", "Chart Engine Highlights"), columns: 1, bordered: true)
+        // --- Feature Bottom Row: Donut Chart + Highlights ---
+        var donutHighlights = new MacDescriptions(DemoStrings.T("图表特点", "Chart Features"), columns: 1, bordered: true)
             .AddItem(
-                DemoStrings.T("曲线插值", "Curve Interpolation"),
-                DemoStrings.T("Catmull-Rom 三次贝塞尔", "Catmull-Rom Cubic Bezier"),
+                DemoStrings.T("平滑曲线", "Smooth Curves"),
+                DemoStrings.T("自然圆滑的折线与柔和面积渐变", "Fluid curves & soft area fills"),
                 valueColor: MacColor.FromHex("#007AFF"))
             .AddItem(
-                DemoStrings.T("坐标轴刻度", "Axis Tick Math"),
-                DemoStrings.T("Heckbert 智能取整算法", "Heckbert Nice-Scale"))
+                DemoStrings.T("智能刻度", "Smart Axis Scale"),
+                DemoStrings.T("根据数据自动生成整洁刻度", "Clean automatic tick intervals"))
             .AddItem(
-                DemoStrings.T("柱形几何", "Bar Geometry"),
-                DemoStrings.T("顶部圆角 Apple 超椭圆", "Top-Rounded Apple Squircles"))
+                DemoStrings.T("圆角柱形", "Rounded Bars"),
+                DemoStrings.T("顶部圆润的 macOS 风格柱状条", "Soft top-rounded macOS bars"))
             .AddItem(
-                DemoStrings.T("饼图 / 环形图", "Pie / Donut"),
-                DemoStrings.T("矢量弧段 + 悬停微弹出", "Cubic Vector Wedges + Pop-Out"))
+                DemoStrings.T("交互环形图", "Interactive Donut"),
+                DemoStrings.T("鼠标悬停时扇区轻巧突出显示", "Slices gently pop out on hover"))
             .AddItem(
-                DemoStrings.T("悬停读数", "Hover Readout"),
-                DemoStrings.T("液态玻璃毛玻璃提示框", "Frosted Liquid Glass Tooltip"),
+                DemoStrings.T("悬停提示", "Hover Tooltips"),
+                DemoStrings.T("毛玻璃浮层实时显示精确数值", "Frosted tooltip with live values"),
                 valueColor: MacColor.FromHex("#34C759"))
             .AddItem(
-                DemoStrings.T("图例控制", "Legend Controls"),
-                DemoStrings.T("点击图例胶囊切换系列显隐", "Click Pills to Toggle Series"));
+                DemoStrings.T("图例开关", "Legend Toggles"),
+                DemoStrings.T("点击图例即可隐藏或显示系列", "Click pills to show or hide series"));
 
         var highlightCard = new MacCard(
-            DemoStrings.T("Apple 健康与股市级保真度", "Apple Health & Stocks Fidelity"),
-            DemoStrings.T("零第三方图表依赖 —— 100% 纯 Skia 矢量路径绘制", "Zero third-party charting packages — 100% pure Skia vector paths"))
+            DemoStrings.T("开箱即用的原生图表", "Built-In Native Charts"),
+            DemoStrings.T("无需额外图表库，纯矢量绘制、清晰锐利", "Zero third-party chart packages — crisp native vector rendering"))
         {
             Content = donutHighlights
         };

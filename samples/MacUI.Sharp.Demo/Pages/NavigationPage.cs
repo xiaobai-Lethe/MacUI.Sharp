@@ -43,14 +43,14 @@ public static class NavigationPage
         headerTrailing.AddRange(historyBtn, deployBtn);
 
         var pageHeader = new MacPageHeader(
-            title: DemoStrings.T("导航、步骤与富文本内容", "Navigation, Steps & Rich Content"),
+            title: DemoStrings.T("导航与文档", "Navigation & Docs"),
             subtitle: DemoStrings.T(
-                "页面头部栏、访达路径面包屑、分步向导、分页条、手风琴、描述列表、时间轴、轮播与 Markdown 文档。",
-                "Page headers, Finder breadcrumbs, multi-step wizards, pagination, accordions, timelines, carousels, and Markdown."),
+                "包含页面顶栏、路径面包屑、步骤条、分页器、折叠手风琴、信息列表、时间轴、轮播卡片与 Markdown 文档。",
+                "Page headers, breadcrumbs, step wizards, pagination, accordions, info tables, timelines, carousels, and Markdown."),
             showBackButton: true,
-            backLabel: DemoStrings.T("总览首页", "Overview"))
+            backLabel: DemoStrings.T("首页概览", "Overview"))
         {
-            BadgeContent = new MacTag(DemoStrings.T("v2.0 工作台", "v2.0 Studio"), MacTagColor.Blue, icon: MacIconGlyph.Sparkles),
+            BadgeContent = new MacTag(DemoStrings.T("v2.0 示例", "v2.0 Demo"), MacTagColor.Blue, icon: MacIconGlyph.Sparkles),
             TrailingContent = headerTrailing,
             ShowBottomDivider = true
         };
@@ -78,7 +78,7 @@ public static class NavigationPage
             {
                 new MacBreadcrumbItem("hd", "Macintosh HD", MacIconGlyph.Folder),
                 new MacBreadcrumbItem("users", DemoStrings.T("用户", "Users")),
-                new MacBreadcrumbItem("studio", DemoStrings.T("工作台", "Studio")),
+                new MacBreadcrumbItem("studio", DemoStrings.T("项目", "Projects")),
                 new MacBreadcrumbItem("proj", "MacUI.Sharp"),
                 new MacBreadcrumbItem("src", DemoStrings.T("控件库", "Controls")),
                 new MacBreadcrumbItem("nav", DemoStrings.T("导航组件", "Navigation"))
@@ -194,95 +194,95 @@ public static class NavigationPage
         var collapse = new MacCollapse(accordion: true, bordered: true)
             .AddItem(new MacCollapseItem(
                 "render",
-                DemoStrings.T("硬件图形渲染管线", "Hardware Rendering Pipeline"),
+                DemoStrings.T("跨平台图形渲染", "Cross-Platform Graphics"),
                 new MacLabel(
                     DemoStrings.T(
-                        "Windows 平台优先探测 ANGLE Direct3D 11，随后按序回退 WGL OpenGL 与 Skia 软件 CPU；Linux X11 平台按 EGL、GLX 与软件渲染顺序探测，并内置 GPU 驱动黑名单保护机制。",
-                        "Win32 probes ANGLE Direct3D 11 first, then WGL OpenGL, then Skia Software CPU. Linux X11 probes EGL, GLX, and Software with an integrated GPU driver blacklist guard."),
+                        "在 Windows 与 Linux 上都会优先启用硬件加速以保证画面流畅；在虚拟机或老旧显卡环境下，会自动切换为兼容软件渲染。",
+                        "Uses hardware acceleration on Windows and Linux when available, and automatically switches to software rendering on older drivers or VMs."),
                     MacTypographyRole.Subheadline)
                 { IsSecondary = true, WordWrap = true },
-                subtitle: DemoStrings.T("零闪烁多后端无缝切换呈现", "Zero-flicker multi-backend presentation"),
+                subtitle: DemoStrings.T("自动适配显卡环境，流畅稳定", "Automatic GPU with smooth fallback"),
                 isExpanded: true,
                 icon: MacIconGlyph.Sparkles))
             .AddItem(new MacCollapseItem(
                 "type",
-                DemoStrings.T("苹果原生字体与排版规范", "Apple Typography & Metrics"),
+                DemoStrings.T("清晰舒适的字体排版", "Crisp Typography"),
                 new MacLabel(
                     DemoStrings.T(
-                        "精准还原 macOS 从大标题（26pt）到次级注脚（10pt）的完整字阶体系，结合 Skia 亚像素抗锯齿塑形与 Windows/Linux 中英文字体智能回退链。",
-                        "Calibrated macOS type scale from LargeTitle (26pt) to Caption2 (10pt) with crisp subpixel Skia glyph shaping and automatic font fallback across Windows & Linux."),
+                        "遵循 macOS 清晰的字号层级，从大标题到小注释比例协调，并自动匹配 Windows 与 Linux 下的中英文字体。",
+                        "Follows Apple's clear typographic hierarchy from large titles to captions with automatic system font matching on Windows & Linux."),
                     MacTypographyRole.Subheadline)
                 { IsSecondary = true, WordWrap = true },
-                subtitle: DemoStrings.T("SF Pro · 苹方 / 微软雅黑 · Inter", "SF Pro · Segoe UI Variable · Inter"),
+                subtitle: DemoStrings.T("自动匹配系统字体", "Clean Chinese & English font pairing"),
                 isExpanded: false,
                 icon: MacIconGlyph.Layers))
             .AddItem(new MacCollapseItem(
                 "physics",
-                DemoStrings.T("RK4 弹簧物理动画时钟", "RK4 Spring Animation Clock"),
+                DemoStrings.T("柔和自然的动画效果", "Smooth Animations"),
                 new MacLabel(
                     DemoStrings.T(
-                        "采用四阶龙格-库塔（Runge-Kutta）弹簧求解器，在 60Hz–120Hz 刷新率下丝滑驱动开关、分段控件胶囊、轮播滑动与抽屉弹出动画。",
-                        "Fourth-order Runge-Kutta spring solver drives toggles, segmented control pills, carousel swipes, and drawers smoothly at 60–120Hz."),
+                        "开关、分段按钮、轮播卡片和侧滑抽屉都带有柔和的弹性过渡，点击与滑动都自然跟手。",
+                        "Switches, segmented controls, carousels, and drawers use gentle spring transitions that feel responsive and natural."),
                     MacTypographyRole.Subheadline)
                 { IsSecondary = true, WordWrap = true },
-                subtitle: DemoStrings.T("内置轻快、顺滑与弹性三档物理预设", "Snappy, Smooth & Bouncy presets"),
+                subtitle: DemoStrings.T("轻快、顺滑与柔和多种节奏", "Snappy, Smooth & Gentle presets"),
                 isExpanded: false,
                 icon: MacIconGlyph.Sliders));
         collapse.SnapAnimations();
 
-        var descriptions = new MacDescriptions(DemoStrings.T("MacUI.Sharp 系统技术规格", "MacUI.Sharp System Specification"), columns: 2, bordered: true)
+        var descriptions = new MacDescriptions(DemoStrings.T("MacUI.Sharp 概览", "About MacUI.Sharp"), columns: 2, bordered: true)
             .AddItem(DemoStrings.T("UI 框架", "Framework"), "MacUI.Sharp 2.0", valueColor: MacColor.FromHex("#007AFF"))
-            .AddItem(DemoStrings.T("目标框架", "Target TFMs"), "net48, net8–net11")
-            .AddItem(DemoStrings.T("图形引擎", "Graphics Engine"), "SkiaSharp 3.x")
-            .AddItem(DemoStrings.T("色彩空间", "Color Space"), "Display P3 / OKLCH", valueColor: MacColor.FromHex("#AF52DE"))
-            .AddItem(DemoStrings.T("圆角几何", "Corner Geometry"), DemoStrings.T("G2 连续超椭圆", "G2 Continuous Squircle"))
-            .AddItem(DemoStrings.T("构建状态", "Build Health"), DemoStrings.T("0 警告 · 0 错误", "0 Warnings · 0 Errors"), valueColor: MacColor.FromHex("#34C759"))
+            .AddItem(DemoStrings.T("支持版本", ".NET Versions"), "net48, net8–net11")
+            .AddItem(DemoStrings.T("图形引擎", "Graphics"), "SkiaSharp 3.x")
+            .AddItem(DemoStrings.T("色彩支持", "Color Support"), "Display P3 / OKLCH", valueColor: MacColor.FromHex("#AF52DE"))
+            .AddItem(DemoStrings.T("圆角风格", "Corners"), DemoStrings.T("苹果圆润边角", "Apple Smooth Corners"))
+            .AddItem(DemoStrings.T("构建状态", "Build Status"), DemoStrings.T("0 警告 · 0 错误", "0 Warnings · 0 Errors"), valueColor: MacColor.FromHex("#34C759"))
             .AddItem(
-                DemoStrings.T("宿主平台", "Host Platforms"),
-                DemoStrings.T("Windows（Win32 P/Invoke）与 Linux（X11 P/Invoke）", "Windows (Win32 P/Invoke) & Linux (X11 P/Invoke)"),
+                DemoStrings.T("运行平台", "Platforms"),
+                DemoStrings.T("Windows 与 Linux 桌面", "Windows & Linux Desktop"),
                 colSpan: 2);
 
         page.Add(DemoChrome.CreateTwoColumnGrid(
             new MacCard(
-                DemoStrings.T("MacCollapse · 弹簧折叠手风琴", "MacCollapse · Spring Accordion"),
-                DemoStrings.T("单展开手风琴模式下的顺滑阻尼展开面板", "Smooth expandable panels with single-open accordion mode"))
+                DemoStrings.T("折叠手风琴（MacCollapse）", "Accordion (MacCollapse)"),
+                DemoStrings.T("点击标题平滑展开，一次仅展开一个分组", "Smooth expandable sections in single-open accordion mode"))
             { Content = collapse },
             new MacCard(
-                DemoStrings.T("MacDescriptions · 参数描述表", "MacDescriptions · Metadata Grid"),
-                DemoStrings.T("带边框多列苹果“系统信息”风格键值参数网格", "Bordered multi-column Apple System Information key-value table"))
+                DemoStrings.T("信息列表（MacDescriptions）", "Info Table (MacDescriptions)"),
+                DemoStrings.T("清晰的多列键值表格，适合展示概览和属性信息", "Clean multi-column key-value table for specs and details"))
             { Content = descriptions }));
 
         // --- 4. Timeline | Carousel + Synchronized PipsPager ---
         var timeline = new MacTimeline(MacTimelineMode.Left)
             .AddItem(new MacTimelineItem(
-                DemoStrings.T("阶段一 · 核心架构与菜单系统", "Wave 1 · Core Architecture & Menus"),
+                DemoStrings.T("阶段一 · 核心框架与菜单", "Wave 1 · Core Framework & Menus"),
                 DemoStrings.T(
-                    "构建 MacPopupLayer、原生菜单栏 MacMenuBar、多级联右键菜单 MacContextMenu、气泡弹出层与 ⌘K 聚光灯命令面板。",
-                    "Added MacPopupLayer, MacMenuBar, cascading MacContextMenu, MacPopover & Spotlight MacCommandPalette."),
+                    "完成顶部菜单栏、多级右键菜单、弹出气泡与 ⌘K 快捷搜索面板。",
+                    "Added top menu bar, cascading context menus, popovers & ⌘K Quick Search."),
                 DemoStrings.T("里程碑 1", "Milestone 1"),
                 MacColor.FromHex("#007AFF"),
                 MacIconGlyph.Sparkles))
             .AddItem(new MacTimelineItem(
-                DemoStrings.T("阶段二 · 表单输入、选择器与取色器", "Wave 2 · Inputs, Selectors & Pickers"),
+                DemoStrings.T("阶段二 · 表单输入、下拉与取色", "Wave 2 · Inputs, Selectors & Pickers"),
                 DemoStrings.T(
-                    "交付带校验的表单输入、多行文本域、验证码框、双栏穿梭框、图形日历、模拟表盘与 OKLCH 色彩工作室。",
-                    "Delivered validated inputs, MacTextArea, MacOtpInput, MacTransfer, MacCalendar, Analog Clock & OKLCH Color Studio."),
+                    "加入实时校验输入框、多行编辑、验证码、双栏穿梭、日历、模拟表盘与取色板。",
+                    "Delivered validated inputs, multi-line editor, OTP, transfer, calendar, analog clock & color pickers."),
                 DemoStrings.T("里程碑 2", "Milestone 2"),
                 MacColor.FromHex("#AF52DE"),
                 MacIconGlyph.Palette))
             .AddItem(new MacTimelineItem(
-                DemoStrings.T("阶段三 · 浮层通知、导航与文档", "Wave 3 · Overlays, Navigation & Showcase"),
+                DemoStrings.T("阶段三 · 提示通知、导航与文档", "Wave 3 · Notices, Navigation & Docs"),
                 DemoStrings.T(
-                    "完成液态玻璃轻提示、通知中心、侧滑抽屉、聚光灯新手导览、轮播卡片与原生 Markdown 文档渲染器。",
-                    "Built MacToastManager, MacNotificationCenter, MacDrawer, MacTourOverlay, MacCarousel & MacMarkdownView."),
+                    "新增轻提示、通知横幅、侧滑抽屉、分步新手引导、轮播卡片与 Markdown 文档视图。",
+                    "Built toasts, notification banners, sliding drawers, guided tours, carousels & Markdown view."),
                 DemoStrings.T("里程碑 3", "Milestone 3"),
                 MacColor.FromHex("#FF9500"),
                 MacIconGlyph.Bell))
             .AddItem(new MacTimelineItem(
-                DemoStrings.T("阶段四 · 企业级表格、图表与工作区", "Wave 4 · Enterprise DataGrid, Charts & Workspace"),
+                DemoStrings.T("阶段四 · 大数据表格、图表与工作区", "Wave 4 · Tables, Charts & Workspace"),
                 DemoStrings.T(
-                    "发布 O(1) 虚拟化 10 万行表格、树形数据表、6 种苹果健康原生图表、Xcode 停靠区与信息聊天视图。",
-                    "Shipped O(1) 100k-row MacDataGrid, MacTreeDataGrid, 6 native MacChart modes, Xcode Dock & iMessage Chat."),
+                    "加入流畅滚动的 10 万行表格、树形列表、多款原生数据图表、多栏工作区与消息聊天界面。",
+                    "Added fast 100k-row tables, tree grids, 6 native chart types, split workspaces, and a messaging view."),
                 DemoStrings.T("里程碑 4", "Milestone 4"),
                 MacColor.FromHex("#34C759"),
                 MacIconGlyph.Check));
@@ -318,34 +318,34 @@ public static class NavigationPage
         carousel
             .AddSlide(MakeSlide(
                 "MACOS 26 TAHOE",
-                DemoStrings.T("液态玻璃光学引擎", "Liquid Glass Optics"),
+                DemoStrings.T("液态玻璃风格", "Liquid Glass Style"),
                 DemoStrings.T(
-                    "基于 Skia SaveLayer 实时背景高斯模糊，叠加顶部高光折射冠与细腻磨砂微粒质感。",
-                    "Real Skia SaveLayer backdrop blur with refractive specular crown highlights and subtle surface grain."),
+                    "柔和的背景实时模糊搭配清透亮边，在浅色与深色模式下都通透耐看。",
+                    "Soft real-time backdrop blur with a crisp luminous edge in both Light and Dark modes."),
                 MacColor.FromHex("#0A84FF"),
                 MacColor.FromHex("#5856D6")))
             .AddSlide(MakeSlide(
-                DemoStrings.T("企业级数据承载", "ENTERPRISE DATA"),
-                DemoStrings.T("十万级虚拟滚动行", "100,000 Virtual Rows"),
+                DemoStrings.T("大表格与列表", "LARGE DATA"),
+                DemoStrings.T("十万行流畅滚动", "100,000 Smooth Rows"),
                 DemoStrings.T(
-                    "严格 O(可见行) 渲染复杂度，支持吸顶毛玻璃表头、排序筛选、行内编辑与底部汇总栏。",
-                    "Strict O(visible) row rendering with sticky frosted headers, sorting, filtering, inline editing & summaries."),
+                    "只绘制当前屏幕看到的行，支持排序、搜索筛选、双击编辑与底部汇总。",
+                    "Renders only visible rows with sorting, live search, inline editing & summary totals."),
                 MacColor.FromHex("#30D158"),
                 MacColor.FromHex("#0F766E")))
             .AddSlide(MakeSlide(
-                DemoStrings.T("健康与体能图表", "HEALTH & ACTIVITY"),
-                DemoStrings.T("原生矢量数据图表", "Native Vector Charts"),
+                DemoStrings.T("数据可视化", "NATIVE CHARTS"),
+                DemoStrings.T("内置矢量图表", "Built-In Vector Charts"),
                 DemoStrings.T(
-                    "平滑 Catmull-Rom 三次贝塞尔折线/面积图、超椭圆柱状图、堆叠柱图与环形饼图。",
-                    "Smooth Catmull-Rom cubic Bezier Area/Line graphs, Squircle Bars, Stacked Bars, Pie & Donut charts."),
+                    "平滑曲线面积图、圆角柱状图、堆叠柱图和环形图，悬停即可查看数值。",
+                    "Smooth area & line curves, rounded bars, stacked bars & donut rings with hover readouts."),
                 MacColor.FromHex("#FF375F"),
                 MacColor.FromHex("#AF52DE")))
             .AddSlide(MakeSlide(
-                DemoStrings.T("零三方 UI 依赖", "ZERO DEPENDENCIES"),
-                DemoStrings.T("全面覆盖 5 大 .NET 版本", "5 .NET Target Frameworks"),
+                DemoStrings.T("跨版本支持", "MULTI-TARGET"),
+                DemoStrings.T("覆盖 5 个 .NET 版本", "5 .NET Versions"),
                 DemoStrings.T(
-                    "一套纯净 C# 代码横跨 .NET Framework 4.8 至 .NET 11，同步原生支持 Windows 与 Linux。",
-                    "One clean codebase spanning .NET Framework 4.8 through .NET 11 on both Windows and Linux."),
+                    "一套纯净 C# 代码横跨 .NET Framework 4.8 到 .NET 11，原生支持 Windows 与 Linux。",
+                    "One clean C# codebase spanning .NET Framework 4.8 through .NET 11 on Windows and Linux."),
                 MacColor.FromHex("#FF9F0A"),
                 MacColor.FromHex("#FF453A")));
         carousel.SnapAnimation();
@@ -394,44 +394,44 @@ public static class NavigationPage
 
         // --- 5. Rich Live MacMarkdownView ---
         string sampleMarkdown = DemoStrings.T(
-            "# MacUI.Sharp 架构设计指南\n\n" +
-            "欢迎体验 **MacUI.Sharp**，一款 *拟真级* Apple macOS 桌面 UI 框架，原生支持 **液态玻璃（Liquid Glass）** 实时模糊与 `net48` 至 `net11.0` 多框架运行。参阅 [Apple HIG 设计指南](https://developer.apple.com/design/human-interface-guidelines) 了解更多材质与交互规范。\n\n" +
-            "## 核心工程亮点\n\n" +
-            "- **保留模式视觉树**：内置 G2 连续曲率超椭圆（Squircle）圆角几何\n" +
-            "- **真实背景模糊**：基于 SkiaSharp `SaveLayer` 高斯滤镜实现毛玻璃折射\n" +
-            "- **OKLCH 感知色彩**：在浅色与深色模式间自动保持视觉对比度一致\n\n" +
-            "> “设计不只是外观和感受，设计关乎它如何运作。” — Apple 设计哲学\n\n" +
-            "### 快速上手示例\n\n" +
+            "# MacUI.Sharp 使用指南\n\n" +
+            "欢迎体验 **MacUI.Sharp**！它是一款为 Windows 与 Linux 打造的 macOS 风格 C# 桌面界面库，支持 **液态玻璃（Liquid Glass）** 与经典 Sequoia 两种风格，兼容 `net48` 到 `net11.0`。可参考 [Apple 设计规范](https://developer.apple.com/design/human-interface-guidelines) 了解更多设计理念。\n\n" +
+            "## 主要特点\n\n" +
+            "- **圆润自然的视觉细节**：遵循 macOS 的比例、圆角与柔和投影\n" +
+            "- **实时背景模糊**：液态玻璃卡片能够柔和地透出背景色彩\n" +
+            "- **浅色与深色自适应**：一键切换明暗外观与 8 种强调色\n\n" +
+            "> “设计不只是看起来像什么，更关乎用起来是否顺手。”\n\n" +
+            "### 快速上手\n\n" +
             "```csharp\n" +
             "var theme = MacTheme.Create(MacThemeMode.Dark, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);\n" +
             "var root = new MacWindowRoot(theme);\n" +
-            "root.TitleBar.Title = \"MacUI.Sharp 拟真工作台\";\n" +
+            "root.TitleBar.Title = \"MacUI.Sharp 示例\";\n" +
             "```\n\n" +
-            "### 跨平台支持矩阵\n\n" +
-            "| 目标平台 | 窗口宿主 | 主 GPU 后端 | 自动降级方案 |\n" +
+            "### 平台支持\n\n" +
+            "| 平台 | 桌面窗口 | 默认加速 | 兼容回退 |\n" +
             "| --- | --- | --- | --- |\n" +
-            "| Windows | Win32 P/Invoke | ANGLE D3D11 | WGL / 软件渲染 |\n" +
-            "| Linux | X11 P/Invoke | EGL 硬件加速 | GLX / 软件渲染 |\n" +
-            "| 无头离屏 | Skia Offscreen | CPU 2x Retina | PNG 高分快照 |\n",
-            "# MacUI.Sharp Architecture Guide\n\n" +
-            "Welcome to **MacUI.Sharp**, a *photorealistic* Apple macOS UI framework supporting **Liquid Glass** vibrancy and `net48` through `net11.0`. Explore the [Apple HIG Reference](https://developer.apple.com/design/human-interface-guidelines) for material guidelines.\n\n" +
-            "## Key Engineering Highlights\n\n" +
-            "- **Retained Visual Tree** with crisp G2 continuous Squircle geometry\n" +
-            "- **Real Backdrop Blur** via SkiaSharp `SaveLayer` image filters\n" +
-            "- **OKLCH Perceptual Color** math for Light & Dark adaptive accents\n\n" +
-            "> \"Design is not just what it looks like and feels like. Design is how it works.\" — Apple Design Philosophy\n\n" +
-            "### Quick Start Snippet\n\n" +
+            "| Windows | Win32 原生窗口 | Direct3D 11 | OpenGL / 软件渲染 |\n" +
+            "| Linux | X11 原生窗口 | OpenGL (EGL) | GLX / 软件渲染 |\n" +
+            "| 截图导出 | 离屏绘制 | 2x 高清导出 | PNG 图片 |\n",
+            "# MacUI.Sharp Quick Guide\n\n" +
+            "Welcome to **MacUI.Sharp** — a C# desktop UI library bringing macOS Sequoia and **Liquid Glass** styling to Windows & Linux across `net48` through `net11.0`. See the [Apple Design Guidelines](https://developer.apple.com/design/human-interface-guidelines) for inspiration.\n\n" +
+            "## Highlights\n\n" +
+            "- **Thoughtful macOS Details**: Smooth rounded corners, balanced spacing & soft shadows\n" +
+            "- **Live Backdrop Blur**: Translucent Liquid Glass cards that blend cleanly with color\n" +
+            "- **Adaptive Themes**: Switch effortlessly between Light, Dark, and 8 accent colors\n\n" +
+            "> \"Design is not just what it looks like and feels like. Design is how it works.\"\n\n" +
+            "### Quick Start\n\n" +
             "```csharp\n" +
             "var theme = MacTheme.Create(MacThemeMode.Dark, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);\n" +
             "var root = new MacWindowRoot(theme);\n" +
-            "root.TitleBar.Title = \"MacUI.Sharp Studio\";\n" +
+            "root.TitleBar.Title = \"MacUI.Sharp Demo\";\n" +
             "```\n\n" +
-            "### Supported Platform Matrix\n\n" +
-            "| Target | Window Host | Primary GPU | Fallback |\n" +
+            "### Platform Support\n\n" +
+            "| Platform | Desktop Host | Default GPU | Fallback |\n" +
             "| --- | --- | --- | --- |\n" +
-            "| Windows | Win32 P/Invoke | ANGLE D3D11 | WGL / Software |\n" +
-            "| Linux | X11 P/Invoke | EGL Hardware | GLX / Software |\n" +
-            "| Headless | Skia Offscreen | CPU 2x Retina | PNG Snapshot |\n");
+            "| Windows | Native Win32 | Direct3D 11 | OpenGL / Software |\n" +
+            "| Linux | Native X11 | OpenGL (EGL) | GLX / Software |\n" +
+            "| Snapshot | Offscreen | 2x Retina | PNG Export |\n");
 
         var markdownView = new MacMarkdownView(sampleMarkdown)
         {

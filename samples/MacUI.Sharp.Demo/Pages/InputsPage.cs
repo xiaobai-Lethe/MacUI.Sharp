@@ -19,17 +19,17 @@ public static class InputsPage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("文本与表单输入", "Rich Text & Form Inputs"),
+            DemoStrings.T("输入与表单", "Inputs & Forms"),
             DemoStrings.T(
-                "内凹 macOS 文本输入框与实时校验光环、聚光灯搜索胶囊、Xcode 行号代码编辑器、货币/百分比数值步进器、Apple ID 六位验证码及云端拖拽上传区。",
-                "Recessed macOS text fields with live validation halos, Spotlight search pills, multi-line Xcode code editors, currency/percent numeric steppers, Apple ID 2FA OTP inputs, and cloud dropzones.")));
+                "包含单行输入框、实时格式校验、搜索框、多行编辑区、数字调节框、6 位验证码、拖拽上传以及搜索高亮和可复制文本。",
+                "Text fields with live validation, search boxes, multi-line editor, numeric steppers, 6-digit verification codes, drag-and-drop upload, and text highlights.")));
 
         // --- 1. Single-Line Fields & Live MacValidationResult Error Halo ---
         var fieldsBody = new MacStackPanel(MacOrientation.Vertical, 10f);
         var formStatus = new MacLabel(
             DemoStrings.T(
-                "编辑下方邮箱输入框，即可观察 MacValidator<string> 实时驱动红色校验光环。",
-                "Edit the email field below to watch live MacValidator<string> validation update the red halo."),
+                "试着修改下面的邮箱地址，格式不对时会实时提示。",
+                "Try editing the email below to see instant validation feedback."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -37,19 +37,19 @@ public static class InputsPage
         };
 
         var searchSpotlight = new MacSearchField(
-            DemoStrings.T("在工作台中执行 Spotlight 聚光灯快速搜索…", "Spotlight quick search across workspace..."))
+            DemoStrings.T("搜索控件或页面…", "Search controls or pages..."))
         {
             Size = ControlSize.Large,
             Text = "MacGlassPanel"
         };
         var searchRegular = new MacSearchField(
-            DemoStrings.T("按符号名称或 API 关键字筛选…", "Filter symbols or API tokens..."));
+            DemoStrings.T("输入关键词筛选…", "Filter by keyword..."));
 
-        var nameField = new MacTextField(DemoStrings.T("工作台显示名称", "Workspace display name"))
+        var nameField = new MacTextField(DemoStrings.T("应用显示名称", "Display name"))
         {
-            Text = DemoStrings.T("MacUI.Sharp 拟真工作台", "MacUI.Sharp Studio")
+            Text = DemoStrings.T("MacUI.Sharp 示例", "MacUI.Sharp Demo")
         };
-        var passField = new MacTextField(DemoStrings.T("钥匙串签名密码", "Keychain signing passphrase"))
+        var passField = new MacTextField(DemoStrings.T("请输入密码", "Enter password"))
         {
             IsPassword = true,
             Text = "cupertino-tahoe-26"
@@ -58,14 +58,14 @@ public static class InputsPage
         var emailValidator = new MacValidator<string>()
             .AddRule(
                 MacValidationRules.Required(),
-                DemoStrings.T("必须填写 Apple ID 电子邮箱地址。", "Apple ID email address is required."))
+                DemoStrings.T("请填写电子邮箱地址。", "Email address is required."))
             .AddRule(
                 MacValidationRules.Email(),
-                DemoStrings.T("请输入有效的 Apple ID 邮箱（例如 designer@apple.com）。", "Enter a valid Apple ID email (e.g. designer@apple.com)."));
+                DemoStrings.T("请输入有效的邮箱格式（例如 name@example.com）。", "Please enter a valid email (e.g. name@example.com)."));
 
-        var emailField = new MacTextField("developer@apple.com")
+        var emailField = new MacTextField("developer@example.com")
         {
-            Text = "studio@invalid"
+            Text = "demo@invalid"
         };
 
         void ValidateEmail(string text)
@@ -73,8 +73,8 @@ public static class InputsPage
             MacValidationResult result = emailValidator.Validate(text);
             emailField.Validation = result.IsValid ? null : result;
             formStatus.Text = result.IsValid
-                ? DemoStrings.F("已通过 Apple ID 校验：{0}", "Valid Apple ID verified: {0}", text)
-                : DemoStrings.F("校验未通过：{0}", "Validation failed: {0}", result.Message ?? string.Empty);
+                ? DemoStrings.F("邮箱格式正确：{0}", "Valid email: {0}", text)
+                : DemoStrings.F("格式有误：{0}", "Please check: {0}", result.Message ?? string.Empty);
         }
 
         ValidateEmail(emailField.Text);
@@ -85,9 +85,9 @@ public static class InputsPage
             DemoStrings.T("填入有效邮箱", "Fill Valid Email"),
             MacButtonVariant.Secondary,
             ControlSize.Small);
-        fixEmailBtn.Clicked += () => emailField.Text = "studio@macui.dev";
+        fixEmailBtn.Clicked += () => emailField.Text = "hello@macui.dev";
         var breakEmailBtn = new MacPushButton(
-            DemoStrings.T("触发错误光环", "Trigger Error Halo"),
+            DemoStrings.T("演示错误提示", "Test Error State"),
             MacButtonVariant.Destructive,
             ControlSize.Small);
         breakEmailBtn.Clicked += () => emailField.Text = "invalid-email@";
@@ -98,7 +98,7 @@ public static class InputsPage
             searchRegular,
             DemoChrome.CreateTwoColumnGrid(nameField, passField, 12f),
             new MacLabel(
-                DemoStrings.T("实时校验 Apple ID 输入框（MacValidationResult）", "Validated Apple ID Field (Live MacValidationResult)"),
+                DemoStrings.T("实时邮箱格式校验", "Email Input with Live Validation"),
                 MacTypographyRole.Caption1)
             { IsSecondary = true },
             emailField,
@@ -106,8 +106,8 @@ public static class InputsPage
             formStatus);
 
         page.Add(new MacCard(
-            DemoStrings.T("文本、密码、搜索框与实时表单校验", "Text, Password, Search & Live Validation"),
-            DemoStrings.T("3px 半透明 macOS 焦点光环、密码圆点遮罩与红色校验错误提示", "3px translucent macOS focus ring, password bullets & red validation error halo"))
+            DemoStrings.T("文本、密码、搜索框与实时校验", "Text, Password, Search & Live Validation"),
+            DemoStrings.T("柔和焦点光环、密码圆点隐藏与实时输入格式校验", "Soft focus ring, password masking & instant validation feedback"))
         {
             Content = fieldsBody
         });
@@ -148,11 +148,11 @@ public static class InputsPage
         fpsNumeric.ValueChanged += _ => SyncNumericReadout();
 
         numStack.AddRange(
-            new MacLabel(DemoStrings.T("Studio Display 预算（货币前缀）", "Studio Display Price (Currency Prefix)"), MacTypographyRole.Caption1) { IsSecondary = true },
+            new MacLabel(DemoStrings.T("设备预算（货币前缀）", "Budget (Currency Prefix)"), MacTypographyRole.Caption1) { IsSecondary = true },
             priceNumeric,
-            new MacLabel(DemoStrings.T("液态玻璃着色不透明度（百分比后缀）", "Liquid Glass Tint Opacity (Percent Suffix)"), MacTypographyRole.Caption1) { IsSecondary = true },
+            new MacLabel(DemoStrings.T("玻璃不透明度（百分比）", "Glass Opacity (Percent)"), MacTypographyRole.Caption1) { IsSecondary = true },
             opacityNumeric,
-            new MacLabel(DemoStrings.T("ProMotion 目标刷新率", "ProMotion Refresh Target"), MacTypographyRole.Caption1) { IsSecondary = true },
+            new MacLabel(DemoStrings.T("目标帧率", "Target Frame Rate"), MacTypographyRole.Caption1) { IsSecondary = true },
             fpsNumeric,
             numReadout);
 
@@ -162,7 +162,7 @@ public static class InputsPage
         };
 
         var otpStatus = new MacLabel(
-            DemoStrings.T("请输入已发送至您 Mac 的 6 位 Apple ID 双重认证码。", "Enter the 6-digit Apple ID verification code sent to your Mac."),
+            DemoStrings.T("请输入发送到你设备的 6 位验证码。", "Enter the 6-digit verification code sent to your device."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -175,8 +175,8 @@ public static class InputsPage
         };
         otpInput.Completed += code =>
         {
-            otpStatus.Text = DemoStrings.F("Apple ID 双重认证已通过：{0}", "Apple ID 2FA verified cleanly: {0}", code);
-            ctx.ToastManager.Success(DemoStrings.F("六位安全验证码 {0} 校验成功！", "Two-factor code {0} verified!", code));
+            otpStatus.Text = DemoStrings.F("验证码已通过：{0}", "Code verified: {0}", code);
+            ctx.ToastManager.Success(DemoStrings.F("6 位验证码 {0} 验证成功！", "Verification code {0} accepted!", code));
         };
         otpInput.CodeChanged += code =>
         {
@@ -198,27 +198,27 @@ public static class InputsPage
         otpBtnRow.AddRange(clearOtpBtn, fillOtpBtn);
 
         otpStack.AddRange(
-            new MacLabel(DemoStrings.T("Apple ID 6 位安全验证码", "Apple ID 6-Digit Verification"), MacTypographyRole.Headline),
+            new MacLabel(DemoStrings.T("6 位数字验证码", "6-Digit Verification Code"), MacTypographyRole.Headline),
             otpInput,
             otpStatus,
-            new MacLabel(DemoStrings.T("钥匙串加密 PIN（4 位遮罩）", "Masked Keychain PIN (4-Digit)"), MacTypographyRole.Caption1) { IsSecondary = true },
+            new MacLabel(DemoStrings.T("4 位隐私密码（密文遮罩）", "4-Digit Masked PIN"), MacTypographyRole.Caption1) { IsSecondary = true },
             pinInput,
             otpBtnRow);
 
         page.Add(DemoChrome.CreateTwoColumnGrid(
             new MacCard(
-                DemoStrings.T("MacNumericUpDown · 数值步进框", "MacNumericUpDown"),
-                DemoStrings.T("支持前后缀格式、小数精度与内置 NSStepper 步进按钮", "Formatted prefixes, suffixes, decimals & embedded NSStepper"))
+                DemoStrings.T("数字步进框（MacNumericUpDown）", "Numeric Stepper (MacNumericUpDown)"),
+                DemoStrings.T("支持货币与百分比单位、小数精度与上下微调按钮", "Supports prefixes, suffixes, decimals & stepper buttons"))
             { Content = numStack },
             new MacCard(
-                DemoStrings.T("MacOtpInput · Apple ID 验证码", "MacOtpInput · Apple ID 2FA"),
-                DemoStrings.T("自动跳格 Squircle 数字格，支持粘贴与密文遮罩", "Auto-advancing Squircle digit boxes with paste & mask support"))
+                DemoStrings.T("验证码输入框（MacOtpInput）", "Verification Code (MacOtpInput)"),
+                DemoStrings.T("自动跳格输入，支持整段粘贴与密文遮罩", "Auto-advancing digit boxes with paste & mask support"))
             { Content = otpStack }));
 
         // --- 3. Multi-Line Xcode Code Editor (MacTextArea) ---
         var codeStack = new MacStackPanel(MacOrientation.Vertical, 10f);
         var codeArea = new MacTextArea(
-            DemoStrings.T("在此编写 C# 或 Swift 风格的 MacUI.Sharp 声明式界面代码…", "Write C# or Swift-inspired MacUI.Sharp layout code..."))
+            DemoStrings.T("在这里输入多行文本或代码片段…", "Write multi-line notes or code here..."))
         {
             ShowLineNumbers = true,
             WordWrap = false,
@@ -267,8 +267,8 @@ public static class InputsPage
         codeStack.AddRange(codeArea, codeToolbar);
 
         page.Add(new MacCard(
-            DemoStrings.T("MacTextArea · Xcode 多行代码编辑器", "MacTextArea · Xcode Multi-Line Editor"),
-            DemoStrings.T("左侧行号栏、撤销/重做历史栈、选区高亮与原生覆盖滚动条", "Line-number gutter, undo/redo history, text selection & native overlay scrolling"))
+            DemoStrings.T("多行文本与代码编辑（MacTextArea）", "Multi-Line Editor (MacTextArea)"),
+            DemoStrings.T("支持行号显示、自动换行、撤销重做与文本选中", "Line numbers, word wrap, undo/redo & text selection"))
         {
             Content = codeStack
         });
@@ -276,8 +276,8 @@ public static class InputsPage
         // --- 4. Cloud File Upload Dragger | Live Search Highlight & Selectable Text ---
         var uploadStack = new MacStackPanel(MacOrientation.Vertical, 10f);
         var dragger = new MacFileUploadDragger(
-            title: DemoStrings.T("将资源、着色器或 .csproj 文件拖拽到此处", "Drop Assets, Shaders, or .csproj Files Here"),
-            subtitle: DemoStrings.T("支持 PNG、SVG、SKSL、JSON 与 C# 源码包，单文件上限 250 MB", "Supports PNG, SVG, SKSL, JSON, and C# source bundles up to 250 MB"))
+            title: DemoStrings.T("将图片、文档或代码文件拖到这里上传", "Drop images, documents, or code files here"),
+            subtitle: DemoStrings.T("支持 PNG、SVG、JSON、PDF 等格式，单个文件最大 250 MB", "Supports PNG, SVG, JSON, PDF and more, up to 250 MB"))
         {
             AcceptedExtensions = new[] { ".cs", ".sksl", ".png", ".pdf", ".json" }
         };
@@ -311,8 +311,8 @@ public static class InputsPage
 
         var highlightText = new MacSearchHighlightText(
             text: DemoStrings.T(
-                "macOS 26 Tahoe 引入了 液态玻璃 光学材质，可通过 Skia 背景高斯模糊实时折射环境色彩。每一张 液态玻璃 卡片都拥有锐利高光边框，并能在浅色与深色外观间自然自适应。",
-                "macOS 26 Tahoe introduces Liquid Glass: a translucent optical material that refracts ambient color with Skia backdrop blur. Every Liquid Glass card renders crisp specular borders and adapts seamlessly between Light and Dark mode."),
+                "macOS 26 带来了全新的 液态玻璃 视觉风格，让卡片和弹窗自然融入背景色彩。每一张 液态玻璃 卡片都有清透的亮边，并在浅色与深色模式下保持清晰易读。",
+                "macOS 26 introduces Liquid Glass — a soft translucent style that blends cards naturally with background color. Every Liquid Glass surface stays crisp and readable in both Light and Dark modes."),
             highlightQuery: defaultHighlightQuery,
             role: MacTypographyRole.Body)
         {
@@ -334,8 +334,8 @@ public static class InputsPage
 
         var selectable = new MacSelectableText(
             DemoStrings.T(
-                "MacUI.Sharp 内置零第三方依赖的 Win32（ANGLE Direct3D 11 -> WGL -> Software）与 Linux X11（EGL -> GLX -> Software）宿主。拖拽选中本段文字，或按下 Ctrl+A / Ctrl+C 即可复制。",
-                "MacUI.Sharp ships zero-dependency P/Invoke hosts for Win32 (ANGLE D3D11 -> WGL -> Software) and Linux X11 (EGL -> GLX -> Software). Click and drag across this sentence or press Ctrl+A / Ctrl+C to copy."),
+                "MacUI.Sharp 可直接运行在 Windows 与 Linux 桌面上，无需安装额外界面框架。用鼠标拖选这段文字，或按 Ctrl+A / Ctrl+C 试试复制效果。",
+                "MacUI.Sharp runs directly on Windows and Linux desktops with no extra UI framework required. Drag across this paragraph or press Ctrl+A / Ctrl+C to copy it."),
             MacTypographyRole.Subheadline)
         {
             WordWrap = true
@@ -349,27 +349,27 @@ public static class InputsPage
         {
             selectable.SelectAll();
             selectable.Copy();
-            ctx.ToastManager.Success(DemoStrings.T("已将可选文本复制到系统剪贴板。", "Copied selectable text to clipboard."));
+            ctx.ToastManager.Success(DemoStrings.T("已将选中文字复制到剪贴板。", "Copied text to clipboard."));
         };
 
         textUtilStack.AddRange(
-            new MacLabel(DemoStrings.T("MacSearchHighlightText（实时聚光灯高亮）", "MacSearchHighlightText (Live Spotlight Highlight)"), MacTypographyRole.Headline),
+            new MacLabel(DemoStrings.T("搜索词实时高亮（MacSearchHighlightText）", "Live Search Highlight"), MacTypographyRole.Headline),
             highlightQueryField,
             highlightText,
             matchCountLabel,
             new MacDivider(),
-            new MacLabel(DemoStrings.T("MacSelectableText（只读可复制文案）", "MacSelectableText (Copyable Read-Only Copy)"), MacTypographyRole.Headline),
+            new MacLabel(DemoStrings.T("可选中复制的只读文本（MacSelectableText）", "Selectable Read-Only Text"), MacTypographyRole.Headline),
             selectable,
             copySelectableBtn);
 
         page.Add(DemoChrome.CreateTwoColumnGrid(
             new MacCard(
-                DemoStrings.T("MacFileUploadDragger · 云端上传区", "MacFileUploadDragger"),
-                DemoStrings.T("虚线 iCloud 风格拖放区与可移除文件胶囊", "Dashed Apple iCloud dropzone with removable file pills"))
+                DemoStrings.T("拖拽上传区（MacFileUploadDragger）", "File Dropzone (MacFileUploadDragger)"),
+                DemoStrings.T("虚线文件拖放区，支持点击选择与文件标签移除", "Dashed dropzone with file picker & removable file chips"))
             { Content = uploadStack },
             new MacCard(
-                DemoStrings.T("实时搜索高亮与可选复制排版", "Highlight & Selectable Typography"),
-                DemoStrings.T("即时匹配高亮文本块与支持键盘复制的只读正文", "Real-time search match highlighting & keyboard-copyable text"))
+                DemoStrings.T("搜索高亮与可复制文本", "Search Highlight & Selectable Text"),
+                DemoStrings.T("实时高亮匹配词组，以及支持快捷键复制的只读文本", "Live keyword highlighting & keyboard-copyable read-only text"))
             { Content = textUtilStack }));
 
         return page;

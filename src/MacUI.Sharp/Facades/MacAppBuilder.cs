@@ -1,0 +1,526 @@
+using System.Reflection;
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Platform;
+using MacUI.Sharp.Theme;
+
+namespace MacUI.Sharp.Facades;
+
+/// <summary>
+/// Entry point for creating fluent Avalonia-style desktop application builders (<see cref="MacAppBuilder"/>)
+/// and registering platform-native <see cref="IPlatformHost"/> factories for Windows and Linux.
+/// </summary>
+public static class MacApp
+{
+    private const string Win32AssemblyName = "MacUI.Sharp.Win32";
+    private const string Win32HostTypeName = "MacUI.Sharp.Win32.Win32PlatformHost";
+    private const string LinuxAssemblyName = "MacUI.Sharp.Linux";
+    private const string LinuxHostTypeName = "MacUI.Sharp.Linux.LinuxPlatformHost";
+
+    private static readonly object Sync = new();
+    private static Func<IPlatformHost>? _windowsHostFactory;
+    private static Action<IPlatformWindow, bool>? _windowsDarkTitleBarSync;
+    private static Func<IPlatformHost>? _linuxHostFactory;
+
+    /// <summary>
+    /// Creates a new fluent <see cref="MacAppBuilder"/> for configuring and launching a MacUI.Sharp desktop application.
+    /// </summary>
+    public static MacAppBuilder Create() => new();
+
+    /// <summary>
+    /// Registers the factory used to create the native Windows (<c>Win32</c>) platform host
+    /// along with an optional callback for synchronizing Windows 11 DWM dark titlebar hints.
+    /// </summary>
+    public static void RegisterWindowsHostFactory(
+        Func<IPlatformHost> factory,
+        Action<IPlatformWindow, bool>? darkTitleBarSync = null)
+    {
+        if (factory == null)
+            throw new ArgumentNullException(nameof(factory));
+
+        lock (Sync)
+        {
+            _windowsHostFactory = factory;
+            if (darkTitleBarSync != null)
+                _windowsDarkTitleBarSync = darkTitleBarSync;
+        }
+    }
+
+    /// <summary>
+    /// Registers the factory used to create the native Linux (<c>X11</c>) platform host.
+    /// </summary>
+    public static void RegisterLinuxHostFactory(Func<IPlatformHost> factory)
+    {
+        if (factory == null)
+            throw new ArgumentNullException(nameof(factory));
+
+        lock (Sync)
+            _linuxHostFactory = factory;
+    }
+
+    internal static void TrySyncDarkTitleBar(IPlatformWindow? window, bool isDark)
+    {
+        if (window == null)
+            return;
+
+        Action<IPlatformWindow, bool>? sync;
+        lock (Sync)
+            sync = _windowsDarkTitleBarSync;
+
+        if (sync != null)
+        {
+            try
+            {
+                sync(window, isDark);
+            }
+            catch
+            {
+                // Non-fatal cosmetic frame hint
+            }
+
+            return;
+        }
+
+        if (!PlatformInfo.IsWindows)
+            return;
+
+        try
+        {
+            MethodInfo? method = window.GetType().GetMethod(
+                "SetDarkTitleBarHint",
+                BindingFlags.Public | BindingFlags.Instance,
+                binder: null,
+                types: new[] { typeof(bool) },
+                modifiers: null);
+
+            method?.Invoke(window, new object[] { isDark });
+        }
+        catch
+        {
+            // Non-fatal cosmetic frame hint
+        }
+    }
+
+    internal static IPlatformHost CreateDefaultPlatformHost()
+    {
+        if (PlatformInfo.IsWindows)
+        {
+            Func<IPlatformHost>? factory;
+            lock (Sync)
+                factory = _windowsHostFactory;
+
+            if (factory != null)
+                return factory();
+
+            IPlatformHost? discovered = TryCreateHostByReflection(Win32HostTypeName, Win32AssemblyName);
+            if (discovered != null)
+                return discovered;
+
+            throw new InvalidOperationException(
+                "Unable to locate Win32PlatformHost. Reference MacUI.Sharp.Win32 or supply a host via MacApp.Create().UseHost(...).");
+        }
+
+        if (PlatformInfo.IsLinux)
+        {
+            Func<IPlatformHost>? factory;
+            lock (Sync)
+                factory = _linuxHostFactory;
+
+            if (factory != null)
+                return factory();
+
+            IPlatformHost? discovered = TryCreateHostByReflection(LinuxHostTypeName, LinuxAssemblyName);
+            if (discovered != null)
+                return discovered;
+
+            throw new InvalidOperationException(
+                "Unable to locate LinuxPlatformHost. Reference MacUI.Sharp.Linux or supply a host via MacApp.Create().UseHost(...).");
+        }
+
+        throw new PlatformNotSupportedException(
+            "MacApp.Create().Run() automatically supports Windows (Win32) and Linux (X11). " +
+            "Provide a custom platform host via UseHost(...) or UseHostFactory(...).");
+    }
+
+    private static IPlatformHost? TryCreateHostByReflection(string fullTypeName, string assemblyName)
+    {
+        Type? hostType = Type.GetType(fullTypeName + ", " + assemblyName, throwOnError: false);
+
+        if (hostType == null)
+        {
+            Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < loaded.Length; i++)
+            {
+                AssemblyName? name = loaded[i].GetName();
+                if (name != null && string.Equals(name.Name, assemblyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    hostType = loaded[i].GetType(fullTypeName, throwOnError: false);
+                    if (hostType != null)
+                        break;
+                }
+            }
+        }
+
+        if (hostType == null)
+        {
+            try
+            {
+                Assembly assembly = Assembly.Load(assemblyName);
+                hostType = assembly.GetType(fullTypeName, throwOnError: false);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        if (hostType == null || !typeof(IPlatformHost).IsAssignableFrom(hostType))
+            return null;
+
+        return Activator.CreateInstance(hostType) as IPlatformHost;
+    }
+}
+
+/// <summary>
+/// Fluent Avalonia <c>AppBuilder</c>-inspired desktop application configurator that eliminates window setup boilerplate
+/// and automatically wires <see cref="MacConfig"/>, <see cref="MacUIContext"/>, <see cref="MacDispatcher"/>,
+/// and the built-in <see cref="MacFeedbackHost"/> overlay layers (<see cref="MacMessage"/>, <see cref="MacNotification"/>,
+/// <see cref="MacModal"/>, and <see cref="MacDrawerHost"/>).
+/// </summary>
+public sealed class MacAppBuilder
+{
+    private IPlatformHost? _host;
+    private Func<IPlatformHost>? _hostFactory;
+
+    private string _title = "MacUI.Sharp";
+    private string? _subtitle;
+    private int _width = 1120;
+    private int _height = 740;
+    private int _minWidth = 640;
+    private int _minHeight = 420;
+    private bool _borderlessChrome = true;
+    private bool _resizable = true;
+
+    private MacTheme? _theme;
+    private string? _language;
+    private MacWindowMinimizeEffect? _minimizeEffect;
+    private int? _minimizeDurationMs;
+    private bool? _renderOnDemand;
+    private int? _targetFps;
+    private bool _forceSoftwareRenderer;
+
+    private Func<MacWindowRoot, MacSidebar>? _sidebarFactory;
+    private MacElement? _staticContent;
+    private Func<MacWindowRoot, MacElement>? _contentFactory;
+    private readonly List<Action<MacWindowRoot, IPlatformWindow>> _windowConfigurators = new();
+
+    internal MacAppBuilder()
+    {
+    }
+
+    public MacAppBuilder UseHost(IPlatformHost host)
+    {
+        if (host == null)
+            throw new ArgumentNullException(nameof(host));
+
+        _host = host;
+        _hostFactory = null;
+        return this;
+    }
+
+    public MacAppBuilder UseHostFactory(Func<IPlatformHost> factory)
+    {
+        if (factory == null)
+            throw new ArgumentNullException(nameof(factory));
+
+        _hostFactory = factory;
+        _host = null;
+        return this;
+    }
+
+    public MacAppBuilder UseTitle(string title, string? subtitle = null)
+    {
+        _title = title ?? string.Empty;
+        _subtitle = subtitle;
+        return this;
+    }
+
+    public MacAppBuilder UseSize(int width, int height, int? minWidth = null, int? minHeight = null)
+    {
+        int safeWidth = Math.Max(160, width);
+        int safeHeight = Math.Max(120, height);
+        int safeMinWidth = minWidth.HasValue
+            ? MathHelper.Clamp(minWidth.Value, 120, safeWidth)
+            : Math.Min(safeWidth, _minWidth);
+        int safeMinHeight = minHeight.HasValue
+            ? MathHelper.Clamp(minHeight.Value, 100, safeHeight)
+            : Math.Min(safeHeight, _minHeight);
+
+        _width = safeWidth;
+        _height = safeHeight;
+        _minWidth = safeMinWidth;
+        _minHeight = safeMinHeight;
+        return this;
+    }
+
+    public MacAppBuilder UseBorderlessChrome(bool enabled = true)
+    {
+        _borderlessChrome = enabled;
+        return this;
+    }
+
+    public MacAppBuilder UseResizable(bool resizable = true)
+    {
+        _resizable = resizable;
+        return this;
+    }
+
+    public MacAppBuilder UseTheme(
+        MacThemeMode mode,
+        MacVisualStyle style = MacVisualStyle.LiquidGlass,
+        MacAccentColor accent = MacAccentColor.Blue)
+    {
+        _theme = MacTheme.Create(mode, style, accent);
+        return this;
+    }
+
+    public MacAppBuilder UseTheme(MacTheme theme)
+    {
+        if (theme == null)
+            throw new ArgumentNullException(nameof(theme));
+
+        _theme = theme;
+        return this;
+    }
+
+    public MacAppBuilder UseLanguage(string languageCode)
+    {
+        _language = languageCode;
+        return this;
+    }
+
+    public MacAppBuilder UseMinimizeEffect(MacWindowMinimizeEffect effect, int durationMs = 360)
+    {
+        _minimizeEffect = effect;
+        _minimizeDurationMs = MathHelper.Clamp(durationMs, 80, 2000);
+        return this;
+    }
+
+    public MacAppBuilder UseRenderOnDemand(bool enabled = true)
+    {
+        _renderOnDemand = enabled;
+        return this;
+    }
+
+    public MacAppBuilder UseTargetFps(int fps)
+    {
+        _targetFps = MathHelper.Clamp(fps, 15, 240);
+        return this;
+    }
+
+    public MacAppBuilder UseSoftwareRenderer(bool forceSoftware = true)
+    {
+        _forceSoftwareRenderer = forceSoftware;
+        return this;
+    }
+
+    public MacAppBuilder UseSidebar(MacSidebar sidebar)
+    {
+        if (sidebar == null)
+            throw new ArgumentNullException(nameof(sidebar));
+
+        _sidebarFactory = _ => sidebar;
+        return this;
+    }
+
+    public MacAppBuilder UseSidebar(Func<MacWindowRoot, MacSidebar> sidebarFactory)
+    {
+        if (sidebarFactory == null)
+            throw new ArgumentNullException(nameof(sidebarFactory));
+
+        _sidebarFactory = sidebarFactory;
+        return this;
+    }
+
+    public MacAppBuilder UseContent(MacElement content)
+    {
+        if (content == null)
+            throw new ArgumentNullException(nameof(content));
+
+        _staticContent = content;
+        _contentFactory = null;
+        return this;
+    }
+
+    public MacAppBuilder UseContent(Func<MacWindowRoot, MacElement> contentFactory)
+    {
+        if (contentFactory == null)
+            throw new ArgumentNullException(nameof(contentFactory));
+
+        _contentFactory = contentFactory;
+        _staticContent = null;
+        return this;
+    }
+
+    public MacAppBuilder ConfigureWindow(Action<MacWindowRoot, IPlatformWindow> configure)
+    {
+        if (configure == null)
+            throw new ArgumentNullException(nameof(configure));
+
+        _windowConfigurators.Add(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Builds and wires a complete <see cref="MacWindowRoot"/> with an auto-mounted <see cref="MacFeedbackHost"/>
+    /// (enabling <see cref="MacMessage"/>, <see cref="MacNotification"/>, <see cref="MacModal"/>, and
+    /// <see cref="MacDrawerHost"/> immediately) without opening a native OS window. Ideal for headless rendering and testing.
+    /// </summary>
+    public MacWindowRoot BuildRoot()
+    {
+        return BuildRootInternal(
+            platformWindow: null,
+            host: null,
+            configBinding: out _,
+            uiContextBinding: out _);
+    }
+
+    /// <summary>
+    /// Creates the native desktop window, attaches the visual tree and global facades, runs the native event loop,
+    /// and cleans up bindings and platform resources when the window closes.
+    /// </summary>
+    public void Run()
+    {
+        bool ownsHost;
+        IPlatformHost host;
+        if (_host != null)
+        {
+            host = _host;
+            ownsHost = false;
+        }
+        else if (_hostFactory != null)
+        {
+            host = _hostFactory();
+            ownsHost = true;
+        }
+        else
+        {
+            host = MacApp.CreateDefaultPlatformHost();
+            ownsHost = true;
+        }
+
+        IPlatformWindow? window = null;
+        IDisposable? configBinding = null;
+        IDisposable? uiContextBinding = null;
+
+        try
+        {
+            ApplyConfiguredGlobals();
+
+            var windowOptions = new MacWindowOptions
+            {
+                Title = _title,
+                Width = _width,
+                Height = _height,
+                MinWidth = _minWidth,
+                MinHeight = _minHeight,
+                BorderlessCustomChrome = _borderlessChrome,
+                Resizable = _resizable,
+                StartCentered = true,
+                TitleBarHeight = (int)MacTitleBar.DefaultHeight,
+                TransitionOptions = new MacWindowTransitionOptions
+                {
+                    MinimizeEffect = MacConfig.MinimizeEffect,
+                    DurationMs = MacConfig.MinimizeDurationMs
+                }
+            };
+
+            var platformOptions = new MacPlatformOptions
+            {
+                RenderOnDemand = MacConfig.RenderOnDemand,
+                TargetFps = _targetFps ?? 0,
+                PreferredBackends = _forceSoftwareRenderer
+                    ? new[] { RenderBackendType.Software }
+                    : Array.Empty<RenderBackendType>(),
+                EnableDriverBlacklist = true,
+                EnablePerMonitorDpi = true
+            };
+
+            window = host.CreateWindow(windowOptions, platformOptions);
+            MacDispatcher.Bind(host);
+
+            MacWindowRoot root = BuildRootInternal(window, host, out configBinding, out uiContextBinding);
+            root.AttachPlatformWindow(window);
+
+            for (int i = 0; i < _windowConfigurators.Count; i++)
+                _windowConfigurators[i](root, window);
+
+            host.Run(window);
+        }
+        finally
+        {
+            MacDispatcher.CancelAll();
+            MacDispatcher.Unbind();
+            uiContextBinding?.Dispose();
+            configBinding?.Dispose();
+            window?.Dispose();
+            if (ownsHost)
+                host.Dispose();
+        }
+    }
+
+    private void ApplyConfiguredGlobals()
+    {
+        if (_theme != null)
+            MacConfig.SetTheme(_theme);
+
+        if (_language != null)
+            MacConfig.Language = _language;
+
+        if (_minimizeEffect.HasValue)
+            MacConfig.SetMinimizeEffect(_minimizeEffect.Value, _minimizeDurationMs);
+        else if (_minimizeDurationMs.HasValue)
+            MacConfig.SetMinimizeEffect(MacConfig.MinimizeEffect, _minimizeDurationMs.Value);
+
+        if (_renderOnDemand.HasValue)
+            MacConfig.RenderOnDemand = _renderOnDemand.Value;
+    }
+
+    private MacWindowRoot BuildRootInternal(
+        IPlatformWindow? platformWindow,
+        IPlatformHost? host,
+        out IDisposable configBinding,
+        out IDisposable uiContextBinding)
+    {
+        ApplyConfiguredGlobals();
+
+        var root = new MacWindowRoot(MacConfig.Theme);
+        root.TitleBar.Title = _title;
+        root.TitleBar.Subtitle = _subtitle;
+
+        var feedbackHost = new MacFeedbackHost();
+
+        configBinding = MacConfig.AttachWindow(root, platformWindow);
+        uiContextBinding = MacUIContext.Register(
+            root,
+            toastManager: feedbackHost.ToastManager,
+            notificationCenter: feedbackHost.NotificationCenter,
+            drawer: feedbackHost.Drawer,
+            window: platformWindow,
+            host: host);
+
+        if (_sidebarFactory != null)
+            root.Sidebar = _sidebarFactory(root);
+
+        MacElement? userContent = _contentFactory != null
+            ? _contentFactory(root)
+            : _staticContent;
+
+        feedbackHost.Content = userContent;
+        root.Content = feedbackHost;
+
+        return root;
+    }
+}

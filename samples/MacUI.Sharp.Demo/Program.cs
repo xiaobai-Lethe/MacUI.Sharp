@@ -298,17 +298,17 @@ public static class Program
             Color = MacColor.White.WithOpacity(0.86)
         };
 
-        canvas.DrawText("MacUI.Sharp Studio", new MacRect(18f, 0f, 150f, 28f), boldMenu);
+        canvas.DrawText(DemoStrings.T("MacUI.Sharp 示例", "MacUI.Sharp Demo"), new MacRect(18f, 0f, 150f, 28f), boldMenu);
         canvas.DrawText(
-            DemoStrings.T("文件    编辑    视图    窗口    实验性功能    帮助", "File    Edit    View    Window    Labs    Help"),
+            DemoStrings.T("文件    编辑    视图    窗口    实验功能    帮助", "File    Edit    View    Window    Experimental    Help"),
             new MacRect(166f, 0f, 440f, 28f),
             normalMenu);
 
         string statusRight = DemoStrings.F(
-            "实验性 {0} · p = {1:0.00} · 2x Retina",
-            "Experimental {0} · p = {1:0.00} · 2x Retina",
+            "{0}预览 · 进度 {1}%",
+            "{0} Preview · {1}%",
             effect == MacWindowMinimizeEffect.Scale ? DemoStrings.T("缩放效果", "Scale") : DemoStrings.T("神奇效果", "Genie"),
-            progress);
+            (int)Math.Round(progress * 100f));
 
         canvas.DrawText(
             statusRight,
@@ -437,10 +437,10 @@ public static class Program
         canvas.DrawRoundRect(badgeRect, badgeCorner, fill: null, stroke: MacColor.FromRgba(255, 255, 255, 0.26), strokeWidth: 0.9f, squircle: false);
 
         string caption = DemoStrings.F(
-            "MacGenieEffectRenderer · {0} · p={1:0.00} · 32×44 Mesh",
-            "MacGenieEffectRenderer · {0} · p={1:0.00} · 32×44 Mesh",
-            effect == MacWindowMinimizeEffect.Scale ? "Scale" : "Genie",
-            progress);
+            "{0}预览 · 动画进度 {1}%",
+            "{0} Preview · Progress {1}%",
+            effect == MacWindowMinimizeEffect.Scale ? DemoStrings.T("缩放效果", "Scale") : DemoStrings.T("神奇效果", "Genie"),
+            (int)Math.Round(progress * 100f));
 
         MacTextStyle style = theme.Typography.GetStyle(
             MacTypographyRole.Caption1,
@@ -461,7 +461,7 @@ public static class Program
 
         var windowOptions = new MacWindowOptions
         {
-            Title = "MacUI.Sharp Studio",
+            Title = "MacUI.Sharp Demo",
             Width = options.Width,
             Height = options.Height,
             MinWidth = 880,

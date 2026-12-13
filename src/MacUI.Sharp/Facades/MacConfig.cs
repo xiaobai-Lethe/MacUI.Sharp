@@ -1,0 +1,520 @@
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Localization;
+using MacUI.Sharp.Theme;
+
+namespace MacUI.Sharp.Facades;
+
+/// <summary>
+/// Global AntdUI-inspired configuration hub for MacUI.Sharp controlling active theme appearance,
+/// visual style (Classic Sequoia vs. Liquid Glass), accent color, runtime language, animation toggles,
+/// on-demand rendering, and window minimize/restore transition effects.
+/// Changes automatically synchronize to all attached <see cref="MacWindowRoot"/> and <see cref="IPlatformWindow"/> instances.
+/// </summary>
+public static class MacConfig
+{
+    private const int DefaultMinimizeDurationMs = 360;
+    private const int MinMinimizeDurationMs = 80;
+    private const int MaxMinimizeDurationMs = 2000;
+
+    private static readonly object Sync = new();
+    private static readonly List<AttachedWindowEntry> AttachedWindows = new();
+
+    private static int _nextAttachmentId;
+    private static MacTheme _theme = MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue);
+    private static bool _animationEnabled = true;
+    private static bool _renderOnDemand = true;
+    private static MacWindowMinimizeEffect _minimizeEffect = MacWindowMinimizeEffect.None;
+    private static int _minimizeDurationMs = DefaultMinimizeDurationMs;
+
+    static MacConfig()
+    {
+        MacLocalization.Current.LanguageChanged += OnLocalizationLanguageChanged;
+    }
+
+    /// <summary>
+    /// Raised whenever the global <see cref="Theme"/> changes (mode, visual style, or accent color).
+    /// </summary>
+    public static event Action<MacTheme>? ThemeChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="MinimizeEffect"/> or <see cref="MinimizeDurationMs"/> changes.
+    /// </summary>
+    public static event Action<MacWindowMinimizeEffect, int>? MinimizeEffectChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="Language"/> changes via <see cref="MacConfig"/> or <see cref="MacLocalization.Current"/>.
+    /// </summary>
+    public static event Action<string>? LanguageChanged;
+
+    /// <summary>
+    /// Gets or sets the active global <see cref="MacTheme"/>.
+    /// </summary>
+    public static MacTheme Theme
+    {
+        get
+        {
+            lock (Sync)
+                return _theme;
+        }
+        set => SetTheme(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the active appearance brightness mode (<see cref="MacThemeMode.Light"/> or <see cref="MacThemeMode.Dark"/>).
+    /// </summary>
+    public static MacThemeMode ThemeMode
+    {
+        get => Theme.Mode;
+        set => SetDarkMode(value == MacThemeMode.Dark);
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether Dark Mode is currently active.
+    /// </summary>
+    public static bool IsDark
+    {
+        get => Theme.IsDark;
+        set => SetDarkMode(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the active macOS visual aesthetic generation (<see cref="MacVisualStyle.Classic"/> or <see cref="MacVisualStyle.LiquidGlass"/>).
+    /// </summary>
+    public static MacVisualStyle VisualStyle
+    {
+        get => Theme.Style;
+        set => SetVisualStyle(value);
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether macOS 26 Tahoe Liquid Glass styling is active.
+    /// </summary>
+    public static bool IsLiquidGlass
+    {
+        get => Theme.IsLiquidGlass;
+        set => SetVisualStyle(value ? MacVisualStyle.LiquidGlass : MacVisualStyle.Classic);
+    }
+
+    /// <summary>
+    /// Gets or sets the active Apple system accent color.
+    /// </summary>
+    public static MacAccentColor Accent
+    {
+        get => Theme.Accent;
+        set => SetAccent(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the active BCP-47 language code, synchronized directly with <see cref="MacLocalization.Current"/>.
+    /// </summary>
+    public static string Language
+    {
+        get => MacLocalization.Current.CurrentLanguage;
+        set => MacLocalization.Current.CurrentLanguage = value;
+    }
+
+    /// <summary>
+    /// Gets or sets whether framework animations are enabled globally (default <see langword="true"/>).
+    /// </summary>
+    public static bool AnimationEnabled
+    {
+        get
+        {
+            lock (Sync)
+                return _animationEnabled;
+        }
+        set
+        {
+            lock (Sync)
+                _animationEnabled = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether desktop windows default to retained on-demand rendering (default <see langword="true"/>).
+    /// </summary>
+    public static bool RenderOnDemand
+    {
+        get
+        {
+            lock (Sync)
+                return _renderOnDemand;
+        }
+        set
+        {
+            lock (Sync)
+                _renderOnDemand = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the animated window minimize/restore transition effect applied to attached windows.
+    /// </summary>
+    public static MacWindowMinimizeEffect MinimizeEffect
+    {
+        get
+        {
+            lock (Sync)
+                return _minimizeEffect;
+        }
+        set => SetMinimizeEffect(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the window minimize/restore transition duration in milliseconds (clamped to <c>[80 .. 2000]</c>).
+    /// </summary>
+    public static int MinimizeDurationMs
+    {
+        get
+        {
+            lock (Sync)
+                return _minimizeDurationMs;
+        }
+        set => SetMinimizeEffect(MinimizeEffect, value);
+    }
+
+    /// <summary>
+    /// Gets the number of currently live attached windows managed by <see cref="MacConfig"/>.
+    /// </summary>
+    public static int AttachedWindowCount
+    {
+        get
+        {
+            lock (Sync)
+            {
+                PruneDeadEntriesLocked();
+                return AttachedWindows.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Toggles cleanly between Simplified Chinese (<c>zh-CN</c>) and English (<c>en-US</c>).
+    /// </summary>
+    public static void ToggleLanguage()
+    {
+        MacLocalization.Current.ToggleChineseEnglish();
+    }
+
+    /// <summary>
+    /// Applies a new global <see cref="MacTheme"/> and synchronizes all attached windows.
+    /// </summary>
+    public static void SetTheme(MacTheme theme)
+    {
+        if (theme == null)
+            throw new ArgumentNullException(nameof(theme));
+
+        List<WindowBindingSnapshot>? targets = null;
+        bool changed;
+
+        lock (Sync)
+        {
+            changed = !ThemesEquivalent(_theme, theme);
+            _theme = theme;
+            if (changed)
+                targets = SnapshotLiveWindowsLocked();
+        }
+
+        if (!changed)
+            return;
+
+        if (targets != null)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                WindowBindingSnapshot target = targets[i];
+                target.Root.Theme = theme;
+                if (target.Window != null)
+                    MacApp.TrySyncDarkTitleBar(target.Window, theme.IsDark);
+            }
+        }
+
+        ThemeChanged?.Invoke(theme);
+    }
+
+    /// <summary>
+    /// Creates and applies a global theme from the specified mode, visual style, and accent color.
+    /// </summary>
+    public static void SetTheme(
+        MacThemeMode mode,
+        MacVisualStyle style = MacVisualStyle.LiquidGlass,
+        MacAccentColor accent = MacAccentColor.Blue)
+    {
+        SetTheme(MacTheme.Create(mode, style, accent));
+    }
+
+    /// <summary>
+    /// Switches between Light and Dark mode while preserving the active visual style and accent color.
+    /// </summary>
+    public static void SetDarkMode(bool isDark)
+    {
+        MacTheme current = Theme;
+        MacThemeMode targetMode = isDark ? MacThemeMode.Dark : MacThemeMode.Light;
+        if (current.Mode == targetMode)
+            return;
+
+        SetTheme(current.WithMode(targetMode));
+    }
+
+    /// <summary>
+    /// Toggles between Light Mode and Dark Mode.
+    /// </summary>
+    public static void ToggleDarkMode()
+    {
+        SetDarkMode(!IsDark);
+    }
+
+    /// <summary>
+    /// Switches between Classic Sequoia and Liquid Glass visual styles while preserving mode and accent color.
+    /// </summary>
+    public static void SetVisualStyle(MacVisualStyle style)
+    {
+        MacTheme current = Theme;
+        if (current.Style == style)
+            return;
+
+        SetTheme(current.WithStyle(style));
+    }
+
+    /// <summary>
+    /// Toggles between <see cref="MacVisualStyle.LiquidGlass"/> and <see cref="MacVisualStyle.Classic"/>.
+    /// </summary>
+    public static void ToggleLiquidGlass()
+    {
+        MacVisualStyle next = VisualStyle == MacVisualStyle.LiquidGlass
+            ? MacVisualStyle.Classic
+            : MacVisualStyle.LiquidGlass;
+        SetVisualStyle(next);
+    }
+
+    /// <summary>
+    /// Updates the global Apple system accent color while preserving mode and visual style.
+    /// </summary>
+    public static void SetAccent(MacAccentColor accent)
+    {
+        MacTheme current = Theme;
+        if (current.Accent == accent)
+            return;
+
+        SetTheme(current.WithAccent(accent));
+    }
+
+    /// <summary>
+    /// Updates the global minimize/restore transition effect and optional duration,
+    /// synchronizing all attached <see cref="IPlatformWindow"/> instances.
+    /// </summary>
+    public static void SetMinimizeEffect(MacWindowMinimizeEffect effect, int? durationMs = null)
+    {
+        List<WindowBindingSnapshot>? targets = null;
+        int resolvedDuration;
+        bool changed;
+
+        lock (Sync)
+        {
+            resolvedDuration = durationMs.HasValue
+                ? MathHelper.Clamp(durationMs.Value, MinMinimizeDurationMs, MaxMinimizeDurationMs)
+                : _minimizeDurationMs;
+
+            changed = _minimizeEffect != effect || _minimizeDurationMs != resolvedDuration;
+            _minimizeEffect = effect;
+            _minimizeDurationMs = resolvedDuration;
+
+            if (changed)
+                targets = SnapshotLiveWindowsLocked();
+        }
+
+        if (!changed)
+            return;
+
+        if (targets != null)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                IPlatformWindow? win = targets[i].Window;
+                if (win != null)
+                {
+                    win.MinimizeEffect = effect;
+                    win.MinimizeEffectDurationMs = resolvedDuration;
+                }
+            }
+        }
+
+        MinimizeEffectChanged?.Invoke(effect, resolvedDuration);
+    }
+
+    /// <summary>
+    /// Attaches a <see cref="MacWindowRoot"/> (and optional native <see cref="IPlatformWindow"/>) so that
+    /// future <see cref="MacConfig"/> theme, language, and minimize-effect updates synchronize automatically.
+    /// Uses weak references internally and detaches deterministically when the returned handle is disposed.
+    /// </summary>
+    public static IDisposable AttachWindow(MacWindowRoot root, IPlatformWindow? platformWindow = null)
+    {
+        if (root == null)
+            throw new ArgumentNullException(nameof(root));
+
+        MacTheme currentTheme;
+        MacWindowMinimizeEffect currentEffect;
+        int currentDuration;
+        int id;
+
+        lock (Sync)
+        {
+            PruneDeadEntriesLocked();
+            id = ++_nextAttachmentId;
+            AttachedWindows.Add(new AttachedWindowEntry(id, root, platformWindow));
+
+            currentTheme = _theme;
+            currentEffect = _minimizeEffect;
+            currentDuration = _minimizeDurationMs;
+        }
+
+        root.Theme = currentTheme;
+        if (platformWindow != null)
+        {
+            platformWindow.MinimizeEffect = currentEffect;
+            platformWindow.MinimizeEffectDurationMs = currentDuration;
+            MacApp.TrySyncDarkTitleBar(platformWindow, currentTheme.IsDark);
+        }
+
+        return new WindowAttachmentHandle(id);
+    }
+
+    /// <summary>
+    /// Resets global configuration properties back to framework defaults
+    /// (Light Classic Blue, English <c>en-US</c>, animations &amp; on-demand rendering enabled, no minimize warp effect)
+    /// and synchronizes any attached windows.
+    /// </summary>
+    public static void ResetDefaults()
+    {
+        lock (Sync)
+        {
+            _animationEnabled = true;
+            _renderOnDemand = true;
+        }
+
+        SetTheme(MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue));
+        SetMinimizeEffect(MacWindowMinimizeEffect.None, DefaultMinimizeDurationMs);
+        MacLocalization.Current.CurrentLanguage = MacLocalization.English;
+    }
+
+    /// <summary>
+    /// Detaches all currently registered window bindings from global config synchronization.
+    /// </summary>
+    public static void DetachAllWindows()
+    {
+        lock (Sync)
+        {
+            AttachedWindows.Clear();
+        }
+    }
+
+    private static void DetachWindow(int id)
+    {
+        lock (Sync)
+        {
+            for (int i = AttachedWindows.Count - 1; i >= 0; i--)
+            {
+                if (AttachedWindows[i].Id == id)
+                {
+                    AttachedWindows.RemoveAt(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void OnLocalizationLanguageChanged(string languageCode)
+    {
+        List<WindowBindingSnapshot> targets;
+        lock (Sync)
+            targets = SnapshotLiveWindowsLocked();
+
+        for (int i = 0; i < targets.Count; i++)
+        {
+            targets[i].Root.InvalidateMeasure();
+            targets[i].Root.InvalidateVisual();
+        }
+
+        LanguageChanged?.Invoke(languageCode);
+    }
+
+    private static List<WindowBindingSnapshot> SnapshotLiveWindowsLocked()
+    {
+        var result = new List<WindowBindingSnapshot>(AttachedWindows.Count);
+        for (int i = AttachedWindows.Count - 1; i >= 0; i--)
+        {
+            AttachedWindowEntry entry = AttachedWindows[i];
+            if (!entry.RootRef.TryGetTarget(out MacWindowRoot? root) || root == null)
+            {
+                AttachedWindows.RemoveAt(i);
+                continue;
+            }
+
+            IPlatformWindow? win = null;
+            if (entry.WindowRef != null && entry.WindowRef.TryGetTarget(out IPlatformWindow? liveWin))
+                win = liveWin;
+
+            result.Add(new WindowBindingSnapshot(root, win));
+        }
+
+        result.Reverse();
+        return result;
+    }
+
+    private static void PruneDeadEntriesLocked()
+    {
+        for (int i = AttachedWindows.Count - 1; i >= 0; i--)
+        {
+            if (!AttachedWindows[i].RootRef.TryGetTarget(out _))
+                AttachedWindows.RemoveAt(i);
+        }
+    }
+
+    private static bool ThemesEquivalent(MacTheme a, MacTheme b) =>
+        a.Mode == b.Mode && a.Style == b.Style && a.Accent == b.Accent;
+
+    private sealed class AttachedWindowEntry
+    {
+        public AttachedWindowEntry(int id, MacWindowRoot root, IPlatformWindow? window)
+        {
+            Id = id;
+            RootRef = new WeakReference<MacWindowRoot>(root);
+            WindowRef = window != null ? new WeakReference<IPlatformWindow>(window) : null;
+        }
+
+        public int Id { get; }
+        public WeakReference<MacWindowRoot> RootRef { get; }
+        public WeakReference<IPlatformWindow>? WindowRef { get; }
+    }
+
+    private readonly struct WindowBindingSnapshot
+    {
+        public WindowBindingSnapshot(MacWindowRoot root, IPlatformWindow? window)
+        {
+            Root = root;
+            Window = window;
+        }
+
+        public MacWindowRoot Root { get; }
+        public IPlatformWindow? Window { get; }
+    }
+
+    private sealed class WindowAttachmentHandle : IDisposable
+    {
+        private int _id;
+
+        public WindowAttachmentHandle(int id)
+        {
+            _id = id;
+        }
+
+        public void Dispose()
+        {
+            int id = System.Threading.Interlocked.Exchange(ref _id, 0);
+            if (id != 0)
+                DetachWindow(id);
+        }
+    }
+}

@@ -193,8 +193,8 @@ public static class ShowcaseWindowFactory
         var toastManager = new MacToastManager();
         var notificationCenter = new MacNotificationCenter();
         var inspectorDrawer = new MacDrawer(
-            DemoStrings.T("工作台设置与实验性功能", "Studio Settings & Labs"),
-            DemoStrings.T("神奇最小化效果、外观材质与语言偏好", "Genie Effect, Appearance & Language"),
+            DemoStrings.T("外观与设置", "Appearance & Settings"),
+            DemoStrings.T("窗口动画、界面风格与语言设置", "Window animations, theme & language"),
             MacDrawerPlacement.Right);
         var tourOverlay = new MacTourOverlay();
         var commandPalette = new MacCommandPalette
@@ -286,7 +286,7 @@ public static class ShowcaseWindowFactory
             MacLocalization.Current.ToggleChineseEnglish();
             RefreshChromeForLanguage();
             toastManager.Show(
-                DemoStrings.T("界面语言已切换为：简体中文", "Display language switched to: English"),
+                DemoStrings.T("已切换为简体中文", "Switched language to English"),
                 MacAlertSeverity.Info,
                 2.2);
         }
@@ -392,8 +392,8 @@ public static class ShowcaseWindowFactory
 
     private static void ConfigureInspectorDrawer(DemoContext ctx)
     {
-        ctx.InspectorDrawer.Title = DemoStrings.T("工作台设置与实验性功能", "Studio Settings & Labs");
-        ctx.InspectorDrawer.Subtitle = DemoStrings.T("神奇最小化效果、外观材质与语言偏好", "Genie Effect, Appearance & Language");
+        ctx.InspectorDrawer.Title = DemoStrings.T("外观与设置", "Appearance & Settings");
+        ctx.InspectorDrawer.Subtitle = DemoStrings.T("窗口动画、界面风格与语言设置", "Window animations, theme & language");
 
         var drawerBody = new MacStackPanel(MacOrientation.Vertical, 12f);
 
@@ -402,13 +402,13 @@ public static class ShowcaseWindowFactory
         {
             VerticalChildAlignment = MacVerticalAlignment.Center
         }.AddRange(
-            new MacLabel(DemoStrings.T("实验性功能", "Experimental Features"), MacTypographyRole.Headline),
-            new MacTag(DemoStrings.T("实验性", "Experimental"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles));
+            new MacLabel(DemoStrings.T("窗口最小化动画", "Window Minimize Effect"), MacTypographyRole.Headline),
+            new MacTag(DemoStrings.T("实验功能", "Experimental"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles));
 
         var experimentalHint = new MacLabel(
             DemoStrings.T(
-                "模拟 Apple macOS 窗口沿平滑 S 曲线吸入任务栏/程序坞的神奇最小化动画。",
-                "Warps the live window along raised-cosine S-curves into the taskbar/dock like Apple macOS."),
+                "开启后，点击左上角黄色最小化按钮或从任务栏还原窗口时，就能看到类似 macOS 的柔和曲线收起与展开动画。",
+                "When enabled, minimizing or restoring the window plays a smooth curved macOS-style Genie animation."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -417,7 +417,7 @@ public static class ShowcaseWindowFactory
 
         var genieSwitch = new MacSwitch(
             ctx.MinimizeEffect == MacWindowMinimizeEffect.Genie,
-            DemoStrings.T("开启神奇最小化效果 (Genie Effect)", "Enable Genie Minimize Effect"));
+            DemoStrings.T("开启神奇效果", "Enable Genie Effect"));
         genieSwitch.SnapAnimation();
         genieSwitch.Toggled += isOn =>
         {
@@ -438,7 +438,7 @@ public static class ShowcaseWindowFactory
         };
 
         var durationReadout = new MacLabel(
-            DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ctx.MinimizeEffectDurationMs),
+            DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ctx.MinimizeEffectDurationMs),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
@@ -452,12 +452,12 @@ public static class ShowcaseWindowFactory
         durationSlider.ValueChanged += val =>
         {
             int ms = (int)Math.Round(val);
-            durationReadout.Text = DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ms);
+            durationReadout.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ms);
             ctx.SetMinimizeEffectDuration(ms);
         };
 
         var previewGenieBtn = new MacPushButton(
-            DemoStrings.T("立即演示神奇效果", "Preview Genie Effect"),
+            DemoStrings.T("预览动画", "Preview Effect"),
             MacButtonVariant.Primary,
             ControlSize.Regular)
         {
@@ -466,7 +466,7 @@ public static class ShowcaseWindowFactory
         previewGenieBtn.Clicked += () => ctx.PlayMinimizeEffectPreview();
 
         var openLabsPageBtn = new MacPushButton(
-            DemoStrings.T("前往专业实验页", "Open Pro & Labs"),
+            DemoStrings.T("更多实验功能", "More Experimental"),
             MacButtonVariant.Secondary,
             ControlSize.Regular)
         {
@@ -494,7 +494,7 @@ public static class ShowcaseWindowFactory
                 ctx.ToggleLanguage();
         };
 
-        var drawerGlassSwitch = new MacSwitch(ctx.Root.Theme.IsLiquidGlass, DemoStrings.T("macOS 26 液态玻璃材质", "macOS 26 Liquid Glass Vibrancy"));
+        var drawerGlassSwitch = new MacSwitch(ctx.Root.Theme.IsLiquidGlass, DemoStrings.T("液态玻璃效果", "Liquid Glass"));
         drawerGlassSwitch.SnapAnimation();
         drawerGlassSwitch.Toggled += isOn =>
         {
@@ -502,7 +502,7 @@ public static class ShowcaseWindowFactory
             ctx.Root.Theme = ctx.Root.Theme.WithStyle(isOn ? MacVisualStyle.LiquidGlass : MacVisualStyle.Classic);
         };
 
-        var drawerDarkSwitch = new MacSwitch(ctx.Root.Theme.IsDark, DemoStrings.T("深色外观模式", "Dark Appearance"));
+        var drawerDarkSwitch = new MacSwitch(ctx.Root.Theme.IsDark, DemoStrings.T("深色模式", "Dark Mode"));
         drawerDarkSwitch.SnapAnimation();
         drawerDarkSwitch.Toggled += isOn =>
         {
@@ -510,15 +510,15 @@ public static class ShowcaseWindowFactory
             ctx.Root.Theme = ctx.Root.Theme.WithMode(isOn ? MacThemeMode.Dark : MacThemeMode.Light);
         };
 
-        var accentPicker = new MacPopUpButton(DemoStrings.T("系统强调色", "Accent Color"));
+        var accentPicker = new MacPopUpButton(DemoStrings.T("强调色", "Accent Color"));
         accentPicker
-            .AddItem(new MacSelectOption("Blue", DemoStrings.T("苹果蓝", "Apple Blue")))
-            .AddItem(new MacSelectOption("Purple", DemoStrings.T("优雅紫", "Purple")))
-            .AddItem(new MacSelectOption("Pink", DemoStrings.T("樱花粉", "Pink")))
-            .AddItem(new MacSelectOption("Red", DemoStrings.T("珊瑚红", "Red")))
-            .AddItem(new MacSelectOption("Orange", DemoStrings.T("活力橙", "Orange")))
-            .AddItem(new MacSelectOption("Yellow", DemoStrings.T("日光黄", "Yellow")))
-            .AddItem(new MacSelectOption("Green", DemoStrings.T("翡翠绿", "Green")))
+            .AddItem(new MacSelectOption("Blue", DemoStrings.T("蓝色", "Blue")))
+            .AddItem(new MacSelectOption("Purple", DemoStrings.T("紫色", "Purple")))
+            .AddItem(new MacSelectOption("Pink", DemoStrings.T("粉色", "Pink")))
+            .AddItem(new MacSelectOption("Red", DemoStrings.T("红色", "Red")))
+            .AddItem(new MacSelectOption("Orange", DemoStrings.T("橙色", "Orange")))
+            .AddItem(new MacSelectOption("Yellow", DemoStrings.T("黄色", "Yellow")))
+            .AddItem(new MacSelectOption("Green", DemoStrings.T("绿色", "Green")))
             .AddItem(new MacSelectOption("Graphite", DemoStrings.T("石墨灰", "Graphite")));
         accentPicker.SelectedIndex = (int)ctx.Root.Theme.Accent;
         accentPicker.SelectionChanged += opt =>
@@ -528,11 +528,11 @@ public static class ShowcaseWindowFactory
                 ctx.Root.Theme = ctx.Root.Theme.WithAccent(parsed);
         };
 
-        var specs = new MacDescriptions(DemoStrings.T("当前会话信息", "Active Session"), columns: 1, bordered: true)
-            .AddItem(DemoStrings.T("运行时", "Runtime"), ctx.RuntimeLabel)
-            .AddItem(DemoStrings.T("渲染后端", "Backend"), DemoChrome.ShortenBackend(ctx.BackendLabel))
-            .AddItem(DemoStrings.T("展示页数", "Pages"), DemoStrings.T("14 个全量分类页（125 控件）", "14 Categories (125 Controls)"))
-            .AddItem(DemoStrings.T("当前语言", "Language"), DemoStrings.Get("app.langName"));
+        var specs = new MacDescriptions(DemoStrings.T("当前环境", "Environment"), columns: 1, bordered: true)
+            .AddItem(DemoStrings.T("运行版本", "Runtime"), ctx.RuntimeLabel)
+            .AddItem(DemoStrings.T("图形渲染", "Graphics"), DemoChrome.ShortenBackend(ctx.BackendLabel))
+            .AddItem(DemoStrings.T("包含内容", "Included"), DemoStrings.T("14 个页面 · 125 个控件", "14 Pages · 125 Controls"))
+            .AddItem(DemoStrings.T("界面语言", "Language"), DemoStrings.Get("app.langName"));
 
         drawerBody.AddRange(
             experimentalHeaderRow,
@@ -543,25 +543,25 @@ public static class ShowcaseWindowFactory
             durationSlider,
             experimentalActionsRow,
             new MacDivider(),
-            new MacLabel(DemoStrings.T("显示语言", "Language"), MacTypographyRole.Headline),
+            new MacLabel(DemoStrings.T("界面语言", "Language"), MacTypographyRole.Headline),
             langSegment,
             new MacDivider(),
-            new MacLabel(DemoStrings.T("外观与材质", "Appearance"), MacTypographyRole.Headline),
+            new MacLabel(DemoStrings.T("外观风格", "Appearance"), MacTypographyRole.Headline),
             drawerGlassSwitch,
             drawerDarkSwitch,
-            new MacLabel(DemoStrings.T("系统强调色", "System Accent"), MacTypographyRole.Caption1) { IsSecondary = true },
+            new MacLabel(DemoStrings.T("强调色", "Accent Color"), MacTypographyRole.Caption1) { IsSecondary = true },
             accentPicker,
             new MacDivider(),
             specs);
 
         var closeDrawerBtn = new MacPushButton(DemoStrings.T("完成", "Done"), MacButtonVariant.Primary, ControlSize.Regular);
         closeDrawerBtn.Clicked += () => ctx.InspectorDrawer.Close();
-        var resetBtn = new MacPushButton(DemoStrings.T("恢复默认", "Reset Defaults"), MacButtonVariant.Secondary, ControlSize.Regular);
+        var resetBtn = new MacPushButton(DemoStrings.T("恢复默认", "Reset"), MacButtonVariant.Secondary, ControlSize.Regular);
         resetBtn.Clicked += () =>
         {
             ctx.Root.Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
             ctx.ToastManager.Show(
-                DemoStrings.T("已恢复浅色 + 液态玻璃 + 苹果蓝默认外观。", "Restored Light + Liquid Glass + Blue defaults."),
+                DemoStrings.T("已恢复默认外观（浅色 · 液态玻璃 · 蓝色）。", "Restored defaults (Light · Liquid Glass · Blue)."),
                 MacAlertSeverity.Info,
                 2.4);
         };
@@ -585,54 +585,54 @@ public static class ShowcaseWindowFactory
             genieSwitch.IsOn = effect == MacWindowMinimizeEffect.Genie;
             effectSegment.SelectedIndex = MathHelper.Clamp((int)effect, 0, 2);
             durationSlider.Value = MathHelper.Clamp(durationMs, 200, 650);
-            durationReadout.Text = DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", durationMs);
+            durationReadout.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", durationMs);
         });
     }
 
     private static void ConfigureCommandPalette(DemoContext ctx)
     {
-        string nav = DemoStrings.T("页面导航", "Navigation");
-        string labs = DemoStrings.T("实验性功能", "Experimental & Labs");
+        string nav = DemoStrings.T("页面", "Pages");
+        string labs = DemoStrings.T("实验功能", "Experimental");
         string appear = DemoStrings.T("外观与语言", "Appearance & Language");
-        string overlays = DemoStrings.T("浮层与交互", "Overlays");
+        string overlays = DemoStrings.T("弹窗与提示", "Overlays");
 
         ctx.CommandPalette.SetItems(new[]
         {
             new MacCommandPaletteItem("lang-toggle", DemoStrings.T("切换界面语言（中文 ↔ English）", "Switch Language (English ↔ 中文)"), appear, "⌘L", MacIconGlyph.Palette, () => ctx.ToggleLanguage()),
-            new MacCommandPaletteItem("nav-overview", DemoStrings.T("前往 总览首页", "Go to Overview Home"), nav, "⌘1", MacIconGlyph.Overview, () => ctx.NavigateToPage(PageOverview)),
-            new MacCommandPaletteItem("nav-prostudio", DemoStrings.T("前往 专业控件与实验功能实验室", "Go to Pro Studio & Experimental Labs"), nav, "⌘0", MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageProStudio)),
-            new MacCommandPaletteItem("nav-buttons", DemoStrings.T("前往 按钮与开关全家桶", "Go to Buttons & Toggles"), nav, "⌘2", MacIconGlyph.Check, () => ctx.NavigateToPage(PageButtons)),
-            new MacCommandPaletteItem("nav-inputs", DemoStrings.T("前往 文本与表单输入", "Go to Rich Inputs & Forms"), nav, "⌘3", MacIconGlyph.Search, () => ctx.NavigateToPage(PageInputs)),
-            new MacCommandPaletteItem("nav-menus", DemoStrings.T("前往 菜单、弹出层与 Spotlight", "Go to Menus, Popovers & Spotlight"), nav, "⌘4", MacIconGlyph.Settings, () => ctx.NavigateToPage(PageMenus)),
-            new MacCommandPaletteItem("nav-selectors", DemoStrings.T("前往 选择器、标签与穿梭框", "Go to Selectors, Tags & Transfer"), nav, "⌘5", MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageSelectors)),
-            new MacCommandPaletteItem("nav-pickers", DemoStrings.T("前往 日历、表盘与色彩工作室", "Go to Date, Time & Color Studio"), nav, "⌘6", MacIconGlyph.Palette, () => ctx.NavigateToPage(PagePickers)),
-            new MacCommandPaletteItem("nav-feedback", DemoStrings.T("前往 反馈、头像与通知浮层", "Go to Feedback, Avatars & Overlays"), nav, "⌘7", MacIconGlyph.Bell, () => ctx.NavigateToPage(PageFeedback)),
-            new MacCommandPaletteItem("nav-navigation", DemoStrings.T("前往 导航步骤、轮播与 Markdown", "Go to Navigation, Steps & Markdown"), nav, "⌘8", MacIconGlyph.Info, () => ctx.NavigateToPage(PageNavigation)),
-            new MacCommandPaletteItem("nav-datagrid", DemoStrings.T("前往 虚拟化表格、百万列表与树视图", "Go to DataGrid, 1M VirtualList & Trees"), nav, "⌘9", MacIconGlyph.Layers, () => ctx.NavigateToPage(PageDataGrid)),
-            new MacCommandPaletteItem("nav-charts", DemoStrings.T("前往 Apple Health 原生图表", "Go to Apple Health Native Charts"), nav, null, MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageCharts)),
-            new MacCommandPaletteItem("nav-workspace", DemoStrings.T("前往 Xcode 停靠、Finder 与 iMessage", "Go to Xcode Dock, Finder & iMessage"), nav, null, MacIconGlyph.Folder, () => ctx.NavigateToPage(PageWorkspace)),
-            new MacCommandPaletteItem("nav-layouts", DemoStrings.T("前往 布局容器与窗口外观（Tab/Split/Dock）", "Go to Layouts, SplitPane, TabView & Chrome"), nav, null, MacIconGlyph.Layers, () => ctx.NavigateToPage(PageLayouts)),
-            new MacCommandPaletteItem("nav-glass", DemoStrings.T("前往 液态玻璃与展示实验室", "Go to Liquid Glass & Display Lab"), nav, null, MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageGlass)),
-            new MacCommandPaletteItem("exp-genie-toggle", DemoStrings.T("实验性：切换神奇最小化效果 (Genie)", "Experimental: Toggle Genie Minimize Effect"), labs, "⌥⌘G", MacIconGlyph.Sparkles,
+            new MacCommandPaletteItem("nav-overview", DemoStrings.T("前往 首页概览", "Go to Overview"), nav, "⌘1", MacIconGlyph.Overview, () => ctx.NavigateToPage(PageOverview)),
+            new MacCommandPaletteItem("nav-prostudio", DemoStrings.T("前往 进阶控件与实验功能", "Go to Pro & Experimental"), nav, "⌘0", MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageProStudio)),
+            new MacCommandPaletteItem("nav-buttons", DemoStrings.T("前往 按钮与开关", "Go to Buttons & Toggles"), nav, "⌘2", MacIconGlyph.Check, () => ctx.NavigateToPage(PageButtons)),
+            new MacCommandPaletteItem("nav-inputs", DemoStrings.T("前往 输入与表单", "Go to Inputs & Forms"), nav, "⌘3", MacIconGlyph.Search, () => ctx.NavigateToPage(PageInputs)),
+            new MacCommandPaletteItem("nav-menus", DemoStrings.T("前往 菜单与弹窗", "Go to Menus & Popups"), nav, "⌘4", MacIconGlyph.Settings, () => ctx.NavigateToPage(PageMenus)),
+            new MacCommandPaletteItem("nav-selectors", DemoStrings.T("前往 下拉与标签", "Go to Select & Tags"), nav, "⌘5", MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageSelectors)),
+            new MacCommandPaletteItem("nav-pickers", DemoStrings.T("前往 日期时间与取色", "Go to Date, Time & Color"), nav, "⌘6", MacIconGlyph.Palette, () => ctx.NavigateToPage(PagePickers)),
+            new MacCommandPaletteItem("nav-feedback", DemoStrings.T("前往 提示与通知", "Go to Alerts & Notices"), nav, "⌘7", MacIconGlyph.Bell, () => ctx.NavigateToPage(PageFeedback)),
+            new MacCommandPaletteItem("nav-navigation", DemoStrings.T("前往 导航与文档", "Go to Navigation & Docs"), nav, "⌘8", MacIconGlyph.Info, () => ctx.NavigateToPage(PageNavigation)),
+            new MacCommandPaletteItem("nav-datagrid", DemoStrings.T("前往 表格与树列表", "Go to Tables & Trees"), nav, "⌘9", MacIconGlyph.Layers, () => ctx.NavigateToPage(PageDataGrid)),
+            new MacCommandPaletteItem("nav-charts", DemoStrings.T("前往 数据图表", "Go to Charts"), nav, null, MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageCharts)),
+            new MacCommandPaletteItem("nav-workspace", DemoStrings.T("前往 工作区与消息", "Go to Workspace & Chat"), nav, null, MacIconGlyph.Folder, () => ctx.NavigateToPage(PageWorkspace)),
+            new MacCommandPaletteItem("nav-layouts", DemoStrings.T("前往 布局与窗口", "Go to Layouts & Window"), nav, null, MacIconGlyph.Layers, () => ctx.NavigateToPage(PageLayouts)),
+            new MacCommandPaletteItem("nav-glass", DemoStrings.T("前往 液态玻璃效果", "Go to Liquid Glass"), nav, null, MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageGlass)),
+            new MacCommandPaletteItem("exp-genie-toggle", DemoStrings.T("开启/关闭神奇最小化效果", "Toggle Genie Minimize Effect"), labs, "⌥⌘G", MacIconGlyph.Sparkles,
                 () => ctx.SetMinimizeEffect(ctx.MinimizeEffect == MacWindowMinimizeEffect.Genie ? MacWindowMinimizeEffect.None : MacWindowMinimizeEffect.Genie)),
-            new MacCommandPaletteItem("exp-genie-preview", DemoStrings.T("实验性：立即演示神奇最小化效果", "Experimental: Preview Genie Minimize Effect"), labs, null, MacIconGlyph.Sparkles,
+            new MacCommandPaletteItem("exp-genie-preview", DemoStrings.T("预览神奇最小化动画", "Preview Genie Animation"), labs, null, MacIconGlyph.Sparkles,
                 () => ctx.PlayMinimizeEffectPreview()),
-            new MacCommandPaletteItem("theme-mode", DemoStrings.T("切换 浅色 / 深色 外观", "Toggle Light / Dark Appearance"), appear, "⌘D", MacIconGlyph.Moon,
+            new MacCommandPaletteItem("theme-mode", DemoStrings.T("切换 浅色 / 深色模式", "Toggle Light / Dark Mode"), appear, "⌘D", MacIconGlyph.Moon,
                 () => ctx.Root.Theme = ctx.Root.Theme.WithMode(ctx.Root.Theme.IsDark ? MacThemeMode.Light : MacThemeMode.Dark)),
-            new MacCommandPaletteItem("theme-style", DemoStrings.T("切换 经典 Sequoia / 液态玻璃", "Toggle Classic / Liquid Glass"), appear, "⌘G", MacIconGlyph.Sparkles,
+            new MacCommandPaletteItem("theme-style", DemoStrings.T("切换 经典 / 液态玻璃风格", "Toggle Classic / Liquid Glass"), appear, "⌘G", MacIconGlyph.Sparkles,
                 () => ctx.Root.Theme = ctx.Root.Theme.WithStyle(ctx.Root.Theme.IsLiquidGlass ? MacVisualStyle.Classic : MacVisualStyle.LiquidGlass)),
-            new MacCommandPaletteItem("action-settings", DemoStrings.T("打开设置与实验性功能", "Open Settings & Experimental Features"), overlays, "⌘,", MacIconGlyph.Settings,
+            new MacCommandPaletteItem("action-settings", DemoStrings.T("打开外观与设置", "Open Appearance & Settings"), overlays, "⌘,", MacIconGlyph.Settings,
                 () => ctx.OpenDrawer()),
-            new MacCommandPaletteItem("action-toast", DemoStrings.T("弹出 液态玻璃悬浮轻提示", "Show Floating Liquid Glass Toast"), overlays, null, MacIconGlyph.Check,
-                () => ctx.ToastManager.Success(DemoStrings.T("已通过 ⌘K 聚光灯执行快捷指令！", "Executed command from ⌘K Spotlight Palette!"))),
-            new MacCommandPaletteItem("action-notify", DemoStrings.T("推送 通知中心毛玻璃横幅", "Push Notification Center Banner"), overlays, null, MacIconGlyph.Bell,
+            new MacCommandPaletteItem("action-toast", DemoStrings.T("显示一条轻提示", "Show a Toast Message"), overlays, null, MacIconGlyph.Check,
+                () => ctx.ToastManager.Success(DemoStrings.T("已通过 ⌘K 快捷搜索执行操作！", "Action triggered from ⌘K Quick Search!"))),
+            new MacCommandPaletteItem("action-notify", DemoStrings.T("发送一条通知横幅", "Send a Notification Banner"), overlays, null, MacIconGlyph.Bell,
                 () => ctx.NotificationCenter.Show(
-                    DemoStrings.T("聚光灯指令已执行", "Spotlight Command Executed"),
-                    DemoStrings.T("通过 ⌘K 触发的右上角拟真通知中心卡片。", "Notification Center banner triggered cleanly from ⌘K."),
+                    DemoStrings.T("快捷搜索已触发", "Quick Search Action"),
+                    DemoStrings.T("这是通过 ⌘K 触发的右上角通知横幅。", "Notification banner opened via ⌘K."),
                     MacAlertSeverity.Info)),
-            new MacCommandPaletteItem("action-alert", DemoStrings.T("显示 拟真模态提示框", "Show Modal Alert Dialog"), overlays, null, MacIconGlyph.Info,
+            new MacCommandPaletteItem("action-alert", DemoStrings.T("打开提示对话框", "Show Alert Dialog"), overlays, null, MacIconGlyph.Info,
                 () => ctx.ShowDemoAlert()),
-            new MacCommandPaletteItem("action-sheet", DemoStrings.T("弹出 顶部外观设置表单", "Present Appearance Top Sheet"), overlays, null, MacIconGlyph.Layers,
+            new MacCommandPaletteItem("action-sheet", DemoStrings.T("打开窗口设置弹窗", "Open Window Settings Sheet"), overlays, null, MacIconGlyph.Layers,
                 () => ctx.ShowDemoSheet())
         });
     }

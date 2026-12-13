@@ -18,10 +18,10 @@ public static class WorkspacePage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("Xcode 停靠、Finder 与信息工作区", "Xcode Dock, Finder & iMessage"),
+            DemoStrings.T("工作区与消息", "Workspace & Chat"),
             DemoStrings.T(
-                "完整应用级 macOS 工作区：可拖拽多分区 Xcode 停靠 IDE、原生 Finder 打开/保存文件表单，以及支持点按回应与实时发送的 Apple 信息（iMessage）对话视图。",
-                "Full application-class macOS workspaces: draggable Xcode multi-pane docking IDE, native Finder Open/Save dialog sheet, and Apple Messages conversation view with tapback reactions.")));
+                "展示完整桌面应用常见布局：可拖动调整的多栏工作区、类似访达的文件选择弹窗，以及支持回复和表情回应的消息对话界面。",
+                "Real-world desktop layouts: a draggable multi-pane workspace, a Finder-style file browser, and an Apple Messages chat interface with reactions.")));
 
         // --- 1. Live Interactive Xcode MacDockWorkspace ---
         var dockCardBody = new MacStackPanel(MacOrientation.Vertical, 10f);
@@ -88,12 +88,12 @@ public static class WorkspacePage
                 "- 拖动各分区之间的 **极细分隔线** 即可自由调整尺寸\n" +
                 "- 点击顶部标签页在中央文档间快速切换\n" +
                 "- 通过上方工具栏按钮随时折叠或展开左、右与底部区域\n\n" +
-                "> 纯 C# 原生打造的 Xcode 风格多分区工程工作台。",
+                "> 纯 C# 打造的 macOS 风格多栏工作区。",
                 "# MacUI.Sharp Workspace\n\n" +
                 "- Drag any **hairline splitter** between panes\n" +
                 "- Click tabs to switch center documents\n" +
                 "- Toggle Left, Right, or Bottom zones using toolbar pills above\n\n" +
-                "> Native Xcode-style ergonomics built cleanly in C#."));
+                "> Clean macOS-style multi-pane workspace in C#."));
 
         // Right Inspector Pane
         var liveSyncSw = new MacSwitch(true, DemoStrings.T("实时预览同步", "Live Preview Sync"));
@@ -168,8 +168,8 @@ public static class WorkspacePage
 
         dockCardBody.AddRange(dockToolbar, dockWorkspace);
         page.Add(new MacCard(
-            DemoStrings.T("MacDockWorkspace · Xcode 多分区工作台", "MacDockWorkspace · Xcode Multi-Pane Studio"),
-            DemoStrings.T("可折叠左侧导航器、中央多标签编辑器、右侧检查器与底部控制台", "Collapsible Left Navigator, Center Tabbed Editor, Right Inspector & Bottom Console"))
+            DemoStrings.T("多栏分屏工作区（MacDockWorkspace）", "Multi-Pane Workspace (MacDockWorkspace)"),
+            DemoStrings.T("可收起的左侧目录栏、中央多标签编辑器、右侧属性栏与底部输出面板", "Collapsible Left Navigator, Center Tabbed Editor, Right Inspector & Bottom Console"))
         {
             Content = dockCardBody
         });
@@ -306,8 +306,8 @@ public static class WorkspacePage
                 "m1",
                 "Alan Dye",
                 DemoStrings.T(
-                    "刚在 Windows 和 Linux 上验收了最新的 macOS 26 Tahoe 液态玻璃工作台——顶部镜面高光与实时折射质感极其逼真！",
-                    "Just reviewed the new macOS 26 Tahoe Liquid Glass showcase on Windows & Linux — the specular top rim highlights look remarkably authentic!"),
+                    "刚在 Windows 和 Linux 上试用了新的液态玻璃风格——柔和的背景模糊和顶部亮边看起来非常舒服！",
+                    "Just tried the new Liquid Glass theme on Windows & Linux — the soft blur and subtle top highlights look super clean!"),
                 baseTime,
                 isOutgoing: false,
                 status: MacChatMessageStatus.Read,
@@ -317,8 +317,8 @@ public static class WorkspacePage
                 "m2",
                 selfName,
                 DemoStrings.T(
-                    "谢谢 Alan！每一张超椭圆卡片都使用 Skia SaveLayer 实时背景模糊，并可平滑适配全部 8 种苹果系统强调色。",
-                    "Thanks Alan! Every Squircle card uses live Skia SaveLayer backdrop blur and adapts smoothly across all 8 Apple accent colors."),
+                    "谢谢 Alan！每张玻璃卡片都会随着背景色彩和 8 种强调色自动变化，浅色深色都很耐看。",
+                    "Thanks Alan! Every glass card blends naturally with the background and adapts across all 8 accent colors."),
                 baseTime.AddMinutes(2),
                 isOutgoing: true,
                 status: MacChatMessageStatus.Read,
@@ -328,8 +328,8 @@ public static class WorkspacePage
                 "m3",
                 "Molly Anderson",
                 DemoStrings.T(
-                    "而且万行虚拟化 DataGrid、百万行虚拟列表与拟真模拟表盘在 .NET 4.8 到 .NET 11 上都能稳稳跑满 120Hz！",
-                    "And the 10,000-row virtualized DataGrid, 1M virtual list, and analog clock dial hit 120Hz cleanly on .NET 4.8 through .NET 11!"),
+                    "而且一万行表格、百万行大列表和模拟时钟在 .NET 4.8 到 .NET 11 上滑动都非常顺滑！",
+                    "And the 10,000-row table, 1M-row list, and analog clock all feel super smooth from .NET 4.8 to .NET 11!"),
                 baseTime.AddMinutes(5),
                 isOutgoing: false,
                 status: MacChatMessageStatus.Read,
@@ -339,8 +339,8 @@ public static class WorkspacePage
                 "m4",
                 selfName,
                 DemoStrings.T(
-                    "13 页全量双语 Studio 演示版已经就绪，欢迎在下方输入框直接发送一条 iMessage 测试实时聊天气泡！",
-                    "Shipping the 13-page bilingual Studio Demo right now. Type a message below to test live iMessage sending!"),
+                    "14 个中英双语示例页都已经准备好了，欢迎在下面输入框直接发一条消息试试看！",
+                    "All 14 bilingual demo pages are ready — type a message below to test sending live!"),
                 baseTime.AddMinutes(7),
                 isOutgoing: true,
                 status: MacChatMessageStatus.Delivered,
@@ -349,15 +349,15 @@ public static class WorkspacePage
         chatView.MessageSent += msg =>
         {
             ctx.ToastManager.Show(
-                DemoStrings.F("已发送 iMessage：「{0}」", "Sent iMessage: \"{0}\"", msg),
+                DemoStrings.F("已发送消息：「{0}」", "Sent message: \"{0}\"", msg),
                 MacAlertSeverity.Success,
                 2.2);
         };
 
         var messagesGrid = DemoChrome.CreateWeightedTwoColumnGrid(contactsList, chatView, 0.42f, 1.0f, 12f);
         page.Add(new MacCard(
-            DemoStrings.T("MacChatView · Apple 信息对话工作室", "MacChatView · Apple Messages Studio"),
-            DemoStrings.T("蓝色发出与毛玻璃接收聊天气泡、已读回执、点按回应表情与底部实时输入栏", "Blue outgoing & frosted incoming speech bubbles, read receipts, tapbacks & live composer"))
+            DemoStrings.T("消息对话（MacChatView）", "Messages Chat (MacChatView)"),
+            DemoStrings.T("支持收发气泡、已读状态、表情回应与实时输入发送", "Incoming & outgoing bubbles, read receipts, emoji reactions & live composer"))
         {
             Content = messagesGrid
         });

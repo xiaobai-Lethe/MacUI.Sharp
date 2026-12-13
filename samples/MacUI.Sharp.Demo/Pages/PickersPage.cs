@@ -21,10 +21,10 @@ public static class PickersPage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("日期、时间与色彩工作室", "Date, Time & Color Studio"),
+            DemoStrings.T("日期时间与取色", "Date, Time & Color"),
             DemoStrings.T(
-                "原生 macOS 图形日历、分段式日期与范围弹出选择器、指针可拖拽的苹果模拟时钟表盘、颜色井以及完整 HSB / OKLCH 调色板与嵌入式 MacColorView 色彩视图。",
-                "Graphical macOS calendar, segmented date & date-range popovers, analog Apple clock dial with synchronized stepper, color wells, full HSB/OKLCH color picker, and embedded MacColorView inspector.")));
+                "包含月历、日期和区间选择、可拖动指针的模拟时钟表盘、取色按钮、调色板以及嵌入式色彩面板。",
+                "Calendar, date & range pickers, interactive analog clock, color wells, full color picker, and embedded color inspector.")));
 
         static string FormatFriendlyDate(DateTime dt)
         {
@@ -122,7 +122,7 @@ public static class PickersPage
             startDate: new DateTime(2026, 6, 8),
             endDate: new DateTime(2026, 6, 19));
 
-        var dateSummary = new MacDescriptions(DemoStrings.T("版本发布排期", "Release Schedule"), columns: 1, bordered: true);
+        var dateSummary = new MacDescriptions(DemoStrings.T("日程排期预览", "Schedule Preview"), columns: 1, bordered: true);
 
         void RefreshDateSummary()
         {
@@ -136,9 +136,9 @@ public static class PickersPage
                 : DemoStrings.T("未选择", "Not selected");
 
             dateSummary.ClearItems()
-                .AddItem(DemoStrings.T("组合日期选择器", "Combined Picker"), combinedDatePicker.FormattedDate)
-                .AddItem(DemoStrings.T("迭代冲刺周期", "Sprint Window"), rangeDesc)
-                .AddItem(DemoStrings.T("正式发布里程碑", "Launch Milestone"), stepperDatePicker.FormattedDate, valueColor: MacColor.FromHex("#007AFF"));
+                .AddItem(DemoStrings.T("选定日期", "Selected Date"), combinedDatePicker.FormattedDate)
+                .AddItem(DemoStrings.T("计划区间", "Date Range"), rangeDesc)
+                .AddItem(DemoStrings.T("目标日期", "Target Date"), stepperDatePicker.FormattedDate, valueColor: MacColor.FromHex("#007AFF"));
         }
 
         RefreshDateSummary();
@@ -345,7 +345,7 @@ public static class PickersPage
         };
 
         var colorSpecTable = new MacDescriptions(
-            DemoStrings.T("实时色彩通道读数", "Live Color Space Telemetry"),
+            DemoStrings.T("当前颜色数值", "Color Values"),
             columns: 2,
             bordered: true);
 
@@ -370,14 +370,14 @@ public static class PickersPage
             string alphaVal = string.Format(CultureInfo.InvariantCulture, "{0}%", (int)Math.Round(c.Opacity * 100.0));
 
             colorSpecTable.ClearItems()
-                .AddItem(DemoStrings.T("十六进制 (Hex)", "Hex Token"), hexVal, valueColor: c.WithAlpha(255))
+                .AddItem(DemoStrings.T("色值 (Hex)", "Hex"), hexVal, valueColor: c.WithAlpha(255))
                 .AddItem(DemoStrings.T("不透明度", "Opacity"), alphaVal)
-                .AddItem("sRGB", srgbVal)
+                .AddItem("RGB", srgbVal)
                 .AddItem("HSV", hsvVal)
-                .AddItem(DemoStrings.T("OKLCH 感知坐标", "OKLCH Perceptual"), oklchVal, colSpan: 2)
+                .AddItem(DemoStrings.T("OKLCH 数值", "OKLCH"), oklchVal, colSpan: 2)
                 .AddItem(
-                    DemoStrings.T("同步组件链路", "Live Sync Chain"),
-                    DemoStrings.T("MacColorWell ↔ MacColorPicker ↔ MacColorView", "MacColorWell ↔ MacColorPicker ↔ MacColorView"),
+                    DemoStrings.T("联动控件", "Synced Controls"),
+                    "MacColorWell ↔ MacColorPicker ↔ MacColorView",
                     colSpan: 2);
         }
 
@@ -489,8 +489,8 @@ public static class PickersPage
             HeaderSpacing = 12f
         };
         inspectorTabs
-            .AddTab("telemetry", DemoStrings.T("实时色彩通道", "Color Telemetry"), colorSpecTable)
-            .AddTab("presets", DemoStrings.T("Tahoe 极光色板", "Tahoe Presets"), presetsTabBody);
+            .AddTab("telemetry", DemoStrings.T("颜色数值", "Color Values"), colorSpecTable)
+            .AddTab("presets", DemoStrings.T("推荐配色", "Presets"), presetsTabBody);
         inspectorTabs.Header.SnapAnimation();
 
         var colorViewStudioGrid = DemoChrome.CreateWeightedTwoColumnGrid(
@@ -500,8 +500,8 @@ public static class PickersPage
             1.25f);
 
         page.Add(new MacCard(
-            DemoStrings.T("MacColorView · 嵌入式色彩视图与检查器", "MacColorView · Embedded SwiftUI Color View & Inspector"),
-            DemoStrings.T("紧凑型嵌入式色板视图，搭配实时 OKLCH / sRGB / HSV 通道监控与 Tahoe 极光快捷配色", "Compact embedded MacColorView paired with live OKLCH / sRGB / HSV readouts & Tahoe Aurora presets"))
+            DemoStrings.T("嵌入式色彩面板（MacColorView）", "Embedded Color View (MacColorView)"),
+            DemoStrings.T("紧凑的嵌入式取色面板，可实时查看色值并一键切换推荐配色", "Compact embedded color picker with live color values & quick presets"))
         {
             Content = colorViewStudioGrid
         });

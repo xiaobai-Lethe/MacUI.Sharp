@@ -19,10 +19,10 @@ public static class GlassAndDisplayPage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("macOS 26 Tahoe 液态玻璃与展示实验室", "macOS 26 Tahoe Liquid Glass & Display Lab"),
+            DemoStrings.T("液态玻璃与展示控件", "Liquid Glass & Display"),
             DemoStrings.T(
-                "基于 Skia 实时折射模糊的控制中心磁贴、快速查看（Quick Look）图片灯箱、斜向平铺水印、弹簧折叠面板、系统分组框、渐变边框、分隔线与空状态/结果页。",
-                "Refractive Skia backdrop blur Control Center tiles, Quick Look image preview lightbox, diagonal watermarks, spring expanders, group boxes, borders, dividers, and empty/result states.")));
+                "体验半透明液态玻璃卡片、大图预览灯箱、页面水印、折叠面板、分组框、渐变卡片、分隔线，以及空状态和结果反馈页。",
+                "Explore translucent Liquid Glass panels, Quick Look image preview, watermarks, expanders, group boxes, gradient borders, dividers, and empty/result views.")));
 
         // --- 1. Vibrant Refractive Wallpaper Backdrop + Floating MacGlassPanel Control Center Tiles ---
         var ccGrid = new MacGrid { ColumnSpacing = 14f, RowSpacing = 14f };
@@ -32,9 +32,9 @@ public static class GlassAndDisplayPage
         ccGrid.Rows.Add(MacGridLength.Auto);
 
         var connSwitches = new MacStackPanel(MacOrientation.Vertical, 9f);
-        var wifiSw = new MacSwitch(true, DemoStrings.T("无线局域网  ·  Apple Studio 6E", "Wi-Fi  ·  Apple Studio 6E"));
-        var btSw = new MacSwitch(true, DemoStrings.T("蓝牙  ·  AirPods Max", "Bluetooth  ·  AirPods Max"));
-        var airSw = new MacSwitch(true, DemoStrings.T("隔空投送  ·  仅限联系人", "AirDrop  ·  Contacts Only"));
+        var wifiSw = new MacSwitch(true, DemoStrings.T("无线网络 · Home 6E", "Wi-Fi · Home 6E"));
+        var btSw = new MacSwitch(true, DemoStrings.T("蓝牙 · AirPods Max", "Bluetooth · AirPods Max"));
+        var airSw = new MacSwitch(true, DemoStrings.T("隔空投送 · 仅限联系人", "AirDrop · Contacts Only"));
         wifiSw.SnapAnimation();
         btSw.SnapAnimation();
         airSw.SnapAnimation();
@@ -47,8 +47,8 @@ public static class GlassAndDisplayPage
         connSwitches.AddRange(wifiSw, btSw, airSw, connStatusRow);
 
         var connectivityPanel = new MacGlassPanel(
-            DemoStrings.T("连接中心", "Connectivity"),
-            DemoStrings.T("控制中心液态玻璃磁贴", "Control Center Frosted Glass Tile"))
+            DemoStrings.T("网络连接", "Connectivity"),
+            DemoStrings.T("半透明玻璃卡片", "Translucent Glass Tile"))
         {
             Content = connSwitches
         };
@@ -56,13 +56,13 @@ public static class GlassAndDisplayPage
         var displaySlider = new MacSlider(0d, 100d, 86d);
         var soundSlider = new MacSlider(0d, 100d, 64d);
         var slidersPanel = new MacGlassPanel(
-            DemoStrings.T("显示与空间音频", "Display & Spatial Audio"),
-            DemoStrings.T("折射高光滑块控件", "Refractive Specular Controls"))
+            DemoStrings.T("显示与声音", "Display & Sound"),
+            DemoStrings.T("玻璃面板中的滑块", "Controls on Glass"))
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 9f).AddRange(
-                new MacLabel(DemoStrings.T("Pro Display XDR 显示器亮度", "Pro Display XDR Brightness"), MacTypographyRole.Caption1) { IsSecondary = true },
+                new MacLabel(DemoStrings.T("屏幕亮度", "Display Brightness"), MacTypographyRole.Caption1) { IsSecondary = true },
                 displaySlider,
-                new MacLabel(DemoStrings.T("Studio 扬声器音量", "Studio Speakers Volume"), MacTypographyRole.Caption1) { IsSecondary = true },
+                new MacLabel(DemoStrings.T("扬声器音量", "Speaker Volume"), MacTypographyRole.Caption1) { IsSecondary = true },
                 soundSlider)
         };
 
@@ -85,14 +85,14 @@ public static class GlassAndDisplayPage
             ctx.Root.Theme = ctx.Root.Theme.WithMode(ctx.Root.Theme.IsDark ? MacThemeMode.Light : MacThemeMode.Dark);
 
         var opticsPanel = new MacGlassPanel(
-            DemoStrings.T("材质光学引擎", "Material Optics"),
-            DemoStrings.T("28px–42px Skia SaveLayer 实时背景模糊 + 镜面高光棱线 + 微颗粒质感", "28px–42px Skia SaveLayer Backdrop Blur + Specular Rim + Micro-Grain"))
+            DemoStrings.T("液态玻璃背景模糊", "Liquid Glass Backdrop"),
+            DemoStrings.T("柔和虚化卡片后方背景，搭配清透亮边", "Soft real-time background blur with a crisp luminous edge"))
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
                 new MacLabel(
                     DemoStrings.T(
-                        "每一块悬浮 MacGlassPanel 均通过 Skia 高斯图像滤镜实时采样底层壁纸像素，并叠加清透的顶部镜面高光与柔和边缘折光。",
-                        "Each floating MacGlassPanel samples live underlying wallpaper pixels through a Skia Gaussian image filter while layering a crisp top crown highlight."),
+                        "每张液态玻璃卡片都会柔和地虚化背后的彩色背景，并随着浅色或深色模式自动调整通透感与文字清晰度。",
+                        "Each glass card gently blurs the colorful backdrop behind it and adapts its clarity and contrast automatically for Light and Dark modes."),
                     MacTypographyRole.Body)
                 { WordWrap = true },
                 new MacWrapPanel(MacOrientation.Horizontal, 10f, 8f).AddRange(toggleGlassBtn, toggleModeBtn))
@@ -116,9 +116,9 @@ public static class GlassAndDisplayPage
         };
 
         var stretchSeg = new MacSegmentedControl(
-            DemoStrings.T("等比填充", "UniformToFill"),
-            DemoStrings.T("等比适配", "Uniform"),
-            DemoStrings.T("拉伸铺满", "Fill"))
+            DemoStrings.T("填充裁剪", "Fill Crop"),
+            DemoStrings.T("完整适应", "Fit Inside"),
+            DemoStrings.T("拉伸铺满", "Stretch"))
         {
             Size = ControlSize.Small,
             SelectedIndex = 0
@@ -135,7 +135,7 @@ public static class GlassAndDisplayPage
         };
 
         var quickLookBtn = new MacPushButton(
-            DemoStrings.T("打开快速查看预览", "Open Quick Look Preview"),
+            DemoStrings.T("大图预览", "Preview Image"),
             MacButtonVariant.Primary,
             ControlSize.Regular)
         {
@@ -143,7 +143,7 @@ public static class GlassAndDisplayPage
         };
         quickLookBtn.Clicked += () => ctx.ShowQuickLookPreview(
             auroraBitmap,
-            DemoStrings.T("macOS-26-Tahoe-Aurora.png · 2x 视网膜画质", "macOS-26-Tahoe-Aurora.png · 2x Retina"));
+            DemoStrings.T("极光壁纸预览 · 2x 高清", "Aurora Wallpaper · 2x Retina"));
 
         var imageActionRow = new MacWrapPanel(MacOrientation.Horizontal, 10f, 8f)
             .AddRange(quickLookBtn, stretchSeg);
@@ -154,18 +154,18 @@ public static class GlassAndDisplayPage
         var watermarkInner = new MacStackPanel(MacOrientation.Vertical, 8f)
             .WithPadding(16f, 14f)
             .AddRange(
-                new MacLabel(DemoStrings.T("库比蒂诺显示光学规范 · 26.1 版", "Cupertino Display Spec · Rev 26.1"), MacTypographyRole.Headline),
+                new MacLabel(DemoStrings.T("界面视觉参考 · v26.1", "Visual Reference · v26.1"), MacTypographyRole.Headline),
                 new MacLabel(
                     DemoStrings.T(
-                        "面向 Apple Pro Display XDR、MacBook Pro Liquid Retina XDR 及跨平台 Skia 宿主的液态玻璃亮度校准矩阵。",
-                        "Optical glass luminance calibration matrix for Apple Pro Display XDR, MacBook Pro Liquid Retina XDR, and cross-platform Skia hosts."),
+                        "用于演示页面水印效果的示例卡片，斜向文字清晰可见，同时不会挡住或拦截下方的鼠标点击。",
+                        "A sample card showing diagonal page watermarks that stay readable without blocking clicks underneath."),
                     MacTypographyRole.Subheadline)
                 { IsSecondary = true, WordWrap = true },
                 new MacDescriptions(columns: 2, bordered: false)
-                    .AddItem(DemoStrings.T("模糊半径", "Blur Sigma"), "34.0 px")
-                    .AddItem(DemoStrings.T("边缘高光", "Rim Specular"), DemoStrings.T("0.85 透明度", "0.85 Alpha"))
-                    .AddItem(DemoStrings.T("像素倍率", "DPR Scale"), "2.0x Retina")
-                    .AddItem(DemoStrings.T("文档密级", "Classification"), DemoStrings.T("内部设计规范", "Internal Studio")));
+                    .AddItem(DemoStrings.T("模糊强度", "Blur Radius"), "34 px")
+                    .AddItem(DemoStrings.T("亮边通透度", "Edge Highlight"), "85%")
+                    .AddItem(DemoStrings.T("显示倍率", "Display Scale"), DemoStrings.T("2x 高清", "2x Retina"))
+                    .AddItem(DemoStrings.T("文档标记", "Label"), DemoStrings.T("仅供内部预览", "Internal Preview")));
 
         var watermarkSurface = new MacBorder(watermarkInner)
         {
@@ -175,7 +175,7 @@ public static class GlassAndDisplayPage
             BorderThickness = 1f
         };
 
-        var watermark = new MacWatermark(DemoStrings.T("MACOS 26 · TAHOE 内部稿", "MACOS 26 · TAHOE"), watermarkSurface)
+        var watermark = new MacWatermark(DemoStrings.T("MACUI.SHARP · 预览稿", "MACUI.SHARP · PREVIEW"), watermarkSurface)
         {
             AngleDegrees = -26f,
             GapX = 148f,
@@ -185,48 +185,48 @@ public static class GlassAndDisplayPage
 
         page.Add(DemoChrome.CreateTwoColumnGrid(
             new MacCard(
-                DemoStrings.T("MacImage 与快速查看 MacImagePreview", "MacImage & Quick Look MacImagePreview"),
-                DemoStrings.T("程序化 32 位 BGRA 极光位图，支持模态缩放、旋转与平移灯箱预览", "Procedural 32-bit BGRA aurora artwork with modal zoom/rotate/pan lightbox"))
+                DemoStrings.T("图片显示与大图预览（MacImage · MacImagePreview）", "Image & Quick Look Preview"),
+                DemoStrings.T("支持多种缩放方式，点击按钮可弹出支持缩放、旋转与拖拽的大图预览", "Multiple fit modes plus a full preview lightbox with zoom, rotate, and pan"))
             { Content = imageStack },
             new MacCard(
-                DemoStrings.T("MacWatermark · 平铺安全水印层", "MacWatermark · Tiled Security Overlay"),
-                DemoStrings.T("事件穿透的倾斜排版水印，可覆盖任意容器视图", "Pass-through rotated typographic watermark over arbitrary containers"))
+                DemoStrings.T("页面水印（MacWatermark）", "Watermark Overlay (MacWatermark)"),
+                DemoStrings.T("平铺倾斜水印，自动穿透点击事件，不影响内部内容交互", "Tiled diagonal watermark that lets pointer events pass straight through"))
             { Content = watermark }));
 
         // --- 3. MacExpander & MacGroupBox | MacBorder & MacDivider ---
         var containersLeft = new MacStackPanel(MacOrientation.Vertical, 10f);
 
         var exp1 = new MacExpander(
-            header: DemoStrings.T("液态玻璃合成参数", "Liquid Glass Compositing Settings"),
+            header: DemoStrings.T("液态玻璃外观选项", "Liquid Glass Options"),
             content: new MacStackPanel(MacOrientation.Vertical, 8f).AddRange(
-                new MacCheckBox(DemoStrings.T("启用 28px–42px 高斯实时背景滤镜", "Enable 28px–42px Gaussian backdrop filter"), true),
-                new MacCheckBox(DemoStrings.T("绘制顶部镜面高光棱线", "Render top specular glint line"), true)),
+                new MacCheckBox(DemoStrings.T("开启背景柔化模糊效果", "Enable soft background blur"), true),
+                new MacCheckBox(DemoStrings.T("显示顶部清透高光边线", "Show subtle top highlight edge"), true)),
             isExpanded: true,
-            subtitle: DemoStrings.T("弹簧动画折叠容器", "Spring-animated disclosure container"));
+            subtitle: DemoStrings.T("点击标题可平滑展开或收起", "Click to expand or collapse smoothly"));
         exp1.SnapAnimation();
 
         var exp2 = new MacExpander(
-            header: DemoStrings.T("显卡驱动安全降级策略", "Advanced Driver Blacklist Policy"),
+            header: DemoStrings.T("兼容模式自动保护", "Automatic Compatibility Fallback"),
             content: new MacLabel(
                 DemoStrings.T(
-                    "当检测到老旧或不稳定的 OpenGL 驱动时，自动无缝回退至 Skia CPU 软件光栅化渲染管线。",
-                    "Automatically falls back to Skia CPU software rasterization when unstable legacy OpenGL drivers are detected."),
+                    "如果当前设备缺少硬件加速支持，框架会自动切换为软件渲染，保证界面依然清晰正常显示。",
+                    "If hardware acceleration isn't available, the framework switches cleanly to software rendering so the UI stays crisp."),
                 MacTypographyRole.Subheadline)
             { IsSecondary = true, WordWrap = true },
             isExpanded: false,
-            subtitle: DemoStrings.T("Win32 与 Linux X11 稳定性保护", "Win32 & Linux X11 safety guard"));
+            subtitle: DemoStrings.T("在老旧显卡环境下自动保持稳定", "Keeps rendering steady on older drivers"));
         exp2.SnapAnimation();
 
         var groupBox = new MacGroupBox(
-            header: DemoStrings.T("系统设置分组框", "System Settings Group Box"),
+            header: DemoStrings.T("分组框（MacGroupBox）", "Group Box (MacGroupBox)"),
             content: new MacStackPanel(MacOrientation.Vertical, 6f).AddRange(
                 new MacLabel(
                     DemoStrings.T(
-                        "MacGroupBox 绘制原汁原味的 macOS 内嵌圆角描边与微弱层次抬升效果。",
-                        "MacGroupBox renders an authentic macOS inset rounded bezel with subtle elevation."),
+                        "将相关选项归类到同一个圆角区域里，让设置页面更有层次感。",
+                        "Groups related settings inside a clean recessed rounded frame."),
                     MacTypographyRole.Subheadline)
                 { IsSecondary = true, WordWrap = true },
-                new MacCheckBox(DemoStrings.T("在全部对话框中统一启用超椭圆圆角", "Use Squircle corners across dialogs"), true)));
+                new MacCheckBox(DemoStrings.T("弹窗与卡片统一使用圆润边角", "Use smooth rounded corners across dialogs"), true)));
 
         containersLeft.AddRange(exp1, exp2, groupBox);
 
@@ -236,11 +236,11 @@ public static class GlassAndDisplayPage
             new MacStackPanel(MacOrientation.Vertical, 4f)
                 .WithPadding(14f, 12f)
                 .AddRange(
-                    new MacLabel(DemoStrings.T("MacBorder · 自定义超椭圆渐变容器", "MacBorder · Custom Squircle Container"), MacTypographyRole.Headline) { Color = MacColor.White },
+                    new MacLabel(DemoStrings.T("自定义渐变卡片（MacBorder）", "Custom Gradient Card (MacBorder)"), MacTypographyRole.Headline) { Color = MacColor.White },
                     new MacLabel(
                         DemoStrings.T(
-                            "支持线性渐变背景、自定义边框描边、苹果超椭圆连续曲率平滑与柔和投影。",
-                            "Supports linear gradients, custom borders, Squircle smoothing & drop shadows."),
+                            "支持渐变背景、圆角边框与柔和投影，适合制作醒目的横幅和卡片。",
+                            "Supports gradient fills, custom borders, smooth corners & soft drop shadows."),
                         MacTypographyRole.Caption1)
                     { Color = MacColor.White.WithOpacity(0.90), WordWrap = true }))
         {
@@ -257,62 +257,62 @@ public static class GlassAndDisplayPage
             VerticalChildAlignment = MacVerticalAlignment.Center,
             Height = 26f
         }.AddRange(
-            new MacLabel("Skia 3", MacTypographyRole.Callout),
+            new MacLabel(DemoStrings.T("Skia 图形", "Skia"), MacTypographyRole.Callout),
             new MacDivider(MacOrientation.Vertical),
-            new MacLabel("Win32 ANGLE", MacTypographyRole.Callout),
+            new MacLabel("Windows", MacTypographyRole.Callout),
             new MacDivider(MacOrientation.Vertical),
-            new MacLabel("Linux EGL", MacTypographyRole.Callout),
+            new MacLabel("Linux", MacTypographyRole.Callout),
             new MacDivider(MacOrientation.Vertical),
-            new MacLabel(DemoStrings.T("软件回退", "Software Fallback"), MacTypographyRole.Callout));
+            new MacLabel(DemoStrings.T("兼容回退", "Fallback"), MacTypographyRole.Callout));
 
         containersRight.AddRange(
             customBorder,
             new MacDivider(),
-            new MacDivider(MacOrientation.Horizontal, DemoStrings.T("居中文字分隔线", "CENTERED LABEL DIVIDER")),
+            new MacDivider(MacOrientation.Horizontal, DemoStrings.T("带标题的分隔线", "LABELED DIVIDER")),
             vertDividerRow);
 
         page.Add(DemoChrome.CreateTwoColumnGrid(
             new MacCard(
-                DemoStrings.T("MacExpander 与 MacGroupBox", "MacExpander & MacGroupBox"),
-                DemoStrings.T("平滑弹簧折叠面板与 macOS 经典内嵌分组框", "Smooth disclosure expanders & macOS recessed group boxes"))
+                DemoStrings.T("折叠面板与分组框（MacExpander · MacGroupBox）", "Expanders & Group Box"),
+                DemoStrings.T("可收起展开的内容区与系统设置风格分组框", "Collapsible sections & macOS-style inset group boxes"))
             { Content = containersLeft },
             new MacCard(
-                DemoStrings.T("MacBorder 与 MacDivider", "MacBorder & MacDivider"),
-                DemoStrings.T("自定义超椭圆渐变卡片、带标题水平与垂直极细分隔线", "Custom Squircle gradient surfaces, labeled horizontal & vertical hairlines"))
+                DemoStrings.T("自定义边框与分隔线（MacBorder · MacDivider）", "Custom Border & Dividers"),
+                DemoStrings.T("渐变背景容器，以及水平、带标题和垂直分隔线", "Gradient surface container with horizontal, labeled & vertical dividers"))
             { Content = containersRight }));
 
         // --- 4. MacEmptyState & MacResultView ---
         var emptyState = new MacEmptyState(
-            title: DemoStrings.T("暂无归档截图", "No Archived Snapshots"),
+            title: DemoStrings.T("还没有保存的截图", "No Saved Snapshots Yet"),
             description: DemoStrings.T(
-                "运行 --screenshot-all 即可将全部 13 个工作台页面以 2x Retina 分辨率导出为 PNG 归档。",
-                "Run --screenshot-all to export all 13 Studio pages at 2x Retina DPI into PNG archives."),
+                "运行 --screenshot-all 参数，可将全部 14 个示例页一键导出为高清 PNG 图片。",
+                "Run --screenshot-all to export all 14 demo pages as crisp 2x Retina PNG images."),
             icon: MacIconGlyph.Folder,
-            actionText: DemoStrings.T("模拟截图捕获", "Simulate Capture"));
+            actionText: DemoStrings.T("模拟生成截图", "Simulate Export"));
         emptyState.ActionClicked += () =>
             ctx.ToastManager.Success(DemoStrings.T(
-                "已模拟捕获 13 张 2560×1640 px 视网膜高清截图！",
-                "Captured 13 Retina snapshots at 2560×1640 px!"));
+                "已模拟导出 14 张高清示例截图！",
+                "Simulated exporting 14 Retina demo screenshots!"));
 
         var resultView = new MacResultView(
             severity: MacAlertSeverity.Success,
-            title: DemoStrings.T("全部 5 个 .NET 目标框架验证通过", "All 5 .NET Targets Verified"),
+            title: DemoStrings.T("多版本兼容性检查已通过", "All 5 .NET Versions Ready"),
             subtitle: DemoStrings.T(
-                "net48、net8.0、net9.0、net10.0 与 net11.0 均已实现零错误、零警告编译通过。",
-                "net48, net8.0, net9.0, net10.0, and net11.0 compiled with 0 errors and 0 warnings."),
-            primaryActionText: DemoStrings.T("返回总览首页", "Open Overview"),
-            secondaryActionText: DemoStrings.T("查看原生图表", "View Charts"));
+                "已支持 .NET 4.8、.NET 8、.NET 9、.NET 10 与 .NET 11，编译零错误、零警告。",
+                "Verified across .NET 4.8, .NET 8, .NET 9, .NET 10, and .NET 11 with zero warnings."),
+            primaryActionText: DemoStrings.T("返回首页", "Back to Overview"),
+            secondaryActionText: DemoStrings.T("查看图表", "View Charts"));
         resultView.PrimaryClicked += () => ctx.NavigateToPage(ShowcaseWindowFactory.PageOverview);
         resultView.SecondaryClicked += () => ctx.NavigateToPage(ShowcaseWindowFactory.PageCharts);
 
         page.Add(DemoChrome.CreateTwoColumnGrid(
             new MacCard(
-                DemoStrings.T("MacEmptyState · 空状态视图", "MacEmptyState"),
-                DemoStrings.T("居中 SF 风格空状态占位与主操作按钮", "Centered SF-style empty state with call-to-action"))
+                DemoStrings.T("空状态提示（MacEmptyState）", "Empty State (MacEmptyState)"),
+                DemoStrings.T("列表或目录为空时的友好引导页面", "Friendly placeholder view with a clear next action"))
             { Content = emptyState },
             new MacCard(
-                DemoStrings.T("MacResultView · 结果反馈页", "MacResultView"),
-                DemoStrings.T("任务完成总结卡片，支持主次双操作按钮", "Completion summary hero with primary & secondary actions"))
+                DemoStrings.T("结果反馈页（MacResultView）", "Result Summary (MacResultView)"),
+                DemoStrings.T("操作完成后的结果展示卡片，支持主次按钮", "Completion summary card with primary & secondary actions"))
             { Content = resultView }));
 
         return page;

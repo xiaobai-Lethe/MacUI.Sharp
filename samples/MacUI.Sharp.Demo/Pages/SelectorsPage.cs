@@ -18,10 +18,10 @@ public static class SelectorsPage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("选择器、标签与穿梭框", "Dropdowns, Tags & Transfer"),
+            DemoStrings.T("下拉与标签", "Select & Tags"),
             DemoStrings.T(
-                "经典苹果蓝双箭头弹出式按钮（NSPopUpButton）、可搜索组合框、自动补全输入框、多选标签胶囊、自由关键词输入、复选框列表与双栏访达风格穿梭框。",
-                "Iconic Apple blue double-chevron NSPopUpButtons, searchable combo boxes, autocomplete, multi-tag selectors, keyword inputs, check lists, and dual-pane Finder transfers.")));
+                "展示 macOS 弹出式下拉按钮、可搜索下拉框、输入联想、多选标签、自定义标签输入、复选列表与双栏穿梭框。",
+                "Explore macOS pop-up buttons, searchable combo boxes, autocomplete, multi-select tags, freeform tag input, check lists, and dual-pane transfers.")));
 
         var status = new MacLabel(
             DemoStrings.T(
@@ -36,10 +36,10 @@ public static class SelectorsPage
         // --- 1. Left Card: PopUpButton, ComboBox, EditableComboBox ---
         var dropdownCol = new MacStackPanel(MacOrientation.Vertical, 10f);
 
-        string appleReleasesGroup = DemoStrings.T("APPLE 系统版本", "APPLE RELEASES");
-        string hostTargetsGroup = DemoStrings.T("宿主运行平台", "HOST TARGETS");
+        string appleReleasesGroup = DemoStrings.T("界面风格", "STYLES");
+        string hostTargetsGroup = DemoStrings.T("运行平台", "PLATFORMS");
 
-        var popupBtn = new MacPopUpButton(DemoStrings.T("选择 macOS SDK...", "Choose macOS SDK..."))
+        var popupBtn = new MacPopUpButton(DemoStrings.T("选择界面风格...", "Choose style..."))
         {
             IndicatorStyle = MacPopUpIndicatorStyle.DoubleChevronCapsule
         };
@@ -47,25 +47,25 @@ public static class SelectorsPage
             .AddItem(new MacSelectOption("tahoe26", DemoStrings.T("macOS 26 Tahoe（液态玻璃）", "macOS 26 Tahoe (Liquid Glass)"), appleReleasesGroup, MacIconGlyph.Sparkles))
             .AddItem(new MacSelectOption("sequoia15", DemoStrings.T("macOS 15 Sequoia（经典风格）", "macOS 15 Sequoia"), appleReleasesGroup, MacIconGlyph.Layers))
             .AddItem(new MacSelectOption("sonoma14", "macOS 14 Sonoma", appleReleasesGroup, MacIconGlyph.Settings))
-            .AddItem(new MacSelectOption("win32", DemoStrings.T("Windows 11 · ANGLE Direct3D 11", "Windows 11 · ANGLE Direct3D 11"), hostTargetsGroup, MacIconGlyph.Shield))
-            .AddItem(new MacSelectOption("linux", DemoStrings.T("Linux X11 · EGL / GLX 硬件加速", "Linux X11 · EGL / GLX"), hostTargetsGroup, MacIconGlyph.Folder));
+            .AddItem(new MacSelectOption("win32", DemoStrings.T("Windows 桌面 · Direct3D 11", "Windows Desktop · Direct3D 11"), hostTargetsGroup, MacIconGlyph.Shield))
+            .AddItem(new MacSelectOption("linux", DemoStrings.T("Linux 桌面 · OpenGL", "Linux Desktop · OpenGL"), hostTargetsGroup, MacIconGlyph.Folder));
         popupBtn.SelectedIndex = 0;
         popupBtn.SelectionChanged += opt =>
         {
             if (opt != null)
-                status.Text = DemoStrings.F("MacPopUpButton 已选择：{0}", "MacPopUpButton selected: {0}", opt.Label);
+                status.Text = DemoStrings.F("已选择：{0}", "Selected: {0}", opt.Label);
         };
 
         var comboBox = new MacComboBox(
-            DemoStrings.T("选择图形渲染后端...", "Select Rendering Backend..."),
+            DemoStrings.T("选择图形渲染方式...", "Select Graphics Mode..."),
             ControlSize.Regular,
             MacPopUpIndicatorStyle.SingleChevronCapsule);
         comboBox
-            .AddItem(new MacSelectOption("auto", DemoStrings.T("自动检测 GPU + 软渲染降级", "Automatic GPU + Fallback"), Icon: MacIconGlyph.Sparkles))
-            .AddItem(new MacSelectOption("angle", DemoStrings.T("ANGLE Direct3D 11（Win32 推荐）", "ANGLE Direct3D 11 (Win32)"), Icon: MacIconGlyph.Layers))
-            .AddItem(new MacSelectOption("wgl", DemoStrings.T("OpenGL WGL 硬件加速", "OpenGL WGL Hardware"), Icon: MacIconGlyph.Settings))
-            .AddItem(new MacSelectOption("egl", DemoStrings.T("X11 EGL 硬件加速", "X11 EGL Hardware"), Icon: MacIconGlyph.Settings))
-            .AddItem(new MacSelectOption("cpu", DemoStrings.T("Skia 软件 CPU 渲染", "Skia Software CPU"), Icon: MacIconGlyph.Shield));
+            .AddItem(new MacSelectOption("auto", DemoStrings.T("自动选择（推荐）", "Automatic (Recommended)"), Icon: MacIconGlyph.Sparkles))
+            .AddItem(new MacSelectOption("angle", DemoStrings.T("Direct3D 11 硬件加速 (Windows)", "Direct3D 11 GPU (Windows)"), Icon: MacIconGlyph.Layers))
+            .AddItem(new MacSelectOption("wgl", DemoStrings.T("OpenGL 硬件加速 (Windows)", "OpenGL GPU (Windows)"), Icon: MacIconGlyph.Settings))
+            .AddItem(new MacSelectOption("egl", DemoStrings.T("OpenGL 硬件加速 (Linux)", "OpenGL GPU (Linux)"), Icon: MacIconGlyph.Settings))
+            .AddItem(new MacSelectOption("cpu", DemoStrings.T("软件兼容模式 (CPU)", "Software Compatibility (CPU)"), Icon: MacIconGlyph.Shield));
         comboBox.SelectedIndex = 0;
         comboBox.SelectionChanged += opt =>
         {
@@ -201,68 +201,68 @@ public static class SelectorsPage
         var checkList = new MacCheckBoxList
         {
             ShowSelectAll = true,
-            SelectAllLabel = DemoStrings.T("全部渲染引擎特性", "All Rendering Capabilities"),
+            SelectAllLabel = DemoStrings.T("全部界面体验特性", "All Visual Highlights"),
             ShowAlternatingRows = true,
             RowHeight = 38f
         };
         checkList
             .AddItem(new MacCheckBoxListItem(
                 "squircle",
-                DemoStrings.T("G2 连续超椭圆圆角", "G2 Continuous Squircles"),
-                DemoStrings.T("苹果原生贝塞尔连续曲率圆角", "Apple Bezier superellipse corners"),
+                DemoStrings.T("圆润平滑边角", "Smooth Rounded Corners"),
+                DemoStrings.T("苹果风格的连续圆角设计", "Authentic Apple corner curvature"),
                 MacIconGlyph.Sparkles))
             .AddItem(new MacCheckBoxListItem(
                 "blur",
-                DemoStrings.T("真实背景高斯模糊", "Real Backdrop Blur"),
-                DemoStrings.T("28px–42px Skia SaveLayer 实时滤镜", "28px–42px Skia SaveLayer filters"),
+                DemoStrings.T("实时背景模糊", "Live Backdrop Blur"),
+                DemoStrings.T("让玻璃卡片柔和透出背景色彩", "Soft frosted blur over backdrops"),
                 MacIconGlyph.Layers))
             .AddItem(new MacCheckBoxListItem(
                 "oklch",
-                DemoStrings.T("OKLCH 感知色彩空间", "OKLCH Perceptual Color"),
-                DemoStrings.T("浅色/深色主题动态色相保真", "Dynamic light/dark hue preservation"),
+                DemoStrings.T("自适应主题配色", "Adaptive Accent Colors"),
+                DemoStrings.T("浅色与深色模式下保持舒适对比度", "Balanced contrast in Light & Dark modes"),
                 MacIconGlyph.Palette))
             .AddItem(new MacCheckBoxListItem(
                 "springs",
-                DemoStrings.T("RK4 弹簧物理引擎", "RK4 Spring Physics"),
-                DemoStrings.T("120Hz 帧率无关顺滑阻尼动画", "120Hz frame-rate independent springs"),
+                DemoStrings.T("流畅过渡动画", "Smooth Animations"),
+                DemoStrings.T("跟手自然的弹性交互动效", "Responsive, fluid control transitions"),
                 MacIconGlyph.Sliders))
             .AddItem(new MacCheckBoxListItem(
                 "dpi",
-                DemoStrings.T("多显示器 Retina DPI", "Per-Monitor Retina DPI"),
-                DemoStrings.T("清晰锐利的 1x / 2x / 3x 矢量缩放", "Crisp 1x / 2x / 3x scaling"),
+                DemoStrings.T("高分屏清晰显示", "High-DPI Crispness"),
+                DemoStrings.T("在 1x / 2x / 3x 屏幕上都清晰锐利", "Sharp rendering on 1x / 2x / 3x displays"),
                 MacIconGlyph.Check));
         checkList.CheckedValues = new[] { "squircle", "blur", "oklch", "springs" };
         checkList.CheckedChanged += checkedIds =>
             status.Text = DemoStrings.F(
-                "MacCheckBoxList 已启用 {0} / {1} 项渲染特性。",
-                "MacCheckBoxList enabled {0} of {1} features.",
+                "已勾选 {0} / {1} 项特性。",
+                "Enabled {0} of {1} highlights.",
                 checkedIds.Count,
                 checkList.Items.Count);
 
         var transfer = new MacTransfer(
-            DemoStrings.T("可选扩展模块", "Available Packages"),
-            DemoStrings.T("已包含在工作台", "Included in Studio"))
+            DemoStrings.T("可选功能模块", "Available Modules"),
+            DemoStrings.T("已添加到项目", "Added to Project"))
         {
             ShowSearch = true,
-            SearchPlaceholder = DemoStrings.T("筛选模块...", "Filter packages..."),
+            SearchPlaceholder = DemoStrings.T("筛选模块...", "Filter modules..."),
             ShowAlternatingRows = true,
             Height = 304f
         };
         transfer.SetSourceItems(new[]
         {
-            new MacSelectOption("vulkan", DemoStrings.T("Vulkan 后端探测支持", "Vulkan Probe Support")),
-            new MacSelectOption("telemetry", DemoStrings.T("OpenTelemetry 遥测导出", "OpenTelemetry Exporter")),
-            new MacSelectOption("a11y", DemoStrings.T("旁白无障碍桥接（VoiceOver）", "VoiceOver Automation Bridge")),
-            new MacSelectOption("pdf", DemoStrings.T("矢量 PDF 快照导出器", "Vector PDF Snapshotter")),
-            new MacSelectOption("l10n", DemoStrings.T("RTL 与多语言本地化包", "RTL & Localization Pack")),
-            new MacSelectOption("themes", DemoStrings.T("Cupertino 复古主题包", "Cupertino Vintage Themes"))
+            new MacSelectOption("vulkan", DemoStrings.T("Vulkan 图形加速", "Vulkan Graphics Support")),
+            new MacSelectOption("telemetry", DemoStrings.T("运行指标导出", "Metrics Exporter")),
+            new MacSelectOption("a11y", DemoStrings.T("无障碍朗读支持", "Accessibility Support")),
+            new MacSelectOption("pdf", DemoStrings.T("PDF 导出工具", "PDF Export Tool")),
+            new MacSelectOption("l10n", DemoStrings.T("多语言资源包", "Language Pack")),
+            new MacSelectOption("themes", DemoStrings.T("经典主题合集", "Classic Themes"))
         });
         transfer.SetTargetItems(new[]
         {
-            new MacSelectOption("core", DemoStrings.T("MacUI.Sharp 核心引擎", "MacUI.Sharp Core")),
-            new MacSelectOption("skia", DemoStrings.T("MacUI.Sharp.Skia 渲染器", "MacUI.Sharp.Skia")),
-            new MacSelectOption("win32", DemoStrings.T("MacUI.Sharp.Win32 宿主", "MacUI.Sharp.Win32")),
-            new MacSelectOption("linux", DemoStrings.T("MacUI.Sharp.Linux 宿主", "MacUI.Sharp.Linux"))
+            new MacSelectOption("core", DemoStrings.T("MacUI.Sharp 核心控件", "MacUI.Sharp Core")),
+            new MacSelectOption("skia", DemoStrings.T("MacUI.Sharp.Skia 图形绘制", "MacUI.Sharp.Skia")),
+            new MacSelectOption("win32", DemoStrings.T("MacUI.Sharp.Win32 窗口支持", "MacUI.Sharp.Win32")),
+            new MacSelectOption("linux", DemoStrings.T("MacUI.Sharp.Linux 窗口支持", "MacUI.Sharp.Linux"))
         });
         transfer.Transferred += (src, dst) =>
         {

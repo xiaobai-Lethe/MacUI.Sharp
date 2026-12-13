@@ -175,8 +175,7 @@ html {
 .VPHero .image-src {
   border-radius: 16px;
   box-shadow: var(--macui-hero-shadow);
-  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: box-shadow 0.3s ease;
   max-width: min(100%, 480px);
   max-height: 360px;
   width: auto;
@@ -185,14 +184,16 @@ html {
 }
 
 .VPHero .image-src:hover {
-  transform: translateY(-3px) scale(1.012);
+  /* Keep VitePress centering transform untouched to prevent hover-teleport flicker */
+  box-shadow: 0 30px 68px -16px rgba(15, 23, 42, 0.3),
+    0 10px 26px -6px rgba(15, 23, 42, 0.14),
+    0 0 0 1px var(--macui-card-border-hover);
 }
 
 @media (min-width: 960px) {
   .VPHero.has-image .image-container {
     width: 480px;
     height: 360px;
-    transform: translate(-12px, -12px);
   }
 }
 
@@ -213,7 +214,6 @@ html {
 }
 
 .VPButton.brand:hover {
-  transform: translateY(-1.5px);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36),
     0 10px 24px -6px rgba(0, 122, 255, 0.65);
 }
@@ -226,7 +226,6 @@ html {
 }
 
 .VPButton.alt:hover {
-  transform: translateY(-1.5px);
   border-color: var(--macui-card-border-hover) !important;
   box-shadow: var(--macui-card-shadow);
 }
@@ -249,7 +248,6 @@ html {
 }
 
 .VPFeature:hover {
-  transform: translateY(-3px);
   background: var(--macui-card-bg-hover) !important;
   border-color: var(--macui-card-border-hover) !important;
   box-shadow: var(--macui-card-inset), var(--macui-card-shadow-hover);
@@ -345,7 +343,6 @@ html {
 }
 
 .macui-card:hover {
-  transform: translateY(-4px);
   background: var(--macui-card-bg-hover);
   border-color: var(--macui-card-border-hover);
   box-shadow: var(--macui-card-inset), var(--macui-card-shadow-hover);
@@ -486,7 +483,6 @@ html {
 
 .macui-pill-link.primary:hover {
   background: var(--vp-c-brand-2);
-  transform: translateY(-1px);
 }
 
 .macui-pill-link.secondary {
@@ -497,7 +493,6 @@ html {
 
 .macui-pill-link.secondary:hover {
   border-color: var(--macui-card-border-hover);
-  transform: translateY(-1px);
 }
 
 /* Responsive Breakpoints */

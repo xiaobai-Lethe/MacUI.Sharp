@@ -25,10 +25,10 @@ public static class ProStudioPage
         MacStackPanel page = DemoChrome.CreatePageRoot();
 
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("专业开发与实验性实验室", "Pro Studio & Experimental Labs"),
+            DemoStrings.T("进阶控件与实验功能", "Pro & Experimental"),
             DemoStrings.T(
-                "macOS 神奇最小化效果（实验性）、Xcode 代码编辑器、属性检查器、SVG 矢量图标、Finder 多栏视图与三栏工作台。",
-                "Experimental macOS Genie minimize/restore effect, Xcode code editor, inspector property grid, native SVG icons, Finder Miller columns, and collapsible 3-pane split workspace.")));
+                "体验窗口最小化动画、系统托盘通知、代码编辑器、属性面板、矢量图标、多级选择器和可折叠三栏布局。",
+                "Try smooth window minimize animations, system tray notifications, a code editor, property inspector, vector icons, and collapsible split panes.")));
 
         page.Add(BuildExperimentalGenieCard(ctx));
         page.Add(BuildCodeEditorAndKeyRecorderCard(ctx));
@@ -64,13 +64,14 @@ public static class ProStudioPage
 
         void RefreshWarpReadout(float p, MacWindowMinimizeEffect visualEffect)
         {
+            int pct = (int)Math.Round(p * 100f);
             string modeName = visualEffect == MacWindowMinimizeEffect.Scale
-                ? DemoStrings.T("缩放模式 (Scale)", "Scale Effect")
-                : DemoStrings.T("神奇 S 曲线 (Genie)", "Genie S-Curve");
+                ? DemoStrings.T("缩放效果", "Scale")
+                : DemoStrings.T("神奇效果", "Genie");
             warpReadout.Text = DemoStrings.F(
-                "形变进度 p = {0:F2} · {1} · 实时 MacGenieMeshCalculator 网格求解",
-                "Warp Progress p = {0:F2} · {1} · Live MacGenieMeshCalculator Mesh",
-                p,
+                "动画进度 {0}% · {1}预览",
+                "Progress {0}% · {1} preview",
+                pct,
                 modeName);
         }
 
@@ -89,14 +90,14 @@ public static class ProStudioPage
 
         // --- Left Column: Experimental Settings, Duration & System Tray Controls ---
         var badgesRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f).AddRange(
-            new MacTag(DemoStrings.T("实验性功能", "Experimental"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles),
-            new MacTag("Genie S-Curve", MacTagColor.Blue, icon: MacIconGlyph.Layers),
-            new MacTag("MacTrayIcon", MacTagColor.Green, icon: MacIconGlyph.Bell));
+            new MacTag(DemoStrings.T("实验功能", "Experimental"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles),
+            new MacTag(DemoStrings.T("神奇效果", "Genie Effect"), MacTagColor.Blue, icon: MacIconGlyph.Layers),
+            new MacTag(DemoStrings.T("系统托盘", "System Tray"), MacTagColor.Green, icon: MacIconGlyph.Bell));
 
         var expCaption = new MacLabel(
             DemoStrings.T(
-                "开启实验性神奇效果后，点击标题栏黄色最小化按钮或从任务栏恢复窗口时，将通过透明分层窗口实时渲染真实的 macOS 2 阶段 S 曲线网格变形动画。",
-                "When enabled, minimizing the window or restoring from the taskbar renders a real transparent S-curve triangle-mesh Genie deformation animation."),
+                "开启后，点击左上角黄色最小化按钮或从任务栏还原窗口时，就能看到类似 macOS 的柔和曲线收起与展开动画。",
+                "When enabled, minimizing or restoring the window plays a smooth curved macOS-style Genie animation."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true,
@@ -105,7 +106,7 @@ public static class ProStudioPage
 
         var genieSwitch = new MacSwitch(
             ctx.MinimizeEffect != MacWindowMinimizeEffect.None,
-            DemoStrings.T("开启神奇最小化/恢复效果（Genie Effect）", "Enable Genie Minimize & Restore Effect"),
+            DemoStrings.T("开启神奇最小化效果", "Enable Genie Minimize Effect"),
             ControlSize.Regular);
         genieSwitch.SnapAnimation();
 
@@ -124,7 +125,7 @@ public static class ProStudioPage
         };
 
         var modeLabel = new MacLabel(
-            DemoStrings.T("最小化过渡效果模式", "Minimize Transition Mode"),
+            DemoStrings.T("最小化动画样式", "Minimize Animation Style"),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
@@ -141,7 +142,7 @@ public static class ProStudioPage
         modeSeg.SnapAnimation();
 
         var durationLabel = new MacLabel(
-            DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ctx.MinimizeEffectDurationMs),
+            DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ctx.MinimizeEffectDurationMs),
             MacTypographyRole.Caption1)
         {
             FontWeight = MacFontWeight.SemiBold
@@ -151,12 +152,12 @@ public static class ProStudioPage
 
         var traySwitch = new MacSwitch(
             ctx.IsTrayIconVisible,
-            DemoStrings.T("系统托盘图标（MacTrayIcon）", "System Tray Icon (MacTrayIcon)"),
+            DemoStrings.T("显示系统托盘图标", "Show System Tray Icon"),
             ControlSize.Small);
         traySwitch.SnapAnimation();
 
         var previewBtn = new MacPushButton(
-            DemoStrings.T("立即演示神奇效果", "Preview Genie Effect"),
+            DemoStrings.T("立即预览动画", "Preview Animation"),
             MacButtonVariant.Primary,
             ControlSize.Small)
         {
@@ -165,7 +166,7 @@ public static class ProStudioPage
         previewBtn.Clicked += () => ctx.PlayMinimizeEffectPreview();
 
         var drawerBtn = new MacPushButton(
-            DemoStrings.T("打开检查器设置", "Open Settings Drawer"),
+            DemoStrings.T("打开外观与设置", "Open Settings"),
             MacButtonVariant.Secondary,
             ControlSize.Small)
         {
@@ -174,7 +175,7 @@ public static class ProStudioPage
         drawerBtn.Clicked += () => ctx.OpenDrawer();
 
         var trayToastBtn = new MacPushButton(
-            DemoStrings.T("发送托盘气泡通知", "Send Tray Toast"),
+            DemoStrings.T("发送托盘通知", "Send Tray Notice"),
             MacButtonVariant.Secondary,
             ControlSize.Small)
         {
@@ -206,7 +207,7 @@ public static class ProStudioPage
         durationSlider.ValueChanged += v =>
         {
             int ms = (int)Math.Round(v);
-            durationLabel.Text = DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ms);
+            durationLabel.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ms);
             if (syncingExp) return;
             ctx.SetMinimizeEffectDuration(ms);
         };
@@ -226,7 +227,7 @@ public static class ProStudioPage
                 genieSwitch.IsOn = effect != MacWindowMinimizeEffect.None;
                 modeSeg.SelectedIndex = EffectToSegmentIndex(effect);
                 durationSlider.Value = MathHelper.Clamp(ms, 200, 650);
-                durationLabel.Text = DemoStrings.F("动画时长：{0} ms", "Duration: {0} ms", ms);
+                durationLabel.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", ms);
                 traySwitch.IsOn = trayOn;
 
                 MacWindowMinimizeEffect diagramEffect = effect == MacWindowMinimizeEffect.Scale
@@ -253,10 +254,10 @@ public static class ProStudioPage
             trayPill);
 
         return new MacCard(
-            DemoStrings.T("实验性功能：神奇最小化效果与系统托盘", "Experimental Features · macOS Genie Effect & System Tray"),
+            DemoStrings.T("窗口最小化动画与系统托盘", "Window Minimize Effects & System Tray"),
             DemoStrings.T(
-                "C1 连续余弦 S 曲线网格变形预览、全局窗口过渡设置与原生桌面托盘气泡通知",
-                "Interactive raised-cosine S-curve mesh visualizer, live window transition controls, and native desktop tray integration"))
+                "开启后窗口最小化与还原会呈现柔和的曲线缩放动画，并支持系统托盘通知",
+                "Smooth curved minimize/restore animations with system tray notifications"))
         {
             Content = DemoChrome.CreateWeightedTwoColumnGrid(leftCol, rightCol, 1.25f, 0.95f, 18f)
         };
@@ -330,9 +331,9 @@ public static class ProStudioPage
         const string MarkdownSnippet =
             "# MacUI.Sharp Pro Studio\n\n" +
             "Built for **.NET Framework 4.8** and **.NET 8 – 11** with zero warnings.\n\n" +
-            "- `MacCodeEditor` — Xcode syntax palettes, bracket matching & search highlight\n" +
-            "- `MacPropertyGrid` — Collapsible inspector categories & 7 live editors\n" +
-            "- `MacSvgIcon` — Pure-C# W3C SVG `d` path parser + 26 SF presets\n\n" +
+            "- `MacCodeEditor` — Syntax highlighting, bracket matching & search highlight\n" +
+            "- `MacPropertyGrid` — Collapsible categories & 7 built-in property editors\n" +
+            "- `MacSvgIcon` — Built-in vector icons with 26 crisp presets\n\n" +
             "```csharp\n" +
             "var icon = new MacSvgIcon(MacSvgPresets.Sparkles, 48f);\n" +
             "```";
@@ -355,13 +356,13 @@ public static class ProStudioPage
         };
         langSeg.SnapAnimation();
 
-        var searchField = new MacSearchField(DemoStrings.T("搜索代码并高亮匹配词...", "Highlight query in code..."))
+        var searchField = new MacSearchField(DemoStrings.T("搜索代码关键字...", "Find in code..."))
         {
             Size = ControlSize.Small,
             MinWidth = 170f
         };
 
-        var matchChip = new DemoChrome.StatusChip(DemoStrings.T("0 匹配", "0 hits"), highlight: false);
+        var matchChip = new DemoChrome.StatusChip(DemoStrings.T("0 处匹配", "0 hits"), highlight: false);
 
         var readOnlySwitch = new MacSwitch(
             false,
@@ -378,12 +379,12 @@ public static class ProStudioPage
         {
             int hits = codeEditor.HighlightMatchCount;
             matchChip.Text = string.IsNullOrEmpty(codeEditor.HighlightQuery)
-                ? DemoStrings.T("搜索就绪", "Search")
-                : DemoStrings.F("{0} 匹配", "{0} hits", hits);
+                ? DemoStrings.T("搜索", "Search")
+                : DemoStrings.F("{0} 处匹配", "{0} hits", hits);
 
             editorStatusLabel.Text = DemoStrings.F(
-                "行 {0}, 列 {1} · 共 {2} 行 · 语言：{3} · {4}",
-                "Ln {0}, Col {1} · {2} lines · Language: {3} · {4}",
+                "第 {0} 行，第 {1} 列 · 共 {2} 行 · {3} · {4}",
+                "Ln {0}, Col {1} · {2} lines · {3} · {4}",
                 codeEditor.CaretLine + 1,
                 codeEditor.CaretColumn + 1,
                 codeEditor.LineCount,
@@ -463,14 +464,14 @@ public static class ProStudioPage
 
         recorderHeader.Add(
             new MacLabel(
-                DemoStrings.T("快捷键录制器（MacKeyRecorder）", "Shortcut Recorders (MacKeyRecorder)"),
+                DemoStrings.T("快捷键录制（MacKeyRecorder）", "Shortcut Recorder (MacKeyRecorder)"),
                 MacTypographyRole.Headline),
             0,
             0);
 
         var macSymbolsSwitch = new MacSwitch(
             true,
-            DemoStrings.T("macOS 符号键帽 (⌘⇧K)", "Mac Symbols (⌘⇧K)"),
+            DemoStrings.T("使用 macOS 键帽符号 (⌘⇧K)", "Mac Keycap Symbols (⌘⇧K)"),
             ControlSize.Small);
         macSymbolsSwitch.SnapAnimation();
         recorderHeader.Add(macSymbolsSwitch, 0, 1);
@@ -513,8 +514,8 @@ public static class ProStudioPage
         void RefreshRecorderReadout(string? recentAction = null)
         {
             string summary = DemoStrings.F(
-                "当前快捷键：聚光灯 {0} · 构建 {1} · 切换神奇效果 {2}",
-                "Active Shortcuts: Spotlight {0} · Build {1} · Toggle Genie {2}",
+                "当前快捷键：快捷搜索 {0} · 构建项目 {1} · 神奇效果 {2}",
+                "Shortcuts: Quick Search {0} · Build {1} · Genie {2}",
                 FormatBinding(spotlightRecorder),
                 FormatBinding(buildRecorder),
                 FormatBinding(genieRecorder));
@@ -541,8 +542,8 @@ public static class ProStudioPage
             };
         }
 
-        WireRecorder(spotlightRecorder, DemoStrings.T("聚光灯搜索", "Spotlight"));
-        WireRecorder(buildRecorder, DemoStrings.T("构建解决方案", "Build Solution"));
+        WireRecorder(spotlightRecorder, DemoStrings.T("快捷搜索", "Quick Search"));
+        WireRecorder(buildRecorder, DemoStrings.T("构建项目", "Build Project"));
         WireRecorder(genieRecorder, DemoStrings.T("切换神奇效果", "Toggle Genie"));
 
         macSymbolsSwitch.Toggled += useMac =>
@@ -576,22 +577,22 @@ public static class ProStudioPage
 
         recorderGrid.Add(
             MakeRecorderCard(
-                DemoStrings.T("聚光灯命令面板", "Spotlight Palette"),
-                DemoStrings.T("全局搜索与指令跳转", "Quick open & commands"),
+                DemoStrings.T("快捷搜索", "Quick Search"),
+                DemoStrings.T("搜索页面与快捷操作", "Search pages & commands"),
                 spotlightRecorder),
             0,
             0);
         recorderGrid.Add(
             MakeRecorderCard(
-                DemoStrings.T("构建解决方案", "Build Solution"),
-                DemoStrings.T("编译 5 个目标框架", "Compile all 5 TFMs"),
+                DemoStrings.T("构建项目", "Build Project"),
+                DemoStrings.T("编译所有支持版本", "Compile all target frameworks"),
                 buildRecorder),
             0,
             1);
         recorderGrid.Add(
             MakeRecorderCard(
-                DemoStrings.T("切换神奇最小化", "Toggle Genie Effect"),
-                DemoStrings.T("快速开关 S 曲线动画", "Toggle S-curve warp"),
+                DemoStrings.T("切换神奇效果", "Toggle Genie Effect"),
+                DemoStrings.T("快速开启或关闭窗口动画", "Turn minimize animation on/off"),
                 genieRecorder),
             0,
             2);
@@ -606,10 +607,10 @@ public static class ProStudioPage
             recorderReadout);
 
         return new MacCard(
-            DemoStrings.T("MacCodeEditor · MacKeyRecorder 代码与快捷键实验室", "Xcode Code Editor & Shortcut Recorders"),
+            DemoStrings.T("代码编辑器与快捷键录制（MacCodeEditor · MacKeyRecorder）", "Code Editor & Shortcut Recorder"),
             DemoStrings.T(
-                "支持 C#/JSON/SQL/XML/Markdown 语法高亮、搜索词琥珀色高亮、括号匹配与 macOS 系统级键帽录制",
-                "Multi-language Xcode syntax highlighting, live amber search highlights, matching brackets, and tactile macOS keycap shortcut capture"))
+                "支持多种语言高亮、搜索定位、括号匹配，以及自定义键盘快捷键录制",
+                "Multi-language syntax highlighting, live search highlights, bracket matching, and shortcut capture"))
         {
             Content = body
         };
@@ -642,7 +643,7 @@ public static class ProStudioPage
         float activeRotation = 0f;
         bool activeStrokeMode = true;
         MacColor activeTint = MacColor.FromHex("#007AFF");
-        string activeCaption = DemoStrings.T("原生矢量图标", "Native SVG Vector");
+        string activeCaption = DemoStrings.T("矢量图标", "Vector Icon");
 
         var heroSvg = new MacSvgIcon(activePreset, activeSize)
         {
@@ -720,51 +721,51 @@ public static class ProStudioPage
         }
 
         // --- Left: MacPropertyGrid featuring ALL 7 MacPropertyKind types ---
-        string catAsset = DemoStrings.T("矢量资源", "Vector Asset");
-        string catGeometry = DemoStrings.T("几何变换", "Geometry");
-        string catAppearance = DemoStrings.T("外观着色", "Appearance");
+        string catAsset = DemoStrings.T("图标信息", "Icon Info");
+        string catGeometry = DemoStrings.T("尺寸与旋转", "Size & Transform");
+        string catAppearance = DemoStrings.T("颜色与样式", "Style & Color");
 
         var presetProp = new MacPropertyItem(
             key: "preset",
-            displayName: DemoStrings.T("SVG 预设", "SVG Preset"),
+            displayName: DemoStrings.T("内置图标", "Icon Preset"),
             category: catAsset,
             kind: MacPropertyKind.Choice,
             value: activePreset,
             description: DemoStrings.T(
-                "点击右侧选项胶囊在 12 个精选 SF 风格矢量预设间循环切换。",
-                "Click the choice pill to cycle through 12 curated SF-style SVG vector presets."),
+                "点击右侧选项，在 12 个内置矢量图标之间循环切换。",
+                "Click the choice pill to cycle through 12 built-in vector icons."),
             choices: curatedPresets);
 
         var labelProp = new MacPropertyItem(
             key: "label",
-            displayName: DemoStrings.T("标题标签", "Label"),
+            displayName: DemoStrings.T("显示名称", "Title"),
             category: catAsset,
             kind: MacPropertyKind.Text,
             value: activeCaption,
             description: DemoStrings.T(
-                "点击文本框即可就地编辑右侧 SVG 展示卡片标题，按 Enter 确认。",
-                "Click the inline text editor to rename the SVG preview card title live."));
+                "直接点击修改右侧预览卡片的标题，按回车确认。",
+                "Click to edit the preview card title inline and press Enter."));
 
         var viewBoxProp = new MacPropertyItem(
             key: "viewbox",
-            displayName: "ViewBox",
+            displayName: DemoStrings.T("画布尺寸", "Canvas Size"),
             category: catAsset,
             kind: MacPropertyKind.ReadOnly,
             value: "24 × 24",
             description: DemoStrings.T(
-                "标准 24×24 SVG 源矢量坐标空间，支持任意倍数 Retina 无损缩放。",
-                "Standard 24×24 source SVG coordinate space scaled cleanly to any Retina DPI."),
+                "标准 24×24 矢量画布，放大到任意尺寸依然清晰锐利。",
+                "Standard 24×24 vector canvas that stays crisp at any scale."),
             isReadOnly: true);
 
         var sizeProp = new MacPropertyItem(
             key: "size",
-            displayName: DemoStrings.T("图标尺寸", "Icon Size"),
+            displayName: DemoStrings.T("图标大小", "Icon Size"),
             category: catGeometry,
             kind: MacPropertyKind.Slider,
             value: activeSize,
             description: DemoStrings.T(
-                "拖动滑块在 24–72 pt 范围内实时缩放矢量图标，路径永不锯齿。",
-                "Drag the slider from 24 to 72 pt to scale the resolution-independent SVG icon."),
+                "拖动滑块在 24–72 pt 之间调整图标大小。",
+                "Drag the slider from 24 to 72 pt to resize the icon."),
             minValue: 24f,
             maxValue: 72f,
             step: 2f,
@@ -772,13 +773,13 @@ public static class ProStudioPage
 
         var strokeWidthProp = new MacPropertyItem(
             key: "strokeWidth",
-            displayName: DemoStrings.T("描边线宽", "Stroke Width"),
+            displayName: DemoStrings.T("线条粗细", "Line Width"),
             category: catGeometry,
             kind: MacPropertyKind.Number,
             value: activeStrokeWidth,
             description: DemoStrings.T(
-                "使用步进器在 1.0–4.0 px 之间微调矢量轮廓描边粗细。",
-                "Step the vector outline thickness between 1.0 and 4.0 px in stroke mode."),
+                "微调描边线条的粗细（1.0–4.0 px）。",
+                "Adjust the outline stroke thickness between 1.0 and 4.0 px."),
             minValue: 1.0f,
             maxValue: 4.0f,
             step: 0.2f,
@@ -791,8 +792,8 @@ public static class ProStudioPage
             kind: MacPropertyKind.Slider,
             value: activeRotation,
             description: DemoStrings.T(
-                "绕中心点顺时针旋转 0°–360°，实时重绘 SVG 矢量路径。",
-                "Rotate clockwise around icon center from 0° to 360° with real-time redraw."),
+                "在 0°–360° 之间自由旋转图标方向。",
+                "Rotate the icon clockwise from 0° to 360°."),
             minValue: 0f,
             maxValue: 360f,
             step: 5f,
@@ -800,23 +801,23 @@ public static class ProStudioPage
 
         var strokeModeProp = new MacPropertyItem(
             key: "strokeMode",
-            displayName: DemoStrings.T("描边轮廓模式", "Stroke Outline"),
+            displayName: DemoStrings.T("线条描边样式", "Outline Style"),
             category: catAppearance,
             kind: MacPropertyKind.Toggle,
             value: activeStrokeMode,
             description: DemoStrings.T(
-                "开启为 SF Symbols 线性描边轮廓，关闭则渲染实心矢量剪影。",
-                "Toggle between crisp SF-Symbols-style stroke outlines and solid filled silhouettes."));
+                "开启后显示清爽的线条轮廓，关闭则显示实心填充。",
+                "Show crisp outline strokes when on, or a solid filled icon when off."));
 
         var tintProp = new MacPropertyItem(
             key: "tint",
-            displayName: DemoStrings.T("着色颜色", "Tint Color"),
+            displayName: DemoStrings.T("图标颜色", "Icon Color"),
             category: catAppearance,
             kind: MacPropertyKind.Color,
             value: activeTint,
             description: DemoStrings.T(
-                "点击右侧色板在 Apple 系统语义色调间切换矢量图标着重色。",
-                "Click the color well to cycle through Apple system tint swatches."));
+                "点击色块切换不同的系统强调色。",
+                "Click the color swatch to switch tint colors."));
 
         var propertyGrid = new MacPropertyGrid
         {
@@ -890,7 +891,7 @@ public static class ProStudioPage
         };
 
         var galleryHeader = new MacLabel(
-            DemoStrings.T("MacSvgPresets 内置矢量库（点击任意图标加载）", "MacSvgPresets Curated Gallery (Click to load)"),
+            DemoStrings.T("内置图标库（点击即可切换预览）", "Icon Library (Click to preview)"),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
@@ -918,7 +919,7 @@ public static class ProStudioPage
                 }
                 ApplyHeroSvgState();
                 ctx.ToastManager.Show(
-                    DemoStrings.F("已加载 SVG 预设：{0}", "Loaded SVG Preset: {0}", presetName),
+                    DemoStrings.F("已切换图标：{0}", "Switched icon: {0}", presetName),
                     MacAlertSeverity.Info,
                     1.6);
             };
@@ -932,10 +933,10 @@ public static class ProStudioPage
             .AddRange(heroCard, galleryHeader, galleryWrap);
 
         return new MacCard(
-            DemoStrings.T("MacPropertyGrid · MacSvgIcon 属性检查器与矢量工作室", "Xcode Property Grid & Native SVG Vector Studio"),
+            DemoStrings.T("属性面板与矢量图标（MacPropertyGrid · MacSvgIcon）", "Property Inspector & Vector Icons"),
             DemoStrings.T(
-                "左侧属性检查器覆盖全部 7 种编辑器类型（Choice/Slider/Number/Toggle/Color/Text/ReadOnly），实时驱动右侧 SVG 矢量画布",
-                "All 7 MacPropertyGrid editor kinds driving a live pure-C# W3C SVG vector icon studio & preset gallery"))
+                "在左侧调整图标的样式、大小、颜色和角度，右侧实时预览变化",
+                "Edit icon style, size, color, and rotation on the left with instant preview on the right"))
         {
             Content = DemoChrome.CreateWeightedTwoColumnGrid(propertyGrid, rightCol, 1.15f, 1.0f, 18f)
         };
@@ -986,7 +987,7 @@ public static class ProStudioPage
         regionCascader.SelectByValues(new[] { "cn", "sh", "pudong" });
 
         var archCascader = new MacCascader(
-            DemoStrings.T("请选择架构模块...", "Select module..."),
+            DemoStrings.T("请选择功能模块...", "Select module..."),
             ControlSize.Regular)
         {
             ExpandOnHover = true,
@@ -1037,8 +1038,8 @@ public static class ProStudioPage
                 : archCascader.DisplayText;
 
             cascaderReadout.Text = DemoStrings.F(
-                "当前级联路径 · 地区：{0}   |   架构：{1}",
-                "Breadcrumb Selection · Region: {0}   |   Architecture: {1}",
+                "当前已选 · 地区：{0}   |   模块：{1}",
+                "Selected · Region: {0}   |   Module: {1}",
                 rText,
                 aText);
         }
@@ -1049,14 +1050,14 @@ public static class ProStudioPage
 
         var regionCol = new MacStackPanel(MacOrientation.Vertical, 6f).AddRange(
             new MacLabel(
-                DemoStrings.T("地区级联选择（IsSearchable = true，可输入搜索）", "Region Cascader (IsSearchable = true)"),
+                DemoStrings.T("地区多级选择（支持搜索）", "Region Picker (Searchable)"),
                 MacTypographyRole.Caption1)
             { FontWeight = MacFontWeight.SemiBold },
             regionCascader);
 
         var archCol = new MacStackPanel(MacOrientation.Vertical, 6f).AddRange(
             new MacLabel(
-                DemoStrings.T("架构模块级联（ExpandOnHover = true，悬停展开）", "Architecture Cascader (ExpandOnHover = true)"),
+                DemoStrings.T("模块多级选择（悬停自动展开）", "Module Picker (Expand on Hover)"),
                 MacTypographyRole.Caption1)
             { FontWeight = MacFontWeight.SemiBold },
             archCascader);
@@ -1079,63 +1080,63 @@ public static class ProStudioPage
 
         string kKind = DemoStrings.T("类型", "Kind");
         string kSize = DemoStrings.T("大小", "Size");
-        string kTfms = DemoStrings.T("目标框架", "Target TFMs");
+        string kTfms = DemoStrings.T("支持版本", "Frameworks");
         string kModified = DemoStrings.T("修改日期", "Modified");
 
-        var srcFolder = new MacColumnItem("src", "src", DemoStrings.T("核心源码目录", "Source Root"), MacIconGlyph.Folder, isFolder: true)
+        var srcFolder = new MacColumnItem("src", "src", DemoStrings.T("源码目录", "Source Code"), MacIconGlyph.Folder, isFolder: true)
             .AddChild(new MacColumnItem("core", "MacUI.Sharp", DemoStrings.T("核心控件库", "Core UI Library"), MacIconGlyph.Folder, isFolder: true)
                 .AddChild(new MacColumnItem("code-editor", "MacCodeEditor.cs", "C# Source", MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
-                    .WithMetadata(kKind, DemoStrings.T("Xcode 代码编辑器", "Xcode Code Editor"))
+                    .WithMetadata(kKind, DemoStrings.T("代码编辑器", "Code Editor"))
                     .WithMetadata(kSize, "94 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
                 .AddChild(new MacColumnItem("prop-grid", "MacPropertyGrid.cs", "C# Source", MacIconGlyph.Sliders, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
-                    .WithMetadata(kKind, DemoStrings.T("Xcode 属性检查器", "Inspector Property Grid"))
+                    .WithMetadata(kKind, DemoStrings.T("属性检查面板", "Property Inspector"))
                     .WithMetadata(kSize, "68 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
                 .AddChild(new MacColumnItem("svg-icon", "MacSvgIcon.cs", "C# Source", MacIconGlyph.Palette, isFolder: false, accentTag: MacColor.FromHex("#FF2D55"))
-                    .WithMetadata(kKind, DemoStrings.T("W3C SVG 路径渲染器", "W3C SVG Vector Icon"))
+                    .WithMetadata(kKind, DemoStrings.T("矢量图标控件", "Vector Icon Control"))
                     .WithMetadata(kSize, "36 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
                 .AddChild(new MacColumnItem("transitions", "WindowTransitions.cs", "C# Source", MacIconGlyph.Layers, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
-                    .WithMetadata(kKind, DemoStrings.T("神奇效果网格求解器", "Genie Mesh Solver"))
+                    .WithMetadata(kKind, DemoStrings.T("窗口最小化动画", "Window Minimize Effects"))
                     .WithMetadata(kSize, "19 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13")))
-            .AddChild(new MacColumnItem("skia", "MacUI.Sharp.Skia", DemoStrings.T("Skia 渲染后端", "Skia Backend"), MacIconGlyph.Folder, isFolder: true)
+            .AddChild(new MacColumnItem("skia", "MacUI.Sharp.Skia", DemoStrings.T("Skia 图形绘制", "Skia Graphics"), MacIconGlyph.Folder, isFolder: true)
                 .AddChild(new MacColumnItem("sk-canvas", "SkiaMacCanvas.cs", "SkiaSharp 3", MacIconGlyph.Palette, isFolder: false, accentTag: MacColor.FromHex("#FF9500"))
-                    .WithMetadata(kKind, DemoStrings.T("GPU/软件混合画布", "Hybrid GPU/CPU Canvas"))
+                    .WithMetadata(kKind, DemoStrings.T("图形绘制画布", "Graphics Canvas"))
                     .WithMetadata(kSize, "42 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-12"))
-                .AddChild(new MacColumnItem("sk-genie", "SkiaGenieOverlay.cs", "Shader Pass", MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
-                    .WithMetadata(kKind, DemoStrings.T("透明网格变形渲染", "Transparent Mesh Warp"))
+                .AddChild(new MacColumnItem("sk-genie", "SkiaGenieOverlay.cs", "Animation", MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
+                    .WithMetadata(kKind, DemoStrings.T("曲线动画绘制", "Curved Animation Layer"))
                     .WithMetadata(kSize, "24 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13")))
-            .AddChild(new MacColumnItem("platform", "MacUI.Sharp.Platform", DemoStrings.T("原生宿主层", "OS Platform Hosts"), MacIconGlyph.Folder, isFolder: true)
+            .AddChild(new MacColumnItem("platform", "MacUI.Sharp.Platform", DemoStrings.T("系统窗口支持", "Platform Support"), MacIconGlyph.Folder, isFolder: true)
                 .AddChild(new MacColumnItem("tray-host", "Win32TrayIcon.cs", "Win32 API", MacIconGlyph.Bell, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
-                    .WithMetadata(kKind, DemoStrings.T("系统托盘与气泡通知", "Native Tray & Toast"))
+                    .WithMetadata(kKind, DemoStrings.T("系统托盘与通知", "System Tray & Notices"))
                     .WithMetadata(kSize, "18 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
                 .AddChild(new MacColumnItem("x11-host", "LinuxX11Window.cs", "X11 / EGL", MacIconGlyph.Shield, isFolder: false, accentTag: MacColor.FromHex("#5AC8FA"))
-                    .WithMetadata(kKind, DemoStrings.T("Linux X11 原生宿主", "Linux X11 Native Host"))
+                    .WithMetadata(kKind, DemoStrings.T("Linux 桌面窗口", "Linux Desktop Window"))
                     .WithMetadata(kSize, "31 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-12")));
 
         var samplesFolder = new MacColumnItem("samples", "samples", DemoStrings.T("示例应用", "Demo Apps"), MacIconGlyph.Folder, isFolder: true)
-            .AddChild(new MacColumnItem("demo", "MacUI.Sharp.Demo", DemoStrings.T("14 页全量工作台", "14-Page Studio"), MacIconGlyph.Folder, isFolder: true)
+            .AddChild(new MacColumnItem("demo", "MacUI.Sharp.Demo", DemoStrings.T("14 页示例应用", "14-Page Demo App"), MacIconGlyph.Folder, isFolder: true)
                 .AddChild(new MacColumnItem("pro-page", "ProStudioPage.cs", "Page 14", MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
-                    .WithMetadata(kKind, DemoStrings.T("专业与实验性实验室", "Pro & Experimental Labs"))
+                    .WithMetadata(kKind, DemoStrings.T("进阶控件与实验功能", "Pro & Experimental"))
                     .WithMetadata(kSize, "34 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
-                .AddChild(new MacColumnItem("shell", "ShowcaseWindowFactory.cs", "Studio Shell", MacIconGlyph.Overview, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
-                    .WithMetadata(kKind, DemoStrings.T("工作台主窗口框架", "Studio Window Shell"))
+                .AddChild(new MacColumnItem("shell", "ShowcaseWindowFactory.cs", "Demo Shell", MacIconGlyph.Overview, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
+                    .WithMetadata(kKind, DemoStrings.T("示例主窗口", "Main Demo Window"))
                     .WithMetadata(kSize, "54 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13")));
@@ -1143,12 +1144,12 @@ public static class ProStudioPage
         var testsFolder = new MacColumnItem("tests", "tests", DemoStrings.T("自动化测试", "Unit Tests"), MacIconGlyph.Folder, isFolder: true)
             .AddChild(new MacColumnItem("unit-tests", "MacUI.Sharp.Tests", "xUnit", MacIconGlyph.Folder, isFolder: true)
                 .AddChild(new MacColumnItem("genie-tests", "GenieMeshCalculatorTests.cs", "xUnit Suite", MacIconGlyph.Check, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
-                    .WithMetadata(kKind, DemoStrings.T("神奇效果数学单元测试", "Genie Math Tests"))
+                    .WithMetadata(kKind, DemoStrings.T("动画计算测试", "Animation Math Tests"))
                     .WithMetadata(kSize, "16 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
                 .AddChild(new MacColumnItem("ctrl-tests", "ProControlsTests.cs", "xUnit Suite", MacIconGlyph.Check, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
-                    .WithMetadata(kKind, DemoStrings.T("全控件交互测试集", "Controls Test Suite"))
+                    .WithMetadata(kKind, DemoStrings.T("控件交互测试", "Control Tests"))
                     .WithMetadata(kSize, "62 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13")));
@@ -1165,7 +1166,7 @@ public static class ProStudioPage
         {
             if (path.Count == 0)
             {
-                finderPathLabel.Text = DemoStrings.T("Finder 路径：根目录", "Finder Path: /");
+                finderPathLabel.Text = DemoStrings.T("当前路径：/", "Path: /");
                 return;
             }
 
@@ -1176,7 +1177,7 @@ public static class ProStudioPage
                 sb.Append(path[i].Title);
             }
 
-            finderPathLabel.Text = DemoStrings.F("Finder 路径：{0}", "Finder Path: {0}", sb.ToString());
+            finderPathLabel.Text = DemoStrings.F("当前路径：{0}", "Path: {0}", sb.ToString());
         }
 
         RefreshFinderPath(columnView.SelectedPath);
@@ -1187,7 +1188,7 @@ public static class ProStudioPage
 
         var previewToggle = new MacSwitch(
             true,
-            DemoStrings.T("右侧预览检查器", "Preview Column"),
+            DemoStrings.T("显示右侧详情栏", "Show Preview Pane"),
             ControlSize.Small);
         previewToggle.SnapAnimation();
         previewToggle.Toggled += show => columnView.ShowPreviewColumn = show;
@@ -1207,10 +1208,10 @@ public static class ProStudioPage
             columnView);
 
         return new MacCard(
-            DemoStrings.T("MacCascader · MacColumnView 多级联与 Finder 多栏浏览器", "Finder Miller Columns & Multi-Level Cascader"),
+            DemoStrings.T("多级选择器与多栏浏览器（MacCascader · MacColumnView）", "Multi-Level Picker & Column Browser"),
             DemoStrings.T(
-                "双模式多级联下拉选择器（实时搜索 / 悬停展开），以及带右侧元信息预览栏的原生 Finder 三栏视图",
-                "Searchable & hover-expanding MacCascader dropdowns paired with an interactive Finder NSBrowser column view"))
+                "支持搜索和悬停展开的多级下拉，以及类似访达（Finder）的多栏文件浏览",
+                "Searchable & hover-expanding dropdowns paired with a Finder-style column browser"))
         {
             Content = body
         };
@@ -1225,7 +1226,7 @@ public static class ProStudioPage
 
         // --- Trailing Pane: Header + Bidirectional Smooth MacScrollViewer hosting 680x340 Blueprint Grid ---
         var detailTitle = new MacLabel(
-            DemoStrings.T("神奇效果 S 曲线架构蓝图", "Genie S-Curve Architecture Blueprint"),
+            DemoStrings.T("窗口动画结构图", "Animation Layout Canvas"),
             MacTypographyRole.Callout)
         {
             FontWeight = MacFontWeight.SemiBold
@@ -1235,7 +1236,7 @@ public static class ProStudioPage
 
         var blueprintCanvas = new BlueprintCanvasBox
         {
-            ActiveTitle = DemoStrings.T("MacUI.Sharp 网格蓝图", "MacUI.Sharp Mesh Blueprint"),
+            ActiveTitle = DemoStrings.T("窗口动画结构图", "Animation Layout Canvas"),
             ZoomPercent = 100
         };
 
@@ -1272,10 +1273,10 @@ public static class ProStudioPage
             ShowAlternatingRows = true
         };
         middleList
-            .AddItem(new MacListItem("genie", DemoStrings.T("神奇 S 曲线网格", "Genie S-Curve Mesh"), DemoStrings.T("24×32 顶点变形", "24×32 tessellation"), "360ms", MacIconGlyph.Sparkles))
-            .AddItem(new MacListItem("glass", DemoStrings.T("液态玻璃折射管线", "Liquid Glass Optics"), DemoStrings.T("高斯模糊 + 高光边", "Blur + specular rim"), "26.0", MacIconGlyph.Layers))
-            .AddItem(new MacListItem("scroll", DemoStrings.T("双向平滑滚动视口", "Bidirectional Scroll"), DemoStrings.T("指数阻尼 + 双滚动条", "Smooth damping + XY"), "120Hz", MacIconGlyph.Sliders))
-            .AddItem(new MacListItem("net48", DemoStrings.T("五框架兼容矩阵", "5-TFM Matrix"), "net48 – net11.0", "0 warn", MacIconGlyph.Check));
+            .AddItem(new MacListItem("genie", DemoStrings.T("神奇最小化动画", "Genie Animation"), DemoStrings.T("柔和曲线收起与展开", "Smooth curved minimize"), "360ms", MacIconGlyph.Sparkles))
+            .AddItem(new MacListItem("glass", DemoStrings.T("液态玻璃外观", "Liquid Glass"), DemoStrings.T("背景模糊与柔和亮边", "Soft blur & crisp rim"), "26.0", MacIconGlyph.Layers))
+            .AddItem(new MacListItem("scroll", DemoStrings.T("横纵平滑滚动", "Smooth XY Scroll"), DemoStrings.T("支持横向与纵向拖曳", "Horizontal & vertical"), DemoStrings.T("流畅", "Smooth"), MacIconGlyph.Sliders))
+            .AddItem(new MacListItem("net48", DemoStrings.T("多版本兼容", ".NET Support"), "net48 – net11.0", "0 warn", MacIconGlyph.Check));
         middleList.SelectedIndex = 0;
 
         middleList.SelectionChanged += item =>
@@ -1288,7 +1289,7 @@ public static class ProStudioPage
         var middlePane = new MacStackPanel(MacOrientation.Vertical, 4f)
             .WithPadding(6f, 6f)
             .AddRange(
-                new MacLabel(DemoStrings.T("工作项列表", "ITEMS"), MacTypographyRole.Caption2)
+                new MacLabel(DemoStrings.T("项目列表", "ITEMS"), MacTypographyRole.Caption2)
                 {
                     IsSecondary = true,
                     FontWeight = MacFontWeight.SemiBold
@@ -1303,8 +1304,8 @@ public static class ProStudioPage
         };
         folderList
             .AddItem(new MacListItem("inbox", DemoStrings.T("收件箱", "Inbox"), null, "4", MacIconGlyph.Overview))
-            .AddItem(new MacListItem("workspace", DemoStrings.T("核心工作区", "Workspace"), null, "12", MacIconGlyph.Folder))
-            .AddItem(new MacListItem("shaders", DemoStrings.T("着色器", "Shaders"), null, "3", MacIconGlyph.Palette))
+            .AddItem(new MacListItem("workspace", DemoStrings.T("示例项目", "Projects"), null, "12", MacIconGlyph.Folder))
+            .AddItem(new MacListItem("shaders", DemoStrings.T("外观样式", "Themes"), null, "3", MacIconGlyph.Palette))
             .AddItem(new MacListItem("archive", DemoStrings.T("已归档", "Archive"), null, "8", MacIconGlyph.Shield));
         folderList.SelectedIndex = 1;
 
@@ -1343,7 +1344,7 @@ public static class ProStudioPage
             ZoomStep = 25,
             ZoomPercent = 100,
             IsBusy = false,
-            ActivityText = DemoStrings.T("正在构建 5 个框架...", "Building 5 TFMs...")
+            ActivityText = DemoStrings.T("正在处理任务...", "Working...")
         };
 
         statusBar
@@ -1352,37 +1353,37 @@ public static class ProStudioPage
                 "main",
                 MacIconGlyph.Layers,
                 statusDotColor: MacColor.FromHex("#34C759"),
-                onClick: () => ctx.ToastManager.Show(DemoStrings.T("Git 分支：main（工作树干净）", "Git Branch: main (clean working tree)"), MacAlertSeverity.Info, 2.0),
+                onClick: () => ctx.ToastManager.Show(DemoStrings.T("当前分支：main（暂无未提交修改）", "Branch: main (clean working tree)"), MacAlertSeverity.Info, 2.0),
                 tooltip: DemoStrings.T("当前 Git 分支", "Active Git branch"))
             .AddLeftItem(
                 "diag",
                 DemoStrings.T("0 警告 · 0 错误", "0 Warnings · 0 Errors"),
                 MacIconGlyph.Check,
-                onClick: () => ctx.ToastManager.Success(DemoStrings.T("全量 5 TFM 构建诊断通过，零警告零错误。", "All 5 TFM diagnostics passed with 0 warnings."), 2.2))
+                onClick: () => ctx.ToastManager.Success(DemoStrings.T("5 个 .NET 版本均已通过检查，没有警告或错误。", "All 5 .NET targets passed with 0 warnings."), 2.2))
             .AddCenterItem(
                 "controls",
-                DemoStrings.T("MacUI.Sharp · 125 控件", "MacUI.Sharp · 125 Controls"),
+                DemoStrings.T("MacUI.Sharp · 125 个控件", "MacUI.Sharp · 125 Controls"),
                 MacIconGlyph.Sparkles)
             .AddRightItem(
                 "encoding",
                 "UTF-8",
-                onClick: () => ctx.ToastManager.Show(DemoStrings.T("文件编码：UTF-8（无 BOM）", "File Encoding: UTF-8 (No BOM)"), MacAlertSeverity.Info, 1.8))
+                onClick: () => ctx.ToastManager.Show(DemoStrings.T("文件编码：UTF-8", "File Encoding: UTF-8"), MacAlertSeverity.Info, 1.8))
             .AddRightItem(
                 "eol",
                 "LF",
-                onClick: () => ctx.ToastManager.Show(DemoStrings.T("行尾序列：LF (Unix/macOS)", "Line Endings: LF (Unix/macOS)"), MacAlertSeverity.Info, 1.8));
+                onClick: () => ctx.ToastManager.Show(DemoStrings.T("换行格式：LF (Unix/macOS)", "Line Endings: LF (Unix/macOS)"), MacAlertSeverity.Info, 1.8));
 
         folderList.SelectionChanged += folder =>
         {
             if (folder == null) return;
             statusBar.UpdateItemText(
                 "controls",
-                DemoStrings.F("MacUI.Sharp · {0} · 125 控件", "MacUI.Sharp · {0} · 125 Controls", folder.Title));
+                DemoStrings.F("MacUI.Sharp · {0} · 125 个控件", "MacUI.Sharp · {0} · 125 Controls", folder.Title));
         };
 
         // --- Top Workspace Toolbar ---
         var toggleLeadingBtn = new MacPushButton(
-            DemoStrings.T("折叠/展开左侧栏", "Toggle Leading"),
+            DemoStrings.T("收起/展开左栏", "Toggle Left Pane"),
             MacButtonVariant.Secondary,
             ControlSize.Small)
         {
@@ -1391,7 +1392,7 @@ public static class ProStudioPage
         toggleLeadingBtn.Clicked += () => splitView.ToggleLeading();
 
         var toggleMiddleBtn = new MacPushButton(
-            DemoStrings.T("折叠/展开中间栏", "Toggle Middle"),
+            DemoStrings.T("收起/展开中栏", "Toggle Middle Pane"),
             MacButtonVariant.Secondary,
             ControlSize.Small)
         {
@@ -1401,7 +1402,7 @@ public static class ProStudioPage
 
         var busySwitch = new MacSwitch(
             false,
-            DemoStrings.T("状态栏忙碌态 (IsBusy)", "Status Busy (IsBusy)"),
+            DemoStrings.T("显示加载中状态", "Show Busy State"),
             ControlSize.Small);
         busySwitch.SnapAnimation();
         busySwitch.Toggled += busy => statusBar.IsBusy = busy;
@@ -1455,8 +1456,8 @@ public static class ProStudioPage
                 panY);
 
             panZoomLabel.Text = DemoStrings.F(
-                "独立水平 MacScrollBar · 水平平移：{0:0} px · 画布缩放：{1}%",
-                "Standalone Horizontal MacScrollBar · Pan X: {0:0} px · Zoom: {1}%",
+                "底部水平滚动条 · 横向位置：{0:0} px · 画布缩放：{1}%",
+                "Horizontal ScrollBar · Scroll X: {0:0} px · Zoom: {1}%",
                 panX,
                 zoomPct);
         }
@@ -1523,10 +1524,10 @@ public static class ProStudioPage
         body.AddRange(workspaceToolbar, workspaceFrame, horizontalBarSection);
 
         return new MacCard(
-            DemoStrings.T("MacSplitView · 双向 MacScrollViewer · 水平 MacScrollBar · MacStatusBar", "Collapsible 3-Pane Workspace, Bidirectional Scroll & Status Bar"),
+            DemoStrings.T("三栏分屏布局、双向滚动与状态栏", "Collapsible 3-Pane Layout, XY Scroll & Status Bar"),
             DemoStrings.T(
-                "拖动分隔线或点击上方按钮体验弹簧折叠三栏工作区，右侧蓝图支持横纵双向平滑滚动并与底部缩放栏及独立水平滚动条实时联动",
-                "Spring-collapsible 3-pane MacSplitView, smooth XY MacScrollViewer blueprint canvas, standalone horizontal MacScrollBar, and docked MacStatusBar"))
+                "拖动分隔线或点击按钮收起分栏，右侧画布支持上下左右平滑滚动，并可在底部调节缩放比例",
+                "Drag splitters or collapse panes, pan smoothly in both directions, and adjust canvas zoom below"))
         {
             Content = body
         };
@@ -1713,12 +1714,12 @@ public static class ProStudioPage
                 RenderGenieMeshPreview(canvas, sourceRect, targetDockRect, opacity);
             }
 
-            // 6. Top-right live telemetry badge
+            // 6. Top-right live progress badge
             string badgeText = string.Format(
                 CultureInfo.InvariantCulture,
-                "{0} · p={1:F2}",
+                "{0} · {1}%",
                 _effect == MacWindowMinimizeEffect.Scale ? "Scale" : "Genie",
-                _progress);
+                (int)Math.Round(_progress * 100f));
             MacRect badgeRect = new(Bounds.Right - 96f, menuBar.Bottom + 7f, 86f, 20f);
             canvas.DrawRoundRect(
                 badgeRect,
@@ -2229,7 +2230,7 @@ public static class ProStudioPage
 
             canvas.DrawText(_activeTitle, new MacRect(schematic.X + 14f, schematic.Y + 14f, schematic.Width - 28f, 20f), titleStyle);
             canvas.DrawText(
-                string.Format(CultureInfo.InvariantCulture, "680 × 340 DIP · Zoom {0}% · Smooth XY", _zoomPercent),
+                DemoStrings.F("680 × 340 px · 缩放 {0}%", "680 × 340 px · Zoom {0}%", _zoomPercent),
                 new MacRect(schematic.X + 14f, schematic.Y + 38f, schematic.Width - 28f, 18f),
                 subStyle);
 
@@ -2256,11 +2257,11 @@ public static class ProStudioPage
                 squircle: true);
 
             canvas.DrawText(
-                DemoStrings.T("右下视口节点 · 区域 D2", "Bottom-Right Node · Zone D2"),
+                DemoStrings.T("右下角内容卡片 · D2", "Bottom-Right Card · D2"),
                 new MacRect(rightNode.X + 14f, rightNode.Y + 18f, rightNode.Width - 28f, 20f),
                 titleStyle);
             canvas.DrawText(
-                DemoStrings.T("按住 Shift+滚轮或拖动底部水平滚动条", "Shift+Wheel or drag horizontal bar"),
+                DemoStrings.T("按住 Shift + 滚轮，或拖动底部滚动条", "Shift + Wheel or drag the bottom bar"),
                 new MacRect(rightNode.X + 14f, rightNode.Y + 46f, rightNode.Width - 28f, 18f),
                 subStyle);
 

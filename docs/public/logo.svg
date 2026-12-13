@@ -1,56 +1,86 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="MacUI.Sharp">
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-label="MacUI.Sharp">
   <defs>
-    <linearGradient id="macui-squircle-bg" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#4CC3FF" />
-      <stop offset="48%" stop-color="#007AFF" />
-      <stop offset="100%" stop-color="#004EC4" />
+    <!-- Matte Obsidian Slate Tile (Distinctive Non-Apple Palette) -->
+    <linearGradient id="tile-bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2129" />
+      <stop offset="55%" stop-color="#13151B" />
+      <stop offset="100%" stop-color="#0B0D11" />
     </linearGradient>
-    <linearGradient id="macui-glass-sheen" x1="32" y1="4" x2="32" y2="36" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46" />
-      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.10" />
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+
+    <linearGradient id="tile-rim" x1="64" y1="6" x2="64" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24" />
+      <stop offset="50%" stop-color="#94A3B8" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.22" />
     </linearGradient>
-    <linearGradient id="macui-glass-rim" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72" />
-      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.18" />
-      <stop offset="100%" stop-color="#A8D8FF" stop-opacity="0.34" />
+
+    <!-- Ambient Emerald-Teal & Warm Gold Backlight -->
+    <radialGradient id="ambient-teal" cx="38%" cy="32%" r="60%">
+      <stop offset="0%" stop-color="#14B8A6" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#14B8A6" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="ambient-gold" cx="76%" cy="74%" r="52%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Primary Prism Ribbon (Jade Emerald -> Crisp Mint) -->
+    <linearGradient id="prism-teal" x1="24" y1="28" x2="86" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4" />
+      <stop offset="52%" stop-color="#14B8A6" />
+      <stop offset="100%" stop-color="#0D9488" />
     </linearGradient>
-    <linearGradient id="macui-glyph-fill" x1="32" y1="18" x2="32" y2="47" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="100%" stop-color="#E6F2FF" />
+
+    <!-- Secondary Facet (Warm Champagne Gold -> Coral Amber) -->
+    <linearGradient id="prism-gold" x1="62" y1="28" x2="104" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A" />
+      <stop offset="55%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#EA580C" />
     </linearGradient>
-    <filter id="macui-glyph-shadow" x="12" y="15" width="40" height="38" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="2" stdDeviation="2.2" flood-color="#002B73" flood-opacity="0.35" />
-    </filter>
-    <clipPath id="macui-squircle-clip">
-      <path d="M20 4H44C53.6 4 60 10.4 60 20V44C60 53.6 53.6 60 44 60H20C10.4 60 4 53.6 4 44V20C4 10.4 10.4 4 20 4Z" />
+
+    <!-- Frosted Titanium Glass Overlay -->
+    <linearGradient id="glass-pane" x1="42" y1="30" x2="86" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#CBD5E1" stop-opacity="0.78" />
+    </linearGradient>
+
+    <clipPath id="tile-clip">
+      <rect x="6" y="6" width="116" height="116" rx="28" />
     </clipPath>
   </defs>
 
-  <!-- Apple Continuous-Curvature Squircle Base -->
-  <path
-    d="M20 4H44C53.6 4 60 10.4 60 20V44C60 53.6 53.6 60 44 60H20C10.4 60 4 53.6 4 44V20C4 10.4 10.4 4 20 4Z"
-    fill="url(#macui-squircle-bg)"
-  />
+  <!-- Base Obsidian Tile -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#tile-bg)" />
 
-  <!-- Liquid Glass Specular Sheen Arc -->
-  <g clip-path="url(#macui-squircle-clip)">
-    <ellipse cx="32" cy="13" rx="32" ry="18" fill="url(#macui-glass-sheen)" />
-    <circle cx="50" cy="52" r="18" fill="#70D6FF" fill-opacity="0.18" />
+  <!-- Subtle Internal Studio Glows -->
+  <g clip-path="url(#tile-clip)">
+    <rect x="6" y="6" width="116" height="116" fill="url(#ambient-teal)" />
+    <rect x="6" y="6" width="116" height="116" fill="url(#ambient-gold)" />
   </g>
 
-  <!-- Subtle Specular Glass Rim -->
+  <!-- Crisp Outer Metallic Hairline -->
+  <rect x="7" y="7" width="114" height="114" rx="27" stroke="url(#tile-rim)" stroke-width="2" />
+
+  <!-- Layered Geometric Window / M-Sharp Monogram -->
+  <!-- Left Emerald Architectural Pillar & Fold -->
   <path
-    d="M20.2 5H43.8C52.9 5 59 11.1 59 20.2V43.8C59 52.9 52.9 59 43.8 59H20.2C11.1 59 5 52.9 5 43.8V20.2C5 11.1 11.1 5 20.2 5Z"
-    stroke="url(#macui-glass-rim)"
-    stroke-width="1.5"
+    d="M30 92V40C30 34.48 34.48 30 40 30H45.2C48.8 30 52.12 31.94 53.88 35.08L68.5 61.2L57.8 78.6L46 57.5V92C46 95.31 43.31 98 40 98H36C32.69 98 30 95.31 30 92Z"
+    fill="url(#prism-teal)"
   />
 
-  <!-- Geometric "M" Monogram -->
-  <g filter="url(#macui-glyph-shadow)">
-    <path
-      d="M17.5 44.5V20.5C17.5 19.12 18.62 18 20 18H21.25C22.14 18 22.97 18.47 23.42 19.24L32 33.75L40.58 19.24C41.03 18.47 41.86 18 42.75 18H44C45.38 18 46.5 19.12 46.5 20.5V44.5C46.5 45.88 45.38 47 44 47C42.62 47 41.5 45.88 41.5 44.5V27.6L34.18 39.82C33.73 40.58 32.9 41.05 32 41.05C31.1 41.05 30.27 40.58 29.82 39.82L22.5 27.6V44.5C22.5 45.88 21.38 47 20 47C18.62 47 17.5 45.88 17.5 44.5Z"
-      fill="url(#macui-glyph-fill)"
-    />
-  </g>
+  <!-- Right Warm-Gold Pillar & Ascending Wing -->
+  <path
+    d="M98 92V40C98 34.48 93.52 30 88 30H82.8C79.2 30 75.88 31.94 74.12 35.08L60.2 60L70.8 77.6L82 57.5V92C82 95.31 84.69 98 88 98H92C95.31 98 98 95.31 98 92Z"
+    fill="url(#prism-gold)"
+  />
+
+  <!-- Center Interlocking Frosted Diamond Facet (Unifying Glass Seam) -->
+  <path
+    d="M64 53.5L74.8 72.2C76.2 74.6 74.46 77.6 71.7 77.6H56.3C53.54 77.6 51.8 74.6 53.2 72.2L64 53.5Z"
+    fill="url(#glass-pane)"
+  />
+
+  <!-- Crisp Sharp (#) Accent Dots in Top Corner -->
+  <circle cx="96" cy="24" r="3.2" fill="#2DD4BF" />
+  <circle cx="105" cy="24" r="3.2" fill="#F59E0B" />
 </svg>

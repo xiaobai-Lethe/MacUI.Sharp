@@ -23,10 +23,10 @@ public static class DataGridPage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("虚拟表格、百万列表与树视图", "Enterprise Virtualized Data"),
+            DemoStrings.T("表格与树列表", "Tables & Trees"),
             DemoStrings.T(
-                "万行 O(visible) 虚拟化 MacDataGrid（排序、搜索筛选、行内编辑与固定汇总行），搭配三态级联 MacTreeView、MacTreeSelect、MacTreeDataGrid，以及 Finder 风格 MacTableView 与百万行 O(1) MacVirtualListView。",
-                "10,000-row O(visible) virtualized MacDataGrid with sorting, search filtering, inline editing, and pinned summaries — paired with tri-state MacTreeView, MacTreeSelect, MacTreeDataGrid, Finder-style MacTableView, and a 1,000,000-row O(1) MacVirtualListView.")));
+                "演示万行可编辑数据表格、百万行大列表快速跳转、三态勾选树、树形下拉、大纲表格与紧凑列表。",
+                "Explore a 10,000-row editable data table, a 1,000,000-row fast-scrolling list, tri-state trees, tree dropdowns, outline grids, and compact tables.")));
 
         // --- 1. Live 10,000-Row Virtualized MacDataGrid ---
         var gridCardBody = new MacStackPanel(MacOrientation.Vertical, 10f);
@@ -39,13 +39,13 @@ public static class DataGridPage
 
         var filterSearch = new MacSearchField(
             DemoStrings.T(
-                "筛选 10,000 条云端遥测记录（服务、负责人、区域、状态）...",
-                "Filter 10,000 cloud telemetry rows (service, owner, region, status)..."))
+                "搜索 10,000 条服务记录（服务、负责人、地区、状态）...",
+                "Search 10,000 service rows (service, owner, region, status)..."))
         {
             Size = ControlSize.Small
         };
         var rowCountBadge = new MacTag(
-            DemoStrings.F("{0:N0} 行 · O(1) 虚拟化", "{0:N0} rows · O(1) virtualized", VirtualRowCount),
+            DemoStrings.F("{0:N0} 行 · 流畅滚动", "{0:N0} rows · smooth scroll", VirtualRowCount),
             MacTagColor.Blue,
             icon: MacIconGlyph.Layers);
         var editHint = new MacLabel(
@@ -173,8 +173,8 @@ public static class DataGridPage
 
         var gridStatus = new MacLabel(
             DemoStrings.T(
-                "点击任意列头即可排序 · 拖动列分隔线调整列宽 · 流畅滚动 10,000 行虚拟数据。",
-                "Click any column header to sort · Drag column dividers to resize · Scroll 10,000 rows effortlessly."),
+                "点击任意列标题可排序 · 拖动列边线调整宽度 · 轻松滚动 10,000 行数据。",
+                "Click any column header to sort · Drag column edges to resize · Scroll 10,000 rows smoothly."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
@@ -220,8 +220,8 @@ public static class DataGridPage
 
         gridCardBody.AddRange(gridToolbar, dataGrid, gridStatus);
         page.Add(new MacCard(
-            DemoStrings.T("MacDataGrid · 万行虚拟化数据表格", "MacDataGrid · 10,000-Row Virtualized Table"),
-            DemoStrings.T("可排序列头、实时筛选、行内单元格编辑与底部固定汇总栏", "Sortable headers, live filter, inline editable cells & pinned aggregation summary bar"))
+            DemoStrings.T("数据表格（MacDataGrid · 10,000 行）", "Data Table (MacDataGrid · 10,000 Rows)"),
+            DemoStrings.T("支持点击排序、实时搜索、双击编辑与底部汇总栏", "Sortable columns, live search, inline editing & pinned summary row"))
         {
             Content = gridCardBody
         });
@@ -308,7 +308,7 @@ public static class DataGridPage
             ShowFullPath = true,
             AllowClear = true
         };
-        var tsRoot = new MacTreeNode("workspace", DemoStrings.T("工作台工程", "Studio Workspace"), MacIconGlyph.Folder) { IsExpanded = true };
+        var tsRoot = new MacTreeNode("workspace", DemoStrings.T("示例工程", "Demo Workspace"), MacIconGlyph.Folder) { IsExpanded = true };
         var tsUi = new MacTreeNode("ui", DemoStrings.T("UI 控件模块", "UI Components"), MacIconGlyph.Sparkles) { IsExpanded = true };
         var tsGridLeaf = new MacTreeNode("grid-leaf", "MacDataGrid.cs", MacIconGlyph.Layers);
         var tsChartLeaf = new MacTreeNode("chart-leaf", "MacChart.cs", MacIconGlyph.Sliders);
@@ -422,7 +422,7 @@ public static class DataGridPage
             .AddColumn("status", DemoStrings.T("状态", "Status"), 80f, MacTextAlignment.Center)
             .AddRow(
                 ("pkg", "MacUI.Sharp"),
-                ("role", DemoStrings.T("117 控件与液态玻璃", "117 Controls & Theme")),
+                ("role", DemoStrings.T("125 个控件与主题", "125 Controls & Themes")),
                 ("tfms", "net48 / 8–11"),
                 ("status", DemoStrings.T("5/5 通过", "5/5 Pass")))
             .AddRow(
@@ -485,11 +485,11 @@ public static class DataGridPage
 
         string[] virtualKinds =
         {
-            DemoStrings.T("遥测事件", "Telemetry Event"),
-            DemoStrings.T("着色器缓存", "Shader Cache"),
-            DemoStrings.T("字形图集", "Glyph Atlas"),
-            DemoStrings.T("同步快照", "Sync Snapshot"),
-            DemoStrings.T("渲染通道", "Render Pass")
+            DemoStrings.T("运行日志", "Activity Log"),
+            DemoStrings.T("界面缓存", "UI Cache"),
+            DemoStrings.T("字体资源", "Font Asset"),
+            DemoStrings.T("云端同步", "Cloud Sync"),
+            DemoStrings.T("状态更新", "Status Update")
         };
         string[] virtualZones =
         {
@@ -521,8 +521,8 @@ public static class DataGridPage
 
         var virtualStatus = new MacLabel(
             DemoStrings.T(
-                "当前共 1,000,000 行虚拟记录 · 点击上方按钮体验 O(1) 瞬时行定位。",
-                "1,000,000 virtualized rows active · Click Jump buttons above to verify O(1) instant seeking."),
+                "共 1,000,000 行数据 · 点击上方按钮试试瞬间跳转。",
+                "1,000,000 rows ready · Click a button above to jump instantly."),
             MacTypographyRole.Caption1)
         {
             IsSecondary = true
@@ -533,11 +533,11 @@ public static class DataGridPage
             virtualList.Selection.Select(targetIndex);
             virtualList.ScrollToIndex(targetIndex);
             virtualStatus.Text = DemoStrings.F(
-                "已 O(1) 瞬时跳转至 #{0:N0}（共 1,000,000 行，仅渲染当前可见视口）",
-                "O(1) instant jump to #{0:N0} of 1,000,000 (rendering visible viewport only)",
+                "已跳转到第 #{0:N0} 行（共 1,000,000 行，仅绘制屏幕可见项）",
+                "Jumped to row #{0:N0} of 1,000,000 (rendering visible rows only)",
                 targetIndex);
             ctx.ToastManager.Show(
-                DemoStrings.F("百万行虚拟列表已定位至 #{0:N0}", "Virtual list jumped to #{0:N0}", targetIndex),
+                DemoStrings.F("已跳转到第 #{0:N0} 行", "Jumped to row #{0:N0}", targetIndex),
                 MacAlertSeverity.Info,
                 1.8);
         }
@@ -558,13 +558,13 @@ public static class DataGridPage
             jumpTopBtn,
             jumpMidBtn,
             jumpEndBtn,
-            new MacTag(DemoStrings.T("1,000,000 行 · O(1)", "1,000,000 rows · O(1)"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles));
+            new MacTag(DemoStrings.T("1,000,000 行", "1,000,000 rows"), MacTagColor.Purple, icon: MacIconGlyph.Sparkles));
 
         virtualList.ItemActivated += idx =>
         {
             ctx.ToastManager.Success(DemoStrings.F(
-                "已激活百万行虚拟列表记录 #{0:N0}",
-                "Activated virtual list item #{0:N0}",
+                "已打开第 #{0:N0} 行记录",
+                "Opened item #{0:N0}",
                 idx));
         };
 
@@ -572,12 +572,12 @@ public static class DataGridPage
 
         page.Add(DemoChrome.CreateTwoColumnGrid(
             new MacCard(
-                DemoStrings.T("MacTableView · Finder 紧凑表格", "MacTableView · Finder Compact Table"),
-                DemoStrings.T("4 个 MacUI.Sharp NuGet 包与 5-TFM (net48 / net8–11) 构建矩阵", "4 MacUI.Sharp NuGet packages & 5-TFM (net48 / net8–11) status matrix"))
+                DemoStrings.T("紧凑表格（MacTableView）", "Compact Table (MacTableView)"),
+                DemoStrings.T("展示 4 个核心程序包及各 .NET 版本的兼容状态", "4 core packages & .NET compatibility overview"))
             { Content = tableBody },
             new MacCard(
-                DemoStrings.T("MacVirtualListView · 百万行虚拟列表", "MacVirtualListView · 1,000,000-Row List"),
-                DemoStrings.T("O(1) 固定行高视口虚拟化，支持顶部 / #500,000 / #999,999 毫秒瞬时跳转", "O(1) fixed-height virtualization with instant Top / #500,000 / #999,999 jump"))
+                DemoStrings.T("百万行大列表（MacVirtualListView）", "1,000,000-Row List (MacVirtualListView)"),
+                DemoStrings.T("大列表流畅滚动，支持一键瞬时跳转到顶部、中间与末尾", "Smooth scrolling across one million rows with instant Top / #500,000 / #999,999 jump"))
             { Content = virtualBody }));
 
         return page;
@@ -587,16 +587,16 @@ public static class DataGridPage
     {
         string[] services =
         {
-            DemoStrings.T("Apple Silicon 着色器缓存", "Apple Silicon Shader Cache"),
+            DemoStrings.T("图形渲染缓存", "Graphics Render Cache"),
             DemoStrings.T("iCloud 同步网关", "iCloud Sync Gateway"),
-            DemoStrings.T("液态玻璃合成器", "Liquid Glass Compositor"),
-            DemoStrings.T("聚光灯索引引擎", "Spotlight Index Engine"),
-            DemoStrings.T("隔空投送节点发现", "AirDrop Peer Discovery"),
-            DemoStrings.T("Metal 帧率调度器", "Metal Frame Pacer"),
-            DemoStrings.T("钥匙串安全代理", "Keychain Enclave Broker"),
-            DemoStrings.T("TestFlight 分发 CDN", "TestFlight Artifact CDN"),
-            DemoStrings.T("SF 字形图集工作器", "SF Glyph Atlas Worker"),
-            DemoStrings.T("ProMotion 垂直同步服务", "ProMotion VSync Daemon")
+            DemoStrings.T("液态玻璃合成服务", "Liquid Glass Service"),
+            DemoStrings.T("快捷搜索索引", "Search Index Engine"),
+            DemoStrings.T("隔空投送发现服务", "AirDrop Discovery"),
+            DemoStrings.T("画面帧率调度", "Frame Pacer"),
+            DemoStrings.T("钥匙串安全代理", "Keychain Broker"),
+            DemoStrings.T("内容分发网络", "Artifact CDN"),
+            DemoStrings.T("字体渲染服务", "Font Service"),
+            DemoStrings.T("屏幕刷新同步", "Display Sync Service")
         };
         string[] owners =
         {

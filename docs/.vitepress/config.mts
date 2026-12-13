@@ -14,8 +14,8 @@ export default withMermaid(
 
     head: [
       ['link', { rel: 'icon', type: 'image/svg+xml', href: '/MacUI.Sharp/logo.svg' }],
-      ['meta', { name: 'theme-color', content: '#007AFF', media: '(prefers-color-scheme: light)' }],
-      ['meta', { name: 'theme-color', content: '#0A84FF', media: '(prefers-color-scheme: dark)' }],
+      ['meta', { name: 'theme-color', content: '#14B8A6', media: '(prefers-color-scheme: light)' }],
+      ['meta', { name: 'theme-color', content: '#0F172A', media: '(prefers-color-scheme: dark)' }],
       ['meta', { property: 'og:type', content: 'website' }],
       ['meta', { property: 'og:title', content: 'MacUI.Sharp — 跨平台 C# 仿 macOS 桌面 UI 框架' }],
       [
@@ -84,6 +84,7 @@ export default withMermaid(
           collapsed: false,
           items: [
             { text: '快速开始', link: '/usage/getting-started' },
+            { text: '统一工具类与快捷入口', link: '/usage/unified-helpers' },
             { text: '主题、液态玻璃与多语言', link: '/usage/theming-and-liquid-glass' },
             { text: '从 WinForms / WPF / Avalonia 迁移', link: '/usage/migration-guide' }
           ]

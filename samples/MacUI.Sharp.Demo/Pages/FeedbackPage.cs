@@ -22,10 +22,10 @@ public static class FeedbackPage
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
         page.Add(DemoChrome.CreatePageTitleHeader(
-            DemoStrings.T("反馈、头像、指示器与浮层通知", "Feedback, Avatars, Indicators & Overlays"),
+            DemoStrings.T("提示与通知", "Alerts & Notices"),
             DemoStrings.T(
-                "实时苹果通知中心横幅、液态玻璃悬浮轻提示、侧滑与底部抽屉、聚光灯新手导览、语义警告横幅、角标头像、星级评分、范围滑块与流光骨架屏。",
-                "Live Apple Notification Center banners, Liquid Glass toast pills, sliding drawers, spotlight guided tours, semantic alert banners, badges, avatars, ratings, range sliders, and shimmer skeletons.")));
+                "展示悬浮轻提示、通知横幅、侧滑和底部抽屉、分步引导、提示条、头像角标、星级评分、区间滑块、进度条和骨架屏。",
+                "Toast messages, notification banners, sliding drawers, guided tours, alert banners, badges, avatars, ratings, range sliders, progress bars, and loading skeletons.")));
 
         // --- 1. Live Overlay Launchpad (Toast, NotificationCenter, Drawer, TourOverlay) ---
         var launchRow = new MacWrapPanel(MacOrientation.Horizontal, 10f, 8f);
@@ -36,7 +36,7 @@ public static class FeedbackPage
             ControlSize.Regular)
         { Icon = MacIconGlyph.Info };
         toastInfoBtn.Clicked += () => ctx.ToastManager.Show(
-            DemoStrings.T("已跨 5 个 .NET 目标框架同步工作台设计令牌。", "Synchronized workspace tokens across 5 TFMs."),
+            DemoStrings.T("已同步当前外观和主题设置。", "Synced theme and appearance settings."),
             MacAlertSeverity.Info,
             3.2);
 
@@ -46,7 +46,7 @@ public static class FeedbackPage
             ControlSize.Regular)
         { Icon = MacIconGlyph.Check };
         toastSuccessBtn.Clicked += () => ctx.ToastManager.Success(
-            DemoStrings.T("2x Retina 高分屏 PNG 快照已无损导出。", "2x Retina PNG exported cleanly."),
+            DemoStrings.T("高清预览图已保存完成。", "High-res preview saved cleanly."),
             3.2);
 
         var toastWarnBtn = new MacPushButton(
@@ -55,7 +55,7 @@ public static class FeedbackPage
             ControlSize.Regular)
         { Icon = MacIconGlyph.Warning };
         toastWarnBtn.Clicked += () => ctx.ToastManager.Warning(
-            DemoStrings.T("检测到虚拟显卡环境，已自动启用软件渲染降级。", "Software fallback active on virtual GPU."),
+            DemoStrings.T("当前正使用软件兼容模式显示。", "Running in software compatibility mode."),
             3.2);
 
         var toastErrBtn = new MacPushButton(
@@ -64,7 +64,7 @@ public static class FeedbackPage
             ControlSize.Regular)
         { Icon = MacIconGlyph.Close };
         toastErrBtn.Clicked += () => ctx.ToastManager.Error(
-            DemoStrings.T("代码签名证书已过期，请更新开发者签名凭据。", "Code-signing certificate expired."),
+            DemoStrings.T("保存失败，请检查文件权限后重试。", "Could not save — please check permissions and try again."),
             3.5);
 
         int notifyIndex = 0;
@@ -79,17 +79,17 @@ public static class FeedbackPage
             if (notifyIndex % 2 == 1)
             {
                 ctx.NotificationCenter.Show(new MacNotificationItem(
-                    title: DemoStrings.T("TestFlight 构建已就绪", "TestFlight Build Ready"),
+                    title: DemoStrings.T("新版本准备就绪", "Update Ready"),
                     message: DemoStrings.T(
-                        "MacUI.Sharp 工作台 2.0（Build 418）已通过全部 2x Retina 视觉回归测试。",
-                        "MacUI.Sharp Studio 2.0 (Build 418) passed automated Retina visual regression checks."),
+                        "MacUI.Sharp 示例 2.0 已完成全部 14 个页面的视觉检查。",
+                        "MacUI.Sharp Demo 2.0 passed visual checks across all 14 pages."),
                     severity: MacAlertSeverity.Success,
-                    appName: "App Store Connect",
+                    appName: "MacUI.Sharp",
                     timestampText: DemoStrings.T("刚刚", "now"),
-                    actionText: DemoStrings.T("查看详情", "Inspect"),
+                    actionText: DemoStrings.T("查看详情", "Details"),
                     onAction: () => ctx.OpenDrawer(
-                        DemoStrings.T("Build 418 诊断报告", "Build 418 Diagnostics"),
-                        DemoStrings.T("全部 13 个展示页已完成 2x DPI 视觉校验", "All 13 showcase pages verified at 2x DPI")),
+                        DemoStrings.T("检查结果", "Check Summary"),
+                        DemoStrings.T("14 个示例页在高清屏下均显示正常", "All 14 demo pages verified at 2x Retina")),
                     durationSeconds: 7.0)
                 {
                     Icon = MacIconGlyph.Sparkles
@@ -98,16 +98,16 @@ public static class FeedbackPage
             else
             {
                 ctx.NotificationCenter.Show(new MacNotificationItem(
-                    title: DemoStrings.T("隔空投送传输请求", "AirDrop Transfer Incoming"),
+                    title: DemoStrings.T("隔空投送文件请求", "AirDrop Transfer Incoming"),
                     message: DemoStrings.T(
-                        "Craig 的 Mac Studio 想要与你共享 “TahoeGlassTokens.json”（14 KB）。",
-                        "Craig's Mac Studio wants to share \"TahoeGlassTokens.json\" (14 KB)."),
+                        "Craig 的 Mac Studio 想要与你共享 “ThemePreset.json”（14 KB）。",
+                        "Craig's Mac Studio wants to share \"ThemePreset.json\" (14 KB)."),
                     severity: MacAlertSeverity.Info,
                     appName: DemoStrings.T("隔空投送", "AirDrop"),
                     timestampText: DemoStrings.T("1 分钟前", "1m ago"),
                     actionText: DemoStrings.T("接受", "Accept"),
                     onAction: () => ctx.ToastManager.Success(
-                        DemoStrings.T("已通过隔空投送接收 TahoeGlassTokens.json！", "Accepted TahoeGlassTokens.json via AirDrop!")),
+                        DemoStrings.T("已接收 ThemePreset.json！", "Accepted ThemePreset.json via AirDrop!")),
                     durationSeconds: 7.0)
                 {
                     Icon = MacIconGlyph.Layers
@@ -116,27 +116,27 @@ public static class FeedbackPage
         };
 
         var rightDrawerBtn = new MacPushButton(
-            DemoStrings.T("呼出右侧抽屉", "Slide Right Drawer"),
+            DemoStrings.T("打开右侧抽屉", "Slide Right Drawer"),
             MacButtonVariant.Glass,
             ControlSize.Regular)
         { Icon = MacIconGlyph.Sliders };
         rightDrawerBtn.Clicked += () => ctx.OpenDrawer(
-            DemoStrings.T("工作台外观检查器", "Studio Appearance Inspector"),
-            DemoStrings.T("侧滑毛玻璃液态视觉抽屉面板", "Sliding frosted Liquid Glass drawer panel"),
+            DemoStrings.T("外观与设置", "Appearance & Settings"),
+            DemoStrings.T("从右侧滑出的设置抽屉", "Slide-over settings drawer"),
             MacDrawerPlacement.Right);
 
         var bottomDrawerBtn = new MacPushButton(
-            DemoStrings.T("呼出底部抽屉", "Slide Bottom Drawer"),
+            DemoStrings.T("打开底部抽屉", "Slide Bottom Drawer"),
             MacButtonVariant.Secondary,
             ControlSize.Regular)
         { Icon = MacIconGlyph.Layers };
         bottomDrawerBtn.Clicked += () => ctx.OpenDrawer(
-            DemoStrings.T("活动与 GPU 遥测面板", "Activity & GPU Telemetry"),
-            DemoStrings.T("底部滑出的实时渲染诊断抽屉", "Bottom-docked slide-up diagnostics drawer"),
+            DemoStrings.T("系统状态面板", "Status Panel"),
+            DemoStrings.T("从底部滑出的信息抽屉", "Bottom slide-up info drawer"),
             MacDrawerPlacement.Bottom);
 
         var tourBtn = new MacPushButton(
-            DemoStrings.T("启动聚光灯导览", "Start Guided Tour"),
+            DemoStrings.T("开始分步引导", "Start Guided Tour"),
             MacButtonVariant.Primary,
             ControlSize.Regular)
         { Icon = MacIconGlyph.Sparkles };
@@ -144,10 +144,10 @@ public static class FeedbackPage
         launchRow.AddRange(toastInfoBtn, toastSuccessBtn, toastWarnBtn, toastErrBtn, notifBtn, rightDrawerBtn, bottomDrawerBtn, tourBtn);
 
         var overlayCard = new MacCard(
-            DemoStrings.T("实时浮层启动台", "Live Overlay Launchpad"),
+            DemoStrings.T("浮层与提示体验", "Interactive Overlays"),
             DemoStrings.T(
-                "点击任意按钮即可呈现悬浮液态玻璃轻提示、右上角通知中心卡片、侧滑抽屉或聚光灯分步导览",
-                "Click any button to present live floating Toasts, Notification Center cards, sliding Drawers, or a Spotlight Tour"))
+                "点击下方按钮弹出轻提示、右上角通知横幅、抽屉面板或分步功能引导",
+                "Try floating toasts, top-right notifications, sliding drawers, or a guided tour"))
         {
             Content = launchRow
         };
@@ -157,52 +157,52 @@ public static class FeedbackPage
         var alertStack = new MacStackPanel(MacOrientation.Vertical, 8f);
 
         var infoBanner = new MacAlertBanner(
-            title: DemoStrings.T("macOS 26 Tahoe 液态玻璃材质已就绪", "macOS 26 Tahoe Vibrancy Available"),
+            title: DemoStrings.T("液态玻璃效果已开启", "Liquid Glass Active"),
             message: DemoStrings.T(
-                "已开启 Skia 28px–42px 背景高斯模糊与顶部高光折射描边效果。",
-                "Skia backdrop Gaussian blur (28px–42px) and top specular rim highlights are active."),
+                "当前已启用柔和背景模糊与清透高光边框效果。",
+                "Soft backdrop blur and subtle highlight borders are turned on."),
             severity: MacAlertSeverity.Info,
             isClosable: true,
-            actionText: DemoStrings.T("玻璃实验室", "Open Glass Lab"));
+            actionText: DemoStrings.T("查看效果", "Explore Glass"));
         infoBanner.ActionClicked += () => ctx.NavigateToPage(ShowcaseWindowFactory.PageGlass);
 
         var successBanner = new MacAlertBanner(
-            title: DemoStrings.T("多目标框架编译验证通过", "Multi-Target Verification Passed"),
+            title: DemoStrings.T("多版本兼容性检查已通过", "All 5 .NET Versions Ready"),
             message: DemoStrings.T(
-                "net48、net8.0、net9.0、net10.0 与 net11.0 全部达成零警告零错误编译。",
+                ".NET 4.8、.NET 8、.NET 9、.NET 10 与 .NET 11 均编译通过，零错误零警告。",
                 "Zero compiler errors or warnings across net48, net8.0, net9.0, net10.0, and net11.0."),
             severity: MacAlertSeverity.Success,
             isClosable: true);
 
         var warningBanner = new MacAlertBanner(
-            title: DemoStrings.T("已检测到广色域高动态画布", "High Dynamic Range Canvas Detected"),
+            title: DemoStrings.T("丰富色彩模式已启用", "Rich Color Mode Active"),
             message: DemoStrings.T(
-                "颜色井会自动将 sRGB 十六进制色值转换为感知均匀的 OKLCH 坐标。",
-                "Color wells automatically convert sRGB hex inputs into perceptual OKLCH coordinates."),
+                "取色器支持 Hex、RGB、HSV 和 OKLCH 多种色值实时查看与切换。",
+                "Color pickers display live Hex, RGB, HSV, and OKLCH values."),
             severity: MacAlertSeverity.Warning,
             isClosable: true,
-            actionText: DemoStrings.T("色彩工作室", "Color Studio"));
+            actionText: DemoStrings.T("去试试取色", "Color Picker"));
         warningBanner.ActionClicked += () => ctx.NavigateToPage(ShowcaseWindowFactory.PagePickers);
 
         var errorBanner = new MacAlertBanner(
-            title: DemoStrings.T("缺少沙盒文件读写权限", "Sandbox Entitlement Missing"),
+            title: DemoStrings.T("需要文件夹访问权限", "Folder Access Needed"),
             message: DemoStrings.T(
-                "向工作区外部导出文件前，请先启用 com.apple.security.files.user-selected.read-write 权限。",
-                "Enable com.apple.security.files.user-selected.read-write before exporting outside workspace."),
+                "向工作目录以外的位置保存文件前，请先授予文件夹读写权限。",
+                "Please grant write permission before saving files outside the workspace folder."),
             severity: MacAlertSeverity.Error,
             isClosable: true,
-            actionText: DemoStrings.T("查看清单", "Review"));
+            actionText: DemoStrings.T("查看说明", "Review"));
         errorBanner.ActionClicked += () => ctx.ToastManager.Show(
-            DemoStrings.T("已打开应用沙盒权限检查清单。", "Opened entitlements checklist."),
+            DemoStrings.T("已打开权限说明。", "Opened permissions guide."),
             MacAlertSeverity.Info,
             2.2);
 
         alertStack.AddRange(infoBanner, successBanner, warningBanner, errorBanner);
         var alertsCard = new MacCard(
-            DemoStrings.T("MacAlertBanner · 四种语义警告横幅", "MacAlertBanner · All 4 Semantic Severities"),
+            DemoStrings.T("提示横幅（MacAlertBanner）", "Alert Banners (MacAlertBanner)"),
             DemoStrings.T(
-                "苹果系统语义着色横幅，内置图标徽章、内联操作按钮与关闭交互",
-                "Tinted Apple banners with crisp icon emblems, inline actions & close buttons"))
+                "信息、成功、警告、错误四种提示样式，支持操作按钮和关闭",
+                "Info, Success, Warning, and Error banners with optional actions & close button"))
         {
             Content = alertStack
         };
@@ -318,39 +318,39 @@ public static class FeedbackPage
         tagsStack.AddRange(tagsWrap, tagFeedback);
 
         var identityCard = new MacCard(
-            DemoStrings.T("MacBadge、MacAvatar 与头像组", "MacBadge, MacAvatar & MacAvatarGroup"),
-            DemoStrings.T("未读计数红点、在线状态环、超椭圆图像头像与叠层头像组", "Notification counts, status rings, squircle images & overlapping stacks"))
+            DemoStrings.T("角标、头像与头像组", "Badges, Avatars & Avatar Group"),
+            DemoStrings.T("未读计数红点、在线状态环、圆角图像头像与叠层头像组", "Unread count badges, status rings, rounded avatars & overlapping stacks"))
         {
             Content = identityStack
         };
         page.Add(DemoChrome.CreateTwoColumnGrid(
             identityCard,
             new MacCard(
-                DemoStrings.T("MacTag · 全部 8 种苹果语义色", "MacTag · All 8 Apple Semantic Colors"),
-                DemoStrings.T("访达风格语义标签胶囊，支持图标、选中高亮与关闭按钮", "Tinted Finder-style pills with icons, selection & close affordances"))
+                DemoStrings.T("彩色标签（MacTag）· 8 种配色", "Color Tags (MacTag) · 8 Colors"),
+                DemoStrings.T("访达风格彩色标签，支持图标、点击选中与关闭移除", "Finder-style color pills with icons, selection & close buttons"))
             { Content = tagsStack }));
 
         // --- 4. Ratings, Relevance, Range Slider | Progress, Capacity & Shimmer Skeletons ---
         var indicatorsLeft = new MacStackPanel(MacOrientation.Vertical, 12f);
 
         var ratingReadout = new MacLabel(
-            DemoStrings.T("App Store 评分：4.5 / 5.0", "App Store Rating: 4.5 / 5.0"),
+            DemoStrings.T("用户评分：4.5 / 5.0", "Rating: 4.5 / 5.0"),
             MacTypographyRole.Headline);
         var rating = new MacRatingIndicator(value: 4.5d, maxRating: 5, allowHalfStars: true) { StarSize = 22f };
         rating.ValueChanged += v =>
-            ratingReadout.Text = DemoStrings.F("App Store 评分：{0:0.0} / 5.0", "App Store Rating: {0:0.0} / 5.0", v);
+            ratingReadout.Text = DemoStrings.F("用户评分：{0:0.0} / 5.0", "Rating: {0:0.0} / 5.0", v);
 
         var relRow1 = new MacStackPanel(MacOrientation.Horizontal, 10f) { VerticalChildAlignment = MacVerticalAlignment.Center }
             .AddRange(
-                new MacLabel(DemoStrings.T("聚光灯匹配度", "Spotlight Match"), MacTypographyRole.Caption1) { IsSecondary = true, Width = 116f },
+                new MacLabel(DemoStrings.T("关键词匹配", "Search Match"), MacTypographyRole.Caption1) { IsSecondary = true, Width = 116f },
                 new MacRelevanceIndicator(0.92d, 16));
         var relRow2 = new MacStackPanel(MacOrientation.Horizontal, 10f) { VerticalChildAlignment = MacVerticalAlignment.Center }
             .AddRange(
-                new MacLabel(DemoStrings.T("语义相关得分", "Semantic Score"), MacTypographyRole.Caption1) { IsSecondary = true, Width = 116f },
+                new MacLabel(DemoStrings.T("内容相关度", "Relevance"), MacTypographyRole.Caption1) { IsSecondary = true, Width = 116f },
                 new MacRelevanceIndicator(0.64d, 16));
         var relRow3 = new MacStackPanel(MacOrientation.Horizontal, 10f) { VerticalChildAlignment = MacVerticalAlignment.Center }
             .AddRange(
-                new MacLabel(DemoStrings.T("候选降级命中", "Fallback Hit"), MacTypographyRole.Caption1) { IsSecondary = true, Width = 116f },
+                new MacLabel(DemoStrings.T("部分匹配", "Partial Match"), MacTypographyRole.Caption1) { IsSecondary = true, Width = 116f },
                 new MacRelevanceIndicator(0.28d, 16));
 
         var rangeReadout = new MacLabel(
@@ -430,24 +430,24 @@ public static class FeedbackPage
             var steps = new List<MacTourStep>
             {
                 new(
-                    DemoStrings.T("实时浮层启动台", "Live Overlay Launchpad"),
+                    DemoStrings.T("浮层与提示体验", "Interactive Overlays"),
                     DemoStrings.T(
-                        "随时在此触发液态玻璃悬浮轻提示、右上角通知中心卡片、侧滑抽屉或当前聚光灯分步导览。",
-                        "Trigger macOS floating Toasts, top-right Notification Center cards, sliding Drawers, or this Spotlight Walkthrough at any time."),
+                        "随时点击按钮试试悬浮轻提示、右上角通知横幅、侧滑抽屉，或重新体验这个分步引导。",
+                        "Try floating toasts, top-right notification banners, sliding drawers, or replay this walkthrough anytime."),
                     overlayCard.Bounds,
                     MacPopupPlacement.BottomCenter),
                 new(
-                    DemoStrings.T("语义警告横幅", "Semantic Alert Banners"),
+                    DemoStrings.T("提示横幅", "Alert Banners"),
                     DemoStrings.T(
-                        "信息、成功、警告与错误四种横幅均采用苹果 HIG 校准色板，在浅色与深色模式下自适应清晰呈现。",
-                        "Info, Success, Warning, and Error banners use calibrated Apple HIG hues that adapt smoothly across Light and Dark themes."),
+                        "信息、成功、警告与错误四种提示条都会在浅色和深色模式下自动调整柔和色彩。",
+                        "Info, Success, Warning, and Error banners adapt smoothly across Light and Dark modes."),
                     alertsCard.Bounds,
                     MacPopupPlacement.BottomCenter),
                 new(
-                    DemoStrings.T("角标、头像与交互式指示器", "Badges, Avatars & Interactive Indicators"),
+                    DemoStrings.T("角标、头像与常用指示器", "Badges, Avatars & Indicators"),
                     DemoStrings.T(
-                        "零第三方 UI 依赖，自由组合未读角标、在线状态环、半星评分与双滑块范围选择器。",
-                        "Combine live count badges, presence rings, half-star ratings, and dual-thumb range sliders with zero external dependencies."),
+                        "自由组合未读角标、在线状态、星级评分和区间滑块，让状态反馈一目了然。",
+                        "Combine unread count badges, online status rings, star ratings, and range sliders for clear status feedback."),
                     identityCard.Bounds,
                     MacPopupPlacement.TopCenter)
             };

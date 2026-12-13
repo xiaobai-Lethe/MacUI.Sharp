@@ -139,8 +139,8 @@ public sealed class DemoContext
         {
             ToastManager.Show(
                 DemoStrings.T(
-                    "实时桌面动画预览需要在交互式桌面窗口模式下运行（当前为离屏快照环境）。",
-                    "Live desktop animation preview requires an interactive desktop window (currently running headless)."),
+                    "需要在桌面窗口中运行才能预览窗口动画。",
+                    "Window animation preview is only available when running in a desktop window."),
                 MacAlertSeverity.Warning,
                 3.2);
             return;
@@ -168,8 +168,8 @@ public sealed class DemoContext
 
         ToastManager.Show(
             DemoStrings.F(
-                "已播放实验性「{0}」实时桌面演示（{1} ms）。",
-                "Played live desktop {0} preview ({1} ms).",
+                "已播放「{0}」动画演示（{1} 毫秒）。",
+                "Played {0} preview ({1} ms).",
                 effectName,
                 _minimizeEffectDurationMs),
             MacAlertSeverity.Info,
@@ -195,11 +195,11 @@ public sealed class DemoContext
                 ToastManager.Show(
                     _trayIcon.IsNativeSupported
                         ? DemoStrings.T(
-                            "系统托盘图标已显示：右键托盘图标可快速预览神奇效果或切换语言。",
-                            "System tray icon shown: right-click it to preview Genie Effect or switch language.")
+                            "系统托盘图标已显示，右键点击可快速预览动画或切换语言。",
+                            "System tray icon is visible — right-click it to preview animations or switch languages.")
                         : DemoStrings.T(
-                            "已启用系统托盘模拟状态（当前无原生系统托盘宿主）。",
-                            "System tray enabled in headless fallback mode (no native tray host attached)."),
+                            "已开启托盘状态（当前环境不支持系统托盘图标）。",
+                            "Tray state enabled (no desktop system tray is available in this environment)."),
                     MacAlertSeverity.Success,
                     3.2);
             }
@@ -232,21 +232,21 @@ public sealed class DemoContext
             NotifyExperimentalSynced();
         }
 
-        string title = DemoStrings.T("MacUI.Sharp 拟真工作台", "MacUI.Sharp Studio");
+        string title = DemoStrings.T("MacUI.Sharp 示例", "MacUI.Sharp Demo");
         string message = DemoStrings.T(
-            "来自系统托盘的原生通知：实验性神奇最小化效果与中英双语切换已就绪。",
-            "Native notification from system tray: Experimental Genie Effect & live bilingual switching ready.");
+            "你好！这是一条来自系统托盘的桌面通知，你可以在设置中体验窗口动画和语言切换。",
+            "Hello from the system tray! Try window animations or live language switching in Settings.");
 
         _trayIcon!.ShowNotification(title, message);
 
         ToastManager.Show(
             autoShown
                 ? DemoStrings.T(
-                    "已自动开启系统托盘图标并发送桌面通知。",
-                    "Enabled system tray icon and dispatched desktop notification.")
+                    "已显示系统托盘图标，并发送了一条桌面通知。",
+                    "Shown the system tray icon and sent a desktop notification.")
                 : DemoStrings.T(
-                    "已通过系统托盘发送原生桌面通知。",
-                    "Dispatched native desktop notification via system tray."),
+                    "已发送系统托盘通知。",
+                    "Sent a desktop notification from the system tray."),
             MacAlertSeverity.Success,
             3.0);
     }
@@ -322,8 +322,8 @@ public sealed class DemoContext
             case MacWindowMinimizeEffect.Genie:
                 ToastManager.Show(
                     DemoStrings.T(
-                        "已开启实验性「神奇效果」：点击左上角黄色最小化按钮或从任务栏恢复即可体验！",
-                        "Experimental Genie Effect enabled: click the yellow minimize button or restore from taskbar!"),
+                        "已开启「神奇效果」：点击左上角黄色最小化按钮，或从任务栏还原窗口即可体验！",
+                        "Genie Effect enabled: click the yellow minimize button or restore from the taskbar to see it!"),
                     MacAlertSeverity.Success,
                     4.0);
                 break;
@@ -331,8 +331,8 @@ public sealed class DemoContext
             case MacWindowMinimizeEffect.Scale:
                 ToastManager.Show(
                     DemoStrings.T(
-                        "已开启实验性「缩放效果」：最小化或从任务栏恢复窗口时将播放平滑缩放动画。",
-                        "Experimental Scale Effect enabled: minimizing or restoring will animate smoothly."),
+                        "已开启「缩放效果」：最小化或还原窗口时会播放平滑缩放动画。",
+                        "Scale Effect enabled: minimizing or restoring will play a smooth zoom animation."),
                     MacAlertSeverity.Info,
                     3.4);
                 break;
@@ -340,8 +340,8 @@ public sealed class DemoContext
             default:
                 ToastManager.Show(
                     DemoStrings.T(
-                        "已关闭实验性最小化动画，恢复为系统原生最小化行为。",
-                        "Experimental minimize effect disabled; native OS minimize behavior restored."),
+                        "已关闭最小化动画，恢复系统默认方式。",
+                        "Minimize animation turned off; restored default system behavior."),
                     MacAlertSeverity.Info,
                     2.6);
                 break;
@@ -369,17 +369,17 @@ public sealed class DemoContext
     {
         tray.ClearMenuItems();
         tray.AddMenuItem(
-            DemoStrings.T("显示工作台窗口", "Show Window"),
+            DemoStrings.T("显示主窗口", "Show Window"),
             () =>
             {
                 _boundWindow?.Show();
                 _boundWindow?.Invalidate();
             });
         tray.AddMenuItem(
-            DemoStrings.T("预览神奇最小化效果", "Preview Genie Effect"),
+            DemoStrings.T("预览神奇效果", "Preview Genie Effect"),
             PlayMinimizeEffectPreview);
         tray.AddMenuItem(
-            DemoStrings.T("启用神奇最小化效果", "Enable Genie Effect"),
+            DemoStrings.T("开启神奇效果", "Enable Genie Effect"),
             () => SetMinimizeEffect(
                 _minimizeEffect == MacWindowMinimizeEffect.Genie
                     ? MacWindowMinimizeEffect.None
@@ -387,11 +387,11 @@ public sealed class DemoContext
             isEnabled: true,
             isChecked: _minimizeEffect == MacWindowMinimizeEffect.Genie);
         tray.AddMenuItem(
-            DemoStrings.T("切换界面语言（中文 / EN）", "Switch Language (EN / 中文)"),
+            DemoStrings.T("切换语言（中文 / EN）", "Switch Language (EN / 中文)"),
             ToggleLanguage);
         tray.AddSeparator();
         tray.AddMenuItem(
-            DemoStrings.T("退出工作台", "Exit"),
+            DemoStrings.T("退出示例", "Quit Demo"),
             () => _boundWindow?.Close());
     }
 
@@ -423,8 +423,8 @@ public sealed class DemoContext
         string? subtitle = null,
         MacDrawerPlacement placement = MacDrawerPlacement.Right)
     {
-        InspectorDrawer.Title = title ?? DemoStrings.T("工作台设置与实验性功能", "Studio Settings & Labs");
-        InspectorDrawer.Subtitle = subtitle ?? DemoStrings.T("神奇最小化效果、外观材质与语言偏好", "Genie Effect, Appearance & Language");
+        InspectorDrawer.Title = title ?? DemoStrings.T("外观与设置", "Appearance & Settings");
+        InspectorDrawer.Subtitle = subtitle ?? DemoStrings.T("窗口动画、界面风格与语言设置", "Window animations, theme & language");
         InspectorDrawer.Placement = placement;
         InspectorDrawer.DrawerSize = placement == MacDrawerPlacement.Bottom || placement == MacDrawerPlacement.Top
             ? 280f
@@ -435,12 +435,12 @@ public sealed class DemoContext
     public void ShowDemoAlert()
     {
         var alert = new MacAlertDialog(
-            title: DemoStrings.T("MacUI.Sharp 工作台已就绪", "MacUI.Sharp Studio Ready"),
+            title: DemoStrings.T("欢迎体验 MacUI.Sharp", "Welcome to MacUI.Sharp"),
             message: DemoStrings.T(
-                "全部 125 个拟真 Apple macOS Sequoia 与 Tahoe 控件已完整运行在 .NET Framework 4.8 与 .NET 8–11 之上，支持实验性神奇最小化效果、中英文实时切换与 GPU/软件自动降级。",
-                "All 125 photorealistic Apple macOS Sequoia & Tahoe controls are active across .NET Framework 4.8 and .NET 8–11 with experimental Genie minimize effects, live bilingual switching, and automatic GPU/Software fallback."),
-            primaryButtonText: DemoStrings.T("继续", "Continue"),
-            secondaryButtonText: DemoStrings.T("切换液态玻璃", "Toggle Glass"),
+                "这里展示了 125 个 macOS Sequoia 与液态玻璃风格的 C# 桌面控件，支持 .NET 4.8 到 .NET 11、窗口最小化动画以及实时中英文切换。",
+                "Explore 125 macOS Sequoia & Liquid Glass controls for C# desktop apps across .NET 4.8 to .NET 11, with smooth minimize animations and live language switching."),
+            primaryButtonText: DemoStrings.T("好的", "Got It"),
+            secondaryButtonText: DemoStrings.T("切换玻璃风格", "Toggle Glass"),
             icon: MacIconGlyph.Sparkles);
 
         alert.SecondaryClicked += () =>
@@ -449,8 +449,8 @@ public sealed class DemoContext
                 Root.Theme.IsLiquidGlass ? MacVisualStyle.Classic : MacVisualStyle.LiquidGlass);
             ToastManager.Show(
                 Root.Theme.IsLiquidGlass
-                    ? DemoStrings.T("已切换至 macOS 26 液态玻璃风格", "Switched to macOS 26 Liquid Glass")
-                    : DemoStrings.T("已切换至 macOS 经典 Sequoia 风格", "Switched to macOS Classic Sequoia"),
+                    ? DemoStrings.T("已切换为液态玻璃风格", "Switched to Liquid Glass style")
+                    : DemoStrings.T("已切换为经典 Sequoia 风格", "Switched to Classic Sequoia style"),
                 MacAlertSeverity.Info);
         };
 
@@ -460,18 +460,18 @@ public sealed class DemoContext
     public void ShowDestructiveAlert()
     {
         var alert = new MacAlertDialog(
-            title: DemoStrings.T("重置工作台偏好设置？", "Reset Workspace Preferences?"),
+            title: DemoStrings.T("恢复默认外观？", "Reset Appearance?"),
             message: DemoStrings.T(
-                "将恢复为浅色模式、macOS 26 液态玻璃风格以及苹果蓝系统强调色。",
-                "This will restore Light appearance, macOS 26 Liquid Glass style, and Apple Blue accent defaults."),
+                "界面将恢复为浅色模式、液态玻璃风格和默认蓝色主题。",
+                "This restores Light mode, Liquid Glass style, and the default Blue accent."),
             primaryButtonText: DemoStrings.T("取消", "Cancel"),
-            destructiveButtonText: DemoStrings.T("恢复默认", "Reset Defaults"),
+            destructiveButtonText: DemoStrings.T("恢复默认", "Reset"),
             icon: MacIconGlyph.Warning);
 
         alert.DestructiveClicked += () =>
         {
             Root.Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
-            ToastManager.Warning(DemoStrings.T("工作台外观已恢复为苹果默认配置。", "Workspace appearance restored to Apple defaults."));
+            ToastManager.Warning(DemoStrings.T("已恢复默认外观设置。", "Appearance reset to defaults."));
         };
 
         Root.ShowOverlay(alert);
@@ -480,12 +480,12 @@ public sealed class DemoContext
     public void ShowDemoSheet()
     {
         var sheet = new MacSheet(
-            title: DemoStrings.T("外观与窗口设置表单", "Appearance & Chrome Sheet"),
-            subtitle: DemoStrings.T("修改会立即生效到当前实时 macOS 工作台窗口。", "Changes apply immediately to the live macOS Studio window."));
+            title: DemoStrings.T("窗口与外观设置", "Window & Appearance"),
+            subtitle: DemoStrings.T("修改后会立即应用到当前窗口。", "Changes take effect immediately on this window."));
 
         var titleField = new MacTextField(DemoStrings.T("窗口标题", "Window title")) { Text = Root.TitleBar.Title };
-        var glassToggle = new MacSwitch(Root.Theme.IsLiquidGlass, DemoStrings.T("启用 macOS 26 液态玻璃材质", "Enable macOS 26 Liquid Glass"));
-        var darkToggle = new MacSwitch(Root.Theme.IsDark, DemoStrings.T("启用深色外观", "Enable Dark Appearance"));
+        var glassToggle = new MacSwitch(Root.Theme.IsLiquidGlass, DemoStrings.T("开启液态玻璃效果", "Enable Liquid Glass"));
+        var darkToggle = new MacSwitch(Root.Theme.IsDark, DemoStrings.T("开启深色模式", "Enable Dark Mode"));
 
         sheet.Content = new MacStackPanel(MacOrientation.Vertical, 12f)
             .AddRange(
@@ -497,7 +497,7 @@ public sealed class DemoContext
         var cancelBtn = new MacPushButton(DemoStrings.T("取消", "Cancel"), MacButtonVariant.Secondary);
         cancelBtn.Clicked += () => sheet.RequestDismiss();
 
-        var applyBtn = new MacPushButton(DemoStrings.T("应用更改", "Apply Changes"), MacButtonVariant.Primary);
+        var applyBtn = new MacPushButton(DemoStrings.T("保存更改", "Apply"), MacButtonVariant.Primary);
         applyBtn.Clicked += () =>
         {
             if (!string.IsNullOrWhiteSpace(titleField.Text))
@@ -509,7 +509,7 @@ public sealed class DemoContext
                 Root.Theme.Accent);
 
             sheet.RequestDismiss();
-            ToastManager.Success(DemoStrings.T("已更新工作台窗口外观。", "Updated Studio window appearance."));
+            ToastManager.Success(DemoStrings.T("已更新窗口外观。", "Window appearance updated."));
         };
 
         sheet.Footer = new MacStackPanel(MacOrientation.Horizontal, 10f)

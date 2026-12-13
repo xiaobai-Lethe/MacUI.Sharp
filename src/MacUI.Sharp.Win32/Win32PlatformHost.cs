@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 
 namespace MacUI.Sharp.Win32;
@@ -22,6 +23,13 @@ public sealed class Win32PlatformHost : IPlatformHost
     static Win32PlatformHost()
     {
         RegisterTrayBackend();
+        MacApp.RegisterWindowsHostFactory(
+            () => new Win32PlatformHost(),
+            (win, isDark) =>
+            {
+                if (win is Win32Window w)
+                    w.SetDarkTitleBarHint(isDark);
+            });
     }
 
     public Win32PlatformHost()

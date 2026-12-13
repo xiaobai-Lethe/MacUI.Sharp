@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 
 namespace MacUI.Sharp.Linux;
@@ -23,6 +24,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
     static LinuxPlatformHost()
     {
         RegisterTrayBackend();
+        MacApp.RegisterLinuxHostFactory(() => new LinuxPlatformHost());
     }
 
     public LinuxPlatformHost()
