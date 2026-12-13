@@ -811,7 +811,7 @@ chart.AddSeries("GPU ANGLE", new[]
 
 ## 12. 专业工作区、Finder 与 iMessage
 
-完整代码与自定义文件系统适配器请参阅 [企业级数据网格、层级树、图表与工作区指南 §8–10](enterprise-data-and-charts.md#8-xcode-风格四区可停靠工作区macdockworkspace)（均位于 `MacUI.Sharp.Controls`）。
+完整代码与自定义文件系统适配器请参阅 [企业级数据网格、层级树、图表与工作区指南 §8–10](enterprise-data-and-charts.md#_8-xcode-风格四区可停靠工作区-macdockworkspace)（均位于 `MacUI.Sharp.Controls`）。
 
 ### 12.1 组件参考表（3 大专业视图）
 
