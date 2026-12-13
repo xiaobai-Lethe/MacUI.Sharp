@@ -192,22 +192,24 @@ jobs:
             exit 1
           }
 
-          $installBlock = @"
+          $bt = [char]96
+          $fence = "$bt$bt$bt"
+          $installLines = @(
+            "",
+            "---",
+            "",
+            "### NuGet 安装 / 升级（$bt$version$bt）",
+            "",
+            "${fence}bash",
+            "dotnet add package MacUI.Sharp --version $version",
+            "dotnet add package MacUI.Sharp.Skia --version $version",
+            "dotnet add package MacUI.Sharp.Win32 --version $version",
+            "dotnet add package MacUI.Sharp.Linux --version $version",
+            "dotnet new install MacUI.Sharp.Templates::$version",
+            $fence
+          )
 
----
-
-### NuGet 安装 / 升级（``$version``）
-
-``````bash
-dotnet add package MacUI.Sharp --version $version
-dotnet add package MacUI.Sharp.Skia --version $version
-dotnet add package MacUI.Sharp.Win32 --version $version
-dotnet add package MacUI.Sharp.Linux --version $version
-dotnet new install MacUI.Sharp.Templates::$version
-``````
-"@
-
-          $finalNotes = "$notes`n$installBlock"
+          $finalNotes = "$notes`n" + ($installLines -join "`n")
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "release-notes.md"), $finalNotes, $utf8NoBom)
           Write-Host "Prepared release notes ($(($finalNotes).Length) chars)."
