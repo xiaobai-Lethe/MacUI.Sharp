@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
@@ -29,9 +30,10 @@ public static class ProStudioPage
         page.Add(DemoChrome.CreatePageTitleHeader(
             DemoStrings.T("进阶控件与实验功能", "Pro & Experimental"),
             DemoStrings.T(
-                "体验 V0.2 彩色 SVG、多帧动图、系统文件选择、多窗口、原生控件嵌入，以及窗口动画、代码编辑器、属性面板与三栏布局。",
-                "Explore V0.2 full-color SVG, animated images, native file pickers, child windows, native control hosting, plus minimize animations, code editor, property inspector, and split panes.")));
+                "体验 V0.3 过渡动画实验室、V0.2 彩色 SVG、多帧动图、系统文件选择、多窗口、原生控件嵌入，以及窗口动画、代码编辑器、属性面板与三栏布局。",
+                "Explore the V0.3 Transition Animation Studio, V0.2 full-color SVG, animated images, native file pickers, child windows, native control hosting, plus minimize animations, code editor, property inspector, and split panes.")));
 
+        page.Add(BuildTransitionAnimationStudioCard(ctx));
         page.Add(BuildV02PlatformAndEngineCard(ctx));
         page.Add(BuildExperimentalGenieCard(ctx));
         page.Add(BuildCodeEditorAndKeyRecorderCard(ctx));
@@ -40,6 +42,675 @@ public static class ProStudioPage
         page.Add(BuildSplitWorkspaceAndStatusBarCard(ctx));
 
         return page;
+    }
+
+    // =========================================================================
+    // Section -1: V0.3 Transition Animation Studio (Interactive Lab)
+    // =========================================================================
+    private static MacElement BuildTransitionAnimationStudioCard(DemoContext ctx)
+    {
+        bool syncingStudio = false;
+
+        // --- 4 Vivid macOS Showcase Cards for the Live Transition Preview Stage ---
+        MacElement[] stageCards =
+        {
+            BuildShowcaseStageSlide(
+                stepBadge: "01",
+                title: DemoStrings.T("经典 Sequoia 磨砂", "Classic Sequoia Frosted"),
+                description: DemoStrings.T(
+                    "经典 macOS Sequoia 分层磨砂质感、像素级清晰边界与标准桌面控件密度。",
+                    "Authentic macOS Sequoia frosted surface hierarchy, crisp hairlines, and balanced desktop density."),
+                chipA: DemoStrings.T("macOS Sequoia", "macOS Sequoia"),
+                chipB: DemoStrings.T("像素对齐 · 2x 高清", "Pixel-Snapped · 2x"),
+                presetIconName: nameof(MacSvgPresets.Layers),
+                gradStart: MacColor.FromHex("#172554"),
+                gradMid: MacColor.FromHex("#2563EB"),
+                gradEnd: MacColor.FromHex("#06B6D4"),
+                orbColor: MacColor.FromHex("#38BDF8")),
+
+            BuildShowcaseStageSlide(
+                stepBadge: "02",
+                title: DemoStrings.T("macOS 26 液态玻璃", "macOS 26 Liquid Glass"),
+                description: DemoStrings.T(
+                    "高光折射玻璃边框、自适应毛玻璃胶囊按钮与柔和通透的沉浸层次。",
+                    "Specular glass rim refraction, translucent pill capsules, and adaptive frosted vibrancy."),
+                chipA: DemoStrings.T("Tahoe 液态玻璃", "Tahoe Liquid Glass"),
+                chipB: DemoStrings.T("动态折射高光", "Specular Rim"),
+                presetIconName: nameof(MacSvgPresets.Sparkles),
+                gradStart: MacColor.FromHex("#3B0764"),
+                gradMid: MacColor.FromHex("#9333EA"),
+                gradEnd: MacColor.FromHex("#EC4899"),
+                orbColor: MacColor.FromHex("#F472B6")),
+
+            BuildShowcaseStageSlide(
+                stepBadge: "03",
+                title: DemoStrings.T("OKLCH 动态色彩", "OKLCH Dynamic Color"),
+                description: DemoStrings.T(
+                    "感知均匀的 OKLCH 色彩体系，8 套苹果强调色与浅色/深色平滑淡入联动。",
+                    "Perceptually uniform OKLCH color tokens driving 8 Apple accents and smooth Light/Dark fades."),
+                chipA: DemoStrings.T("8 套系统强调色", "8 Apple Accents"),
+                chipB: DemoStrings.T("主题平滑过渡", "Smooth Theme Veil"),
+                presetIconName: nameof(MacSvgPresets.Palette),
+                gradStart: MacColor.FromHex("#064E3B"),
+                gradMid: MacColor.FromHex("#059669"),
+                gradEnd: MacColor.FromHex("#F59E0B"),
+                orbColor: MacColor.FromHex("#34D399")),
+
+            BuildShowcaseStageSlide(
+                stepBadge: "04",
+                title: DemoStrings.T("Skia 120fps 引擎", "Skia 120fps Engine"),
+                description: DemoStrings.T(
+                    "硬件加速 SaveLayer 合成、弹簧物理缓动曲线，并自动尊重减弱动态无障碍设置。",
+                    "Hardware-accelerated SaveLayer compositing, spring easing curves, and Reduce Motion awareness."),
+                chipA: DemoStrings.T("GPU SaveLayer", "GPU SaveLayer"),
+                chipB: DemoStrings.T("苹果弹簧曲线", "Apple Spring Curves"),
+                presetIconName: nameof(MacSvgPresets.Bolt),
+                gradStart: MacColor.FromHex("#0F172A"),
+                gradMid: MacColor.FromHex("#1E3A5F"),
+                gradEnd: MacColor.FromHex("#0EA5E9"),
+                orbColor: MacColor.FromHex("#22D3EE"))
+        };
+
+        int stageIndex = 0;
+        var previewStage = new MacTransitionContentControl(stageCards[0])
+        {
+            FollowGlobalConfig = true,
+            Height = 192f,
+            TransitionDistance = 46f
+        };
+
+        string FormatActiveReadout(MacPageTransitionKind kind, double durationSeconds, bool reduceMotion)
+        {
+            int ms = MathHelper.Clamp((int)Math.Round(durationSeconds * 1000.0), 60, 1500);
+            string modeName = ShowcaseWindowFactory.GetTransitionDisplayName(kind, compact: true);
+            if (reduceMotion)
+            {
+                return DemoStrings.F(
+                    "{0} · {1} ms · 减弱动态",
+                    "{0} · {1} ms · Reduce Motion",
+                    modeName,
+                    ms);
+            }
+
+            return DemoStrings.F(
+                "{0} · {1} ms",
+                "{0} · {1} ms",
+                modeName,
+                ms);
+        }
+
+        var modeStatusChip = new MacTag(
+            FormatActiveReadout(MacConfig.DefaultPageTransition, MacConfig.PageTransitionDurationSeconds, MacConfig.ReduceMotion),
+            MacTagColor.Blue,
+            icon: MacIconGlyph.Sparkles);
+
+        var slideCounterChip = new DemoChrome.StatusChip("1 / 4", highlight: false);
+
+        // --- Row 1: 8-Mode One-Click Transition Picker ---
+        var pickerHeaderRow = new MacGrid { ColumnSpacing = 10f };
+        pickerHeaderRow.Columns.Add(MacGridLength.Star(1f));
+        pickerHeaderRow.Columns.Add(MacGridLength.Auto);
+        pickerHeaderRow.Rows.Add(MacGridLength.Auto);
+
+        pickerHeaderRow.Add(
+            new MacStackPanel(MacOrientation.Horizontal, 8f)
+            {
+                VerticalChildAlignment = MacVerticalAlignment.Center
+            }.AddRange(
+                new MacLabel(DemoStrings.T("8 种页面切换过渡模式（一键应用并实时预览）", "8 Page Transition Modes (One-Click Apply & Live Preview)"), MacTypographyRole.Headline),
+                new MacTag("V0.3", MacTagColor.Purple, icon: MacIconGlyph.Sparkles)),
+            0, 0);
+        pickerHeaderRow.Add(modeStatusChip, 0, 1);
+
+        var modeButtons = new List<(MacPageTransitionKind Kind, MacPushButton Button)>(ShowcaseWindowFactory.AllPageTransitions.Count);
+        var modePillWrap = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f);
+
+        void RefreshModeButtonStyles(MacPageTransitionKind activeKind)
+        {
+            for (int i = 0; i < modeButtons.Count; i++)
+            {
+                bool isActive = modeButtons[i].Kind == activeKind;
+                modeButtons[i].Button.Variant = isActive ? MacButtonVariant.Primary : MacButtonVariant.Secondary;
+            }
+        }
+
+        void StepPreviewStage(int delta, MacPageTransitionKind? explicitKind = null)
+        {
+            stageIndex = (stageIndex + delta + stageCards.Length) % stageCards.Length;
+            MacTransitionDirection direction = delta >= 0
+                ? MacTransitionDirection.Forward
+                : MacTransitionDirection.Backward;
+            slideCounterChip.Text = $"{stageIndex + 1} / {stageCards.Length}";
+            previewStage.TransitionTo(
+                stageCards[stageIndex],
+                direction,
+                overrideTransition: explicitKind,
+                overrideDurationSeconds: MacConfig.PageTransitionDurationSeconds);
+        }
+
+        for (int i = 0; i < ShowcaseWindowFactory.AllPageTransitions.Count; i++)
+        {
+            MacPageTransitionKind kind = ShowcaseWindowFactory.AllPageTransitions[i];
+            bool isSelected = kind == MacConfig.DefaultPageTransition;
+            var pillBtn = new MacPushButton(
+                ShowcaseWindowFactory.GetTransitionDisplayName(kind, compact: true),
+                isSelected ? MacButtonVariant.Primary : MacButtonVariant.Secondary,
+                ControlSize.Small);
+
+            pillBtn.Clicked += () =>
+            {
+                MacConfig.SetPageTransition(kind);
+                RefreshModeButtonStyles(kind);
+                modeStatusChip.Text = FormatActiveReadout(kind, MacConfig.PageTransitionDurationSeconds, MacConfig.ReduceMotion);
+                StepPreviewStage(+1, explicitKind: kind);
+            };
+
+            modeButtons.Add((kind, pillBtn));
+            modePillWrap.Add(pillBtn);
+        }
+
+        // --- Row 2: Live Stage Frame + Transport & Duration Controls ---
+        var prevStageBtn = new MacPushButton(
+            DemoStrings.T("← 上一页", "← Prev"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small);
+        prevStageBtn.Clicked += () => StepPreviewStage(-1);
+
+        var nextStageBtn = new MacPushButton(
+            DemoStrings.T("下一页 →", "Next →"),
+            MacButtonVariant.Primary,
+            ControlSize.Small);
+        nextStageBtn.Clicked += () => StepPreviewStage(+1);
+
+        var transportGroup = new MacStackPanel(MacOrientation.Horizontal, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(prevStageBtn, slideCounterChip, nextStageBtn);
+
+        int initialDurationMs = MathHelper.Clamp((int)Math.Round(MacConfig.PageTransitionDurationSeconds * 1000.0), 120, 650);
+        var stageDurationLabel = new MacLabel(
+            DemoStrings.F("过渡时长：{0} ms", "Duration: {0} ms", initialDurationMs),
+            MacTypographyRole.Caption1)
+        {
+            FontWeight = MacFontWeight.SemiBold,
+            MinWidth = 112f,
+            VerticalAlignment = MacVerticalAlignment.Center
+        };
+
+        var stageDurationSlider = new MacSlider(120d, 650d, initialDurationMs)
+        {
+            ShowTicks = true,
+            TickCount = 5
+        };
+        stageDurationSlider.ValueChanged += v =>
+        {
+            int ms = MathHelper.Clamp((int)Math.Round(v), 120, 650);
+            stageDurationLabel.Text = DemoStrings.F("过渡时长：{0} ms", "Duration: {0} ms", ms);
+            modeStatusChip.Text = FormatActiveReadout(MacConfig.DefaultPageTransition, ms / 1000.0, MacConfig.ReduceMotion);
+            if (syncingStudio)
+                return;
+
+            MacConfig.SetPageTransition(MacConfig.DefaultPageTransition, ms / 1000.0);
+        };
+
+        var durationControlGrid = new MacGrid { ColumnSpacing = 10f };
+        durationControlGrid.Columns.Add(MacGridLength.Auto);
+        durationControlGrid.Columns.Add(MacGridLength.Star(1f));
+        durationControlGrid.Rows.Add(MacGridLength.Auto);
+        durationControlGrid.Add(stageDurationLabel, 0, 0);
+        durationControlGrid.Add(stageDurationSlider, 0, 1);
+
+        var transportStripGrid = new MacGrid { ColumnSpacing = 18f };
+        transportStripGrid.Columns.Add(MacGridLength.Auto);
+        transportStripGrid.Columns.Add(MacGridLength.Star(1f));
+        transportStripGrid.Rows.Add(MacGridLength.Auto);
+        transportStripGrid.Add(transportGroup, 0, 0);
+        transportStripGrid.Add(durationControlGrid, 0, 1);
+
+        var stageFrame = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                previewStage,
+                transportStripGrid),
+            cornerRadius: 12f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(12f, 12f)
+        };
+
+        // --- Row 3: Other Transition Previews (Modal Pop / Sheet Slide / Theme Fade) + Mini 3-Tab MacTabView ---
+        var modalPopBtn = new MacPushButton(
+            DemoStrings.T("弹窗微缩放预览", "Modal Pop"),
+            MacButtonVariant.Primary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Sparkles
+        };
+        modalPopBtn.Clicked += () =>
+        {
+            bool shown = MacModal.Confirm(
+                title: DemoStrings.T("弹窗微缩放动画预览", "Modal Spring-Pop Preview"),
+                message: DemoStrings.T(
+                    "弹窗打开时以苹果弹簧微缩放（0.94 → 1.0）平滑弹入，关闭时柔和淡出。",
+                    "Modals enter with a crisp 0.94 → 1.0 Apple spring-pop and fade out cleanly on dismiss."),
+                onConfirm: () => ctx.ToastManager.Success(
+                    DemoStrings.T("已确认弹窗微缩放过渡预览。", "Modal spring-pop preview confirmed.")),
+                confirmText: DemoStrings.T("知道了", "Got It"),
+                cancelText: DemoStrings.T("关闭", "Close"));
+
+            if (!shown)
+                ctx.ShowDemoAlert();
+        };
+
+        var sheetSlideBtn = new MacPushButton(
+            DemoStrings.T("顶部 Sheet 滑出", "Sheet Slide"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Layers
+        };
+        sheetSlideBtn.Clicked += () =>
+        {
+            var sheetPreviewBody = new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                new MacLabel(
+                    DemoStrings.T(
+                        "顶部附加 Sheet 采用 macOS 原生下滑入场与上滑收起曲线，并在关闭后自动清理叠加层。",
+                        "Top-attached sheets glide down smoothly on entry and slide back up cleanly when dismissed."),
+                    MacTypographyRole.Body)
+                {
+                    IsSecondary = true,
+                    WordWrap = true
+                },
+                new MacStackPanel(MacOrientation.Horizontal, 8f)
+                {
+                    VerticalChildAlignment = MacVerticalAlignment.Center
+                }.AddRange(
+                    new MacTag(DemoStrings.T("顶部下滑进入", "Slide Down Enter"), MacTagColor.Blue),
+                    new MacTag(DemoStrings.T("上滑柔和收起", "Slide Up Exit"), MacTagColor.Purple)));
+
+            bool shown = MacModal.ShowSheet(
+                title: DemoStrings.T("顶部 Sheet 滑出动画", "Sheet Slide Transition"),
+                content: sheetPreviewBody,
+                subtitle: DemoStrings.T("支持键盘 Esc 与点击按钮平滑收起", "Press Esc or click a button to dismiss smoothly"),
+                onConfirm: () => ctx.ToastManager.Success(
+                    DemoStrings.T("已完成顶部 Sheet 滑出过渡演示。", "Sheet slide transition previewed.")),
+                confirmText: DemoStrings.T("完成", "Done"),
+                cancelText: DemoStrings.T("取消", "Cancel"));
+
+            if (!shown)
+                ctx.ShowDemoSheet();
+        };
+
+        var themeFadeBtn = new MacPushButton(
+            DemoStrings.T("切换浅色/深色过渡", "Theme Fade"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Moon
+        };
+        themeFadeBtn.Clicked += () =>
+        {
+            MacThemeMode before = ctx.Root.Theme.Mode;
+            MacConfig.ToggleDarkMode();
+            if (ctx.Root.Theme.Mode == before)
+                ctx.Root.Theme = ctx.Root.Theme.WithMode(before == MacThemeMode.Dark ? MacThemeMode.Light : MacThemeMode.Dark);
+        };
+
+        var reduceMotionInlineSwitch = new MacSwitch(
+            MacConfig.ReduceMotion,
+            DemoStrings.T("减弱动态效果（无障碍即时切换）", "Reduce Motion (instant transitions)"),
+            ControlSize.Small);
+        reduceMotionInlineSwitch.SnapAnimation();
+        reduceMotionInlineSwitch.Toggled += isOn =>
+        {
+            if (syncingStudio)
+                return;
+
+            MacConfig.ReduceMotion = isOn;
+        };
+
+        var overlaysTile = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                new MacStackPanel(MacOrientation.Horizontal, 8f)
+                {
+                    VerticalChildAlignment = MacVerticalAlignment.Center
+                }.AddRange(
+                    new MacLabel(DemoStrings.T("弹窗、Sheet 与主题过渡", "Modal, Sheet & Theme Transitions"), MacTypographyRole.Headline),
+                    new MacTag(DemoStrings.T("实时触发", "Interactive"), MacTagColor.Green)),
+                new MacLabel(
+                    DemoStrings.T(
+                        "一站式体验对话框微缩放弹入、顶部 Sheet 滑出收起，以及浅色/深色切换时的平滑遮罩淡出。",
+                        "Test modal spring-pop entrance, top Sheet slide-down/up choreography, and smooth Light/Dark theme veil fades."),
+                    MacTypographyRole.Caption1)
+                {
+                    IsSecondary = true,
+                    WordWrap = true
+                },
+                new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f).AddRange(modalPopBtn, sheetSlideBtn, themeFadeBtn),
+                reduceMotionInlineSwitch),
+            cornerRadius: 10f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        // --- Right Tile: Mini 3-Tab MacTabView with SlideHorizontal ---
+        MacElement BuildMiniTabPane(string badgeText, MacTagColor badgeColor, string heading, string body) =>
+            new ThemedSurfaceBox(
+                new MacStackPanel(MacOrientation.Vertical, 6f).AddRange(
+                    new MacStackPanel(MacOrientation.Horizontal, 8f)
+                    {
+                        VerticalChildAlignment = MacVerticalAlignment.Center
+                    }.AddRange(
+                        new MacLabel(heading, MacTypographyRole.Subheadline) { FontWeight = MacFontWeight.SemiBold },
+                        new MacTag(badgeText, badgeColor)),
+                    new MacLabel(body, MacTypographyRole.Caption1)
+                    {
+                        IsSecondary = true,
+                        WordWrap = true
+                    }),
+                cornerRadius: 9f,
+                useSubtleTint: false)
+            {
+                Padding = new MacThickness(12f, 10f)
+            };
+
+        var miniTabView = new MacTabView
+        {
+            ContentTransition = MacPageTransitionKind.SlideHorizontal,
+            TransitionDurationSeconds = 0.24,
+            CenterHeader = false,
+            HeaderSpacing = 10f
+        };
+        miniTabView
+            .AddTab(
+                "tab-slide",
+                DemoStrings.T("方向滑动", "Slide"),
+                BuildMiniTabPane(
+                    DemoStrings.T("左右感知", "Directional"),
+                    MacTagColor.Blue,
+                    DemoStrings.T("分段滑块与内容同步左右滑动", "Synchronized Pill + Horizontal Content Slide"),
+                    DemoStrings.T(
+                        "点击右侧标签内容向左推进，返回左侧标签自动反向滑回，与苹果分段控制器弹簧滑块保持一致节奏。",
+                        "Advancing right slides forward while stepping back reverses direction, perfectly matching the segmented spring pill.")))
+            .AddTab(
+                "tab-spring",
+                DemoStrings.T("弹簧曲线", "Spring"),
+                BuildMiniTabPane(
+                    "EaseOutBack",
+                    MacTagColor.Purple,
+                    DemoStrings.T("零卡顿 120fps 缓动与快速连点安全", "120fps Easing & Rapid-Click Safe"),
+                    DemoStrings.T(
+                        "在动画尚未结束时连续切换标签或侧栏页面，旧页面立即安全卸载，绝不产生重叠残影。",
+                        "Rapidly switching tabs or sidebar pages mid-flight cleanly disposes the prior exiting view with zero overlap.")))
+            .AddTab(
+                "tab-a11y",
+                DemoStrings.T("无障碍", "A11y"),
+                BuildMiniTabPane(
+                    "ReduceMotion",
+                    MacTagColor.Green,
+                    DemoStrings.T("自动遵循全局减弱动态与导出快照对齐", "Respects Reduce Motion & Snapshot Safety"),
+                    DemoStrings.T(
+                        "开启减弱动态或导出离屏 2x 截图时自动瞬间定帧，保障阅读舒适度与截图零半透明残帧。",
+                        "Snaps instantaneously when Reduce Motion is active or during headless 2x PNG snapshot exports.")));
+        miniTabView.SnapAnimation();
+
+        var tabTile = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                new MacStackPanel(MacOrientation.Horizontal, 8f)
+                {
+                    VerticalChildAlignment = MacVerticalAlignment.Center
+                }.AddRange(
+                    new MacLabel(DemoStrings.T("标签页滑动联动", "Tab View Slide Sync"), MacTypographyRole.Headline),
+                    new MacTag("SlideHorizontal", MacTagColor.Purple)),
+                miniTabView),
+            cornerRadius: 10f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        // --- Sync Studio Controls with Settings Drawer / Overview / Global MacConfig ---
+        ShowcaseWindowFactory.RegisterTransitionSync(ctx, (kind, durationSeconds) =>
+        {
+            if (syncingStudio)
+                return;
+
+            syncingStudio = true;
+            try
+            {
+                RefreshModeButtonStyles(kind);
+                int ms = MathHelper.Clamp((int)Math.Round(durationSeconds * 1000.0), 120, 650);
+                stageDurationSlider.Value = ms;
+                stageDurationLabel.Text = DemoStrings.F("过渡时长：{0} ms", "Duration: {0} ms", ms);
+                modeStatusChip.Text = FormatActiveReadout(kind, durationSeconds, MacConfig.ReduceMotion);
+            }
+            finally
+            {
+                syncingStudio = false;
+            }
+        });
+
+        ShowcaseWindowFactory.RegisterReduceMotionSync(ctx, reduceMotion =>
+        {
+            if (syncingStudio)
+                return;
+
+            syncingStudio = true;
+            try
+            {
+                reduceMotionInlineSwitch.IsOn = reduceMotion;
+                modeStatusChip.Text = FormatActiveReadout(
+                    MacConfig.DefaultPageTransition,
+                    MacConfig.PageTransitionDurationSeconds,
+                    reduceMotion);
+            }
+            finally
+            {
+                syncingStudio = false;
+            }
+        });
+
+        var studioBody = new MacStackPanel(MacOrientation.Vertical, 12f).AddRange(
+            pickerHeaderRow,
+            modePillWrap,
+            stageFrame,
+            DemoChrome.CreateTwoColumnGrid(overlaysTile, tabTile, 14f));
+
+        return new MacCard(
+            DemoStrings.T("过渡动画预览实验室", "Transition Animation Studio"),
+            DemoStrings.T(
+                "一键切换全部 8 种页面过渡动效并即时同步至左侧 14 个页面，同时预览弹窗、Sheet、主题淡入与标签滑动",
+                "Test all 8 page transitions live (synced to all 14 sidebar pages), plus modal pop, Sheet slide, theme fade & tab transitions"))
+        {
+            Content = studioBody
+        };
+    }
+
+    private static MacElement BuildShowcaseStageSlide(
+        string stepBadge,
+        string title,
+        string description,
+        string chipA,
+        string chipB,
+        string presetIconName,
+        MacColor gradStart,
+        MacColor gradMid,
+        MacColor gradEnd,
+        MacColor orbColor)
+    {
+        var iconTile = new MacBorder(
+            new MacSvgIcon(presetIconName, 30f)
+            {
+                UseStrokeMode = true,
+                StrokeWidth = 1.9f,
+                StrokeColor = MacColor.White
+            })
+        {
+            Width = 62f,
+            Height = 62f,
+            Padding = new MacThickness(15f),
+            CornerRadius = new MacCornerRadius(16f),
+            UseSquircle = true,
+            BorderThickness = 1f,
+            BorderColor = MacColor.FromRgba(255, 255, 255, 0.34),
+            Background = new MacSolidBrush(MacColor.FromRgba(255, 255, 255, 0.16))
+        };
+
+        var iconSlot = new MacStackPanel(MacOrientation.Horizontal, 0f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(iconTile);
+
+        var stepPill = new MacBorder(
+            new MacLabel(stepBadge, MacTypographyRole.Caption1)
+            {
+                FontWeight = MacFontWeight.Bold,
+                Color = MacColor.White
+            })
+        {
+            Padding = new MacThickness(9f, 3f),
+            CornerRadius = new MacCornerRadius(10f),
+            UseSquircle = false,
+            BorderThickness = 0.85f,
+            BorderColor = MacColor.FromRgba(255, 255, 255, 0.36),
+            Background = new MacSolidBrush(MacColor.FromRgba(255, 255, 255, 0.20))
+        };
+
+        MacElement MakeGlassPill(string label) =>
+            new MacBorder(
+                new MacLabel(label, MacTypographyRole.Caption1)
+                {
+                    FontWeight = MacFontWeight.SemiBold,
+                    Color = MacColor.White.WithOpacity(0.95)
+                })
+            {
+                Padding = new MacThickness(10f, 3.5f),
+                CornerRadius = new MacCornerRadius(11f),
+                UseSquircle = false,
+                BorderThickness = 0.85f,
+                BorderColor = MacColor.FromRgba(255, 255, 255, 0.28),
+                Background = new MacSolidBrush(MacColor.FromRgba(255, 255, 255, 0.15))
+            };
+
+        var titleRow = new MacStackPanel(MacOrientation.Horizontal, 10f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            stepPill,
+            new MacLabel(title, MacTypographyRole.Title2)
+            {
+                FontWeight = MacFontWeight.Bold,
+                Color = MacColor.White
+            });
+
+        var descLabel = new MacLabel(description, MacTypographyRole.Subheadline)
+        {
+            Color = MacColor.White.WithOpacity(0.88),
+            WordWrap = true
+        };
+
+        var chipsRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f)
+            .AddRange(MakeGlassPill(chipA), MakeGlassPill(chipB));
+
+        var textCol = new MacStackPanel(MacOrientation.Vertical, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(titleRow, descLabel, chipsRow);
+
+        var grid = new MacGrid { ColumnSpacing = 18f };
+        grid.Columns.Add(MacGridLength.Auto);
+        grid.Columns.Add(MacGridLength.Star(1f));
+        grid.Rows.Add(MacGridLength.Auto);
+        grid.Add(iconSlot, 0, 0);
+        grid.Add(textCol, 0, 1);
+
+        return new TransitionShowcaseSlideCard(grid, gradStart, gradMid, gradEnd, orbColor)
+        {
+            Padding = new MacThickness(24f, 18f)
+        };
+    }
+
+    private sealed class TransitionShowcaseSlideCard : MacElement
+    {
+        private readonly MacColor _gradStart;
+        private readonly MacColor _gradMid;
+        private readonly MacColor _gradEnd;
+        private readonly MacColor _orbColor;
+
+        public TransitionShowcaseSlideCard(
+            MacElement content,
+            MacColor gradStart,
+            MacColor gradMid,
+            MacColor gradEnd,
+            MacColor orbColor)
+        {
+            _gradStart = gradStart;
+            _gradMid = gradMid;
+            _gradEnd = gradEnd;
+            _orbColor = orbColor;
+            AddChild(content);
+        }
+
+        protected override void ArrangeOverride(MacRect bounds)
+        {
+            if (Children.Count == 0)
+                return;
+
+            MacRect inner = bounds.Deflate(Padding);
+            MacElement child = Children[0];
+            float childH = child.DesiredSize.Height > 0f
+                ? Math.Min(inner.Height, child.DesiredSize.Height)
+                : inner.Height;
+            float y = inner.Y + Math.Max(0f, (inner.Height - childH) * 0.5f);
+            child.Arrange(new MacRect(inner.X, y, inner.Width, childH));
+        }
+
+        protected override void OnRender(IMacCanvas canvas)
+        {
+            if (Bounds.IsEmpty)
+                return;
+
+            var corner = new MacCornerRadius(12f);
+            canvas.Save();
+            try
+            {
+                canvas.ClipRoundRect(Bounds, corner, squircle: true);
+
+                var bgBrush = new MacLinearGradientBrush(
+                    new MacPoint(0f, 0f),
+                    new MacPoint(1f, 1f),
+                    new[]
+                    {
+                        new MacGradientStop(0f, ApplyElementOpacity(_gradStart)),
+                        new MacGradientStop(0.55f, ApplyElementOpacity(_gradMid)),
+                        new MacGradientStop(1f, ApplyElementOpacity(_gradEnd))
+                    });
+                canvas.DrawRect(Bounds, bgBrush);
+
+                float w = Bounds.Width;
+                float h = Bounds.Height;
+
+                // Soft luminous macOS mesh highlights
+                canvas.DrawEllipse(
+                    new MacRect(Bounds.X + w * 0.62f, Bounds.Y - h * 0.35f, w * 0.46f, h * 1.25f),
+                    new MacSolidBrush(ApplyElementOpacity(_orbColor.WithOpacity(0.26))));
+                canvas.DrawEllipse(
+                    new MacRect(Bounds.X - w * 0.12f, Bounds.Y + h * 0.42f, w * 0.38f, h * 0.95f),
+                    new MacSolidBrush(ApplyElementOpacity(MacColor.White.WithOpacity(0.11))));
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+
+            canvas.DrawRoundRect(
+                Bounds,
+                corner,
+                fill: null,
+                stroke: ApplyElementOpacity(MacColor.FromRgba(255, 255, 255, 0.28)),
+                strokeWidth: 1f,
+                squircle: true);
+        }
     }
 
     // =========================================================================

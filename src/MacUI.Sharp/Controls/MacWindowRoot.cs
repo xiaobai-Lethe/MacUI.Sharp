@@ -19,11 +19,15 @@ namespace MacUI.Sharp.Controls;
 public class MacWindowRoot : MacElement
 {
     private const float ResizeBorderThickness = 6f;
+    private const double OverlayEnterDurationSeconds = 0.22;
+    private const double OverlayExitDurationSeconds = 0.15;
+    private const double ThemeTransitionDurationSeconds = 0.22;
 
     private MacTheme _theme;
     private MacSidebar? _sidebar;
     private MacElement? _content;
     private MacElement? _activeOverlay;
+    private MacElement? _exitingOverlay;
     private bool _isWindowActive = true;
     private string _activeBackendLabel = "Software";
 
@@ -41,6 +45,17 @@ public class MacWindowRoot : MacElement
     private MacRect? _lastReportedImeRect;
     private MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
     private MacImageSource? _windowIcon;
+
+    private bool _overlayAnimating;
+    private double _overlayAnimElapsed;
+    private float _overlayAnimProgress = 1f;
+    private double _exitingOverlayElapsed;
+    private float _exitingOverlayStartProgress = 1f;
+
+    private bool _themeTransitionActive;
+    private double _themeTransitionElapsed;
+    private float _themeTransitionProgress = 1f;
+    private MacColor _themeTransitionFromBg = MacColor.Transparent;
 
     public event Action<MacTheme>? ThemeChanged;
     public event Action<MacWindowClosingEventArgs>? Closing;
@@ -71,8 +86,28 @@ public class MacWindowRoot : MacElement
         {
             if (value == null) throw new ArgumentNullException(nameof(value));
             if (ReferenceEquals(_theme, value)) return;
+
+            MacTheme oldTheme = _theme;
+            bool themeChanged =
+                oldTheme.Mode != value.Mode ||
+                oldTheme.Style != value.Style ||
+                oldTheme.Accent != value.Accent;
+
             _theme = value;
             LocalTheme = _theme;
+
+            if (themeChanged &&
+                _hasRenderedFirstFrame &&
+                !MacConfig.ReduceMotion &&
+                MacConfig.AnimationEnabled &&
+                MacConfig.EnableThemeTransition)
+            {
+                _themeTransitionFromBg = oldTheme.WindowBackground;
+                _themeTransitionActive = true;
+                _themeTransitionElapsed = 0.0;
+                _themeTransitionProgress = 0f;
+            }
+
             InvalidateVisual();
             ThemeChanged?.Invoke(_theme);
         }
@@ -140,6 +175,12 @@ public class MacWindowRoot : MacElement
     }
 
     public bool DismissOverlayOnBackdropClick { get; set; } = true;
+
+    /// <summary>
+    /// Controls whether modal overlays (<see cref="MacAlertDialog"/>, <see cref="MacSheet"/>, and custom overlays)
+    /// play smooth Apple-style enter and exit animations (default <see langword="true"/>).
+    /// </summary>
+    public bool EnableOverlayAnimations { get; set; } = true;
 
     public PointerRouter PointerRouter { get; }
     public FocusManager FocusManager { get; }
@@ -302,6 +343,13 @@ public class MacWindowRoot : MacElement
         return !string.IsNullOrEmpty(Name) ? Name! : "Window";
     }
 
+    /// <inheritdoc />
+    public override bool HasActiveAnimation =>
+        _overlayAnimating ||
+        _exitingOverlay != null ||
+        _themeTransitionActive ||
+        base.HasActiveAnimation;
+
     /// <summary>
     /// Returns <see langword="true"/> when a visual repaint, layout pass, animation clock entry,
     /// or active element animation requires rendering another frame.
@@ -309,6 +357,9 @@ public class MacWindowRoot : MacElement
     public bool HasPendingRender =>
         _visualInvalidated ||
         _layoutDirty ||
+        _overlayAnimating ||
+        _exitingOverlay != null ||
+        _themeTransitionActive ||
         AnimationClock.HasActiveAnimations ||
         HasAnyActiveElementAnimations();
 
@@ -332,7 +383,17 @@ public class MacWindowRoot : MacElement
     {
         if (overlay == null) throw new ArgumentNullException(nameof(overlay));
 
-        DismissOverlay();
+        // Immediately cancel any fading-out overlay before presenting a new one.
+        CancelExitingOverlay();
+
+        if (_activeOverlay != null)
+        {
+            _detachOverlayDismiss?.Invoke();
+            _detachOverlayDismiss = null;
+            MacElement previous = _activeOverlay;
+            _activeOverlay = null;
+            RemoveChild(previous);
+        }
 
         _activeOverlay = overlay;
         AddChild(overlay);
@@ -348,6 +409,22 @@ public class MacWindowRoot : MacElement
             Action onDismiss = DismissOverlay;
             sheet.DismissRequested += onDismiss;
             _detachOverlayDismiss = () => sheet.DismissRequested -= onDismiss;
+        }
+
+        if (EnableOverlayAnimations &&
+            !MacConfig.ReduceMotion &&
+            MacConfig.AnimationEnabled &&
+            _hasRenderedFirstFrame)
+        {
+            _overlayAnimating = true;
+            _overlayAnimElapsed = 0.0;
+            _overlayAnimProgress = 0f;
+        }
+        else
+        {
+            _overlayAnimating = false;
+            _overlayAnimElapsed = OverlayEnterDurationSeconds;
+            _overlayAnimProgress = 1f;
         }
 
         FocusManager.ClearFocus();
@@ -368,11 +445,151 @@ public class MacWindowRoot : MacElement
 
         MacElement removed = _activeOverlay;
         _activeOverlay = null;
-        RemoveChild(removed);
+
+        float currentProgress = _overlayAnimating ? _overlayAnimProgress : 1f;
+        _overlayAnimating = false;
+        _overlayAnimElapsed = OverlayEnterDurationSeconds;
+        _overlayAnimProgress = 1f;
+
+        if (EnableOverlayAnimations &&
+            !MacConfig.ReduceMotion &&
+            MacConfig.AnimationEnabled &&
+            _hasRenderedFirstFrame)
+        {
+            CancelExitingOverlay();
+            _exitingOverlay = removed;
+            _exitingOverlayElapsed = 0.0;
+            _exitingOverlayStartProgress = MathHelper.Clamp(currentProgress, 0.05f, 1f);
+        }
+        else
+        {
+            RemoveChild(removed);
+        }
 
         FocusManager.ClearFocus();
         InvalidateMeasure();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Immediately snaps any active overlay enter/exit animations and theme switch veil transition
+    /// to their final settled state.
+    /// </summary>
+    public void SnapTransitions()
+    {
+        bool changed = false;
+
+        if (_overlayAnimating)
+        {
+            _overlayAnimating = false;
+            _overlayAnimElapsed = OverlayEnterDurationSeconds;
+            _overlayAnimProgress = 1f;
+            changed = true;
+        }
+
+        if (_exitingOverlay != null)
+        {
+            CancelExitingOverlay();
+            changed = true;
+        }
+
+        if (_themeTransitionActive)
+        {
+            _themeTransitionActive = false;
+            _themeTransitionElapsed = ThemeTransitionDurationSeconds;
+            _themeTransitionProgress = 1f;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            InvalidateVisual();
+        }
+    }
+
+    private void CancelExitingOverlay()
+    {
+        if (_exitingOverlay == null)
+            return;
+
+        MacElement toRemove = _exitingOverlay;
+        _exitingOverlay = null;
+        _exitingOverlayElapsed = 0.0;
+        RemoveChild(toRemove);
+    }
+
+    /// <inheritdoc />
+    public override void OnAnimationTick(double deltaTime)
+    {
+        base.OnAnimationTick(deltaTime);
+
+        if (double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
+            return;
+
+        bool changed = false;
+
+        if (_overlayAnimating)
+        {
+            _overlayAnimElapsed += deltaTime;
+            if (_overlayAnimElapsed >= OverlayEnterDurationSeconds)
+            {
+                _overlayAnimElapsed = OverlayEnterDurationSeconds;
+                _overlayAnimProgress = 1f;
+                _overlayAnimating = false;
+            }
+            else
+            {
+                _overlayAnimProgress = MathHelper.Clamp(
+                    (float)(_overlayAnimElapsed / OverlayEnterDurationSeconds),
+                    0f,
+                    1f);
+            }
+            changed = true;
+        }
+
+        if (_exitingOverlay != null)
+        {
+            _exitingOverlayElapsed += deltaTime;
+            if (_exitingOverlayElapsed >= OverlayExitDurationSeconds)
+            {
+                CancelExitingOverlay();
+            }
+            changed = true;
+        }
+
+        if (_themeTransitionActive)
+        {
+            _themeTransitionElapsed += deltaTime;
+            if (_themeTransitionElapsed >= ThemeTransitionDurationSeconds)
+            {
+                _themeTransitionElapsed = ThemeTransitionDurationSeconds;
+                _themeTransitionProgress = 1f;
+                _themeTransitionActive = false;
+            }
+            else
+            {
+                _themeTransitionProgress = MathHelper.Clamp(
+                    (float)(_themeTransitionElapsed / ThemeTransitionDurationSeconds),
+                    0f,
+                    1f);
+            }
+            changed = true;
+        }
+
+        if (changed)
+        {
+            InvalidateVisual();
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnChildRemoved(MacElement child)
+    {
+        if (ReferenceEquals(_exitingOverlay, child))
+        {
+            _exitingOverlay = null;
+            _exitingOverlayElapsed = 0.0;
+        }
     }
 
     /// <summary>
@@ -609,6 +826,8 @@ public class MacWindowRoot : MacElement
 
         bool hasOpenOverlayOrPopup =
             (_activeOverlay != null && _activeOverlay.IsVisible) ||
+            (_exitingOverlay != null && _exitingOverlay.IsVisible) ||
+            _themeTransitionActive ||
             (PopupLayer.HasOpenPopups && PopupLayer.IsVisible);
         bool hasTranslucentWindowBackdrop =
             _backdrop != MacWindowBackdropType.None ||
@@ -712,20 +931,32 @@ public class MacWindowRoot : MacElement
             TitleBar.Render(canvas);
         }
 
-        // 5. Modal overlay scrim + dialog/sheet
+        // 5. Modal overlay scrim + dialog/sheet (with smooth enter & exit animations)
         if (_activeOverlay != null && _activeOverlay.IsVisible)
         {
-            MacColor scrim = theme.IsDark
-                ? MacColor.FromRgba(0, 0, 0, 0.44)
-                : MacColor.FromRgba(0, 0, 0, 0.22);
-            canvas.DrawRect(windowRect, new MacSolidBrush(scrim));
-            _activeOverlay.Render(canvas);
+            RenderActiveOverlay(canvas, windowRect, theme, _activeOverlay);
+        }
+        else if (_exitingOverlay != null && _exitingOverlay.IsVisible)
+        {
+            RenderExitingOverlay(canvas, windowRect, theme, _exitingOverlay);
         }
 
         // 5b. Floating popup layer (menus, popovers, dropdowns, tooltips, toasts)
         if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
         {
             PopupLayer.Render(canvas);
+        }
+
+        // 5c. Smooth theme switch veil (softens Light<->Dark and Classic<->LiquidGlass transitions)
+        if (_themeTransitionActive)
+        {
+            float easeOut = (float)EasingCurves.Evaluate(_themeTransitionProgress, MacEasingType.EaseOutCubic);
+            float veilOpacity = MathHelper.Clamp((1f - easeOut) * 0.45f, 0f, 1f);
+            if (veilOpacity > 0.001f)
+            {
+                MacColor veilColor = _themeTransitionFromBg.MultiplyOpacity(veilOpacity);
+                canvas.DrawRect(windowRect, new MacSolidBrush(veilColor));
+            }
         }
 
         // 6. Outer subtle macOS specular window rim border
@@ -779,6 +1010,99 @@ public class MacWindowRoot : MacElement
         }
 
         canvas.Restore();
+    }
+
+    private void RenderActiveOverlay(IMacCanvas canvas, MacRect windowRect, MacTheme theme, MacElement overlay)
+    {
+        double baseScrimAlpha = theme.IsDark ? 0.44 : 0.22;
+
+        if (!_overlayAnimating)
+        {
+            canvas.DrawRect(windowRect, new MacSolidBrush(MacColor.FromRgba(0, 0, 0, baseScrimAlpha)));
+            overlay.Render(canvas);
+            return;
+        }
+
+        float t = MathHelper.Clamp(_overlayAnimProgress, 0f, 1f);
+        float easeOut = (float)EasingCurves.Evaluate(t, MacEasingType.EaseOutCubic);
+        double scrimAlpha = baseScrimAlpha * easeOut;
+        if (scrimAlpha > 0.001)
+        {
+            canvas.DrawRect(windowRect, new MacSolidBrush(MacColor.FromRgba(0, 0, 0, scrimAlpha)));
+        }
+
+        float renderOpacity = Math.Max(0.02f, easeOut);
+        if (overlay is MacSheet)
+        {
+            float dy = -36f * (1f - easeOut);
+            MacRect layerBounds = overlay.Bounds.IsEmpty ? windowRect : overlay.Bounds;
+            MacPageTransitionEvaluator.ApplyLayerTransform(
+                canvas,
+                layerBounds,
+                renderOpacity,
+                0f,
+                dy,
+                1f,
+                1f,
+                () => overlay.Render(canvas));
+        }
+        else
+        {
+            float spring = MacPageTransitionEvaluator.EaseOutBack(t, overshoot: 0.55f);
+            float scale = 0.93f + 0.07f * spring;
+            MacPageTransitionEvaluator.ApplyLayerTransform(
+                canvas,
+                windowRect,
+                renderOpacity,
+                0f,
+                0f,
+                scale,
+                scale,
+                () => overlay.Render(canvas));
+        }
+    }
+
+    private void RenderExitingOverlay(IMacCanvas canvas, MacRect windowRect, MacTheme theme, MacElement overlay)
+    {
+        float exitFraction = MathHelper.Clamp(
+            (float)(_exitingOverlayElapsed / OverlayExitDurationSeconds),
+            0f,
+            1f);
+        float easedExit = (float)EasingCurves.Evaluate(exitFraction, MacEasingType.EaseOutCubic);
+        float remaining = MathHelper.Clamp(_exitingOverlayStartProgress * (1f - easedExit), 0f, 1f);
+        if (remaining <= 0.001f)
+            return;
+
+        double baseScrimAlpha = theme.IsDark ? 0.44 : 0.22;
+        canvas.DrawRect(windowRect, new MacSolidBrush(MacColor.FromRgba(0, 0, 0, baseScrimAlpha * remaining)));
+
+        if (overlay is MacSheet)
+        {
+            float dy = -36f * (1f - remaining);
+            MacRect layerBounds = overlay.Bounds.IsEmpty ? windowRect : overlay.Bounds;
+            MacPageTransitionEvaluator.ApplyLayerTransform(
+                canvas,
+                layerBounds,
+                remaining,
+                0f,
+                dy,
+                1f,
+                1f,
+                () => overlay.Render(canvas));
+        }
+        else
+        {
+            float scale = 0.93f + 0.07f * remaining;
+            MacPageTransitionEvaluator.ApplyLayerTransform(
+                canvas,
+                windowRect,
+                remaining,
+                0f,
+                0f,
+                scale,
+                scale,
+                () => overlay.Render(canvas));
+        }
     }
 
     public override void InvalidateVisual()
@@ -927,6 +1251,11 @@ public class MacWindowRoot : MacElement
             _activeOverlay.Measure(new MacSize(Math.Max(0f, w - 48f), Math.Max(0f, h - 48f)));
         }
 
+        if (_exitingOverlay != null && _exitingOverlay.IsVisible)
+        {
+            _exitingOverlay.Measure(new MacSize(Math.Max(0f, w - 48f), Math.Max(0f, h - 48f)));
+        }
+
         PopupLayer.Measure(new MacSize(w, h));
 
         return new MacSize(w, h);
@@ -959,20 +1288,30 @@ public class MacWindowRoot : MacElement
 
         if (_activeOverlay != null && _activeOverlay.IsVisible)
         {
-            MacSize ovSize = _activeOverlay.DesiredSize;
-            float ovW = Math.Min(bounds.Width - 32f, ovSize.Width);
-            float ovH = Math.Min(bounds.Height - 32f, ovSize.Height);
-            float ovX = bounds.X + (bounds.Width - ovW) * 0.5f;
+            ArrangeOverlayElement(_activeOverlay, bounds, titleH);
+        }
 
-            // Sheets attach cleanly right under the titlebar; alerts & generic overlays center vertically
-            float ovY = _activeOverlay is MacSheet
-                ? bounds.Y + titleH + 10f
-                : bounds.Y + (bounds.Height - ovH) * 0.5f;
-
-            _activeOverlay.Arrange(new MacRect(ovX, ovY, Math.Max(0f, ovW), Math.Max(0f, ovH)));
+        if (_exitingOverlay != null && _exitingOverlay.IsVisible)
+        {
+            ArrangeOverlayElement(_exitingOverlay, bounds, titleH);
         }
 
         PopupLayer.Arrange(bounds);
+    }
+
+    private static void ArrangeOverlayElement(MacElement overlay, MacRect bounds, float titleH)
+    {
+        MacSize ovSize = overlay.DesiredSize;
+        float ovW = Math.Min(bounds.Width - 32f, ovSize.Width);
+        float ovH = Math.Min(bounds.Height - 32f, ovSize.Height);
+        float ovX = bounds.X + (bounds.Width - ovW) * 0.5f;
+
+        // Sheets attach cleanly right under the titlebar; alerts & generic overlays center vertically
+        float ovY = overlay is MacSheet
+            ? bounds.Y + titleH + 10f
+            : bounds.Y + (bounds.Height - ovH) * 0.5f;
+
+        overlay.Arrange(new MacRect(ovX, ovY, Math.Max(0f, ovW), Math.Max(0f, ovH)));
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)

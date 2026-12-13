@@ -1,5 +1,8 @@
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
+using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Overlay;
@@ -82,6 +85,9 @@ public sealed class MacPopupEntry
     /// Indicates whether this popup entry is currently open in a <see cref="MacPopupLayer"/>.
     /// </summary>
     public bool IsOpen { get; internal set; }
+
+    internal bool IsEntering { get; set; }
+    internal double EnterElapsed { get; set; }
 }
 
 /// <summary>
@@ -90,6 +96,8 @@ public sealed class MacPopupEntry
 /// </summary>
 public sealed class MacPopupLayer : MacElement
 {
+    private const double PopupEnterDurationSeconds = 0.16;
+
     private readonly List<MacPopupEntry> _entries = new();
 
     /// <summary>
@@ -122,6 +130,40 @@ public sealed class MacPopupLayer : MacElement
     /// </summary>
     public float ViewportMargin { get; set; } = 8f;
 
+    /// <inheritdoc />
+    public override bool HasActiveAnimation
+    {
+        get
+        {
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (_entries[i].IsEntering)
+                    return true;
+            }
+            return base.HasActiveAnimation;
+        }
+    }
+
+    /// <summary>
+    /// Immediately snaps all active popup entrance animations to their final settled state.
+    /// </summary>
+    public void SnapAnimations()
+    {
+        bool changed = false;
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (_entries[i].IsEntering)
+            {
+                _entries[i].IsEntering = false;
+                _entries[i].EnterElapsed = PopupEnterDurationSeconds;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            InvalidateVisual();
+    }
+
     /// <summary>
     /// Opens a popup displaying <paramref name="content"/> anchored to <paramref name="anchor"/>.
     /// If <paramref name="content"/> is already open in this layer, its previous entry is closed first.
@@ -141,10 +183,13 @@ public sealed class MacPopupLayer : MacElement
         // Avoid duplicate hosting of the same element.
         Close(content);
 
+        bool shouldAnimate = !MacConfig.ReduceMotion && MacConfig.AnimationEnabled;
         var entry = new MacPopupEntry(content, anchor, placement, offset, lightDismiss, closeOnEscape, onClosed)
         {
             ViewportMargin = ViewportMargin,
-            IsOpen = true
+            IsOpen = true,
+            IsEntering = shouldAnimate,
+            EnterElapsed = shouldAnimate ? 0.0 : PopupEnterDurationSeconds
         };
 
         _entries.Add(entry);
@@ -175,6 +220,7 @@ public sealed class MacPopupLayer : MacElement
 
         _entries.RemoveAt(index);
         entry.IsOpen = false;
+        entry.IsEntering = false;
         RemoveChild(entry.Content);
 
         InvalidateMeasure();
@@ -354,16 +400,69 @@ public sealed class MacPopupLayer : MacElement
     }
 
     /// <inheritdoc />
+    public override void OnAnimationTick(double deltaTime)
+    {
+        base.OnAnimationTick(deltaTime);
+
+        if (double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0 || _entries.Count == 0)
+            return;
+
+        bool anyChanged = false;
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            MacPopupEntry entry = _entries[i];
+            if (!entry.IsEntering)
+                continue;
+
+            entry.EnterElapsed += deltaTime;
+            if (entry.EnterElapsed >= PopupEnterDurationSeconds)
+            {
+                entry.EnterElapsed = PopupEnterDurationSeconds;
+                entry.IsEntering = false;
+            }
+            anyChanged = true;
+        }
+
+        if (anyChanged)
+            InvalidateVisual();
+    }
+
+    /// <inheritdoc />
     protected override void RenderChildren(IMacCanvas canvas)
     {
         // Render bottom-to-top so topmost popups paint above older popups.
         for (int i = 0; i < _entries.Count; i++)
         {
-            MacElement content = _entries[i].Content;
-            if (content.IsVisible)
+            MacPopupEntry entry = _entries[i];
+            MacElement content = entry.Content;
+            if (!content.IsVisible)
+                continue;
+
+            if (!entry.IsEntering || MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
             {
                 content.Render(canvas);
+                continue;
             }
+
+            float progress = MathHelper.Clamp(
+                (float)(entry.EnterElapsed / PopupEnterDurationSeconds),
+                0f,
+                1f);
+            float easeOut = (float)EasingCurves.Evaluate(progress, MacEasingType.EaseOutCubic);
+            float opacity = Math.Max(0.02f, easeOut);
+            float scale = 0.96f + 0.04f * easeOut;
+            float offsetY = -4f * (1f - easeOut);
+            MacRect transformBounds = !content.Bounds.IsEmpty ? content.Bounds : entry.ComputedBounds;
+
+            MacPageTransitionEvaluator.ApplyLayerTransform(
+                canvas,
+                transformBounds,
+                opacity,
+                0f,
+                offsetY,
+                scale,
+                scale,
+                () => content.Render(canvas));
         }
     }
 
@@ -377,6 +476,7 @@ public sealed class MacPopupLayer : MacElement
                 MacPopupEntry removed = _entries[i];
                 _entries.RemoveAt(i);
                 removed.IsOpen = false;
+                removed.IsEntering = false;
                 removed.OnClosed?.Invoke();
                 PopupClosed?.Invoke(removed);
             }
@@ -395,6 +495,7 @@ public sealed class MacPopupLayer : MacElement
         for (int i = snapshot.Length - 1; i >= 0; i--)
         {
             snapshot[i].IsOpen = false;
+            snapshot[i].IsEntering = false;
             snapshot[i].OnClosed?.Invoke();
             PopupClosed?.Invoke(snapshot[i]);
         }

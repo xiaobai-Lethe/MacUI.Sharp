@@ -1,5 +1,8 @@
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Controls;
@@ -15,11 +18,26 @@ public sealed record MacTabItem(string Id, string Title, MacElement Content);
 /// </summary>
 public class MacTabView : MacElement
 {
+    private const double DefaultTransitionDurationSeconds = 0.24;
+    private const double MinTransitionDurationSeconds = 0.06;
+    private const double MaxTransitionDurationSeconds = 1.5;
+
     private readonly List<MacTabItem> _tabs = new();
     private readonly MacSegmentedControl _segmentedHeader;
     private int _selectedIndex = -1;
     private float _headerSpacing = 14f;
     private bool _centerHeader = true;
+
+    private MacPageTransitionKind _contentTransition = MacPageTransitionKind.SlideHorizontal;
+    private double _transitionDurationSeconds = DefaultTransitionDurationSeconds;
+    private bool _hasRenderedOnce;
+    private bool _isContentTransitioning;
+    private int _outgoingTabIndex = -1;
+    private double _transitionElapsed;
+    private double _activeTransitionDuration = DefaultTransitionDurationSeconds;
+    private MacPageTransitionKind _activeTransitionKind = MacPageTransitionKind.SlideHorizontal;
+    private MacTransitionDirection _activeTransitionDirection = MacTransitionDirection.Forward;
+    private bool _renderingOutgoingTab;
 
     public event Action<MacTabItem>? SelectedTabChanged;
 
@@ -68,6 +86,33 @@ public class MacTabView : MacElement
         }
     }
 
+    /// <summary>
+    /// Gets or sets the animated transition played when switching between tab pages
+    /// (default <see cref="MacPageTransitionKind.SlideHorizontal"/>).
+    /// </summary>
+    public MacPageTransitionKind ContentTransition
+    {
+        get => _contentTransition;
+        set => _contentTransition = value;
+    }
+
+    /// <summary>
+    /// Gets or sets the tab content transition duration in seconds (clamped to <c>[0.06 .. 1.5]</c>, default <c>0.24</c>).
+    /// </summary>
+    public double TransitionDurationSeconds
+    {
+        get => _transitionDurationSeconds;
+        set => _transitionDurationSeconds = ClampDuration(value);
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether a tab page content transition is currently animating.
+    /// </summary>
+    public bool IsContentTransitioning => _isContentTransitioning;
+
+    /// <inheritdoc />
+    public override bool HasActiveAnimation => _isContentTransitioning || base.HasActiveAnimation;
+
     public MacTabView AddTab(MacTabItem tab)
     {
         if (tab == null) throw new ArgumentNullException(nameof(tab));
@@ -100,9 +145,21 @@ public class MacTabView : MacElement
 
         _tabs.Clear();
         _selectedIndex = -1;
+        _outgoingTabIndex = -1;
+        _isContentTransitioning = false;
+        _transitionElapsed = 0.0;
         _segmentedHeader.SetSegments(Array.Empty<string>());
         InvalidateMeasure();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Immediately snaps both the segmented header thumb spring and any active tab content transition.
+    /// </summary>
+    public void SnapAnimation()
+    {
+        _segmentedHeader.SnapAnimation();
+        CompleteContentTransition();
     }
 
     public void SelectTab(int index)
@@ -111,15 +168,7 @@ public class MacTabView : MacElement
             return;
 
         int clamped = MathHelper.Clamp(index, 0, _tabs.Count - 1);
-        if (_selectedIndex == clamped)
-            return;
-
-        _selectedIndex = clamped;
-        UpdateTabVisibility();
-        _segmentedHeader.Select(clamped);
-        InvalidateMeasure();
-        InvalidateVisual();
-        SelectedTabChanged?.Invoke(_tabs[_selectedIndex]);
+        ApplyTabSelection(clamped, syncHeader: true);
     }
 
     public bool SelectTab(string id)
@@ -137,14 +186,124 @@ public class MacTabView : MacElement
 
     private void OnHeaderSelectionChanged(int index)
     {
-        if (index == _selectedIndex || index < 0 || index >= _tabs.Count)
+        if (index < 0 || index >= _tabs.Count)
             return;
 
-        _selectedIndex = index;
+        ApplyTabSelection(index, syncHeader: false);
+    }
+
+    private void ApplyTabSelection(int newIndex, bool syncHeader)
+    {
+        if (_selectedIndex == newIndex || newIndex < 0 || newIndex >= _tabs.Count)
+            return;
+
+        int oldIndex = _selectedIndex;
+        _selectedIndex = newIndex;
+
+        bool canAnimate =
+            oldIndex >= 0 &&
+            oldIndex < _tabs.Count &&
+            _hasRenderedOnce &&
+            !MacConfig.ReduceMotion &&
+            MacConfig.AnimationEnabled &&
+            _contentTransition != MacPageTransitionKind.None;
+
+        if (canAnimate)
+        {
+            _outgoingTabIndex = oldIndex;
+            _isContentTransitioning = true;
+            _transitionElapsed = 0.0;
+            _activeTransitionKind = _contentTransition;
+            _activeTransitionDuration = _transitionDurationSeconds;
+            _activeTransitionDirection = newIndex > oldIndex
+                ? MacTransitionDirection.Forward
+                : MacTransitionDirection.Backward;
+        }
+        else
+        {
+            _outgoingTabIndex = -1;
+            _isContentTransitioning = false;
+            _transitionElapsed = 0.0;
+        }
+
         UpdateTabVisibility();
+
+        if (syncHeader)
+            _segmentedHeader.Select(newIndex);
+
         InvalidateMeasure();
         InvalidateVisual();
         SelectedTabChanged?.Invoke(_tabs[_selectedIndex]);
+    }
+
+    private void CompleteContentTransition()
+    {
+        if (!_isContentTransitioning && _outgoingTabIndex < 0)
+            return;
+
+        _isContentTransitioning = false;
+        _outgoingTabIndex = -1;
+        _transitionElapsed = _activeTransitionDuration;
+        UpdateTabVisibility();
+        InvalidateVisual();
+    }
+
+    public override void OnAnimationTick(double deltaTime)
+    {
+        base.OnAnimationTick(deltaTime);
+
+        if (!_isContentTransitioning)
+            return;
+
+        if (double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
+            return;
+
+        _transitionElapsed += deltaTime;
+        if (_transitionElapsed >= _activeTransitionDuration)
+        {
+            CompleteContentTransition();
+        }
+        else
+        {
+            InvalidateVisual();
+        }
+    }
+
+    public override void InvalidateMeasure()
+    {
+        if (_renderingOutgoingTab)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_renderingOutgoingTab)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
+    public override MacElement? HitTest(MacPoint point)
+    {
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+            return null;
+
+        if (_segmentedHeader.IsVisible)
+        {
+            MacElement? headerHit = _segmentedHeader.HitTest(point);
+            if (headerHit != null)
+                return headerHit;
+        }
+
+        MacTabItem? active = SelectedTab;
+        if (active != null && active.Content.IsVisible)
+        {
+            MacElement? contentHit = active.Content.HitTest(point);
+            if (contentHit != null)
+                return contentHit;
+        }
+
+        return HitTestSelf(point) ? this : null;
     }
 
     private void UpdateTabVisibility()
@@ -207,5 +366,122 @@ public class MacTabView : MacElement
             float contentH = Math.Max(0f, inner.Bottom - contentY);
             active.Content.Arrange(new MacRect(inner.X, contentY, inner.Width, contentH));
         }
+    }
+
+    protected override void RenderChildren(IMacCanvas canvas)
+    {
+        _hasRenderedOnce = true;
+
+        if (_segmentedHeader.IsVisible)
+        {
+            _segmentedHeader.Render(canvas);
+        }
+
+        MacRect inner = Bounds.Deflate(Padding);
+        float headerH = _segmentedHeader.IsVisible
+            ? (!_segmentedHeader.Bounds.IsEmpty ? _segmentedHeader.Bounds.Height : _segmentedHeader.DesiredSize.Height)
+            : 0f;
+        float contentY = inner.Y + headerH + (headerH > 0f ? _headerSpacing : 0f);
+        float contentH = Math.Max(0f, inner.Bottom - contentY);
+        MacRect contentRect = new(inner.X, contentY, inner.Width, contentH);
+
+        if (contentRect.IsEmpty)
+            return;
+
+        MacTabItem? active = SelectedTab;
+
+        canvas.Save();
+        try
+        {
+            canvas.ClipRect(contentRect);
+
+            if (!_isContentTransitioning)
+            {
+                if (active != null && active.Content.IsVisible)
+                {
+                    active.Content.Render(canvas);
+                }
+                return;
+            }
+
+            float progress = MathHelper.Clamp(
+                (float)(_transitionElapsed / Math.Max(0.001, _activeTransitionDuration)),
+                0f,
+                1f);
+
+            MacTransitionFrameTransform transform = MacPageTransitionEvaluator.Evaluate(
+                _activeTransitionKind,
+                progress,
+                contentRect.Size,
+                _activeTransitionDirection);
+
+            if (_outgoingTabIndex >= 0 &&
+                _outgoingTabIndex < _tabs.Count &&
+                _outgoingTabIndex != _selectedIndex &&
+                transform.OutgoingOpacity > 0.001f)
+            {
+                MacElement outgoing = _tabs[_outgoingTabIndex].Content;
+                if (outgoing is not MacNativeControlHost)
+                {
+                    bool wasVisible = outgoing.IsVisible;
+                    _renderingOutgoingTab = true;
+                    try
+                    {
+                        if (!wasVisible)
+                        {
+                            outgoing.IsVisible = true;
+                            if (outgoing.Bounds.IsEmpty || !ApproximatelyRect(outgoing.Bounds, contentRect))
+                            {
+                                outgoing.Measure(contentRect.Size);
+                                outgoing.Arrange(contentRect);
+                            }
+                        }
+
+                        MacPageTransitionEvaluator.ApplyLayerTransform(
+                            canvas,
+                            contentRect,
+                            transform.OutgoingOpacity,
+                            transform.OutgoingOffsetX,
+                            transform.OutgoingOffsetY,
+                            transform.OutgoingScaleX,
+                            transform.OutgoingScaleY,
+                            () => outgoing.Render(canvas));
+                    }
+                    finally
+                    {
+                        if (!wasVisible)
+                            outgoing.IsVisible = false;
+                        _renderingOutgoingTab = false;
+                    }
+                }
+            }
+
+            if (active != null && active.Content.IsVisible)
+            {
+                MacElement incoming = active.Content;
+                float incomingOpacity = Math.Max(0.01f, transform.IncomingOpacity);
+                MacPageTransitionEvaluator.ApplyLayerTransform(
+                    canvas,
+                    contentRect,
+                    incomingOpacity,
+                    transform.IncomingOffsetX,
+                    transform.IncomingOffsetY,
+                    transform.IncomingScaleX,
+                    transform.IncomingScaleY,
+                    () => incoming.Render(canvas));
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    private static double ClampDuration(double value)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            return DefaultTransitionDurationSeconds;
+
+        return MathHelper.Clamp(value, MinTransitionDurationSeconds, MaxTransitionDurationSeconds);
     }
 }

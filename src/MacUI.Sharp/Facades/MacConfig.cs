@@ -1,4 +1,5 @@
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
@@ -19,6 +20,9 @@ public static class MacConfig
     private const int DefaultMinimizeDurationMs = 360;
     private const int MinMinimizeDurationMs = 80;
     private const int MaxMinimizeDurationMs = 2000;
+    private const double DefaultPageTransitionDurationSeconds = 0.28;
+    private const double MinPageTransitionDurationSeconds = 0.06;
+    private const double MaxPageTransitionDurationSeconds = 1.5;
 
     private static readonly object Sync = new();
     private static readonly List<AttachedWindowEntry> AttachedWindows = new();
@@ -26,6 +30,10 @@ public static class MacConfig
     private static int _nextAttachmentId;
     private static MacTheme _theme = MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue);
     private static bool _animationEnabled = true;
+    private static bool _reduceMotion;
+    private static MacPageTransitionKind _defaultPageTransition = MacPageTransitionKind.SlideVertical;
+    private static double _pageTransitionDurationSeconds = DefaultPageTransitionDurationSeconds;
+    private static bool _enableThemeTransition = true;
     private static bool _renderOnDemand = true;
     private static bool _followSystemTheme;
     private static MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
@@ -56,6 +64,16 @@ public static class MacConfig
     /// Raised whenever the global OS window <see cref="Backdrop"/> material changes.
     /// </summary>
     public static event Action<MacWindowBackdropType>? BackdropChanged;
+
+    /// <summary>
+    /// Raised whenever the global <see cref="ReduceMotion"/> accessibility preference changes.
+    /// </summary>
+    public static event Action<bool>? ReduceMotionChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="DefaultPageTransition"/> or <see cref="PageTransitionDurationSeconds"/> changes.
+    /// </summary>
+    public static event Action<MacPageTransitionKind, double>? PageTransitionChanged;
 
     /// <summary>
     /// Gets or sets the active global <see cref="MacTheme"/>.
@@ -138,6 +156,77 @@ public static class MacConfig
         {
             lock (Sync)
                 _animationEnabled = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether reduced-motion accessibility mode is enabled globally (default <see langword="false"/>).
+    /// When <see langword="true"/>, page transitions, tab transitions, overlay animations, popup pop-ins,
+    /// and theme switch veils snap immediately without motion.
+    /// </summary>
+    public static bool ReduceMotion
+    {
+        get
+        {
+            lock (Sync)
+                return _reduceMotion;
+        }
+        set
+        {
+            bool changed;
+            lock (Sync)
+            {
+                changed = _reduceMotion != value;
+                _reduceMotion = value;
+            }
+
+            if (changed)
+                ReduceMotionChanged?.Invoke(value);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the default page transition style used by transition containers configured to follow global settings
+    /// (default <see cref="MacPageTransitionKind.SlideVertical"/>).
+    /// </summary>
+    public static MacPageTransitionKind DefaultPageTransition
+    {
+        get
+        {
+            lock (Sync)
+                return _defaultPageTransition;
+        }
+        set => SetPageTransition(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the default page transition duration in seconds (clamped to <c>[0.06 .. 1.5]</c>, default <c>0.28</c>).
+    /// </summary>
+    public static double PageTransitionDurationSeconds
+    {
+        get
+        {
+            lock (Sync)
+                return _pageTransitionDurationSeconds;
+        }
+        set => SetPageTransition(DefaultPageTransition, value);
+    }
+
+    /// <summary>
+    /// Gets or sets whether window theme changes (Light/Dark or Classic/Liquid Glass) play a smooth fading veil
+    /// transition (default <see langword="true"/>).
+    /// </summary>
+    public static bool EnableThemeTransition
+    {
+        get
+        {
+            lock (Sync)
+                return _enableThemeTransition;
+        }
+        set
+        {
+            lock (Sync)
+                _enableThemeTransition = value;
         }
     }
 
@@ -386,6 +475,34 @@ public static class MacConfig
     }
 
     /// <summary>
+    /// Updates the global default page transition kind and optional duration in seconds
+    /// (clamped to <c>[0.06 .. 1.5]</c>), raising <see cref="PageTransitionChanged"/> when modified.
+    /// </summary>
+    public static void SetPageTransition(MacPageTransitionKind kind, double? durationSeconds = null)
+    {
+        double resolvedDuration;
+        bool changed;
+
+        lock (Sync)
+        {
+            double rawDuration = durationSeconds ?? _pageTransitionDurationSeconds;
+            resolvedDuration = double.IsNaN(rawDuration) || double.IsInfinity(rawDuration)
+                ? DefaultPageTransitionDurationSeconds
+                : MathHelper.Clamp(rawDuration, MinPageTransitionDurationSeconds, MaxPageTransitionDurationSeconds);
+
+            changed = _defaultPageTransition != kind ||
+                      !MathHelper.Approximately(_pageTransitionDurationSeconds, resolvedDuration);
+            _defaultPageTransition = kind;
+            _pageTransitionDurationSeconds = resolvedDuration;
+        }
+
+        if (!changed)
+            return;
+
+        PageTransitionChanged?.Invoke(kind, resolvedDuration);
+    }
+
+    /// <summary>
     /// Updates the global OS translucent window backdrop material and synchronizes all attached windows.
     /// </summary>
     public static void SetBackdrop(MacWindowBackdropType backdrop)
@@ -499,13 +616,21 @@ public static class MacConfig
     /// </summary>
     public static void ResetDefaults()
     {
+        bool reduceMotionChanged;
         lock (Sync)
         {
             _animationEnabled = true;
             _renderOnDemand = true;
             _followSystemTheme = false;
+            _enableThemeTransition = true;
+            reduceMotionChanged = _reduceMotion;
+            _reduceMotion = false;
         }
 
+        if (reduceMotionChanged)
+            ReduceMotionChanged?.Invoke(false);
+
+        SetPageTransition(MacPageTransitionKind.SlideVertical, DefaultPageTransitionDurationSeconds);
         SetTheme(MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue));
         SetMinimizeEffect(MacWindowMinimizeEffect.None, DefaultMinimizeDurationMs);
         SetBackdrop(MacWindowBackdropType.None);

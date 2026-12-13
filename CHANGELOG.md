@@ -4,6 +4,30 @@
 
 ---
 
+## [V0.3-RC] - 2026-12-14
+
+**MacUI.Sharp** 第三代候选版本（对应 NuGet 包版本 `0.3.0-rc.1`），正式推出**全套 Apple 级页面、标签页、弹窗与主题过渡动画引擎**，并在 14 页双语 Demo 中提供开箱即用的「过渡动画预览实验室」。
+
+### 新增功能
+- **画布图层级透明度合成（`IMacCanvas.SaveLayer`）**：为 `IMacCanvas`、`SkiaMacCanvas`（复用零逐帧分配 `_layerPaint`）与 `RecordingCanvas` 新增 `SaveLayer(float opacity, MacRect? bounds = null)`，支持任意控件子树 GPU 硬件加速整体淡入淡出。
+- **通用过渡容器与 8 种仿苹果过渡效果（`MacTransitionContentControl` / `MacPageTransitionKind`）**：
+  - 内置 8 种过渡模式：`SlideVertical`（macOS 系统设置上下轻滑）、`SlideHorizontal`（左右推进）、`CrossFade`（柔和交叉淡入淡出）、`ZoomFade`（微缩放淡入）、`SpringReveal`（苹果物理弹簧微过冲切入）、`ScalePush`（iOS/macOS 导航栈景深卡片推进）、`FlipFade`（水平轻翻页淡入）与 `None`（无动画直切）；
+  - 自动感知 `Forward` / `Backward` 切换方向，支持快速连续点击安全打断并清理旧子树，`RenderOnDemand` 在动画结束瞬间自动恢复 0% 静止待机。
+- **`MacTabView` 方向感知内容滑切**：切换标签页时，下方内容区根据新旧索引自动向左/向右滑动并交叉淡入，与顶部胶囊滑块同步节奏，支持自定义 `ContentTransition` 与 `TransitionDurationSeconds`。
+- **模态弹窗、Sheet、菜单浮层与主题平滑过渡**：
+  - `MacWindowRoot` 新增 `MacAlertDialog` 弹簧微缩放进出场、`MacSheet` 顶部滑入滑出（关闭时立即清空 `ActiveOverlay` 保持完全 API 兼容）以及深浅/风格切换时的柔和主题过渡幕；
+  - `MacPopupLayer` 为右键菜单、下拉列表与弹层新增轻盈弹入动画（`0.16s` 缩放 + 淡入）。
+- **全局动效配置与无障碍开关（`MacConfig`）**：新增 `MacConfig.DefaultPageTransition`、`PageTransitionDurationSeconds`、`EnableThemeTransition`、`SetPageTransition(...)` 与 `MacConfig.ReduceMotion`（减弱动态效果无障碍全局开关）。
+
+### 优化与更新
+- **14 页双语 Demo 全面接入动态过渡与「过渡动画预览实验室」**：
+  - 左侧 14 页导航全部接入 `MacTransitionContentControl`，按菜单顺序自动识别前进/后退方向平滑切换；
+  - 「进阶控件与实验功能」页面顶部新增交互式 **过渡动画预览实验室**：一键切换并实景预览全部 8 种过渡效果、实时调节时长（`120–650 ms`）、体验前后翻卡、弹窗微缩放、顶部 Sheet 滑出、深浅主题平滑过渡及动画标签页；
+  - 首页概览与设置抽屉均同步接入过渡动画选择器、时长滑块与「减弱动态效果」开关。
+- **测试与文档**：新增 `V03TransitionAnimationTests` 11 项全量回归测试，5 个目标框架共 **2,330 项**单元测试 100% 通过；在线文档站新增《页面、标签页与浮层过渡动画》完整章节。
+
+---
+
 ## [V0.2-RC4] - 2026-12-14
 
 **MacUI.Sharp** 平台与交互全面完善版（对应 NuGet 包版本 `0.2.0-rc.4`），一次性解决 Windows/Linux 原生材质、`.NET 4.8` GPU 后端、全控件中文 IME、多窗口资源回收与模态阻塞、拖拽缩放及右键菜单等 P0/P1 核心体验问题。
@@ -131,6 +155,7 @@
 
 ---
 
+[V0.3-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC
 [V0.2-RC4]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC4
 [V0.2-RC3]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC3
 [V0.2-RC2]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC2

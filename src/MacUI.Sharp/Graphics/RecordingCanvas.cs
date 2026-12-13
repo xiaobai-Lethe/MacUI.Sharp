@@ -65,6 +65,18 @@ public sealed class RecordingCanvas : IMacCanvas
             string.Format(CultureInfo.InvariantCulture, "depth={0}", SaveDepth)));
     }
 
+    public void SaveLayer(float opacity, MacRect? bounds = null)
+    {
+        SaveDepth++;
+        float clamped = float.IsNaN(opacity) || float.IsInfinity(opacity)
+            ? 1f
+            : Math.Max(0f, Math.Min(1f, opacity));
+        _records.Add(new DrawRecord(
+            nameof(SaveLayer),
+            bounds ?? MacRect.Empty,
+            string.Format(CultureInfo.InvariantCulture, "opacity={0:0.###},depth={1}", clamped, SaveDepth)));
+    }
+
     public void Restore()
     {
         if (SaveDepth > 0)

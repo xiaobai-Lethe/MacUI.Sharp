@@ -9,6 +9,12 @@ namespace MacUI.Sharp.Abstractions;
 public interface IMacCanvas
 {
     void Save();
+    /// <summary>
+    /// Pushes an offscreen compositing layer with the specified group <paramref name="opacity"/> (<c>0..1</c>)
+    /// and optional <paramref name="bounds"/> hint, paired with <see cref="Restore"/>.
+    /// Used for GPU-accelerated cross-fades, page transitions, and animated overlays.
+    /// </summary>
+    void SaveLayer(float opacity, MacRect? bounds = null);
     void Restore();
 
     void Translate(float dx, float dy);

@@ -1,6 +1,6 @@
 # 专业开发控件、多语言与实验性 Genie 效果指南
 
-本文介绍 **MacUI.Sharp（V0.1-RC）** 的几项常用进阶功能：**实验性神奇最小化 / 恢复效果（Genie Effect）**、**内置多语言支持（`MacLocalization`）**、**9 个专业开发与工作台控件**（`MacCodeEditor`、`MacPropertyGrid`、`MacSvgIcon`、`MacKeyRecorder`、`MacCascader`、`MacColumnView`、`MacSplitView`、`MacStatusBar`、`MacTrayIcon`），以及 **`MacScrollViewer` 双向平滑滚动**的使用示例。
+本文介绍 **MacUI.Sharp** 的几项常用进阶功能：**实验性神奇最小化 / 恢复效果（Genie Effect）**、**内置多语言支持（`MacLocalization`）**、**9 个专业开发与工作台控件**（`MacCodeEditor`、`MacPropertyGrid`、`MacSvgIcon`、`MacKeyRecorder`、`MacCascader`、`MacColumnView`、`MacSplitView`、`MacStatusBar`、`MacTrayIcon`）、**`MacScrollViewer` 双向平滑滚动**，以及 **页面、标签页与浮层过渡动画**的使用示例。
 
 文中所有代码示例均兼容 `.NET Framework 4.8` 及 `.NET 8–11`，在 Windows 和 Linux 下表现一致。
 
@@ -23,6 +23,11 @@
    - [3.8 `MacStatusBar` — Xcode / Finder 三区状态栏](#_3-8-macstatusbar-—-xcode-finder-三区状态栏)
    - [3.9 `MacTrayIcon` — 原生系统托盘与气泡通知](#_3-9-mactrayicon-—-原生系统托盘与气泡通知)
 4. [双向平滑滚动（`MacScrollViewer` + 水平 `MacScrollBar`）](#_4-双向平滑滚动-macscrollviewer-水平-macscrollbar)
+5. [页面、标签页与浮层过渡动画](#_5-页面、标签页与浮层过渡动画)
+   - [5.1 8 种页面过渡模式（`MacPageTransitionKind`）](#_5-1-8-种页面过渡模式-macpagetransitionkind)
+   - [5.2 `MacTransitionContentControl` 页面转场容器](#_5-2-mactransitioncontentcontrol-页面转场容器)
+   - [5.3 `MacTabView` 标签页方向感知过渡](#_5-3-mactabview-标签页方向感知过渡)
+   - [5.4 浮层、弹窗、主题切换与 `MacConfig.ReduceMotion`](#_5-4-浮层、弹窗、主题切换与-macconfig-reducemotion)
 
 ---
 
@@ -521,6 +526,113 @@ var horizontalBar = new MacScrollBar
 
 horizontalBar.OffsetChanged += offset =>
     blueprintScroll.ScrollTo(offset, blueprintScroll.ScrollOffsetY);
+```
+
+---
+
+## 5. 页面、标签页与浮层过渡动画
+
+MacUI.Sharp 基于 `IMacCanvas.SaveLayer(float opacity, MacRect? bounds)` 渲染API构建了统一的苹果风格转场动效体系，覆盖内容页切换、标签页滑动、模态浮层与弹出层入场、以及浅色/深色主题柔化过渡，并内置无障碍“减弱动态效果”开关。
+
+### 5.1 8 种页面过渡模式（`MacPageTransitionKind`）
+
+`MacPageTransitionKind`（位于 `MacUI.Sharp.Animation`）提供 8 种预设模式，由无状态求值器 `MacPageTransitionEvaluator` 统一计算离场/入场透明度、位移与缩放：
+
+| 模式 | 视觉表现 | 适用场景 |
+| :--- | :--- | :--- |
+| `None` | 立即切换，无动画开销 | 极速刷新的工具面板或关闭动效 |
+| `CrossFade` | 三次缓入缓出透明度交叉淡入淡出 | 侧边栏同级页面柔和切换 |
+| `SlideHorizontal` | 方向感知水平推入与淡出（前进/后退自动反向） | 标签页、向导步骤条与水平分页 |
+| `SlideVertical` | 经典 macOS 系统设置轻盈纵向滑入与淡出 | 设置分组页、详情视图切换（默认全局模式） |
+| `ZoomFade` | 新页面 `0.95 -> 1.0` 放大淡入，旧页面 `1.0 -> 1.03` 轻扩淡出 | 卡片展开、概览页切入详情 |
+| `SpringReveal` | 带 `EaseOutBack` 轻微过冲回弹的弹簧纵向揭示与缩放 | 现代 Liquid Glass 仪表盘与亮点内容页 |
+| `ScalePush` | iOS / macOS 导航栈景深推入：旧页面微缩退后至 `0.94`，新页面侧滑覆盖 | 多级主从导航、进入子页与返回上级 |
+| `FlipFade` | 水平微幅卡片翻转（`scaleX` 折叠/展开）叠合交叉淡化 | 对比视图、正反面信息面板切换 |
+
+### 5.2 `MacTransitionContentControl` 页面转场容器
+
+`MacTransitionContentControl`（`MacUI.Sharp.Controls`）是带转场编排的内容宿主容器。它在转场期间自动隔离离场视图的指针命中测试（`HitTest` 仅路由到新页面），并在快速连续切换时立即清理旧离场节点，避免子节点泄漏：
+
+```csharp
+using MacUI.Sharp.Animation;
+using MacUI.Sharp.Controls;
+
+var pageHost = new MacTransitionContentControl(initialPage)
+{
+    Transition = MacPageTransitionKind.ScalePush,
+    DurationSeconds = 0.28,       // 支持范围 0.06..1.5 秒
+    TransitionDistance = 42f,     // 位移距离 4..240 DIP
+    FollowGlobalConfig = false    // 设为 true 时自动跟随 MacConfig.DefaultPageTransition
+};
+
+pageHost.TransitionCompleted += () =>
+    Console.WriteLine("页面转场已完成");
+
+// 按指定方向切换（也可直接赋值 pageHost.Content = detailPage）
+pageHost.TransitionTo(detailPage, MacTransitionDirection.Forward);
+
+// 返回上一页，并临时覆写本次转场样式与时长
+pageHost.TransitionTo(
+    overviewPage,
+    MacTransitionDirection.Backward,
+    overrideTransition: MacPageTransitionKind.SlideHorizontal,
+    overrideDurationSeconds: 0.22);
+
+// 若需立即定格到最终状态（例如单元测试或截图导出）
+pageHost.SnapTransition();
+```
+
+### 5.3 `MacTabView` 标签页方向感知过渡
+
+`MacTabView` 在切换标签页时，除了顶部分段器滑块的弹簧过渡外，内容区默认自动播放 `SlideHorizontal`（`0.24s`）动画，并根据索引增大或减小自动选择 `Forward` / `Backward` 方向：
+
+```csharp
+using MacUI.Sharp.Animation;
+using MacUI.Sharp.Controls;
+
+var tabs = new MacTabView
+{
+    ContentTransition = MacPageTransitionKind.SlideHorizontal,
+    TransitionDurationSeconds = 0.24
+};
+
+tabs.AddTab("general", "通用", generalPane)
+    .AddTab("appearance", "外观", appearancePane)
+    .AddTab("shortcuts", "快捷键", shortcutsPane);
+
+// 向右切换自动前进滑入，向左切换自动反向滑入
+tabs.SelectTab(1);
+tabs.SelectTab(0);
+
+// 立即跳过当前标签切换与分段滑块动画
+tabs.SnapAnimation();
+```
+
+### 5.4 浮层、弹窗、主题切换与 `MacConfig.ReduceMotion`
+
+窗口级浮层、弹出菜单与外观切换均默认开启动画，并在完成后自动回落为空闲态（不额外占用按需渲染 CPU）：
+
+- **模态浮层（`MacWindowRoot`）**：`ShowOverlay` / `DismissOverlay` 默认开启 `EnableOverlayAnimations = true`。`MacSheet` 呈顶部柔和下拉入场与上收离场，`MacAlertDialog` 及自定义浮层呈弹簧缩放（`0.93 -> 1.0`）与遮罩淡入淡出。调用 `DismissOverlay()` 后 `ActiveOverlay` 立即置为 `null`（不会阻塞交互判断），同时视觉平滑退出；可调用 `root.SnapTransitions()` 立即定格。
+- **浮动弹出层（`MacPopupLayer`）**：右键菜单、下拉列表与气泡弹出时自带 `0.16s` 轻盈浮现动效（`scale 0.96 -> 1.0` + 透明淡入），调用 `popupLayer.SnapAnimations()` 可瞬间完成。
+- **主题切换柔化遮罩**：运行时切换浅色 / 深色或 Classic / Liquid Glass 时，`MacWindowRoot` 默认绘制 `0.22s` 旧背景色淡出柔化层，可通过 `MacConfig.EnableThemeTransition = false` 单独关闭。
+- **全局转场配置与减弱动态效果（`MacConfig`）**：将 `MacConfig.ReduceMotion = true`（或 `MacConfig.AnimationEnabled = false`）后，所有页面转场、标签页过渡、浮层入离场、弹窗浮现及主题柔化层均会立即直切，完全零动画延迟：
+
+```csharp
+using MacUI.Sharp.Animation;
+using MacUI.Sharp.Facades;
+
+// 1. 配置全局默认页面转场样式与时长（供 FollowGlobalConfig = true 的容器继承）
+MacConfig.PageTransitionChanged += (kind, duration) =>
+    Console.WriteLine($"全局转场更新: {kind} ({duration:0.00}s)");
+MacConfig.SetPageTransition(MacPageTransitionKind.SpringReveal, durationSeconds: 0.30);
+
+// 2. 开启/关闭主题切换柔化过渡
+MacConfig.EnableThemeTransition = true;
+
+// 3. 开启无障碍“减弱动态效果”，所有转场与浮层立即直切
+MacConfig.ReduceMotionChanged += reduced =>
+    Console.WriteLine($"减弱动态效果: {reduced}");
+MacConfig.ReduceMotion = true;
 ```
 
 ---

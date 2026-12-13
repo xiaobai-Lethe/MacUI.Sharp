@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
@@ -58,6 +60,150 @@ public static class ShowcaseWindowFactory
         PageGlass,
         PageProStudio
     };
+
+    /// <summary>
+    /// Canonical ordered list of all 8 curated V0.3 page transition styles.
+    /// </summary>
+    public static IReadOnlyList<MacPageTransitionKind> AllPageTransitions { get; } = new[]
+    {
+        MacPageTransitionKind.SlideVertical,
+        MacPageTransitionKind.SlideHorizontal,
+        MacPageTransitionKind.CrossFade,
+        MacPageTransitionKind.ZoomFade,
+        MacPageTransitionKind.SpringReveal,
+        MacPageTransitionKind.ScalePush,
+        MacPageTransitionKind.FlipFade,
+        MacPageTransitionKind.None
+    };
+
+    private static readonly ConditionalWeakTable<DemoContext, TransitionSyncHub> TransitionHubs = new();
+    private static readonly object GlobalHubSync = new();
+    private static readonly List<WeakReference<TransitionSyncHub>> LiveTransitionHubs = new();
+    private static bool _globalTransitionHooksRegistered;
+
+    internal static string GetTransitionDisplayName(MacPageTransitionKind kind, bool compact = false) => kind switch
+    {
+        MacPageTransitionKind.SlideVertical => compact
+            ? DemoStrings.T("上下轻滑", "Slide Vertical")
+            : DemoStrings.T("上下轻滑 (macOS 设置)", "Slide Vertical"),
+        MacPageTransitionKind.SlideHorizontal => DemoStrings.T("左右推进", "Slide Horizontal"),
+        MacPageTransitionKind.CrossFade => DemoStrings.T("柔和淡入淡出", "Cross Fade"),
+        MacPageTransitionKind.ZoomFade => DemoStrings.T("微缩放淡入", "Zoom Fade"),
+        MacPageTransitionKind.SpringReveal => DemoStrings.T("苹果弹簧切入", "Spring Reveal"),
+        MacPageTransitionKind.ScalePush => DemoStrings.T("景深卡片推进", "Scale Push"),
+        MacPageTransitionKind.FlipFade => DemoStrings.T("轻翻页淡入", "Flip Fade"),
+        _ => DemoStrings.T("无动画直切", "None")
+    };
+
+    internal static int GetTransitionIndex(MacPageTransitionKind kind)
+    {
+        for (int i = 0; i < AllPageTransitions.Count; i++)
+        {
+            if (AllPageTransitions[i] == kind)
+                return i;
+        }
+        return 0;
+    }
+
+    internal static MacPopUpButton CreatePageTransitionPopUp(ControlSize size = ControlSize.Regular)
+    {
+        var picker = new MacPopUpButton(DemoStrings.T("页面切换过渡", "Page Transition"), size);
+        for (int i = 0; i < AllPageTransitions.Count; i++)
+        {
+            MacPageTransitionKind kind = AllPageTransitions[i];
+            picker.AddItem(new MacSelectOption(kind.ToString(), GetTransitionDisplayName(kind)));
+        }
+        picker.SelectedIndex = GetTransitionIndex(MacConfig.DefaultPageTransition);
+        return picker;
+    }
+
+    internal static MacTransitionContentControl? GetPageTransitionHost(DemoContext ctx) =>
+        GetOrCreateTransitionHub(ctx).PageTransitionHost;
+
+    internal static void RegisterTransitionSync(DemoContext ctx, Action<MacPageTransitionKind, double> callback) =>
+        GetOrCreateTransitionHub(ctx).RegisterTransitionSync(callback);
+
+    internal static void RegisterReduceMotionSync(DemoContext ctx, Action<bool> callback) =>
+        GetOrCreateTransitionHub(ctx).RegisterReduceMotionSync(callback);
+
+    internal static void RegisterThemeTransitionSync(DemoContext ctx, Action<bool> callback) =>
+        GetOrCreateTransitionHub(ctx).RegisterThemeTransitionSync(callback);
+
+    internal static void SetEnableThemeTransition(DemoContext ctx, bool enabled)
+    {
+        MacConfig.EnableThemeTransition = enabled;
+        GetOrCreateTransitionHub(ctx).NotifyThemeTransitionChanged(enabled);
+    }
+
+    private static void ClearTransitionSync(DemoContext ctx) =>
+        GetOrCreateTransitionHub(ctx).ClearCallbacks();
+
+    private static TransitionSyncHub GetOrCreateTransitionHub(DemoContext ctx)
+    {
+        EnsureGlobalTransitionHooks();
+        return TransitionHubs.GetValue(ctx, _ =>
+        {
+            var hub = new TransitionSyncHub();
+            lock (GlobalHubSync)
+            {
+                PruneDeadTransitionHubsLocked();
+                LiveTransitionHubs.Add(new WeakReference<TransitionSyncHub>(hub));
+            }
+            return hub;
+        });
+    }
+
+    private static void EnsureGlobalTransitionHooks()
+    {
+        lock (GlobalHubSync)
+        {
+            if (_globalTransitionHooksRegistered)
+                return;
+
+            _globalTransitionHooksRegistered = true;
+            MacConfig.PageTransitionChanged += OnGlobalPageTransitionChanged;
+            MacConfig.ReduceMotionChanged += OnGlobalReduceMotionChanged;
+        }
+    }
+
+    private static void OnGlobalPageTransitionChanged(MacPageTransitionKind kind, double durationSeconds)
+    {
+        List<TransitionSyncHub> hubs = SnapshotLiveTransitionHubs();
+        for (int i = 0; i < hubs.Count; i++)
+            hubs[i].NotifyTransitionChanged(kind, durationSeconds);
+    }
+
+    private static void OnGlobalReduceMotionChanged(bool reduceMotion)
+    {
+        List<TransitionSyncHub> hubs = SnapshotLiveTransitionHubs();
+        for (int i = 0; i < hubs.Count; i++)
+            hubs[i].NotifyReduceMotionChanged(reduceMotion);
+    }
+
+    private static List<TransitionSyncHub> SnapshotLiveTransitionHubs()
+    {
+        lock (GlobalHubSync)
+        {
+            var result = new List<TransitionSyncHub>(LiveTransitionHubs.Count);
+            for (int i = LiveTransitionHubs.Count - 1; i >= 0; i--)
+            {
+                if (LiveTransitionHubs[i].TryGetTarget(out TransitionSyncHub? hub) && hub != null)
+                    result.Add(hub);
+                else
+                    LiveTransitionHubs.RemoveAt(i);
+            }
+            return result;
+        }
+    }
+
+    private static void PruneDeadTransitionHubsLocked()
+    {
+        for (int i = LiveTransitionHubs.Count - 1; i >= 0; i--)
+        {
+            if (!LiveTransitionHubs[i].TryGetTarget(out _))
+                LiveTransitionHubs.RemoveAt(i);
+        }
+    }
 
     /// <summary>
     /// Creates a configured <see cref="MacWindowRoot"/> hosting the complete 14-page bilingual
@@ -193,8 +339,14 @@ public static class ShowcaseWindowFactory
         sidebar.Footer = accentFooter;
         root.Sidebar = sidebar;
 
-        // --- Live Global Overlay Layering ---
+        // --- Live Global Overlay Layering + Animated Page Transition Host ---
         var scrollViewer = new MacScrollViewer();
+        var pageTransitionHost = new MacTransitionContentControl
+        {
+            FollowGlobalConfig = true,
+            Transition = MacPageTransitionKind.SlideVertical,
+            DurationSeconds = 0.28
+        };
         var toastManager = new MacToastManager();
         var notificationCenter = new MacNotificationCenter();
         var inspectorDrawer = new MacDrawer(
@@ -207,20 +359,70 @@ public static class ShowcaseWindowFactory
             Placeholder = DemoStrings.Get("app.spotlightPlaceholder")
         };
 
-        var pages = new Dictionary<string, MacElement>(StringComparer.OrdinalIgnoreCase);
+        var pages = new Dictionary<string, MacScrollViewer>(StringComparer.OrdinalIgnoreCase);
         bool syncingThemeControls = false;
+        bool suppressSidebarNavigation = false;
         string currentPageId = NormalizePageId(initialPage);
+
+        int GetPageOrderIndex(string pageId)
+        {
+            for (int i = 0; i < sidebar.Items.Count; i++)
+            {
+                if (string.Equals(sidebar.Items[i].Id, pageId, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+
+            for (int i = 0; i < AllPageIds.Count; i++)
+            {
+                if (string.Equals(AllPageIds[i], pageId, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+
+            return 0;
+        }
+
+        int currentPageIndex = GetPageOrderIndex(currentPageId);
         DemoContext? contextRef = null;
 
-        void ShowPage(string pageId)
+        void ShowPage(string pageId, bool animate = true)
         {
             string normalized = NormalizePageId(pageId);
-            currentPageId = normalized;
-            if (!pages.TryGetValue(normalized, out MacElement? page))
-                page = pages[PageOverview];
+            if (!pages.TryGetValue(normalized, out MacScrollViewer? nextPageScroll))
+            {
+                normalized = PageOverview;
+                nextPageScroll = pages[PageOverview];
+            }
 
-            scrollViewer.Content = page;
-            scrollViewer.ScrollTo(0f);
+            int oldIndex = currentPageIndex;
+            int newIndex = GetPageOrderIndex(normalized);
+            MacTransitionDirection direction = newIndex >= oldIndex
+                ? MacTransitionDirection.Forward
+                : MacTransitionDirection.Backward;
+
+            currentPageId = normalized;
+            currentPageIndex = newIndex;
+
+            nextPageScroll.ScrollTo(0f);
+
+            if (ReferenceEquals(pageTransitionHost.Content, nextPageScroll))
+            {
+                root.InvalidateMeasure();
+                root.InvalidateVisual();
+                return;
+            }
+
+            if (animate)
+            {
+                pageTransitionHost.TransitionTo(nextPageScroll, direction);
+            }
+            else
+            {
+                pageTransitionHost.TransitionTo(
+                    nextPageScroll,
+                    direction,
+                    overrideTransition: MacPageTransitionKind.None);
+            }
+
             root.InvalidateMeasure();
             root.InvalidateVisual();
         }
@@ -228,32 +430,35 @@ public static class ShowcaseWindowFactory
         void NavigateToPage(string pageId)
         {
             string normalized = NormalizePageId(pageId);
-            currentPageId = normalized;
             if (!sidebar.Select(normalized))
-                ShowPage(normalized);
+                ShowPage(normalized, animate: true);
         }
+
+        static MacScrollViewer WrapPageScrollViewer(MacElement page) =>
+            new MacScrollViewer { Content = page };
 
         void BuildAllPages(DemoContext ctx)
         {
             ctx.ClearThemeSync();
             ctx.ClearExperimentalSync();
+            ClearTransitionSync(ctx);
             ConfigureInspectorDrawer(ctx);
             ConfigureCommandPalette(ctx);
 
-            pages[PageOverview] = OverviewPage.Build(ctx);
-            pages[PageButtons] = ButtonsPage.Build(ctx);
-            pages[PageInputs] = InputsPage.Build(ctx);
-            pages[PageMenus] = MenusPage.Build(ctx);
-            pages[PageSelectors] = SelectorsPage.Build(ctx);
-            pages[PagePickers] = PickersPage.Build(ctx);
-            pages[PageFeedback] = FeedbackPage.Build(ctx);
-            pages[PageNavigation] = NavigationPage.Build(ctx);
-            pages[PageDataGrid] = DataGridPage.Build(ctx);
-            pages[PageCharts] = ChartsPage.Build(ctx);
-            pages[PageWorkspace] = WorkspacePage.Build(ctx);
-            pages[PageLayouts] = LayoutsPage.Build(ctx);
-            pages[PageGlass] = GlassAndDisplayPage.Build(ctx);
-            pages[PageProStudio] = ProStudioPage.Build(ctx);
+            pages[PageOverview] = WrapPageScrollViewer(OverviewPage.Build(ctx));
+            pages[PageButtons] = WrapPageScrollViewer(ButtonsPage.Build(ctx));
+            pages[PageInputs] = WrapPageScrollViewer(InputsPage.Build(ctx));
+            pages[PageMenus] = WrapPageScrollViewer(MenusPage.Build(ctx));
+            pages[PageSelectors] = WrapPageScrollViewer(SelectorsPage.Build(ctx));
+            pages[PagePickers] = WrapPageScrollViewer(PickersPage.Build(ctx));
+            pages[PageFeedback] = WrapPageScrollViewer(FeedbackPage.Build(ctx));
+            pages[PageNavigation] = WrapPageScrollViewer(NavigationPage.Build(ctx));
+            pages[PageDataGrid] = WrapPageScrollViewer(DataGridPage.Build(ctx));
+            pages[PageCharts] = WrapPageScrollViewer(ChartsPage.Build(ctx));
+            pages[PageWorkspace] = WrapPageScrollViewer(WorkspacePage.Build(ctx));
+            pages[PageLayouts] = WrapPageScrollViewer(LayoutsPage.Build(ctx));
+            pages[PageGlass] = WrapPageScrollViewer(GlassAndDisplayPage.Build(ctx));
+            pages[PageProStudio] = WrapPageScrollViewer(ProStudioPage.Build(ctx));
         }
 
         void RefreshChromeForLanguage()
@@ -273,15 +478,24 @@ public static class ShowcaseWindowFactory
             commandPalette.Placeholder = DemoStrings.Get("app.spotlightPlaceholder");
 
             string activePage = currentPageId;
-            PopulateSidebarItems();
-            sidebar.Select(activePage);
+            suppressSidebarNavigation = true;
+            try
+            {
+                PopulateSidebarItems();
+                sidebar.Select(activePage);
+            }
+            finally
+            {
+                suppressSidebarNavigation = false;
+            }
+
             accentFooter.InvalidateVisual();
 
             if (contextRef != null)
             {
                 contextRef.RefreshTrayLocalization();
                 BuildAllPages(contextRef);
-                ShowPage(activePage);
+                ShowPage(activePage, animate: false);
                 SnapAllAnimations(root);
             }
         }
@@ -310,6 +524,7 @@ public static class ShowcaseWindowFactory
             ToggleLanguage,
             () => syncingThemeControls);
         contextRef = context;
+        GetOrCreateTransitionHub(context).PageTransitionHost = pageTransitionHost;
 
         spotlightButton.Clicked += () => context.OpenCommandPalette();
         langToggleButton.Clicked += ToggleLanguage;
@@ -399,7 +614,11 @@ public static class ShowcaseWindowFactory
             }
         };
 
-        sidebar.SelectionChanged += item => ShowPage(item.Id);
+        sidebar.SelectionChanged += item =>
+        {
+            if (!suppressSidebarNavigation)
+                ShowPage(item.Id, animate: true);
+        };
 
         sidebarSearch.TextChanged += query =>
         {
@@ -418,17 +637,25 @@ public static class ShowcaseWindowFactory
             }
         };
 
-        // Mount full-bleed overlay host as root.Content so Toast, NotificationCenter, Drawer & Tour work live
-        var overlayHost = new DemoOverlayHost(
-            scrollViewer,
+        // Mount full-bleed overlay host as root.Content so animated page transitions + Toast, NotificationCenter, Drawer & Tour work live
+        var overlayHost = new TransitionOverlayHost(
+            pageTransitionHost,
             inspectorDrawer,
             notificationCenter,
             toastManager,
             tourOverlay);
 
         string startPage = NormalizePageId(initialPage);
-        sidebar.Select(startPage);
-        ShowPage(startPage);
+        suppressSidebarNavigation = true;
+        try
+        {
+            sidebar.Select(startPage);
+        }
+        finally
+        {
+            suppressSidebarNavigation = false;
+        }
+        ShowPage(startPage, animate: false);
         root.Content = overlayHost;
 
         return (root, context);
@@ -524,6 +751,95 @@ public static class ShowcaseWindowFactory
 
         var experimentalActionsRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f)
             .AddRange(previewGenieBtn, openLabsPageBtn);
+
+        // --- Section 1.5: V0.3 Page & View Transition Animations ---
+        bool syncingTransitionControls = false;
+
+        var transitionHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            new MacLabel(DemoStrings.T("页面切换过渡动画", "Page Transitions"), MacTypographyRole.Headline),
+            new MacTag(DemoStrings.T("8 种模式", "8 Modes"), MacTagColor.Blue, icon: MacIconGlyph.Sparkles));
+
+        var transitionHint = new MacLabel(
+            DemoStrings.T(
+                "控制左侧 14 个示例页的切换动画与时长，实时联动预览实验室并支持减弱动态无障碍模式。",
+                "Controls live navigation transitions across all 14 pages, synced with Transition Studio and Reduce Motion."),
+            MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        MacPopUpButton pageTransitionPicker = CreatePageTransitionPopUp(ControlSize.Regular);
+        pageTransitionPicker.SelectionChanged += opt =>
+        {
+            if (syncingTransitionControls || opt == null)
+                return;
+
+            if (Enum.TryParse<MacPageTransitionKind>(opt.Value, ignoreCase: true, out MacPageTransitionKind parsed))
+            {
+                MacConfig.SetPageTransition(parsed);
+                ctx.ToastManager.Show(
+                    DemoStrings.F("页面切换过渡已设为：{0}", "Page transition set to: {0}", GetTransitionDisplayName(parsed)),
+                    MacAlertSeverity.Info,
+                    2.0);
+            }
+        };
+
+        int initialTransitionMs = MathHelper.Clamp((int)Math.Round(MacConfig.PageTransitionDurationSeconds * 1000.0), 120, 650);
+        var transitionDurationReadout = new MacLabel(
+            DemoStrings.F("过渡时长：{0} 毫秒", "Transition duration: {0} ms", initialTransitionMs),
+            MacTypographyRole.Caption1)
+        {
+            IsSecondary = true
+        };
+
+        var transitionDurationSlider = new MacSlider(120d, 650d, initialTransitionMs)
+        {
+            ShowTicks = true,
+            TickCount = 5
+        };
+        transitionDurationSlider.ValueChanged += val =>
+        {
+            int ms = MathHelper.Clamp((int)Math.Round(val), 120, 650);
+            transitionDurationReadout.Text = DemoStrings.F("过渡时长：{0} 毫秒", "Transition duration: {0} ms", ms);
+            if (syncingTransitionControls)
+                return;
+
+            MacConfig.SetPageTransition(MacConfig.DefaultPageTransition, ms / 1000.0);
+        };
+
+        var themeTransitionSwitch = new MacSwitch(
+            MacConfig.EnableThemeTransition,
+            DemoStrings.T("主题平滑过渡", "Smooth Theme Transition"));
+        themeTransitionSwitch.SnapAnimation();
+        themeTransitionSwitch.Toggled += isOn =>
+        {
+            if (syncingTransitionControls)
+                return;
+
+            SetEnableThemeTransition(ctx, isOn);
+        };
+
+        var reduceMotionSwitch = new MacSwitch(
+            MacConfig.ReduceMotion,
+            DemoStrings.T("减弱动态效果", "Reduce Motion"));
+        reduceMotionSwitch.SnapAnimation();
+        reduceMotionSwitch.Toggled += isOn =>
+        {
+            if (syncingTransitionControls)
+                return;
+
+            MacConfig.ReduceMotion = isOn;
+            ctx.ToastManager.Show(
+                isOn
+                    ? DemoStrings.T("已开启减弱动态效果，所有页面与弹窗切换将即时完成。", "Reduce Motion enabled — page and overlay transitions will snap immediately.")
+                    : DemoStrings.T("已恢复流畅过渡动画。", "Fluid transition animations restored."),
+                MacAlertSeverity.Info,
+                2.2);
+        };
 
         // --- Section 2: Language & Appearance ---
         var langSegment = new MacSegmentedControl(new[] { "简体中文", "English" })
@@ -691,6 +1007,14 @@ public static class ShowcaseWindowFactory
             durationSlider,
             experimentalActionsRow,
             new MacDivider(),
+            transitionHeaderRow,
+            transitionHint,
+            pageTransitionPicker,
+            transitionDurationReadout,
+            transitionDurationSlider,
+            themeTransitionSwitch,
+            reduceMotionSwitch,
+            new MacDivider(),
             new MacLabel(DemoStrings.T("界面语言", "Language"), MacTypographyRole.Headline),
             langSegment,
             new MacDivider(),
@@ -721,9 +1045,12 @@ public static class ShowcaseWindowFactory
             ctx.Root.Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
             MacConfig.SetTextRenderingMode(MacTextRenderingMode.Auto);
             textRenderingSegment.SelectedIndex = 0;
+            MacConfig.SetPageTransition(MacPageTransitionKind.SlideVertical, 0.28);
+            SetEnableThemeTransition(ctx, true);
+            MacConfig.ReduceMotion = false;
             ctx.Root.InvalidateVisual();
             ctx.ToastManager.Show(
-                DemoStrings.T("已恢复默认外观（浅色 · 液态玻璃 · 蓝色 · 清晰文字）。", "Restored defaults (Light · Liquid Glass · Blue · ClearType)."),
+                DemoStrings.T("已恢复默认外观与过渡动画设置。", "Restored default appearance and transition settings."),
                 MacAlertSeverity.Info,
                 2.4);
         };
@@ -748,6 +1075,60 @@ public static class ShowcaseWindowFactory
             effectSegment.SelectedIndex = MathHelper.Clamp((int)effect, 0, 2);
             durationSlider.Value = MathHelper.Clamp(durationMs, 200, 650);
             durationReadout.Text = DemoStrings.F("动画时长：{0} 毫秒", "Duration: {0} ms", durationMs);
+        });
+
+        RegisterTransitionSync(ctx, (kind, durationSeconds) =>
+        {
+            if (syncingTransitionControls)
+                return;
+
+            syncingTransitionControls = true;
+            try
+            {
+                int targetIndex = GetTransitionIndex(kind);
+                if (pageTransitionPicker.SelectedIndex != targetIndex)
+                    pageTransitionPicker.SelectedIndex = targetIndex;
+
+                int ms = MathHelper.Clamp((int)Math.Round(durationSeconds * 1000.0), 120, 650);
+                transitionDurationSlider.Value = ms;
+                transitionDurationReadout.Text = DemoStrings.F("过渡时长：{0} 毫秒", "Transition duration: {0} ms", ms);
+            }
+            finally
+            {
+                syncingTransitionControls = false;
+            }
+        });
+
+        RegisterThemeTransitionSync(ctx, enabled =>
+        {
+            if (syncingTransitionControls)
+                return;
+
+            syncingTransitionControls = true;
+            try
+            {
+                themeTransitionSwitch.IsOn = enabled;
+            }
+            finally
+            {
+                syncingTransitionControls = false;
+            }
+        });
+
+        RegisterReduceMotionSync(ctx, reduceMotion =>
+        {
+            if (syncingTransitionControls)
+                return;
+
+            syncingTransitionControls = true;
+            try
+            {
+                reduceMotionSwitch.IsOn = reduceMotion;
+            }
+            finally
+            {
+                syncingTransitionControls = false;
+            }
         });
     }
 
@@ -779,6 +1160,10 @@ public static class ShowcaseWindowFactory
                 () => ctx.SetMinimizeEffect(ctx.MinimizeEffect == MacWindowMinimizeEffect.Genie ? MacWindowMinimizeEffect.None : MacWindowMinimizeEffect.Genie)),
             new MacCommandPaletteItem("exp-genie-preview", DemoStrings.T("预览神奇最小化动画", "Preview Genie Animation"), labs, null, MacIconGlyph.Sparkles,
                 () => ctx.PlayMinimizeEffectPreview()),
+            new MacCommandPaletteItem("exp-transitions", DemoStrings.T("打开过渡动画预览实验室", "Open Transition Animation Studio"), labs, null, MacIconGlyph.Sparkles,
+                () => ctx.NavigateToPage(PageProStudio)),
+            new MacCommandPaletteItem("exp-reduce-motion", DemoStrings.T("切换减弱动态效果", "Toggle Reduce Motion"), appear, null, MacIconGlyph.Sliders,
+                () => MacConfig.ReduceMotion = !MacConfig.ReduceMotion),
             new MacCommandPaletteItem("theme-mode", DemoStrings.T("切换 浅色 / 深色模式", "Toggle Light / Dark Mode"), appear, "⌘D", MacIconGlyph.Moon,
                 () => ctx.Root.Theme = ctx.Root.Theme.WithMode(ctx.Root.Theme.IsDark ? MacThemeMode.Light : MacThemeMode.Dark)),
             new MacCommandPaletteItem("theme-style", DemoStrings.T("切换 经典 / 液态玻璃风格", "Toggle Classic / Liquid Glass"), appear, "⌘G", MacIconGlyph.Sparkles,
@@ -811,9 +1196,21 @@ public static class ShowcaseWindowFactory
 
     public static void SnapAllAnimations(MacWindowRoot root)
     {
-        foreach (MacElement el in root.WalkVisualTree())
+        if (root == null)
+            return;
+
+        root.SnapTransitions();
+        root.PopupLayer.SnapAnimations();
+
+        var elements = new List<MacElement>(root.WalkVisualTree());
+        for (int i = 0; i < elements.Count; i++)
         {
-            if (el is MacSwitch sw)
+            MacElement el = elements[i];
+            if (el is MacTransitionContentControl transitionHost)
+                transitionHost.SnapTransition();
+            else if (el is MacTabView tabView)
+                tabView.SnapAnimation();
+            else if (el is MacSwitch sw)
                 sw.SnapAnimation();
             else if (el is MacSegmentedControl seg)
                 seg.SnapAnimation();
@@ -856,7 +1253,7 @@ public static class ShowcaseWindowFactory
             "workspace" or "xcode" or "dock" or "finder" or "chat" or "imessage" => PageWorkspace,
             "layouts" or "layout" or "chrome" or "tabs" or "split" or "viewbox" => PageLayouts,
             "glass" or "liquidglass" or "tahoe" or "display" => PageGlass,
-            "prostudio" or "pro" or "labs" or "experimental" or "genie" or "settings" or "code" or "svg" => PageProStudio,
+            "prostudio" or "pro" or "labs" or "experimental" or "genie" or "transitions" or "animation" or "settings" or "code" or "svg" => PageProStudio,
             _ => PageOverview
         };
     }
@@ -1051,6 +1448,99 @@ public static class ShowcaseWindowFactory
                         new MacSolidBrush(MacColor.White.WithOpacity(0.95)));
                 }
             }
+        }
+    }
+
+    private sealed class TransitionOverlayHost : MacElement
+    {
+        public TransitionOverlayHost(
+            MacTransitionContentControl pageHost,
+            MacDrawer drawer,
+            MacNotificationCenter notificationCenter,
+            MacToastManager toastManager,
+            MacTourOverlay tourOverlay)
+        {
+            AddChild(pageHost);
+            AddChild(drawer);
+            AddChild(notificationCenter);
+            AddChild(toastManager);
+            AddChild(tourOverlay);
+        }
+
+        protected override MacSize MeasureOverride(MacSize availableSize)
+        {
+            float w = float.IsInfinity(availableSize.Width) ? 980f : availableSize.Width;
+            float h = float.IsInfinity(availableSize.Height) ? 740f : availableSize.Height;
+            var full = new MacSize(w, h);
+
+            for (int i = 0; i < Children.Count; i++)
+            {
+                if (Children[i].IsVisible)
+                    Children[i].Measure(full);
+            }
+
+            return full;
+        }
+
+        protected override void ArrangeOverride(MacRect bounds)
+        {
+            for (int i = 0; i < Children.Count; i++)
+            {
+                if (Children[i].IsVisible)
+                    Children[i].Arrange(bounds);
+            }
+        }
+    }
+
+    private sealed class TransitionSyncHub
+    {
+        private readonly List<Action<MacPageTransitionKind, double>> _transitionCallbacks = new();
+        private readonly List<Action<bool>> _reduceMotionCallbacks = new();
+        private readonly List<Action<bool>> _themeTransitionCallbacks = new();
+
+        public MacTransitionContentControl? PageTransitionHost { get; set; }
+
+        public void RegisterTransitionSync(Action<MacPageTransitionKind, double> callback)
+        {
+            if (callback != null)
+                _transitionCallbacks.Add(callback);
+        }
+
+        public void RegisterReduceMotionSync(Action<bool> callback)
+        {
+            if (callback != null)
+                _reduceMotionCallbacks.Add(callback);
+        }
+
+        public void RegisterThemeTransitionSync(Action<bool> callback)
+        {
+            if (callback != null)
+                _themeTransitionCallbacks.Add(callback);
+        }
+
+        public void ClearCallbacks()
+        {
+            _transitionCallbacks.Clear();
+            _reduceMotionCallbacks.Clear();
+            _themeTransitionCallbacks.Clear();
+        }
+
+        public void NotifyTransitionChanged(MacPageTransitionKind kind, double durationSeconds)
+        {
+            for (int i = 0; i < _transitionCallbacks.Count; i++)
+                _transitionCallbacks[i](kind, durationSeconds);
+        }
+
+        public void NotifyReduceMotionChanged(bool reduceMotion)
+        {
+            for (int i = 0; i < _reduceMotionCallbacks.Count; i++)
+                _reduceMotionCallbacks[i](reduceMotion);
+        }
+
+        public void NotifyThemeTransitionChanged(bool enabled)
+        {
+            for (int i = 0; i < _themeTransitionCallbacks.Count; i++)
+                _themeTransitionCallbacks[i](enabled);
         }
     }
 }

@@ -26,6 +26,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
     private readonly SKPaint _textPaint;
     private readonly SKPaint _imagePaint;
     private readonly SKPaint _grainPaint;
+    private readonly SKPaint _layerPaint;
     private readonly SKPath _scratchPath;
     private readonly SKPath _clipScratchPath;
     private bool _disposed;
@@ -114,6 +115,12 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
             BlendMode = SKBlendMode.SoftLight
         };
 
+        _layerPaint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+
         _scratchPath = new SKPath();
         _clipScratchPath = new SKPath();
     }
@@ -127,6 +134,27 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
     {
         ThrowIfDisposed();
         _canvas.Save();
+    }
+
+    public void SaveLayer(float opacity, MacRect? bounds = null)
+    {
+        ThrowIfDisposed();
+        float clamped = float.IsNaN(opacity) || float.IsInfinity(opacity)
+            ? 1f
+            : MathHelper.Clamp(opacity, 0f, 1f);
+
+        if (clamped >= 0.999f)
+        {
+            _canvas.Save();
+            return;
+        }
+
+        byte alpha = (byte)MathHelper.Clamp((int)Math.Round(clamped * 255f), 0, 255);
+        _layerPaint.Color = new SKColor(255, 255, 255, alpha);
+        if (bounds.HasValue && !bounds.Value.IsEmpty)
+            _canvas.SaveLayer(ToSKRect(bounds.Value), _layerPaint);
+        else
+            _canvas.SaveLayer(_layerPaint);
     }
 
     public void Restore()
@@ -788,6 +816,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
         _textPaint.Dispose();
         _imagePaint.Dispose();
         _grainPaint.Dispose();
+        _layerPaint.Dispose();
         _scratchPath.Dispose();
         _clipScratchPath.Dispose();
         if (_ownsTextShaper)

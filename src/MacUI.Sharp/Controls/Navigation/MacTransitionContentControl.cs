@@ -1,0 +1,401 @@
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
+using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
+using MacUI.Sharp.Primitives;
+
+namespace MacUI.Sharp.Controls;
+
+/// <summary>
+/// Animated content presenter that transitions smoothly between outgoing and incoming child pages
+/// using Apple-grade <see cref="MacPageTransitionKind"/> choreography (cross-fade, directional slides,
+/// zoom-fade, spring reveal, navigation scale push, and card flip).
+/// </summary>
+public class MacTransitionContentControl : MacElement
+{
+    private const double DefaultDurationSeconds = 0.28;
+    private const double MinDurationSeconds = 0.06;
+    private const double MaxDurationSeconds = 1.5;
+    private const float DefaultDistanceDip = 42f;
+    private const float MinDistanceDip = 4f;
+    private const float MaxDistanceDip = 240f;
+
+    private MacElement? _current;
+    private MacElement? _outgoing;
+    private MacPageTransitionKind _transition = MacPageTransitionKind.SlideVertical;
+    private double _durationSeconds = DefaultDurationSeconds;
+    private float _transitionDistance = DefaultDistanceDip;
+    private bool _followGlobalConfig;
+
+    private bool _hasRenderedOnce;
+    private bool _isTransitioning;
+    private double _elapsed;
+    private double _activeDuration = DefaultDurationSeconds;
+    private MacPageTransitionKind _activeKind = MacPageTransitionKind.None;
+    private MacTransitionDirection _activeDirection = MacTransitionDirection.Forward;
+
+    /// <summary>
+    /// Raised whenever an animated content transition finishes or is snapped to completion.
+    /// </summary>
+    public event Action? TransitionCompleted;
+
+    /// <summary>
+    /// Initializes a new <see cref="MacTransitionContentControl"/> with optional initial content.
+    /// </summary>
+    public MacTransitionContentControl(MacElement? initialContent = null)
+    {
+        if (initialContent != null)
+        {
+            _current = initialContent;
+            AddChild(initialContent);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the active content element. Setting a new element triggers <see cref="TransitionTo"/>.
+    /// </summary>
+    public MacElement? Content
+    {
+        get => _current;
+        set => TransitionTo(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the transition style used when <see cref="FollowGlobalConfig"/> is <see langword="false"/>
+    /// (default <see cref="MacPageTransitionKind.SlideVertical"/>).
+    /// </summary>
+    public MacPageTransitionKind Transition
+    {
+        get => _transition;
+        set => _transition = value;
+    }
+
+    /// <summary>
+    /// Gets or sets the transition duration in seconds (clamped to <c>[0.06 .. 1.5]</c>, default <c>0.28</c>).
+    /// </summary>
+    public double DurationSeconds
+    {
+        get => _durationSeconds;
+        set => _durationSeconds = ClampDuration(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the directional slide travel distance in DIP (clamped to <c>[4 .. 240]</c>, default <c>42</c>).
+    /// </summary>
+    public float TransitionDistance
+    {
+        get => _transitionDistance;
+        set
+        {
+            _transitionDistance = float.IsNaN(value) || float.IsInfinity(value)
+                ? DefaultDistanceDip
+                : MathHelper.Clamp(value, MinDistanceDip, MaxDistanceDip);
+        }
+    }
+
+    /// <summary>
+    /// When <see langword="true"/>, inherits <see cref="MacConfig.DefaultPageTransition"/> and
+    /// <see cref="MacConfig.PageTransitionDurationSeconds"/> for transitions unless explicitly overridden.
+    /// </summary>
+    public bool FollowGlobalConfig
+    {
+        get => _followGlobalConfig;
+        set => _followGlobalConfig = value;
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether a content transition animation is currently in progress.
+    /// </summary>
+    public bool IsTransitioning => _isTransitioning;
+
+    /// <summary>
+    /// Gets the normalized transition progress in <c>[0, 1]</c> (<c>1.0</c> when idle).
+    /// </summary>
+    public float TransitionProgress =>
+        _isTransitioning
+            ? MathHelper.Clamp((float)(_elapsed / Math.Max(0.001, _activeDuration)), 0f, 1f)
+            : 1f;
+
+    /// <inheritdoc />
+    public override bool HasActiveAnimation => _isTransitioning || base.HasActiveAnimation;
+
+    /// <summary>
+    /// Transitions from the current content to <paramref name="nextContent"/> with optional directional
+    /// and style/duration overrides. Respects <see cref="MacConfig.ReduceMotion"/> and <see cref="MacConfig.AnimationEnabled"/>.
+    /// </summary>
+    public void TransitionTo(
+        MacElement? nextContent,
+        MacTransitionDirection direction = MacTransitionDirection.Auto,
+        MacPageTransitionKind? overrideTransition = null,
+        double? overrideDurationSeconds = null)
+    {
+        if (ReferenceEquals(_current, nextContent))
+            return;
+
+        MacPageTransitionKind effectiveKind = (MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
+            ? MacPageTransitionKind.None
+            : (overrideTransition ?? (_followGlobalConfig ? MacConfig.DefaultPageTransition : _transition));
+
+        double rawDuration = overrideDurationSeconds
+            ?? (_followGlobalConfig ? MacConfig.PageTransitionDurationSeconds : _durationSeconds);
+        double effectiveDuration = ClampDuration(rawDuration);
+
+        if (effectiveKind == MacPageTransitionKind.None ||
+            _current == null ||
+            nextContent == null ||
+            !_hasRenderedOnce)
+        {
+            RemoveOutgoingImmediately();
+
+            if (_current != null)
+            {
+                MacElement previous = _current;
+                _current = null;
+                RemoveChild(previous);
+            }
+
+            _current = nextContent;
+            if (_current != null)
+            {
+                AddChild(_current);
+            }
+
+            _isTransitioning = false;
+            _elapsed = 0.0;
+            _activeKind = MacPageTransitionKind.None;
+            InvalidateMeasure();
+            InvalidateVisual();
+            return;
+        }
+
+        // Rapid re-navigation: immediately dispose any still-exiting view so children never leak.
+        RemoveOutgoingImmediately();
+
+        _outgoing = _current;
+        _current = nextContent;
+        AddChild(_current);
+
+        _isTransitioning = true;
+        _elapsed = 0.0;
+        _activeDuration = effectiveDuration;
+        _activeKind = effectiveKind;
+        _activeDirection = direction == MacTransitionDirection.Auto
+            ? MacTransitionDirection.Forward
+            : direction;
+
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Immediately completes any active transition, removing the outgoing child and settling on <see cref="Content"/>.
+    /// </summary>
+    public void SnapTransition()
+    {
+        if (!_isTransitioning && _outgoing == null)
+            return;
+
+        CompleteTransition();
+    }
+
+    /// <inheritdoc />
+    public override void OnAnimationTick(double deltaTime)
+    {
+        base.OnAnimationTick(deltaTime);
+
+        if (!_isTransitioning)
+            return;
+
+        if (double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
+            return;
+
+        _elapsed += deltaTime;
+        if (_elapsed >= _activeDuration)
+        {
+            CompleteTransition();
+        }
+        else
+        {
+            InvalidateVisual();
+        }
+    }
+
+    /// <inheritdoc />
+    public override MacElement? HitTest(MacPoint point)
+    {
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+            return null;
+
+        // Ignore _outgoing during exit so pointer input only reaches the active page.
+        if (_current != null && _current.IsVisible)
+        {
+            MacElement? hit = _current.HitTest(point);
+            if (hit != null)
+                return hit;
+        }
+
+        return HitTestSelf(point) ? this : null;
+    }
+
+    /// <inheritdoc />
+    protected override MacSize MeasureOverride(MacSize availableSize)
+    {
+        MacSize inner = availableSize.Deflate(Padding);
+        MacSize currentSize = MacSize.Zero;
+
+        if (_outgoing != null && _outgoing.IsVisible)
+        {
+            _outgoing.Measure(inner);
+        }
+
+        if (_current != null && _current.IsVisible)
+        {
+            currentSize = _current.Measure(inner);
+        }
+
+        float width = float.IsInfinity(inner.Width) ? currentSize.Width : inner.Width;
+        float height = float.IsInfinity(inner.Height) ? currentSize.Height : inner.Height;
+        return new MacSize(width + Padding.Horizontal, height + Padding.Vertical);
+    }
+
+    /// <inheritdoc />
+    protected override void ArrangeOverride(MacRect bounds)
+    {
+        MacRect inner = bounds.Deflate(Padding);
+
+        if (_outgoing != null && _outgoing.IsVisible)
+        {
+            _outgoing.Arrange(inner);
+        }
+
+        if (_current != null && _current.IsVisible)
+        {
+            _current.Arrange(inner);
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void RenderChildren(IMacCanvas canvas)
+    {
+        _hasRenderedOnce = true;
+
+        if (Bounds.IsEmpty)
+            return;
+
+        MacRect clipRect = Bounds.Deflate(Padding);
+        if (clipRect.IsEmpty)
+            clipRect = Bounds;
+
+        canvas.Save();
+        try
+        {
+            canvas.ClipRect(clipRect);
+
+            if (!_isTransitioning)
+            {
+                if (_current != null && _current.IsVisible)
+                {
+                    _current.Render(canvas);
+                }
+                return;
+            }
+
+            MacTransitionFrameTransform transform = MacPageTransitionEvaluator.Evaluate(
+                _activeKind,
+                TransitionProgress,
+                clipRect.Size,
+                _activeDirection,
+                _transitionDistance);
+
+            if (_outgoing != null && _outgoing.IsVisible)
+            {
+                MacElement outgoing = _outgoing;
+                MacPageTransitionEvaluator.ApplyLayerTransform(
+                    canvas,
+                    clipRect,
+                    transform.OutgoingOpacity,
+                    transform.OutgoingOffsetX,
+                    transform.OutgoingOffsetY,
+                    transform.OutgoingScaleX,
+                    transform.OutgoingScaleY,
+                    () => outgoing.Render(canvas));
+            }
+
+            if (_current != null && _current.IsVisible)
+            {
+                MacElement current = _current;
+                MacPageTransitionEvaluator.ApplyLayerTransform(
+                    canvas,
+                    clipRect,
+                    transform.IncomingOpacity,
+                    transform.IncomingOffsetX,
+                    transform.IncomingOffsetY,
+                    transform.IncomingScaleX,
+                    transform.IncomingScaleY,
+                    () => current.Render(canvas));
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnChildRemoved(MacElement child)
+    {
+        if (ReferenceEquals(_outgoing, child))
+        {
+            _outgoing = null;
+            _isTransitioning = false;
+        }
+        else if (ReferenceEquals(_current, child))
+        {
+            _current = null;
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnChildrenCleared()
+    {
+        _outgoing = null;
+        _current = null;
+        _isTransitioning = false;
+        _elapsed = 0.0;
+    }
+
+    private void RemoveOutgoingImmediately()
+    {
+        if (_outgoing == null)
+            return;
+
+        MacElement oldOutgoing = _outgoing;
+        _outgoing = null;
+        RemoveChild(oldOutgoing);
+    }
+
+    private void CompleteTransition()
+    {
+        RemoveOutgoingImmediately();
+
+        bool wasTransitioning = _isTransitioning;
+        _isTransitioning = false;
+        _elapsed = _activeDuration;
+        InvalidateMeasure();
+        InvalidateVisual();
+
+        if (wasTransitioning)
+        {
+            TransitionCompleted?.Invoke();
+        }
+    }
+
+    private static double ClampDuration(double value)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            return DefaultDurationSeconds;
+
+        return MathHelper.Clamp(value, MinDurationSeconds, MaxDurationSeconds);
+    }
+}

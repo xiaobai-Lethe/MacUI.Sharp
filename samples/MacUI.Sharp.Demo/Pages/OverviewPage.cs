@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
+using MacUI.Sharp.Animation;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
@@ -79,6 +81,15 @@ public static class OverviewPage
             Icon = MacIconGlyph.Search
         };
         cmdBtn.Clicked += () => ctx.OpenCommandPalette();
+
+        var transitionsBtn = new MacPushButton(
+            DemoStrings.T("预览过渡动画", "Transitions"),
+            MacButtonVariant.Glass,
+            ControlSize.Regular)
+        {
+            Icon = MacIconGlyph.Sparkles
+        };
+        transitionsBtn.Clicked += () => ctx.NavigateToPage(ShowcaseWindowFactory.PageProStudio);
 
         var genieLabsBtn = new MacPushButton(
             DemoStrings.T("窗口最小化动画", "Genie Effect"),
@@ -173,7 +184,7 @@ public static class OverviewPage
             });
         };
 
-        quickLaunchRow.AddRange(cmdBtn, genieLabsBtn, langBtn, alertBtn, sheetBtn, toastBtn, notifyBtn);
+        quickLaunchRow.AddRange(cmdBtn, transitionsBtn, genieLabsBtn, langBtn, alertBtn, sheetBtn, toastBtn, notifyBtn);
         heroTextCol.Add(quickLaunchRow);
 
         // Right column of Hero: authentic macOS Menu-Bar Status Pill Cluster
@@ -368,6 +379,69 @@ public static class OverviewPage
         togglesGrid.Add(leftSwitches, 0, 0);
         togglesGrid.Add(rightTelemetry, 0, 1);
 
+        // Compact global page transition switcher synced live with Settings Drawer & Transition Studio
+        bool syncingTransitionPicker = false;
+        var overviewTransitionPicker = ShowcaseWindowFactory.CreatePageTransitionPopUp(ControlSize.Small);
+        overviewTransitionPicker.SelectionChanged += opt =>
+        {
+            if (syncingTransitionPicker || opt == null)
+                return;
+
+            if (Enum.TryParse<MacPageTransitionKind>(opt.Value, ignoreCase: true, out MacPageTransitionKind parsed))
+            {
+                MacConfig.SetPageTransition(parsed);
+                ctx.ToastManager.Show(
+                    DemoStrings.F(
+                        "页面切换过渡已设为「{0}」，点击左侧菜单即可体验。",
+                        "Page transition set to {0} — click any sidebar page to preview.",
+                        ShowcaseWindowFactory.GetTransitionDisplayName(parsed)),
+                    MacAlertSeverity.Info,
+                    2.4);
+            }
+        };
+
+        var openTransitionStudioBtn = new MacPushButton(
+            DemoStrings.T("预览过渡动画", "Transitions"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Sparkles
+        };
+        openTransitionStudioBtn.Clicked += () => ctx.NavigateToPage(ShowcaseWindowFactory.PageProStudio);
+
+        var transitionQuickRow = new MacGrid { ColumnSpacing = 10f };
+        transitionQuickRow.Columns.Add(MacGridLength.Auto);
+        transitionQuickRow.Columns.Add(MacGridLength.Star(1f));
+        transitionQuickRow.Columns.Add(MacGridLength.Auto);
+        transitionQuickRow.Rows.Add(MacGridLength.Auto);
+        transitionQuickRow.Add(
+            new MacLabel(DemoStrings.T("页面切换过渡", "Page Transition"), MacTypographyRole.Subheadline)
+            {
+                FontWeight = MacFontWeight.SemiBold,
+                VerticalAlignment = MacVerticalAlignment.Center
+            },
+            0, 0);
+        transitionQuickRow.Add(overviewTransitionPicker, 0, 1);
+        transitionQuickRow.Add(openTransitionStudioBtn, 0, 2);
+
+        ShowcaseWindowFactory.RegisterTransitionSync(ctx, (kind, _) =>
+        {
+            if (syncingTransitionPicker)
+                return;
+
+            syncingTransitionPicker = true;
+            try
+            {
+                int targetIndex = ShowcaseWindowFactory.GetTransitionIndex(kind);
+                if (overviewTransitionPicker.SelectedIndex != targetIndex)
+                    overviewTransitionPicker.SelectedIndex = targetIndex;
+            }
+            finally
+            {
+                syncingTransitionPicker = false;
+            }
+        });
+
         var quickNavRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f);
         MacPushButton MakeJumpBtn(string text, string pageId, MacIconGlyph icon)
         {
@@ -383,7 +457,7 @@ public static class OverviewPage
             MakeJumpBtn(DemoStrings.T("工作区与消息", "Workspace & Chat"), ShowcaseWindowFactory.PageWorkspace, MacIconGlyph.Folder),
             MakeJumpBtn(DemoStrings.T("液态玻璃效果", "Liquid Glass"), ShowcaseWindowFactory.PageGlass, MacIconGlyph.Sparkles));
 
-        controlsBody.AddRange(styleSegment, togglesGrid, new MacDivider(), quickNavRow);
+        controlsBody.AddRange(styleSegment, togglesGrid, transitionQuickRow, new MacDivider(), quickNavRow);
 
         var interactiveCard = new MacCard(
             DemoStrings.T("快速体验", "Quick Controls"),
