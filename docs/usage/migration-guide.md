@@ -1,12 +1,12 @@
 # 框架迁移指南 (Migration Guide)
 
-本指南面向希望从 **AntdUI（WinForms）**、**Avalonia UI**、**Flutter `macos_ui`** 或 **传统 WinForms（`.NET Framework 4.8`）** 平滑迁移至 **MacUI.Sharp** 的工程团队，提供完整的**概念映射、控件一对一对照表、迁移前后完整代码对比**以及企业级渐进重构清单。
+如果你正在考虑从 **AntdUI（WinForms）**、**Avalonia UI**、**Flutter `macos_ui`** 或 **传统 WinForms（`.NET Framework 4.8`）** 迁移到 **MacUI.Sharp（V0.1-RC）**，本文整理了常见概念映射、控件一对一对照表、迁移前后代码对比以及落地核对清单。
 
 ---
 
 ## 目录
 
-1. [为什么选择 MacUI.Sharp？四大生态差异全景](#1-为什么选择-macuisharp四大生态差异全景)
+1. [四大框架横向对比](#1-四大框架横向对比)
 2. [从 AntdUI（WinForms）迁移到 MacUI.Sharp](#2-从-antduiwinforms迁移到-macuisharp)
 3. [从 Avalonia UI 迁移到 MacUI.Sharp](#3-从-avalonia-ui-迁移到-macuisharp)
 4. [从 Flutter `macos_ui` 迁移到 MacUI.Sharp](#4-从-flutter-macos_ui-迁移到-macuisharp)
@@ -15,33 +15,33 @@
 
 ---
 
-## 1. 为什么选择 MacUI.Sharp？四大生态差异全景
+## 1. 四大框架横向对比
 
 ```mermaid
 flowchart LR
-    Antd["AntdUI (WinForms)<br/>纯 C# 流畅体验 / 仅 Windows GDI+"] -->|保留纯 C# 流畅 API<br/>升级 Linux + GPU + Liquid Glass| MacUI
-    Avalonia["Avalonia UI<br/>XAML + 跨平台 Skia"] -->|去 XAML 零编译期模板负担<br/>原生 net48 + 开箱即用 Apple HIG| MacUI
-    Flutter["Flutter macos_ui<br/>Dart Apple HIG 控件"] -->|1:1 Apple HIG 语汇<br/>回归 C# / .NET 企业生态 + DataGrid/Chart| MacUI
-    WinForms["WinForms (.NET 4.8)<br/>老旧 GDI+ 桌面系统"] -->|无需放弃 net48 运行时<br/>直通 HiDPI + GPU + 100+ 现代控件| MacUI
+    Antd["AntdUI (WinForms)<br/>纯 C# 写法 / 仅 Windows GDI+"] -->|保留纯 C# 写法<br/>扩展 Linux、GPU 与液态玻璃| MacUI
+    Avalonia["Avalonia UI<br/>XAML + 跨平台 Skia"] -->|无需编写 XAML<br/>原生支持 net48 与 macOS 风格控件| MacUI
+    Flutter["Flutter macos_ui<br/>Dart macOS 风格控件"] -->|相似的控件命名与结构<br/>回到 C#/.NET 生态，内置表格与图表| MacUI
+    WinForms["WinForms (.NET 4.8)<br/>传统 GDI+ 桌面项目"] -->|保留 net48 运行时与业务层<br/>升级 HiDPI、GPU 与 125 个现代控件| MacUI
 
-    MacUI["MacUI.Sharp 1.0<br/>Classic Sequoia &amp; macOS 26 Liquid Glass<br/>Windows (Win32) + Linux (X11)<br/>net48 / net8.0 / net9.0 / net10.0 / net11.0"]
+    MacUI["MacUI.Sharp V0.1-RC<br/>Classic (Sequoia) &amp; Liquid Glass<br/>Windows (Win32) + Linux (X11)<br/>net48 / net8.0 / net9.0 / net10.0 / net11.0"]
 ```
 
 | 维度 | AntdUI (WinForms) | Avalonia UI | Flutter `macos_ui` | 传统 WinForms (`net48`) | **MacUI.Sharp** |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **编程语言** | C# | C# + AXAML | Dart | C# / VB.NET | **纯 C#（流式声明式）** |
+| **编程语言** | C# | C# + AXAML | Dart | C# / VB.NET | **纯 C#（链式声明写法）** |
 | **支持平台** | 仅 Windows | Windows / Linux / macOS | macOS / Win / Linux | 仅 Windows | **Windows (Win32) + Linux (X11)** |
-| **`.NET Framework 4.8`** | ✅ 支持 | ⚠️ 需旧版或受限 | ❌ 不适用 | ✅ 原生 | **✅ 一等公民（与 net8–11 同源）** |
+| **`.NET Framework 4.8`** | ✅ 支持 | ⚠️ 需旧版或受限 | ❌ 不适用 | ✅ 原生 | **✅ 原生支持（与 net8–11 同套源码）** |
 | **渲染管线** | GDI+ CPU | Skia GPU | Impeller / Skia | GDI / GDI+ | **Skia GPU + 黑名单自动降级 CPU** |
-| **内置 Apple 双代际视觉** | ❌ Ant Design | 需第三方主题 | Classic macOS | ❌ Win32 传统外观 | **✅ Sequoia Classic + macOS 26 Liquid Glass** |
-| **开箱企业级套件** | 表格/树/抽屉/提示 | 需额外安装 DataGrid/TreeDataGrid | 缺 DataGrid / Chart | 基础 `DataGridView` | **✅ 10 万行 DataGrid + TreeDataGrid + 6 合 1 Chart + Xcode 工作区** |
-| **无头自动化测试** | 依赖 HWND 消息泵 | 需 Headless 驱动 | Flutter Test | 困难 | **✅ `RecordingCanvas` + `SkiaSurfaceHost` 零窗口直测** |
+| **内置 macOS 视觉风格** | ❌ Ant Design | 需第三方主题 | Classic macOS | ❌ Win32 传统外观 | **✅ Classic (Sequoia) + Liquid Glass** |
+| **内置表格与图表组件** | 表格/树/抽屉/提示 | 需额外安装 DataGrid/TreeDataGrid | 缺 DataGrid / Chart | 基础 `DataGridView` | **✅ 10 万行 DataGrid + TreeDataGrid + 6 类 Chart + 多栏工作区** |
+| **无头自动化测试** | 依赖 HWND 消息泵 | 需 Headless 驱动 | Flutter Test | 困难 | **✅ `RecordingCanvas` + `SkiaSurfaceHost` 支持无窗口测试** |
 
 ---
 
 ## 2. 从 AntdUI（WinForms）迁移到 MacUI.Sharp
 
-AntdUI 深受 C# 开发者喜爱，因为它摆脱了繁琐的 XAML，直接以简洁直观的 C# 属性和事件构建现代界面。**MacUI.Sharp 完整保留了这种纯 C# 流式构建手感**（例如 `.WithWidth()`、`.WithPadding()`、`MacToastManager`、`MacDrawer`、`MacTourOverlay`、`MacTransfer`），同时带来 **Linux 跨平台支持、Skia GPU 硬件加速、OKLCH 色彩引擎、RK4 弹簧物理以及 macOS Sequoia / Liquid Glass 双代际视觉**。
+使用 AntdUI 的开发者大多习惯直接用 C# 属性和事件搭建界面，不需要写 XAML。**MacUI.Sharp 延续了类似的纯 C# 构建方式**（例如 `.WithWidth()`、`.WithPadding()`、`MacToastManager`、`MacDrawer`、`MacTourOverlay`、`MacTransfer`），同时补齐了 **Linux 支持、Skia GPU 渲染、OKLCH 配色计算、弹簧过渡动画以及 Classic / Liquid Glass 两种仿 macOS 风格**。
 
 ### 2.1 控件一对一对照表
 
@@ -154,7 +154,7 @@ host.Run(window);
 
 ## 3. 从 Avalonia UI 迁移到 MacUI.Sharp
 
-如果你在 Avalonia UI 项目中希望获得**零 XAML 反射/编译模板开销、原生 `.NET Framework 4.8` 支持、开箱即用的 Apple macOS Sequoia / Liquid Glass 高保真视觉**以及内置免额外安装的 `MacDataGrid` / `MacTreeDataGrid` / `MacChart`，MacUI.Sharp 可以让你无缝迁移现有的布局与 MVVM 思维。
+如果你的团队希望跳过 XAML 模板体系，直接在纯 C# 中同时支持 **`.NET Framework 4.8` 与 `.NET 8–11`**，并开箱使用仿 macOS 风格控件以及内置的 `MacDataGrid`、`MacTreeDataGrid` 和 `MacChart`，现有的 Avalonia 布局和 MVVM 写法大多能直接对应到 MacUI.Sharp。
 
 ### 3.1 概念与控件对照表
 
@@ -235,14 +235,14 @@ layout
 
 ## 4. 从 Flutter `macos_ui` 迁移到 MacUI.Sharp
 
-MacUI.Sharp 在设计语汇、控件命名与 Apple HIG 细节上与 Flutter `macos_ui` 高度同源，因此熟悉 `macos_ui` 的开发者几乎可以做到**零学习成本 1:1 迁移**，并在 C# / .NET 生态中额外获得 **Liquid Glass（macOS 26 Tahoe）**、**10 万行 `MacDataGrid`**、**六合一 `MacChart`**、**`MacDockWorkspace`** 与 **`.NET 4.8` 企业运行时兼容**。
+MacUI.Sharp 的控件命名和组织方式与 Flutter `macos_ui` 很接近，熟悉 `macos_ui` 的开发者上手成本较低；同时在 C# / .NET 环境下，框架本身内置了 **Liquid Glass 风格**、**十万行虚拟表格 `MacDataGrid`**、**`MacChart` 图表**、**`MacDockWorkspace`**，并兼容 **`.NET Framework 4.8`**。
 
 ### 4.1 Widget 与 Design Token 1:1 对照表
 
 | Flutter `macos_ui` | MacUI.Sharp 等价组件 / Token | 差异与增强 |
 | :--- | :--- | :--- |
 | `MacosApp` / `MacosWindow` | `MacWindowRoot` + `IPlatformHost` | 原生 Win32 / Linux X11 交通灯标题栏，无额外引擎包体积 |
-| `TitleBar` / `ToolBar` | `MacTitleBar` / `MacToolbar` | 支持 `SidebarInset` 与双代际毛玻璃 |
+| `TitleBar` / `ToolBar` | `MacTitleBar` / `MacToolbar` | 支持 `SidebarInset` 与两种风格的毛玻璃外观 |
 | `Sidebar` / `SidebarItems` / `SidebarItem` | `MacSidebar` / `MacSidebarItem` | 内置分组标题 `Section`、`Badge` 与 `Header/Footer` 插槽 |
 | `ResizablePane` | `MacResizablePane` | 支持 `MinPaneWidth` / `MaxPaneWidth` 与实时 `PaneWidthChanged` |
 | `PushButton` / `MacosIconButton` | `MacPushButton` / `MacIconButton` | 增加 `MacButtonVariant.Glass` 与 `MacSplitButton` / `MacRepeatButton` 等 13 种按钮 |
@@ -255,7 +255,7 @@ MacUI.Sharp 在设计语汇、控件命名与 Apple HIG 细节上与 Flutter `ma
 | `RatingIndicator` / `RelevanceIndicator` | `MacRatingIndicator` / `MacRelevanceIndicator` | 精确复刻 `NSLevelIndicator` 评分与搜索相关度竖条 |
 | `ProgressBar` / `ProgressCircle` | `MacProgressBar` / `MacProgressRing` | 12 辐条渐隐 `NSProgressIndicator` 节拍 |
 | `MacosAlertDialog` / `MacosSheet` / `MacosTooltip` | `MacAlertDialog` / `MacSheet` / `MacTooltip` | 另增加 `MacDrawer`、`MacToastManager`、`MacNotificationCenter`、`MacTourOverlay` |
-| `MacosThemeData` / `MacosColors` / `MacosTypography` | `MacTheme` / `MacSystemColors` / `MacTypography` | 升级为 **OKLCH 感知色彩引擎** + 8 种系统强调色 + Liquid Glass |
+| `MacosThemeData` / `MacosColors` / `MacosTypography` | `MacTheme` / `MacSystemColors` / `MacTypography` | 内置 **OKLCH 配色计算**、8 种系统强调色与 Liquid Glass 风格 |
 | *(缺失 — 需找社区第三方包)* | `MacDataGrid`, `MacTreeDataGrid`, `MacChart`, `MacMarkdownView`, `MacDockWorkspace`, `MacChatView` | 全部原生内置，风格 100% 统一 |
 
 ### 4.2 代码迁移对比（Dart `macos_ui` → C# MacUI.Sharp）
@@ -320,10 +320,10 @@ root.Content = new MacStackPanel(MacOrientation.Vertical, 16f)
 
 ## 5. 从传统 WinForms（`.NET 4.8`）现代化迁移到 MacUI.Sharp
 
-大量企业级工控、医疗、金融、ERP 客户端至今运行在 **`.NET Framework 4.8`** 上，无法一夜之间重写底层 WCF / EF6 / COM / 硬件 SDK。**MacUI.Sharp 将 `net48` 作为一等公民支持**，允许你：
-1. **保持 `<TargetFramework>net48</TargetFramework>` 不变**，直接保留全部现有业务与数据访问层；
-2. 将 GDI+ 老旧窗体逐步替换为 HiDPI、GPU 加速、支持深色模式与 macOS Liquid Glass 的现代化桌面外壳；
-3. 未来准备升级现代 .NET 时，只需将 `.csproj` 改为 `<TargetFrameworks>net48;net8.0</TargetFrameworks>`，**零 UI 代码修改即可无缝跨向 .NET 8/9/10/11 与 Linux**！
+不少工控、医疗、金融和 ERP 客户端目前仍然运行在 **`.NET Framework 4.8`** 上，依赖原有的 WCF、EF6、COM 或硬件 SDK，短期内不方便整体升级运行时。MacUI.Sharp 直接把 `net48` 作为标准目标框架支持，让现有 `.NET Framework 4.8` 项目也能直接使用，无需迁移运行时：
+1. **保持 `<TargetFramework>net48</TargetFramework>` 不变**，现有业务逻辑和数据访问层无需重写；
+2. 将传统 GDI+ 窗体替换为支持 HiDPI、GPU 加速、深色模式与仿 macOS 风格的界面；
+3. 后续需要升级到现代 .NET 时，只需在 `.csproj` 中增加目标框架（如 `<TargetFrameworks>net48;net8.0</TargetFrameworks>`），UI 代码无需改动即可运行在 .NET 8–11 和 Linux 上。
 
 ### 5.1 传统 WinForms 控件与机制对照表
 
@@ -436,6 +436,6 @@ host.Run(window);
 
 1. **项目格式升级**：将旧式 `.NET 4.8` `.csproj` 转换为 SDK-style `.csproj`（仍保留 `<TargetFramework>net48</TargetFramework>`），启用 `<LangVersion>latest</LangVersion>`、`<Nullable>enable</Nullable>` 与 `<Prefer32Bit>false</Prefer32Bit>`。
 2. **原生资产随行核对**：确认发布目录包含对应架构（`x64` 或 `x86`）的 `libSkiaSharp.dll` 与 `av_libGLESv2.dll`（详见[常见问题与排错手册 §1](../help/faq-and-troubleshooting.md#1-net-framework-48-部署与编译检查清单)）。
-3. **跨框架 API 安全规范**：若计划同时支持 `net48` 与 `net8.0–11.0`，使用 `MacUI.Sharp.Compatibility.MathHelper`（`Clamp` / `Cbrt` / `Lerp`），避免在共享业务代码中直接调用 `.NET Core+` 专有重载（如 `string.Contains(string, StringComparison)`、`str[..n]`、`Dictionary.GetValueOrDefault`）。
+3. **跨框架 API 兼容规范**：若计划同时支持 `.NET Framework 4.8` 与 `.NET 8–11`，使用 `MacUI.Sharp.Compatibility.MathHelper`（`Clamp` / `Cbrt` / `Lerp`），避免在共享业务代码中直接调用 `.NET Core+` 专有重载（如 `string.Contains(string, StringComparison)`、`str[..n]`、`Dictionary.GetValueOrDefault`）。
 4. **将耗时逻辑与绘制彻底解耦**：后台任务统一通过 `IPlatformHost.PostToUiThread(...)` 回到 UI 线程更新 `MacObservableProperty<T>` / `MacObservableList<T>` / `MacDataGrid.SetItems(...)`。
 5. **用无头测试守卫核心视图**：利用 `RecordingCanvas` 与 `InMemoryClipboard` 为核心表单、表格与弹窗编写纯托管 xUnit 测试，无需拉起桌面窗口即可在 CI 上验证全部 5 个 TFM。

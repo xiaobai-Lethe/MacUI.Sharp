@@ -1,19 +1,19 @@
 # MacUI.Sharp 架构设计指南
 
-本文档深入介绍 **MacUI.Sharp** 的分层架构、可视化元素树与两阶段布局引擎、`IMacCanvas` 渲染抽象、严格的 5-TFM（`.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`）多目标编译策略，以及模块化代码组织方式。
+本文介绍 **MacUI.Sharp（V0.1-RC）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译方案，以及仓库目录结构。
 
 ---
 
 ## 1. 分层架构总览
 
-MacUI.Sharp 采用严格的单向依赖分层设计，将**苹果视觉语言与控件逻辑**、**SkiaSharp 光栅化渲染**以及**操作系统原生窗口宿主**彻底解耦，确保核心库在无窗口、无 GPU 的 CI 环境中依然可以 100% 确定性地完成布局与渲染测试。
+MacUI.Sharp 采用单向依赖的分层结构，将 **控件逻辑与视觉主题**、**SkiaSharp 绘制实现** 和 **操作系统窗口宿主** 分离，使核心库在没有桌面窗口和 GPU 的 CI 环境中也能独立完成布局和绘制测试。
 
 ```mermaid
 flowchart TB
-    App["应用层 / 14 页双语 Showcase Demo<br/>(MacUI.Sharp.Demo · 125 控件)"]
+    App["应用层 / 官方示例程序<br/>(MacUI.Sharp.Demo · 14 页 / 125 控件)"]
 
     subgraph Core["核心 UI 框架层 (MacUI.Sharp)"]
-        Controls["MacUI.Sharp.Controls<br/>125 个原生风格苹果控件"]
+        Controls["MacUI.Sharp.Controls<br/>125 个仿 macOS 控件"]
         Layout["MacUI.Sharp.Layout &amp; Input &amp; Overlay<br/>Stack / Grid / Dock / SplitView / Scroll / PopupLayer / Focus / Pointer"]
         Element["MacUI.Sharp.Core &amp; Binding &amp; Data<br/>MacElement 脏标志布局树 / 响应式绑定 / O(1) 虚拟化 / MacTextMetrics"]
         Design["MacUI.Sharp.Design / Theme / Animation / Localization<br/>OKLCH 色彩 / Classic &amp; Liquid Glass / 弹簧物理 / MacLocalization"]
@@ -56,8 +56,8 @@ flowchart TB
 | `src/MacUI.Sharp.Skia` | `MacUI.Sharp.Skia` | `IMacCanvas` 的 SkiaSharp 实现、`SkiaTextMeasurer`、`SquirclePathCache`、`FrostedGrainShaderCache`、`SkiaTypefaceCache`、`SkiaImageCache`、`MacGenieEffectRenderer`、GPU/CPU 离屏宿主与 PNG 快照导出 | `MacUI.Sharp` | `SkiaSharp 3.119.4` + Win32/Linux NativeAssets |
 | `src/MacUI.Sharp.Win32` | `MacUI.Sharp.Win32` | Windows 原生窗口循环（按需休眠）、`WM_NCCALCSIZE` / `WM_NCHITTEST` 无边框自绘、`Imm32` IME 候选跟随、`Win32TrayIcon`、`Win32GenieAnimator`、Per-Monitor V2 DPI、ANGLE/WGL/Vulkan/DIBSection 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives` |
 | `src/MacUI.Sharp.Linux` | `MacUI.Sharp.Linux` | Linux X11 原生事件循环（按需等待）、32 位 ARGB 视觉、`_MOTIF_WM_HINTS` / `_NET_WM_MOVERESIZE`、`XIM` UTF-8 IME、`LinuxTrayIcon`、`X11GenieAnimator`、EGL/GLX/Vulkan/XPutImage 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | 系统原生 `libX11` / `libEGL` / `libGL` |
-| `samples/MacUI.Sharp.Demo` | `MacUI.Sharp.Demo` | 14 页双语全景 Studio 展示应用（覆盖全部 125 控件，支持 `--lang`、`--genie`、`--screenshot-all` 与 `--screenshot-genie`） | 上述全部 4 个核心项目 | 继承自项目引用 |
-| `tests/MacUI.Sharp.Tests` | `MacUI.Sharp.Tests` | **2,065 项**跨 5-TFM 单元测试，覆盖色彩、排版、真字体测量、脏标志布局、虚拟化、全部 125 控件、Genie 网格数学、Skia 缓存与驱动降级策略 | 上述全部 4 个核心项目 | `xunit.v3.mtp-v1` (Microsoft Testing Platform) |
+| `samples/MacUI.Sharp.Demo` | `MacUI.Sharp.Demo` | 14 页中英文交互式示例程序（展示全部 125 个控件，支持 `--lang`、`--genie`、`--screenshot-all` 与 `--screenshot-genie`） | 上述全部 4 个核心项目 | 继承自项目引用 |
+| `tests/MacUI.Sharp.Tests` | `MacUI.Sharp.Tests` | 覆盖 `.NET Framework 4.8` 及 `.NET 8–11` 的单元测试套件（2,065 项），涵盖色彩、排版、字体测量、脏标志布局、虚拟化、全部 125 个控件、Genie 网格计算、Skia 缓存与驱动降级策略 | 上述全部 4 个核心项目 | `xunit.v3.mtp-v1` (Microsoft Testing Platform) |
 
 ---
 
@@ -110,7 +110,7 @@ flowchart LR
 
 ### Apple Squircle 连续曲率圆角与 Skia 资源缓存
 
-标准圆形倒角在直线与圆弧交界处存在曲率突变（G¹ 连续）；苹果 macOS/iOS 界面广泛采用超椭圆（Superellipse / Squircle，G² 连续）以获得丝滑的几何过渡。`IMacCanvas.DrawRoundRect`、`ClipRoundRect`、`DrawShadow` 和 `DrawBackdropBlur` 默认开启 `squircle = true`，由 `MacUI.Sharp.Skia.SquirclePathBuilder` 生成连续曲率 `SKPath`，并配合 **`SkiaResourceCaches`** 中的两级共享缓存实现高性能零抖动光栅化：
+标准圆角矩形在直线与圆弧相接处曲率不连续（G¹ 连续），而 macOS / iOS 界面常用超椭圆（Superellipse / Squircle，G² 连续）来获得更顺滑的圆角过渡。`IMacCanvas.DrawRoundRect`、`ClipRoundRect`、`DrawShadow` 和 `DrawBackdropBlur` 默认开启 `squircle = true`，由 `MacUI.Sharp.Skia.SquirclePathBuilder` 生成连续曲率 `SKPath`，并配合 **`SkiaResourceCaches`** 中的两级共享缓存降低重复绘制开销：
 
 - **`SquirclePathCache`**（进程共享有界 LRU，默认 `256` 项）：以原点归一化坐标与 `0.25 DIP` 量化步进为键缓存 `SKPath`，并采用线程安全租约机制与零分配平移复用（`CopyTranslatedTo` / `AddTranslatedTo`），避免高频重绘反复构造原生路径。
 - **`FrostedGrainShaderCache`**（线程安全单例）：延迟创建并永久复用确定性 Perlin 分形微噪点 `SKShader`（`0.65f / 0.65f / 1 octave / seed 0`），供所有 Liquid Glass 与 Vibrancy 毛玻璃面板共享。
@@ -119,7 +119,7 @@ flowchart LR
 
 纯托管核心库 `MacUI.Sharp` 无法直接引用 SkiaSharp，但准确测量中文（CJK）、比例西文（如 `i` 与 `W`）和混合脚本的文本宽度对光标定位与自动换行至关重要。框架在核心层定义了可插拔接口 **`IMacTextMeasurer`**（`MeasureSingleLineWidth`、`MeasurePrefixWidth`、`HitTestCaretIndex`、`Measure`）并挂载于 `MacTextMetrics.CustomMeasurer`：
 
-- 在 Skia 桌面及离屏环境中，`SkiaTextMeasurer.EnsureRegistered()` 自动注册基于真实 `SKFont.GetGlyphWidths` 与多脚本回退分段（`SkiaTypefaceCache`）的 **`SkiaTextMeasurer.Shared`**，保证布局测量、光标命中测试与 `SkiaMacCanvas.DrawText` 的渲染宽度 100% 像素级一致；
+- 在 Skia 桌面及离屏环境中，`SkiaTextMeasurer.EnsureRegistered()` 自动注册基于真实 `SKFont.GetGlyphWidths` 与多脚本回退分段（`SkiaTypefaceCache`）的 **`SkiaTextMeasurer.Shared`**，保证布局测量、光标命中位置与 `SkiaMacCanvas.DrawText` 的实际绘制宽度严格对齐；
 - 在零原生依赖的无头测试中，若未注册 Skia 测量器，则平滑回退至内置跨脚本启发式算法。
 
 ### 窗口形变管线：`MacGenieMeshCalculator` 与 `MacGenieEffectRenderer`
@@ -132,9 +132,9 @@ flowchart LR
 
 ---
 
-## 4. 5-TFM 多目标编译与 `.NET 4.8` Polyfill 策略
+## 4. 多目标框架编译与 `.NET 4.8` 兼容层
 
-MacUI.Sharp 明确聚焦桌面端生产环境，严格支持以下 5 个目标框架（**不包含 `netstandard2.0`**）：
+MacUI.Sharp 面向桌面端使用，支持 `.NET Framework 4.8` 及 `.NET 8–11` 共 5 个目标框架（**不包含 `netstandard2.0`**）：
 
 ```xml
 <MacUITargetFrameworks>net48;net8.0;net9.0;net10.0;net11.0</MacUITargetFrameworks>
@@ -166,7 +166,7 @@ MacUI.Sharp 明确聚焦桌面端生产环境，严格支持以下 5 个目标�
 
 ```text
 MacUI.Sharp/
-├── Directory.Build.props          # 全局 5-TFM、Nullable、LangVersion 与 net48 引用程序集配置
+├── Directory.Build.props          # 全局目标框架（net48;net8.0–11.0）、Nullable、LangVersion 与 net48 引用程序集配置
 ├── Directory.Packages.props       # 中央 NuGet 版本管理
 ├── global.json                    # 配置 Microsoft.Testing.Platform 测试运行器
 ├── MacUI.Sharp.sln                # 完整解决方案文件
@@ -193,9 +193,9 @@ MacUI.Sharp/
 │   ├── MacUI.Sharp.Win32/         # Win32 宿主、Imm32 IME、Win32TrayIcon、Win32GenieAnimator 与 ANGLE/WGL/Vulkan/DIBSection 呈现器
 │   └── MacUI.Sharp.Linux/         # Linux X11 宿主、XIM IME、LinuxTrayIcon、X11GenieAnimator 与 EGL/GLX/Vulkan/XPutImage 呈现器
 ├── samples/
-│   └── MacUI.Sharp.Demo/          # 14 页双语全景 Studio 演示程序（125 控件 + Genie/Retina 截图导出）
+│   └── MacUI.Sharp.Demo/          # 14 页中英文示例程序（125 控件 + Genie/Retina 截图导出）
 ├── tests/
-│   └── MacUI.Sharp.Tests/         # xUnit v3 全模块单元测试套件（2,065 项跨 5-TFM 测试）
+│   └── MacUI.Sharp.Tests/         # xUnit v3 单元测试套件（支持 net48 及 net8.0–11.0，2,065 项测试）
 └── docs/
     ├── development/               # 架构设计、平台后端、自定义控件开发指南
     ├── usage/                     # 快速上手、125 控件百科、专业控件与 Genie、主题与 Liquid Glass、企业级数据与迁移指南

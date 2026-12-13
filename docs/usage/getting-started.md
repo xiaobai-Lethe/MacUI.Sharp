@@ -1,6 +1,6 @@
 # 快速上手指南 (Getting Started)
 
-本指南将帮助你在 5 分钟内完成 **MacUI.Sharp** 的项目接入，在 **Windows** 或 **Linux** 上分别面向 **`.NET Framework 4.8`** 与 **`.NET 8 / 9 / 10 / 11`** 构建首个苹果风格桌面应用，并了解如何配置无边框窗口、按需渲染节能（`RenderOnDemand`）、实验性 macOS 神奇最小化效果、GPU 呈现后端与运行 14 页双语 125 控件 Showcase Demo。
+本指南介绍如何在 **Windows** 或 **Linux** 上将 **MacUI.Sharp（V0.1-RC）** 接入 **`.NET Framework 4.8`** 或 **`.NET 8 / 9 / 10 / 11`** 项目，写出第一个仿 macOS 桌面窗口，并说明无边框窗口、按需渲染（`RenderOnDemand`）、实验性神奇最小化效果、GPU 后端配置以及官方示例程序的运行方式。
 
 ---
 
@@ -8,7 +8,7 @@
 
 | 平台 | 编译与运行环境要求 |
 | :--- | :--- |
-| **Windows 10 / 11** | 安装 .NET 8 / 9 / 10 / 11 SDK（支持多目标编译 `net48` 无需额外安装 .NET 4.8 Developer Pack）；运行 `net48` 可执行文件需 Windows 内置 .NET Framework 4.8 运行时 |
+| **Windows 10 / 11** | 安装 .NET 8–11 SDK（构建 `net48` 目标时会自动拉取引用程序集，无需另装 .NET 4.8 Developer Pack）；运行 `net48` 程序需要系统自带的 .NET Framework 4.8 运行时 |
 | **Linux (Ubuntu / Fedora / Arch)** | 安装 .NET 8–11 SDK；运行桌面窗口需 `libx11-6`、`libfontconfig1`、`libfreetype6`、`libegl1` / `libgl1` 及 CJK 字体包（详见[常见问题与排错手册](../help/faq-and-troubleshooting.md)） |
 
 ---
@@ -17,7 +17,7 @@
 
 ### 2.1 在 `.NET 8 / 9 / 10 / 11` 项目中使用
 
-新建控制台或桌面可执行项目（`<OutputType>Exe</OutputType>` 或 Windows 下 `<OutputType>WinExe</OutputType>`），引用以下核心程序集：
+新建控制台或桌面可执行项目（`<OutputType>Exe</OutputType>` 或 Windows 下 `<OutputType>WinExe</OutputType>`），按需引用以下核心项目（若通过本地打包的 NuGet 包安装，当前预发布版本为 `0.1.0-rc.1`）：
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
@@ -95,7 +95,7 @@ internal static class Program
             ? new Win32PlatformHost()
             : new LinuxPlatformHost();
 
-        // 2. 配置苹果无边框窗口参数
+        // 2. 配置无边框窗口参数
         var windowOptions = new MacWindowOptions
         {
             Title = "MacUI.Sharp 入门示例",
@@ -109,7 +109,7 @@ internal static class Program
             TitleBarHeight = 52
         };
 
-        // 3. 配置 GPU 自动探测、按需渲染节能与降级策略
+        // 3. 配置 GPU 自动探测、按需渲染与驱动降级策略
         var platformOptions = new MacPlatformOptions
         {
             EnableDriverBlacklist = true,
@@ -134,7 +134,7 @@ internal static class Program
             .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "NEW", Section: "工作区"))
             .AddItem(new MacSidebarItem("settings", "系统设置", MacIconGlyph.Settings, Section: "偏好"));
 
-        var greeting = new MacLabel("你好，macOS 桌面美学！", MacTypographyRole.Title1);
+        var greeting = new MacLabel("你好，MacUI.Sharp！", MacTypographyRole.Title1);
         var counterLabel = new MacLabel("点击计数：0", MacTypographyRole.Body) { IsSecondary = true };
         int count = 0;
 
@@ -205,10 +205,10 @@ internal static class Program
 | `Title` | `"MacUI.Sharp"` | 窗口系统任务栏标题 |
 | `Width` / `Height` | `1120` / `740` | 初始逻辑客户区宽高（DIP） |
 | `MinWidth` / `MinHeight` | `640` / `420` | 最小缩放限制（DIP） |
-| `BorderlessCustomChrome` | `true` | 开启原生无边框自绘模式，由 `MacTitleBar` 接管交通灯与标题栏拖动 |
+| `BorderlessCustomChrome` | `true` | 开启无边框自绘模式，由 `MacTitleBar` 接管红黄绿交通灯按钮与标题栏拖动 |
 | `Resizable` | `true` | 允许拖动窗口边缘与四角缩放 |
 | `StartCentered` | `true` | 启动时自动在主显示器工作区居中 |
-| `TitleBarHeight` | `52` | 顶部苹果统一标题栏高度（DIP） |
+| `TitleBarHeight` | `52` | 顶部标题栏高度（DIP） |
 | `TransitionOptions` | `new MacWindowTransitionOptions()` | 实验性窗口最小化/恢复过渡效果（`MacWindowMinimizeEffect.None / Genie / Scale`、时长 `DurationMs` 与网格密度） |
 
 ### `MacPlatformOptions`
@@ -220,16 +220,16 @@ internal static class Program
 | `EnableDriverBlacklist` | `true` | 自动拦截 `llvmpipe`、`SVGA3D`、`softpipe`、`Microsoft Basic Render Driver` 等问题驱动并安全降级至软件渲染 |
 | `AdditionalBlacklistedRenderers` | 空数组 | 追加业务自定义需要跳过的显卡渲染器名称关键字 |
 | `TargetFps` | `60` | 活动动画期间的帧率上限（`15–240`）；设为 `<= 0` 时在 Windows 上自动匹配主显示器原生刷新率（60 / 120 / 144 / 240 Hz） |
-| `RenderOnDemand` | `true` | 启用保留式按需渲染：当界面无脏区失效且无活动弹簧动画时，消息循环进入低功耗空闲休眠（零空转重绘） |
+| `RenderOnDemand` | `true` | 启用按需渲染：界面无布局/绘制更新且没有动画运行时，消息循环进入低占用待机状态，避免空转重绘 |
 | `EnablePerMonitorDpi` | `true` | 在 Windows 上启用 Per-Monitor V2 高分屏感知 |
 
 ---
 
-## 5. 运行官方 14 页双语 Showcase Demo 与离屏截图导出
+## 5. 运行官方示例程序与离屏截图导出
 
-仓库自带功能完备的交互式展示程序 `samples/MacUI.Sharp.Demo`，以 **14 个全景分类页面** 完整呈现全部 **125 个苹果原生控件**、中/英双语热切换（`MacLocalization`）、Classic / Liquid Glass 双代际切换、8 种苹果强调色、实验性 macOS 神奇最小化效果（Genie Effect）以及实时后端诊断信息。
+仓库自带交互式示例程序 `samples/MacUI.Sharp.Demo`，用 **14 个分类页面** 展示了全部 **125 个控件**，支持中英文实时切换（`MacLocalization`）、Classic 与 Liquid Glass 两种风格切换、8 种系统强调色、实验性神奇最小化效果（Genie Effect）以及当前渲染后端诊断信息。
 
-![MacUI.Sharp Studio 14 页全景工作台（浅色液态玻璃）](/images/studio-overview-light.png)
+![MacUI.Sharp 示例程序主界面（浅色液态玻璃风格）](/images/studio-overview-light.png)
 
 ```bash
 # 1. 启动 14 页中文交互式桌面窗口（默认中文 zh-CN，可替换 -f 为 net48 / net8.0 / net9.0 / net10.0 / net11.0）
@@ -256,8 +256,8 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --screenshot-genie ou
 
 ## 下一步
 
-- 浏览 [125 控件百科指南](./controls-guide.md)，查阅全部 13 大类控件与核心引擎的实战代码片段。
-- 探索 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)，上手代码编辑器、属性检查器、SVG 图标、系统托盘与神奇最小化动画。
-- 了解 [主题系统与 Liquid Glass 材质指南](./theming-and-liquid-glass.md)，定制专属强调色、玻璃质感、国际化词典与 Skia 资源缓存。
-- 查阅 [企业级数据网格、层级树与图表指南](./enterprise-data-and-charts.md)，掌握十万行虚拟表格与六合一原生图表。
-- 阅读 [自定义控件开发指南](../development/custom-controls.md)，打造业务专属的苹果风格组件。
+- 查阅 [125 控件参考指南](./controls-guide.md)，了解 13 类控件与核心模块的属性和用法示例。
+- 阅读 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)，了解代码编辑器、属性检查器、SVG 图标、系统托盘与神奇最小化动画。
+- 阅读 [主题系统与 Liquid Glass 材质指南](./theming-and-liquid-glass.md)，了解强调色、玻璃材质、多语言词典与 Skia 资源缓存。
+- 查阅 [企业级数据网格、层级树与图表指南](./enterprise-data-and-charts.md)，了解十万行虚拟表格与内置图表。
+- 阅读 [自定义控件开发指南](../development/custom-controls.md)，学习如何继承 `MacElement` 编写自定义控件。

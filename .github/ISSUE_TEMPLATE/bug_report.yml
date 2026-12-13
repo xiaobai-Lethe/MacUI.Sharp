@@ -1,5 +1,5 @@
 name: "🐛 Bug Report / 缺陷反馈"
-description: "Report a bug, crash, rendering glitch, or platform compatibility issue / 报告缺陷、崩溃、渲染异常或平台兼容问题"
+description: "Report a bug, crash, rendering glitch, or platform issue / 反馈缺陷、崩溃、渲染异常或平台兼容问题"
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -7,20 +7,17 @@ body:
     attributes:
       value: |
         > [!IMPORTANT]
-        > **提交前请先阅读 / Please read before submitting**
+        > **提交前请先确认 / Before submitting**
         >
-        > 1. 请先查阅 [在线文档与百科 (Online Wiki)](https://xiaobai-Lethe.github.io/MacUI.Sharp/) 与 [常见问题排查 (FAQ & Troubleshooting)](https://xiaobai-Lethe.github.io/MacUI.Sharp/help/faq-and-troubleshooting)，并搜索已有 Issues，避免重复提交。
-        > 2. **Bug vs. Feature Request / 缺陷与功能建议的区别**：
-        >    - **Bug（本模板）**：框架**已实现**的功能出现异常——崩溃、抛异常、布局错乱、渲染花屏、IME/输入异常，或实际行为与文档不符。
-        >    - **Feature Request（功能建议模板）**：框架**尚未提供**的新控件、新属性/事件/方法或平台扩展能力。
-        >    - *Rule of thumb*: **Should work but doesn't → Bug**; **Never existed yet → Feature Request**.
+        > 1. 建议先查阅 [在线文档 (Docs)](https://xiaobai-lethe.github.io/MacUI.Sharp/) 和 [常见问题排查 (FAQ)](https://xiaobai-lethe.github.io/MacUI.Sharp/help/faq-and-troubleshooting)，并搜索已有 Issue，避免重复提交。
+        > 2. **问题分类**：已有功能出现异常（崩溃、布局错乱、渲染问题、输入法异常等）请使用本模板；如果希望新增控件或扩展能力，请改用 **Feature Request** 模板。
 
   - type: input
     id: version
     attributes:
       label: "MacUI.Sharp Version / 版本号"
-      description: "Specify the NuGet version or Git commit SHA you are testing. / 请填写您使用的 NuGet 版本号或 Git 提交哈希。"
-      placeholder: "e.g. 1.0.0-rc.1 or commit abc1234"
+      description: "Specify the release tag, NuGet version, or Git commit SHA. / 请填写您使用的版本号（如 V0.1-RC / 0.1.0-rc.1）或 Git 提交哈希。"
+      placeholder: "e.g. V0.1-RC (0.1.0-rc.1) or commit abc1234"
     validations:
       required: true
 
@@ -28,7 +25,7 @@ body:
     id: tfm
     attributes:
       label: "Target Framework (TFM) / 目标框架"
-      description: "Select all target frameworks where this bug occurs. / 请勾选出现此问题的全部目标框架（可多选）。"
+      description: "Select the target framework(s) where this occurs. / 请选择出现问题的目标框架（可多选）。"
       multiple: true
       options:
         - "net48 (.NET Framework 4.8)"
@@ -57,7 +54,7 @@ body:
     id: render-backend
     attributes:
       label: "Active Render Backend / 当前渲染后端"
-      description: "Which Skia / GPU presentation backend was active when the issue occurred? / 发生问题时实际激活的渲染后端是什么？"
+      description: "Which rendering backend was active? Select Unknown if unsure. / 出现问题时使用的渲染后端（如不确定可选 Unknown）。"
       options:
         - "ANGLE EGL (D3D11)"
         - "Win32 WGL"
@@ -69,8 +66,8 @@ body:
   - type: dropdown
     id: visual-style
     attributes:
-      label: "Visual Style & Theme / 视觉风格与主题"
-      description: "Select the active macOS visual generation and appearance mode. / 选择复现时的 macOS 视觉代际与明暗主题。"
+      label: "Visual Style & Theme / 界面风格与主题"
+      description: "Select the active visual style and theme mode. / 请选择复现时使用的界面风格与明暗主题。"
       options:
         - "Liquid Glass (Light)"
         - "Liquid Glass (Dark)"
@@ -80,8 +77,8 @@ body:
   - type: textarea
     id: bug-description
     attributes:
-      label: "Bug Description / 缺陷描述"
-      description: "Provide a clear and concise description of what went wrong. / 请清晰、准确地描述发生的异常现象。"
+      label: "Bug Description / 问题描述"
+      description: "Briefly describe what went wrong. / 请简述遇到的问题。"
       placeholder: "Describe the incorrect behavior, visual glitch, or exception..."
     validations:
       required: true
@@ -90,7 +87,7 @@ body:
     id: steps-to-reproduce
     attributes:
       label: "Steps to Reproduce / 复现步骤"
-      description: "List exact steps so maintainers can reliably reproduce the issue. / 请提供可稳定复现的逐步操作说明。"
+      description: "List the steps needed to reproduce the issue. / 请简述复现步骤，方便我们快速定位。"
       placeholder: |
         1. Create a window with ...
         2. Switch theme / click / type ...
@@ -101,8 +98,8 @@ body:
   - type: textarea
     id: expected-behavior
     attributes:
-      label: "Expected Behavior / 预期行为"
-      description: "Describe what you expected to happen instead. / 请描述您期望的正确行为或 macOS 视觉表现。"
+      label: "Expected Behavior / 预期表现"
+      description: "What did you expect to happen instead? / 请说明您预期的正常表现。"
     validations:
       required: true
 
@@ -111,8 +108,8 @@ body:
     attributes:
       label: "Minimal Repro / Screenshots / Logs / 最小复现代码、截图与日志"
       description: |
-        Attach 2x Retina screenshots, GIFs, stack traces, `dotnet --info` output, or a minimal C# repro snippet/repo link.
-        请贴入最小可复现代码片段（或仓库链接）、报错堆栈、DPI 缩放比例与截图/录屏（可直接拖入图片）。
+        Attach screenshots, GIFs, stack traces, `dotnet --info` output, or a minimal C# repro snippet/repo link.
+        欢迎附上最小复现代码（或仓库链接）、报错堆栈、系统 DPI 缩放比例及截图/录屏（支持直接拖入图片）。
       placeholder: |
         ```csharp
         // Minimal repro snippet
@@ -123,9 +120,9 @@ body:
   - type: checkboxes
     id: checklist
     attributes:
-      label: "Pre-submission Checklist / 提交前自查"
+      label: "Pre-submission Checklist / 提交前确认"
       options:
-        - label: "I have searched existing issues and read the Online Wiki / FAQ. (我已搜索历史 Issue 并查阅了在线文档/FAQ)"
+        - label: "I have searched existing issues and checked the docs / FAQ. (我已搜索已有 Issue 并查看过文档/FAQ)"
           required: true
-        - label: "I have verified whether this still reproduces on the latest version. (我已确认最新版本仍存在此问题)"
+        - label: "I have verified this still happens on the latest version. (我已确认最新版本仍存在此问题)"
           required: false

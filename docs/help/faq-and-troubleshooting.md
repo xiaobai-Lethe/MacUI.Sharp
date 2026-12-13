@@ -1,6 +1,6 @@
 # 常见问题与排错手册 (FAQ & Troubleshooting)
 
-本手册汇总了 **MacUI.Sharp** 在 `.NET Framework 4.8` 部署、NuGet 打包、十万行 `MacDataGrid` / `MacVirtualListView` 虚拟化性能调优、`MacPopupLayer` 弹出层层级与定位、原生剪贴板与中文/CJK IME 输入、GPU 后端与 Demo CLI、高分屏 DPI、实验性 macOS Genie 效果、自定义 `MacLocalization` 多语言字典、按需渲染节能（`RenderOnDemand`）以及双向滚动中的常见问题与排查方案。
+本文整理了使用 **MacUI.Sharp（V0.1-RC）** 时的常见问题与排查方法，涵盖 `.NET Framework 4.8` 部署、NuGet 打包、大列表虚拟化调优、弹出层定位、剪贴板与中文 IME 输入、GPU 后端诊断、高分屏缩放、实验性 Genie 最小化效果、多语言切换、按需渲染以及双向滚动。
 
 ---
 
@@ -26,7 +26,7 @@
 
 ## 1. `.NET Framework 4.8` 部署与编译检查清单
 
-MacUI.Sharp 原生多目标编译并验证 `net48`，可在传统企业 Windows 桌面环境中零框架升级直接运行。发布前请逐项核对以下清单：
+MacUI.Sharp 直接支持 `net48` 目标，让现有 `.NET Framework 4.8` 项目也能直接使用，无需迁移运行时。发布前建议核对以下事项：
 
 ### 1.1 编译期检查（开发机与 CI）
 
@@ -34,9 +34,9 @@ MacUI.Sharp 原生多目标编译并验证 `net48`，可在传统企业 Windows 
   ```bash
   dotnet build MacUI.Sharp.sln -f net48 -c Release
   ```
-- **严格避免混用仅限 .NET Core+ 的 API**：业务代码若同样编译面向 `net48`，请遵循以下替代规范：
+- **避免调用仅在 .NET Core / .NET 5+ 提供的 API**：业务代码若同样编译面向 `net48`，请遵循以下兼容写法：
 
-| 仅限 .NET 5/8+（`net48` 不可用） | 推荐的跨 5-TFM 兼容写法 |
+| 仅限 .NET 5/8+（`net48` 不可用） | 推荐的跨框架兼容写法 |
 | :--- | :--- |
 | `Math.Clamp` / `Math.Cbrt` | `MacUI.Sharp.Compatibility.MathHelper.Clamp` / `Cbrt` / `Lerp` |
 | `str.Contains("abc", StringComparison.OrdinalIgnoreCase)` | `str.IndexOf("abc", StringComparison.OrdinalIgnoreCase) >= 0` |
@@ -62,7 +62,7 @@ MacUI.Sharp 原生多目标编译并验证 `net48`，可在传统企业 Windows 
 
 ## 2. NuGet 打包、符号包与多框架分发指南
 
-MacUI.Sharp 拆分为 4 个独立 NuGet 包（配置位于根 `Directory.Build.props` 及各 `src/*/*.csproj`），全部统一携带 `net48;net8.0;net9.0;net10.0;net11.0` 五框架程序集、XML 文档、`README.md`、`LICENSE` 及 `.snupkg` 便携式符号包：
+MacUI.Sharp（当前预发布版本 **`0.1.0-rc.1` / `V0.1-RC`**）拆分为 4 个独立 NuGet 包（配置位于根目录 `Directory.Build.props` 及各 `src/*/*.csproj`），每个包均包含 `.NET Framework 4.8` 及 `.NET 8–11`（`net48;net8.0;net9.0;net10.0;net11.0`）程序集、XML 文档、`README.md`、`LICENSE` 及 `.snupkg` 调试符号包：
 
 | NuGet 包 | 依赖关系 | 原生依赖传递 |
 | :--- | :--- | :--- |
@@ -91,7 +91,7 @@ dotnet pack MacUI.Sharp.sln -c Release -o ./artifacts/nupkg -p:MacUITargetFramew
   - `.nupkg` 本质是标准 ZIP 压缩包，可在 PowerShell 中检查目录结构：
     ```powershell
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::OpenRead(".\artifacts\nupkg\MacUI.Sharp.1.0.0-rc.1.nupkg").Entries.FullName
+    [System.IO.Compression.ZipFile]::OpenRead(".\artifacts\nupkg\MacUI.Sharp.0.1.0-rc.1.nupkg").Entries.FullName
     ```
 
 ---
@@ -373,7 +373,7 @@ dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj --framewo
 
 ### Q2：本机未安装 .NET 11 预览版 SDK 时如何编译指定版本？
 
-`Directory.Build.props` 默认开启 `net48;net8.0;net9.0;net10.0;net11.0` 五目标构建。如果本机仅安装了部分 SDK（例如 .NET 8 / 9 / 10），可以通过 `-f` 指定单个目标框架编译或测试，或在命令行覆盖属性：
+`Directory.Build.props` 默认开启 `net48;net8.0;net9.0;net10.0;net11.0` 多目标构建。如果本机仅安装了部分 SDK（例如 .NET 8 / 9 / 10），可以通过 `-f` 指定单个目标框架编译或测试，或在命令行覆盖属性：
 
 ```bash
 dotnet build MacUI.Sharp.sln -p:MacUITargetFrameworks="net48;net8.0;net9.0;net10.0"
@@ -398,7 +398,7 @@ dotnet build MacUI.Sharp.sln -p:MacUITargetFrameworks="net48;net8.0;net9.0;net10
 ### Q2：为什么在无合成器 Linux X11 或基础远程桌面中没有播放透明变形？
 
 - **Linux X11**：`X11GenieAnimator` 需要 32 位 ARGB TrueColor 视觉与运行中的 X11 合成器（如 Mutter、KWin、Picom）。如果环境缺少 32 位 ARGB 视觉（例如极简 WM 或默认 24 位 Xvfb），框架会自动安全降级为标准 `XIconifyWindow`，避免黑底闪烁。
-- **Windows**：若在低配或高分辨率 4K 屏幕上希望提高帧流畅度，可适度将 `MacWindowTransitionOptions.MeshColumns` / `MeshRows` 保持默认的 `24 × 32` 或调为 `18 × 24`，并将 `DurationMs` 设置在 `320–400` ms 黄金区间。
+- **Windows**：若在低配或高分辨率 4K 屏幕上希望提高帧流畅度，可将 `MacWindowTransitionOptions.MeshColumns` / `MeshRows` 保持默认的 `24 × 32` 或调为 `18 × 24`，并将 `DurationMs` 设置在 `320–400` ms 左右。
 
 ---
 
@@ -431,7 +431,7 @@ MacLocalization.Current.SetTranslation("zh-CN", "common.ok", "确定");
 
 ### Q1：为什么启用 `RenderOnDemand = true` 后应用静止时 CPU 几乎为 0%？
 
-从架构上，`MacPlatformOptions.RenderOnDemand`（默认 `true`）让 Win32 / Linux 宿主在每帧结束前查询 `MacWindowRoot.HasPendingRender`。只要当前没有视觉/布局脏区失效、没有全局 `AnimationClock` 动画，也没有可见子控件的 `HasActiveAnimation == true`，宿主即停止空转重绘并进入内核事件休眠（Windows `MsgWaitForMultipleObjects` / Linux `TryWaitForDisplayEvent`）。
+从架构上，`MacPlatformOptions.RenderOnDemand`（默认 `true`）让 Win32 / Linux 宿主在每帧结束前查询 `MacWindowRoot.HasPendingRender`。只要当前没有视觉/布局脏区失效、没有全局 `AnimationClock` 动画，也没有可见子控件的 `HasActiveAnimation == true`，宿主即停止无效重绘，转为等待系统事件的空闲状态（Windows `MsgWaitForMultipleObjects` / Linux `TryWaitForDisplayEvent`）。
 
 ### Q2：我写的自定义控件在 `OnAnimationTick` 中更新弹簧，为什么在 `RenderOnDemand = true` 下只动了一帧就停了？
 
@@ -441,7 +441,7 @@ MacLocalization.Current.SetTranslation("zh-CN", "common.ok", "确定");
 public override bool HasActiveAnimation => !_mySpring.IsSettled;
 ```
 
-只有当 `HasActiveAnimation` 返回 `true`（或者持续调用 `InvalidateVisual()`）时，宿主消息循环才会继续按 `TargetFps` 派发下一帧 `OnAnimationTick`；弹簧收敛稳定后返回 `false`，窗口即可立即恢复零功耗休眠。若做满帧率 GPU 压力测试，可在 `MacPlatformOptions` 中显式设置 `RenderOnDemand = false`。
+只有当 `HasActiveAnimation` 返回 `true`（或者持续调用 `InvalidateVisual()`）时，宿主消息循环才会继续按 `TargetFps` 派发下一帧 `OnAnimationTick`；弹簧收敛稳定后返回 `false`，窗口即可重新进入低占用待机状态。若做满帧率 GPU 压力测试，可在 `MacPlatformOptions` 中显式设置 `RenderOnDemand = false`。
 
 ---
 

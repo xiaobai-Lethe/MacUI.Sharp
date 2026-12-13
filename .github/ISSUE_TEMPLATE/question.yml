@@ -1,5 +1,5 @@
-name: "❓ Question / 使用咨询与排查"
-description: "Ask a usage, integration, or troubleshooting question / 询问用法、集成方式或疑难排查"
+name: "❓ Question / 使用咨询"
+description: "Ask a usage, integration, or troubleshooting question / 询问用法、项目集成或问题排查"
 title: "[Question]: "
 labels: ["question"]
 body:
@@ -7,20 +7,20 @@ body:
     attributes:
       value: |
         > [!TIP]
-        > **提问前建议先查阅 / Check these resources first**
+        > **提问前可以先看看这些文档 / Helpful resources**
         >
-        > - 📖 [FAQ & Troubleshooting / 常见问题与故障排查](https://xiaobai-Lethe.github.io/MacUI.Sharp/help/faq-and-troubleshooting)
-        > - 📚 [Online Wiki & Documentation / 在线文档首页](https://xiaobai-Lethe.github.io/MacUI.Sharp/)
-        > - 🧩 [125+ Controls Reference / 全套控件百科](https://xiaobai-Lethe.github.io/MacUI.Sharp/usage/controls-guide)
+        > - 📖 [常见问题与排查 (FAQ)](https://xiaobai-lethe.github.io/MacUI.Sharp/help/faq-and-troubleshooting)
+        > - 📚 [在线文档首页 (Docs)](https://xiaobai-lethe.github.io/MacUI.Sharp/)
+        > - 🧩 [控件指南 (Controls Guide)](https://xiaobai-lethe.github.io/MacUI.Sharp/usage/controls-guide)
         >
-        > 如果您确认遇到的是框架缺陷，请改用 **Bug Report** 模板；如果是新功能/新控件建议，请改用 **Feature Request** 模板。
+        > 如果确认遇到了框架 Bug，请使用 **Bug Report** 模板；如果是新功能建议，请使用 **Feature Request** 模板。
 
   - type: input
     id: version
     attributes:
       label: "MacUI.Sharp Version / 版本号"
       description: "Which version of MacUI.Sharp are you using? / 您当前使用的版本号是什么？"
-      placeholder: "e.g. 1.0.0-rc.1"
+      placeholder: "e.g. V0.1-RC (0.1.0-rc.1)"
     validations:
       required: true
 
@@ -56,8 +56,8 @@ body:
     attributes:
       label: "Your Question / 问题描述"
       description: |
-        Describe what you are trying to achieve, share key code snippets, and explain what you have already tried.
-        请清晰描述您的目标、当前核心代码、预期与实际差异，以及已经尝试过的排查步骤。
+        Share what you are trying to do, relevant code snippets, and what you have already tried.
+        请简述您想实现的效果、相关代码片段以及已经尝试过的排查方式。
       placeholder: |
         - Goal / 目标:
         - Current code / 当前代码:

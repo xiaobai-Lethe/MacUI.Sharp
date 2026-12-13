@@ -11,19 +11,19 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>1.0.0-rc.1</Version>
+    <Version>0.1.0-rc.1</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
     <Copyright>Copyright (c) 2026 MacUI.Sharp Contributors</Copyright>
-    <Description>A photorealistic Apple macOS UI framework in C# for Windows &amp; Linux (.NET Framework 4.8 and .NET 8-11), featuring Classic (macOS Sequoia) and Liquid Glass (macOS 26 Tahoe) visual generations, 125+ native controls, real SKFont CJK measurement, Win32/X11 IME, and experimental macOS Genie window transitions.</Description>
+    <Description>A C# desktop UI framework bringing macOS Sequoia and Liquid Glass visuals to Windows and Linux (.NET Framework 4.8 and .NET 8-11), with 125 controls, native IME, system tray, and experimental Genie window transitions.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://xiaobai-Lethe.github.io/MacUI.Sharp/</PackageProjectUrl>
+    <PackageProjectUrl>https://xiaobai-lethe.github.io/MacUI.Sharp/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/xiaobai-Lethe/MacUI.Sharp</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;hig;genie;windows;linux;csharp;dotnet;net48</PackageTags>
+    <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>1.0.0-rc.1 release candidate with Classic (macOS Sequoia) and Liquid Glass (macOS 26 Tahoe) themes, OKLCH color math, RK4 spring physics, 125 macOS controls, Skia GPU/LRU caching, real SKFont CJK layout measurement, Win32/X11 native IME and system tray, experimental macOS Genie Effect transitions, and strict 5-TFM support (net48, net8.0, net9.0, net10.0, net11.0).</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.1-RC (0.1.0-rc.1): Initial release candidate with Classic Sequoia and Liquid Glass styles, 125 macOS-style controls, real SKFont CJK measurement, Win32/X11 IME and system tray, on-demand rendering, experimental Genie minimize/restore effect, and support for .NET Framework 4.8 and .NET 8-11.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

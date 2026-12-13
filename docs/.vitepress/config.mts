@@ -5,7 +5,7 @@ export default withMermaid(
   defineConfig({
     title: 'MacUI.Sharp',
     description:
-      '面向 Windows 与 Linux 的写实级 Apple macOS Sequoia & Tahoe 液态玻璃 C# UI 框架（.NET 4.8 – .NET 11）',
+      '面向 Windows 与 Linux 的 C# 仿 macOS 桌面 UI 框架，提供经典 Sequoia 和液态玻璃风格，支持 .NET 4.8 与 .NET 8–11',
     lang: 'zh-CN',
     base: '/MacUI.Sharp/',
     cleanUrls: true,
@@ -17,20 +17,20 @@ export default withMermaid(
       ['meta', { name: 'theme-color', content: '#007AFF', media: '(prefers-color-scheme: light)' }],
       ['meta', { name: 'theme-color', content: '#0A84FF', media: '(prefers-color-scheme: dark)' }],
       ['meta', { property: 'og:type', content: 'website' }],
-      ['meta', { property: 'og:title', content: 'MacUI.Sharp — 写实级 Apple macOS C# UI 框架' }],
+      ['meta', { property: 'og:title', content: 'MacUI.Sharp — 跨平台 C# 仿 macOS 桌面 UI 框架' }],
       [
         'meta',
         {
           property: 'og:description',
           content:
-            '面向 Windows 与 Linux 的 Classic Sequoia & macOS 26 Tahoe 液态玻璃 C# UI 框架，内置 125 个拟真控件、实验性神奇最小化效果，严格支持 .NET 4.8 至 .NET 11。'
+            '面向 Windows 与 Linux 的 C# 仿 macOS UI 框架，内置 125 个控件与实验性神奇最小化效果，支持 .NET 4.8 及 .NET 8–11。'
         }
       ],
       [
         'meta',
         {
           property: 'og:image',
-          content: 'https://xiaobai-Lethe.github.io/MacUI.Sharp/images/studio-overview-light.png'
+          content: 'https://xiaobai-lethe.github.io/MacUI.Sharp/images/studio-overview-light.png'
         }
       ]
     ],
@@ -68,7 +68,7 @@ export default withMermaid(
         { text: '架构开发', link: '/development/architecture' },
         { text: '排错帮助', link: '/help/faq-and-troubleshooting' },
         {
-          text: 'v1.0.0-rc.1',
+          text: 'V0.1-RC',
           items: [
             { text: 'GitHub 仓库', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp' },
             { text: 'Releases 发布记录', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },

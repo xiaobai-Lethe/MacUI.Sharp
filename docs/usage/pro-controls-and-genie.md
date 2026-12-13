@@ -1,10 +1,10 @@
 # 专业开发控件、多语言与实验性 Genie 效果指南
 
-本文档深入介绍 **MacUI.Sharp** 最新引入的三大进阶能力：**实验性 macOS 神奇最小化 / 恢复效果（Genie Effect）**、**内置跨框架多语言引擎（`MacLocalization`）**、**9 大专业开发与工作台控件**（`MacCodeEditor`、`MacPropertyGrid`、`MacSvgIcon`、`MacKeyRecorder`、`MacCascader`、`MacColumnView`、`MacSplitView`、`MacStatusBar`、`MacTrayIcon`），以及 **双向平滑滚动（`MacScrollViewer` + 水平 `MacScrollBar`）** 的完整实战配方。
+本文介绍 **MacUI.Sharp（V0.1-RC）** 的几项常用进阶功能：**实验性神奇最小化 / 恢复效果（Genie Effect）**、**内置多语言支持（`MacLocalization`）**、**9 个专业开发与工作台控件**（`MacCodeEditor`、`MacPropertyGrid`、`MacSvgIcon`、`MacKeyRecorder`、`MacCascader`、`MacColumnView`、`MacSplitView`、`MacStatusBar`、`MacTrayIcon`），以及 **`MacScrollViewer` 双向平滑滚动**的使用示例。
 
-所有代码示例均严格遵循 5-TFM 兼容规范（`.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`），在 Windows 与 Linux 上提供一致的 Apple macOS Sequoia & Liquid Glass 视觉与交互体验。
+文中所有代码示例均兼容 `.NET Framework 4.8` 及 `.NET 8–11`，在 Windows 和 Linux 下表现一致。
 
-![MacUI.Sharp Pro Studio 与实验性实验室（深色 Liquid Glass）](/images/prostudio-dark.png)
+![MacUI.Sharp Pro Studio 界面（深色 Liquid Glass 风格）](/images/prostudio-dark.png)
 
 ---
 
@@ -12,7 +12,7 @@
 
 1. [实验性功能：macOS 神奇最小化 / 恢复效果（Genie Effect）](#1-实验性功能macos-神奇最小化--恢复效果genie-effect)
 2. [多语言国际化引擎（`MacLocalization`）](#2-多语言国际化引擎maclocalization)
-3. [9 大高阶新增控件实战配方](#3-9-大高阶新增控件实战配方)
+3. [9 个专业开发与工作台控件](#3-9-个专业开发与工作台控件)
    - [3.1 `MacCodeEditor` — Xcode 多语言代码编辑器](#31-maccodeeditor--xcode-多语言代码编辑器)
    - [3.2 `MacPropertyGrid` — Xcode 属性检查器](#32-macpropertygrid--xcode-属性检查器)
    - [3.3 `MacSvgIcon` — W3C SVG 路径解析与 26 套预设](#33-macsvgicon--w3c-svg-路径解析与-26-套预设)
@@ -28,15 +28,15 @@
 
 ## 1. 实验性功能：macOS 神奇最小化 / 恢复效果（Genie Effect）
 
-MacUI.Sharp 在 Windows 与 Linux 上首次实现了原生可配置的 **Apple macOS 神奇最小化 / 恢复变形效果（Genie Effect）** 与 **缩放效果（Scale Effect）**。该能力默认为关闭状态（`MacWindowMinimizeEffect.None`），开发者可通过窗口启动配置或运行时 API 按需开启。
+MacUI.Sharp 在 Windows 与 Linux 上提供了可配置的 **macOS 神奇最小化 / 恢复效果（Genie Effect）** 与 **缩放效果（Scale Effect）**。该功能默认关闭（`MacWindowMinimizeEffect.None`），可通过窗口启动配置或运行时属性按需打开。
 
-![macOS Genie Effect 实时 2 阶段 S 曲线网格变形演示](/images/genie-effect.png)
+![Genie Effect 两阶段 S 曲线网格变形效果](/images/genie-effect.png)
 
 ### 1.1 数学原理与核心类型
 
 - **`MacWindowMinimizeEffect`**（`MacUI.Sharp.Abstractions`）：
   - `None`（默认）：不接管动画，直接委托操作系统原生最小化行为；
-  - `Genie`：复刻经典 macOS 2 阶段变形——先沿 C¹ 连续升余弦 S 曲线（`0.5 - 0.5 * cos(π * u)`）将窗口左右边收缩为漏斗形，再让前沿平滑滑入任务栏 / Dock 目标槽位；
+  - `Genie`：模拟 macOS 两阶段变形——先沿 C¹ 连续升余弦 S 曲线（`0.5 - 0.5 * cos(π * u)`）将窗口左右边缘收拢成漏斗形，再平滑滑入任务栏 / Dock 位置；
   - `Scale`：平滑三次缓动等比缩放与平移进入目标槽位，并带尾段柔化淡出。
 - **`MacWindowTransitionOptions`**（挂接于 `MacWindowOptions.TransitionOptions`）：
   - `MinimizeEffect`：初始效果枚举（默认 `None`）；
@@ -78,13 +78,13 @@ window.MinimizeEffect = MacWindowMinimizeEffect.Scale;
 window.MinimizeEffectDurationMs = 420;
 window.MinimizeEffect = MacWindowMinimizeEffect.Genie;
 
-// 3. 在桌面上直接播放一次“最小化 -> 短暂停留 -> 展开恢复”的无缝实时预览
+// 3. 在桌面上播放一次“最小化 -> 短暂停留 -> 展开恢复”的预览动画
 window.PlayMinimizeEffectPreview();
 ```
 
 ### 1.3 Demo 内置开关与命令行体验
 
-在 14 页双语官方展示程序 `MacUI.Sharp.Demo` 中，你可以通过以下三种方式立即体验：
+在官方示例程序 `MacUI.Sharp.Demo` 中，可以通过以下方式直接体验：
 
 1. **界面开关**：打开侧边栏第 2 页 **「专业开发与实验室 (Pro Studio)」** 或右上角设置抽屉，开启 **「神奇最小化 / 恢复效果」**，调节时长滑块并点击 **「立即演示神奇效果」**（或直接点击标题栏黄色最小化交通灯按钮）。
 2. **命令行预开启**：
@@ -103,14 +103,14 @@ window.PlayMinimizeEffectPreview();
 
 | 平台 | 实现类 | 原生透明叠加与无闪烁机制 |
 | :--- | :--- | :--- |
-| **Windows (Win32)** | `Win32GenieAnimator` | 创建 `WS_EX_LAYERED` 顶层透明分层窗口并通过 `UpdateLayeredWindow`（预乘 BGRA32 + `AC_SRC_ALPHA`）逐帧上屏；自动通过 `SHAppBarMessage` 识别任务栏所处屏幕边缘（底/顶/左/右）；动画期间临时对主窗口设置 `DWMWA_TRANSITIONS_FORCEDISABLED` 屏蔽 Windows 原生生硬收缩动画，并在首帧可见后调用 `SW_SHOWMINNOACTIVE` 实现零闪烁无缝接管。 |
+| **Windows (Win32)** | `Win32GenieAnimator` | 创建 `WS_EX_LAYERED` 顶层透明分层窗口并通过 `UpdateLayeredWindow`（预乘 BGRA32 + `AC_SRC_ALPHA`）逐帧上屏；自动通过 `SHAppBarMessage` 识别任务栏所处屏幕边缘（底/顶/左/右）；动画期间临时对主窗口设置 `DWMWA_TRANSITIONS_FORCEDISABLED` 屏蔽系统原生收缩动画，并在首帧可见后调用 `SW_SHOWMINNOACTIVE`，避免切换时闪烁重影。 |
 | **Linux (X11)** | `X11GenieAnimator` | 查询 32 位 ARGB TrueColor 视觉（`XMatchVisualInfo`）并创建 `override_redirect` 透明叠加窗口，以 `XCreateImage` / `XPutImage` 60 FPS 呈现网格变形帧；当运行环境缺少 32 位 ARGB 视觉或桌面合成器时安全降级为无操作，自动回退至标准 `XIconifyWindow`。 |
 
 ---
 
 ## 2. 多语言国际化引擎（`MacLocalization`）
 
-`MacLocalization`（位于 `MacUI.Sharp.Localization`）是专为 5-TFM（`net48` 至 `net11.0`）打造的轻量级运行时国际化服务，支持零重启热切换简体中文（`zh-CN`）、英文（`en-US`）以及任意业务自定义语种字典。
+`MacLocalization`（位于 `MacUI.Sharp.Localization`）是内置的轻量级多语言管理类，支持 `.NET Framework 4.8` 及 `.NET 8–11`，可在运行时直接切换简体中文（`zh-CN`）、英文（`en-US`）或自定义语言字典，无需重启窗口。
 
 ### 2.1 核心 API 速查
 
@@ -178,14 +178,14 @@ Console.WriteLine(loc.Get("common.save"));      // 未定义时自动回退至 e
 
 ---
 
-## 3. 9 大高阶新增控件实战配方
+## 3. 9 个专业开发与工作台控件
 
 ### 3.1 `MacCodeEditor` — Xcode 多语言代码编辑器
 
-`MacCodeEditor`（`MacUI.Sharp.Controls`）面向 IDE、脚本配置与日志查看场景，内置零依赖词法分析器 `MacCodeSyntaxTokenizer` 与 Apple Xcode Light / Xcode Dark 双主题配色方案：
+`MacCodeEditor`（`MacUI.Sharp.Controls`）适用于脚本编辑、配置查看与日志浏览，内置无第三方依赖的词法分析器 `MacCodeSyntaxTokenizer`，配套 Xcode 浅色 / 深色两套语法配色：
 
 - **6 种内置语言**（`MacCodeLanguage`）：`PlainText`、`CSharp`、`Json`、`Xml`、`Markdown`、`Sql`（支持多行块注释与代码围栏跨行状态传播）；
-- **开发级交互特性**：等宽行号槽（`ShowLineNumbers`）、当前行柔和底色（`HighlightCurrentLine`）、`() / {} / []` 智能括号匹配高亮（`HighlightMatchingBrackets`）、琥珀色实时搜索词高亮与命中计数（`HighlightQuery` / `HighlightMatchCount`）、百步撤销重做、剪贴板快捷键与**万行级可视切片虚拟化渲染**（内置 512 行词法缓存）。
+- **常用编辑功能**：等宽行号槽（`ShowLineNumbers`）、当前行柔和底色（`HighlightCurrentLine`）、`() / {} / []` 智能括号匹配高亮（`HighlightMatchingBrackets`）、琥珀色实时搜索词高亮与命中计数（`HighlightQuery` / `HighlightMatchCount`）、百步撤销重做、剪贴板快捷键与**万行级按需虚拟化渲染**（内置 512 行词法缓存）。
 
 ```csharp
 using MacUI.Sharp.Controls;
@@ -215,7 +215,7 @@ editor.SetCaretPosition(line: 2, column: 28);
 
 ### 3.2 `MacPropertyGrid` — Xcode 属性检查器
 
-`MacPropertyGrid`（`MacUI.Sharp.Controls`）还原 Apple Xcode 右侧 Inspector 检查器，支持顶部实时过滤搜索框（`ShowSearchBox`）、可折叠分类标题栏（`ToggleCategory`）、底部当前属性说明区（`ShowDescriptionFooter`）以及 **全部 7 种行内编辑器（`MacPropertyKind`）**：
+`MacPropertyGrid`（`MacUI.Sharp.Controls`）参考 Xcode 右侧 Inspector 检查器设计，支持顶部实时过滤搜索框（`ShowSearchBox`）、可折叠分类标题栏（`ToggleCategory`）、底部当前属性说明区（`ShowDescriptionFooter`）以及 **7 种行内编辑器（`MacPropertyKind`）**：
 
 | `MacPropertyKind` | 行内编辑器表现 | 典型值类型 |
 | :--- | :--- | :--- |
@@ -292,7 +292,7 @@ var customBadge = new MacSvgIcon("M12 2L15 9L22 10L17 15L18 22L12 18.5L6 22L7 15
 
 ### 3.4 `MacKeyRecorder` — macOS 快捷键录制器
 
-`MacKeyRecorder`（`MacUI.Sharp.Controls`）复刻 macOS 系统设置中的快捷键录入胶囊：点击进入录制态时显示呼吸脉冲焦点环，按下组合键即渲染苹果立体键帽（如 `⌘` `⇧` `K`），按 `Esc` 取消、按 `Backspace` 或点击右侧圆形 `×` 清除，并可一键切换 macOS 符号与 Windows/Linux 文本风格（`UseMacSymbols`）。
+`MacKeyRecorder`（`MacUI.Sharp.Controls`）类似 macOS 系统设置中的快捷键录入框：点击进入录制态时显示脉冲焦点环，按下组合键即渲染立体键帽（如 `⌘` `⇧` `K`），按 `Esc` 取消、按 `Backspace` 或点击右侧圆形 `×` 清除，并可切换 macOS 符号与 Windows/Linux 文本风格（`UseMacSymbols`）。
 
 ```csharp
 using MacUI.Sharp.Abstractions;
@@ -348,7 +348,7 @@ regionCascader.SelectionChanged += path =>
 
 ### 3.6 `MacColumnView` — Finder Miller 多栏浏览器
 
-`MacColumnView`（`MacUI.Sharp.Controls`）忠实还原 macOS Finder 经典的 Miller Columns（`NSBrowser`）：每一级目录独立垂直滚动、1px 极细竖线分隔、父路径呈柔和次级高亮而当前激活列呈系统强调色高亮；选中叶节点时最右侧自动呈现 **Finder 元信息预览检查栏（`ShowPreviewColumn`）**，并支持左右上下方向键穿梭与横向滚动。
+`MacColumnView`（`MacUI.Sharp.Controls`）参考 macOS Finder 的 Miller Columns 多栏浏览模式（`NSBrowser`）实现：每一级目录独立垂直滚动、1px 极细竖线分隔、父路径呈柔和次级高亮而当前激活列呈系统强调色高亮；选中叶节点时最右侧自动显示 **元信息预览栏（`ShowPreviewColumn`）**，支持方向键切换与横向滚动。
 
 ```csharp
 using MacUI.Sharp.Controls;
@@ -382,7 +382,7 @@ finderColumns.ItemActivated += item =>
 
 ### 3.7 `MacSplitView` — 三栏弹簧折叠工作台
 
-`MacSplitView`（位于 **`MacUI.Sharp.Layout`**）对标 Apple `NSSplitViewController`，支持水平或垂直方向的 **2 栏 / 3 栏工作台（`LeadingPane`、`MiddlePane`、`TrailingPane`）**，自带可拖拽极细分割条、各栏独立最小/最大宽度限制以及由 `MacSprings.Smooth` 驱动的平滑弹簧折叠/展开过渡。
+`MacSplitView`（位于 **`MacUI.Sharp.Layout`**）参考 Apple `NSSplitViewController` 设计，支持水平或垂直方向的 **2 栏 / 3 栏布局（`LeadingPane`、`MiddlePane`、`TrailingPane`）**，自带可拖拽细分割条、各栏独立最小/最大宽度限制以及由 `MacSprings.Smooth` 驱动的弹簧折叠/展开过渡。
 
 ```csharp
 using MacUI.Sharp.Controls;
@@ -451,7 +451,7 @@ statusBar.IsBusy = false;
 
 - **Windows**：`Win32PlatformHost` 自动注册 `Win32TrayIcon`，基于 `Shell_NotifyIconW`、独立 `HWND_MESSAGE` 回调窗口与原生 `TrackPopupMenuEx` 右键菜单，完整支持气球通知（`NIF_INFO`）；
 - **Linux**：`LinuxPlatformHost` 自动注册 `LinuxTrayIcon`，安全跟踪托盘状态并在图形桌面会话中通过 `notify-send` 发送系统通知；
-- **无头 / 单元测试**：自动降级为 `HeadlessTrayIconBackend`，支持 `TriggerMenuItem(index)` 与 `NotificationSent` 断言，零系统副作用。
+- **无头 / 单元测试**：自动降级为 `HeadlessTrayIconBackend`，支持 `TriggerMenuItem(index)` 与 `NotificationSent` 断言，不会改动宿主机系统托盘状态。
 
 ```csharp
 using MacUI.Sharp.Abstractions;
@@ -472,14 +472,14 @@ trayIcon.Clicked += () => Console.WriteLine("单击托盘图标");
 trayIcon.DoubleClicked += () => Console.WriteLine("双击托盘图标");
 
 trayIcon.Show();
-trayIcon.ShowNotification("构建完成", "5 个 TFM 全部 0 警告编译通过！");
+trayIcon.ShowNotification("构建完成", "全部目标框架已编译通过，0 警告。");
 ```
 
 ---
 
 ## 4. 双向平滑滚动（`MacScrollViewer` + 水平 `MacScrollBar`）
 
-新版 `MacScrollViewer` 与 `MacScrollBar` 全面升级为 **水平 + 垂直双向滚动**，并内置基于指数阻尼（`1 - exp(-14 * dt)`）的原生丝滑滚轮动画：
+`MacScrollViewer` 与 `MacScrollBar` 支持 **水平 + 垂直双向滚动**，并内置基于指数阻尼（`1 - exp(-14 * dt)`）的平滑滚轮动画：
 
 - **双向滚轮与快捷键**：支持触摸板双轴滚动（`DeltaX` / `DeltaY`），在普通鼠标上按住 **`Shift + 垂直滚轮`** 即可自动映射为水平滚动；
 - **交角自动避让**：当垂直与水平悬浮滚动条同时可见时，自动在右下角预留 `12 DIP` 净空避免胶囊重叠；
@@ -527,7 +527,7 @@ horizontalBar.OffsetChanged += offset =>
 
 ## 延伸阅读
 
-- [全套 125 控件百科指南](./controls-guide.md) — 全部 13 大分类控件速查表与配方
-- [主题系统、国际化与渲染缓存](./theming-and-liquid-glass.md) — Liquid Glass、OKLCH 色彩与 `SquirclePathCache`
+- [125 控件参考指南](./controls-guide.md) — 13 类控件速查表与代码示例
+- [主题系统、国际化与渲染缓存](./theming-and-liquid-glass.md) — Liquid Glass、OKLCH 配色计算与 `SquirclePathCache`
 - [平台后端与 GPU 降级深度解析](../development/platform-backends.md) — `Win32GenieAnimator`、`X11GenieAnimator`、Win32 `Imm32` / Linux `XIM` 与托盘底层原理
 - [常见问题与排错手册](../help/faq-and-troubleshooting.md) — Genie 效果、IME 输入法、按需渲染与 `.NET 4.8` 排错

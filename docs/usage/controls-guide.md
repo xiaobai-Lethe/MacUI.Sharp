@@ -1,17 +1,17 @@
-# 125+ 全套组件百科指南 (Controls Encyclopedia)
+# 125 控件参考指南 (Controls Guide)
 
-本文档是 **MacUI.Sharp** 的完整组件百科全书，系统收录全部 **13 大类、125 个具体 `MacElement` UI 控件与布局容器**（外加原生跨平台系统托盘控制器 `MacTrayIcon`），以及 **15 大核心基础设施引擎** 的精确类名、命名空间、关键属性/事件与可直接复制运行的 C# 实战配方。
+本文汇总了 **MacUI.Sharp（V0.1-RC）** 全部 **13 类、125 个 `MacElement` 控件与布局容器**（另含系统托盘组件 `MacTrayIcon`）以及 **15 个核心基础模块**，列出它们的类名、命名空间、常用属性/事件与 C# 使用示例。
 
-所有控件均原生遵循 Apple HIG 规范，支持：
-- **流式链式扩展（`MacFluentExtensions`）**：`.WithWidth(...)`、`.WithSize(...)`、`.WithMargin(...)`、`.WithPadding(...)`、`.WithTheme(...)`、`.WithOpacity(...)`、`.WithCursor(...)`；
-- **全套苹果尺寸、双代际外观与多语言**：`ControlSize`（`Mini` / `Small` / `Regular` / `Large`）、浅色/深色主题、Classic（macOS Sequoia）与 Liquid Glass（macOS 26 Tahoe）热切换，以及内置 `MacLocalization` 实时中/英切换；
-- **严格 5-TFM 跨平台一致行为**：所有示例代码均严格兼容 `.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`（Windows & Linux）。
+所有控件均按 macOS 视觉规范实现，具备以下共性：
+- **链式配置（`MacFluentExtensions`）**：支持 `.WithWidth(...)`、`.WithSize(...)`、`.WithMargin(...)`、`.WithPadding(...)`、`.WithTheme(...)`、`.WithOpacity(...)`、`.WithCursor(...)`；
+- **统一尺寸、风格与多语言**：支持 4 档 `ControlSize`（`Mini` / `Small` / `Regular` / `Large`）、浅色/深色切换、Classic（macOS Sequoia）与 Liquid Glass（macOS 26）两种视觉风格切换，以及内置 `MacLocalization` 中英文实时切换；
+- **多框架与跨平台兼容**：文中全部示例代码均兼容 `.NET Framework 4.8` 及 `.NET 8–11`（Windows 与 Linux）。
 
 ---
 
-## 全量组件分类速查索引
+## 控件分类速查索引
 
-| 章节 | 分类 | 包含组件清单（共 125 个 UI 元素 + `MacTrayIcon` + 15 大核心引擎） |
+| 章节 | 分类 | 包含组件（共 125 个 UI 元素 + `MacTrayIcon` + 15 个核心模块） |
 | :---: | :--- | :--- |
 | **第 1 章** | [窗口骨架与展示表面](#1-窗口骨架与展示表面) | `MacWindowRoot`, `MacTitleBar`, `MacTrafficLights`, `MacToolbar`, `MacSidebar`, `MacCard`, `MacGlassPanel`, `MacBorder`, `MacGroupBox`, `MacDivider`, `MacExpander`, `MacImage`, `MacImagePreview`, `MacWatermark` |
 | **第 2 章** | [布局与双向滚动容器](#2-布局与双向滚动容器) | `MacStackPanel`, `MacGrid`, `MacDockPanel`, `MacWrapPanel`, `MacUniformGrid`, `MacViewbox`, `MacResizablePane`, `MacScrollViewer`（双向平滑）, `MacScrollBar`（垂直/水平） |
@@ -112,7 +112,7 @@ var body = new MacStackPanel(MacOrientation.Vertical, 14f)
     .AddRange(
         new MacGlassPanel("Liquid Glass 面板", "始终呈现实时模糊与镜面高光边")
         {
-            Content = new MacLabel("支持 Classic 与 Liquid Glass 双代际热切换。")
+            Content = new MacLabel("支持 Classic 与 Liquid Glass 两种风格实时切换。")
         },
         new MacDivider(MacOrientation.Horizontal, "详细配置"),
         groupBox,
@@ -217,9 +217,9 @@ var dock = new MacDockPanel { LastChildFill = true }
 
 ## 3. 核心引擎与响应式绑定
 
-本章节汇总支撑全部 125 个控件运转的 **15 大核心基础设施引擎**。完整专题教程请参阅 [数据绑定、校验、弹出层与虚拟化指南](./data-binding-and-popups.md)、[主题系统与 Liquid Glass 指南](./theming-and-liquid-glass.md) 与 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)。
+本节汇总支撑全部 125 个控件运行的 **15 个核心基础模块**。完整专题教程请参阅 [数据绑定、校验、弹出层与虚拟化指南](./data-binding-and-popups.md)、[主题系统与 Liquid Glass 指南](./theming-and-liquid-glass.md) 与 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)。
 
-### 3.1 引擎参考表（15 模块）
+### 3.1 核心模块参考表（15 项）
 
 | 引擎 / 核心类型 | 命名空间 | 关键 API | 核心能力 |
 | :--- | :--- | :--- | :--- |
@@ -234,9 +234,9 @@ var dock = new MacDockPanel { LastChildFill = true }
 | **`MacTextSelection` & `MacUndoRedoStack<T>`** | `MacUI.Sharp.Text` | `Anchor`, `Caret`, `Start`, `End`, `Push(...)`, `Undo()`, `Redo()`, `CanUndo`, `CanRedo` | 统一文本选区运算与百步撤销/重做历史栈 |
 | **`MacImageSource`** | `MacUI.Sharp.Primitives` | `FromFile(...)`, `FromBytes(...)`, `FromBgraPixels(...)`, `CreateGradientBitmap(...)`, `CacheId` | 不可变图像容器，与 `SkiaImageCache` (LRU) 协同解码 |
 | **`SpringAnimation` / `MacSprings` / `EasingCurves`** | `MacUI.Sharp.Animation` | `Snappy`, `Smooth`, `Bouncy`, `Gentle`, `SetTarget(...)`, `Step(dt)`, `ReverseProgress(...)` | 120Hz RK4 子步积分弹簧物理与可中断缓动函数 |
-| **`MacTheme` / `OklchColorMath` / `MacTypography`** | `MacUI.Sharp.Theme` & `Design` | `MacTheme.Create(...)`, `WithMode(...)`, `WithStyle(...)`, `WithAccent(...)`, `FromSrgb(...)`, `ToSrgb(...)` | Classic / Liquid Glass 双代际主题与 OKLCH 感知调色 |
-| **`MacFluentExtensions`** | `MacUI.Sharp.Core` | `WithSize`, `WithWidth`, `WithHeight`, `WithMargin`, `WithPadding`, `WithTheme`, `WithCursor`, `WithClipToBounds` | 纯 C# 零 XAML 的链式声明式构建扩展 |
-| **`MacLocalization`** | `MacUI.Sharp.Localization` | `Current`, `CurrentLanguage`, `ToggleChineseEnglish()`, `RegisterDictionary(...)`, `Get(...)`, `Format(...)`, `Pick(...)`, `LanguageChanged` | 跨 5-TFM 实时多语言国际化引擎，覆盖全部内置日历/弹窗/图表/表格/文件对话框 |
+| **`MacTheme` / `OklchColorMath` / `MacTypography`** | `MacUI.Sharp.Theme` & `Design` | `MacTheme.Create(...)`, `WithMode(...)`, `WithStyle(...)`, `WithAccent(...)`, `FromSrgb(...)`, `ToSrgb(...)` | Classic / Liquid Glass 两种风格主题与 OKLCH 配色计算 |
+| **`MacFluentExtensions`** | `MacUI.Sharp.Core` | `WithSize`, `WithWidth`, `WithHeight`, `WithMargin`, `WithPadding`, `WithTheme`, `WithCursor`, `WithClipToBounds` | 纯 C# 无 XAML 的链式构建扩展 |
+| **`MacLocalization`** | `MacUI.Sharp.Localization` | `Current`, `CurrentLanguage`, `ToggleChineseEnglish()`, `RegisterDictionary(...)`, `Get(...)`, `Format(...)`, `Pick(...)`, `LanguageChanged` | 支持 `.NET 4.8` 及 `.NET 8–11` 的运行时多语言管理，覆盖日历/弹窗/图表/表格/文件对话框等内置控件 |
 | **`IMacTextMeasurer` & `MacGenieMeshCalculator`** | `MacUI.Sharp.Abstractions` | `MeasureSingleLineWidth`, `HitTestCaretIndex`, `Measure`, `BuildTriangleMesh`, `MacWindowTransitionOptions` | 真字体 `SKFont` 精确测量（`SkiaTextMeasurer`）与 macOS 神奇最小化 S 曲线网格求解 |
 
 ### 3.2 实战代码配方
@@ -279,7 +279,7 @@ Console.WriteLine($"只需渲染索引 [{slice.StartIndex} .. {slice.EndIndex}]�
 
 ## 4. 按钮家族
 
-MacUI.Sharp 提供 **13 种精细分工的苹果原生按钮与微调控件**（全部位于 `MacUI.Sharp.Controls`），统一支持 `ControlSize`、3pt 焦点环与空格/回车键盘触发。
+MacUI.Sharp 提供 **13 种按钮与微调控件**（全部位于 `MacUI.Sharp.Controls`），统一支持 `ControlSize`、3pt 焦点环与空格/回车键盘触发。
 
 ### 4.1 组件参考表（13 个）
 
@@ -641,7 +641,7 @@ using MacUI.Sharp.Layout;
 // 1. 横幅、徽章、标签、头像组与骨架屏
 var banner = new MacAlertBanner(
     title: "新版本已就绪",
-    message: "MacUI.Sharp 1.0 支持 Liquid Glass 与 10 万行虚拟表格。",
+    message: "MacUI.Sharp V0.1-RC 支持 Liquid Glass 与 10 万行虚拟表格。",
     severity: MacAlertSeverity.Info,
     isClosable: true,
     actionText: "立即查看");
@@ -744,7 +744,7 @@ var timeline = new MacTimeline(MacTimelineMode.Left)
     .AddItem("初始化平台宿主", "挂载 Win32 / Linux X11", "09:41:00", MacSystemColors.SystemBlue.Light)
     .AddItem("进入主循环", "60Hz 弹簧动画就绪", "09:41:01", MacSystemColors.SystemGreen.Light);
 
-var md = new MacMarkdownView("# MacUI.Sharp\n\n支持 **Liquid Glass**、`net48` 与 [GFM 表格](https://github.com/MacUI-Sharp/MacUI.Sharp)。");
+var md = new MacMarkdownView("# MacUI.Sharp\n\n支持 **Liquid Glass**、`net48` 与 [GFM 表格](https://github.com/xiaobai-Lethe/MacUI.Sharp)。");
 md.LinkClicked += url => Console.WriteLine($"点击 Markdown 链接: {url}");
 ```
 
@@ -815,7 +815,7 @@ chart.AddSeries("GPU ANGLE", new[]
 
 ### 12.1 组件参考表（3 大专业视图）
 
-| 类名 | 关键属性 | 关键事件 / 方法 | 还原标杆 |
+| 类名 | 关键属性 | 关键事件 / 方法 | 参考设计 |
 | :--- | :--- | :--- | :--- |
 | **`MacDockWorkspace`** | `LeftWidth`, `RightWidth`, `BottomHeight`, `MinPaneSize` | `ActivePaneChanged`, `PaneClosed`, `ZoneVisibilityChanged`, `AddPane(MacDockPane)`, `ActivatePane(id)`, `ClosePane(id)`, `ToggleZone(zone)`, `SetZoneSize(zone, size)` | **Apple Xcode 四区停靠 IDE 工作台**（左导航 / 中部多标签组 / 右检查器 / 底部控制台 + 极细拖拽分隔线） |
 | **`MacFileDialogView`** | `Mode` (`OpenFile / SaveFile / SelectFolder`), `AllowedExtensions`, `AllowMultiSelect`, `FileName`, `SearchQuery` | `Confirmed`, `Cancelled`, `DirectoryChanged`, `NavigateTo(path)`, `NavigateUp()`, `Confirm()` | **macOS Finder 原生文件对话框**，支持 `LocalFileSystemProvider` 真实磁盘与 `VirtualFileSystemProvider` 沙箱内存树 |
@@ -849,11 +849,11 @@ openDialog.Confirmed += path => Console.WriteLine($"选定文件: {path}");
 // 3. iMessage 风格会话视图
 var chat = new MacChatView { InputPlaceholder = "iMessage", OutgoingSenderName = "我" }
     .AddMessage(new MacChatMessage(
-        "m1", "产品设计师", "Liquid Glass 的顶部折射高光效果非常惊艳！",
+        "m1", "产品设计师", "Liquid Glass 的顶部高光和毛玻璃效果很自然！",
         DateTime.Now.AddMinutes(-1), isOutgoing: false,
         avatarColor: MacSystemColors.SystemPurple.Light, reactionEmoji: "❤️"))
     .AddMessage(new MacChatMessage(
-        "m2", "我", "已在 Windows 与 Linux 全部 5 个 TFM 验证通过。",
+        "m2", "我", "已在 Windows 与 Linux 的 .NET 4.8 及 .NET 8–11 上测试通过。",
         DateTime.Now, isOutgoing: true, status: MacChatMessageStatus.Read));
 chat.MessageSent += msg => Console.WriteLine($"发送消息: {msg}");
 ```
@@ -862,11 +862,11 @@ chat.MessageSent += msg => Console.WriteLine($"发送消息: {msg}");
 
 ## 13. 专业开发、多栏工作台与系统托盘
 
-本章节收录全新扩展的 **8 大高阶 `MacElement` 专业控件** 与 **原生跨平台系统托盘控制器 `MacTrayIcon`**。更详尽的专题配置、实验性 macOS 神奇最小化效果（Genie Effect）与多语言指南，请参阅 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)。
+本节列出 **8 个专业开发与工作台控件** 以及跨平台系统托盘组件 **`MacTrayIcon`**。更详细的专题配置、实验性 macOS 神奇最小化效果（Genie Effect）与多语言说明，请参阅 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)。
 
-### 13.1 组件参考表（9 大高阶新增组件）
+### 13.1 组件参考表（9 项）
 
-| 类名 | 命名空间 | 关键属性 | 关键事件 / 方法 | 还原标杆与核心能力 |
+| 类名 | 命名空间 | 关键属性 | 关键事件 / 方法 | 主要特性 |
 | :--- | :--- | :--- | :--- | :--- |
 | **`MacCascader`** | `MacUI.Sharp.Controls` | `Options` (`MacCascaderNode`), `SelectedPath`, `SelectedValuePath`, `DisplayText`, `Separator`, `AllowClear`, `IsSearchable`, `ExpandOnHover`, `ChangeOnSelect`, `ColumnWidth` | `SelectionChanged`, `PopupOpened`, `PopupClosed`, `AddOption(...)`, `SelectByValues(...)`, `ClearSelection()`, `OpenPopup()` | 2..N 栏并排毛玻璃多级联选择器，支持实时搜索过滤、悬停展开与面包屑回显 |
 | **`MacColumnView`** | `MacUI.Sharp.Controls` | `RootItems` (`MacColumnItem`), `ColumnWidth`, `PreviewColumnWidth`, `RowHeight`, `ShowPreviewColumn`, `HorizontalScrollOffset`, `SelectedPath`, `SelectedItem` | `SelectionChanged`, `ItemActivated`, `AddRootItem(...)`, `SelectPath(...)`, `SelectByIds(...)` | **macOS Finder Miller 多栏浏览器（`NSBrowser`）**，含右侧叶节点元信息预览检查栏与方向键穿梭 |
@@ -956,8 +956,8 @@ tray.ShowNotification("就绪", "MacUI.Sharp 工作台已启动");
 
 ## 延伸阅读
 
-- [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md) — 9 大高阶控件深度配方、Genie Effect 与 `MacLocalization`
-- [主题系统与 Liquid Glass 指南](./theming-and-liquid-glass.md) — OKLCH 色彩数学、8 种系统强调色、多语言与 `SquirclePathCache`
+- [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md) — 9 个开发与工作台控件详解、Genie Effect 与 `MacLocalization`
+- [主题系统与 Liquid Glass 指南](./theming-and-liquid-glass.md) — OKLCH 配色计算、8 种系统强调色、多语言与 `SquirclePathCache`
 - [框架迁移指南](./migration-guide.md) — 从 AntdUI、Avalonia UI、Flutter `macos_ui` 或传统 WinForms 迁移对照表
-- [自定义控件开发指南](../development/custom-controls.md) — 继承 `MacElement` 构建专属 macOS 质感控件
+- [自定义控件开发指南](../development/custom-controls.md) — 继承 `MacElement` 编写自定义控件
 - [常见问题与排错手册](../help/faq-and-troubleshooting.md) — 性能调优、弹出层排错与 `.NET 4.8` 部署清单

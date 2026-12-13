@@ -1,12 +1,12 @@
 # 主题系统与 Liquid Glass 材质指南
 
-MacUI.Sharp 完整内置 Apple Human Interface Guidelines (HIG) 色彩、字号与材质体系，原生支持 **浅色 / 深色外观**、**Classic（macOS Sequoia 经典磨砂）** 与 **Liquid Glass（macOS 26 液态玻璃）** 双视觉代际、**8 种苹果系统强调色**，以及基于 **OKLCH 感知均匀色彩空间** 的动态派生引擎。
+MacUI.Sharp（V0.1-RC）内置了一套遵循 Apple Human Interface Guidelines (HIG) 的色彩、字号与材质系统，支持 **浅色 / 深色模式**、**Classic（macOS Sequoia 经典磨砂）与 Liquid Glass（macOS 26 液态玻璃）两种视觉风格**、**8 种系统强调色**，并通过 **OKLCH 配色计算**自动派生悬停、选中和焦点环色阶。
 
 ---
 
-## 1. 快速切换外观、视觉代际与强调色
+## 1. 快速切换外观模式、视觉风格与强调色
 
-`MacTheme` 是不可变对象，可通过预设静态属性、工厂方法 `MacTheme.Create(...)` 或链式变换方法 `WithMode` / `WithStyle` / `WithAccent` 实时派生新主题，并将其赋给根窗口或任意子树元素：
+`MacTheme` 是不可变对象，可以通过预设方法、工厂方法 `MacTheme.Create(...)` 或 `WithMode` / `WithStyle` / `WithAccent` 链式生成新主题，并应用到整个窗口或单个子树：
 
 ```csharp
 using MacUI.Sharp.Theme;
@@ -48,29 +48,29 @@ var darkPreviewCard = new MacCard
 
 | 视觉维度 | Classic（macOS Sequoia） | Liquid Glass（macOS 26 Tahoe） |
 | :--- | :--- | :--- |
-| 窗口圆角（`WindowCornerRadius`） | `12pt` 经典超椭圆 | `18pt` 柔和流线大曲率超椭圆 |
+| 窗口圆角（`WindowCornerRadius`） | `12pt` 超椭圆 | `18pt` 大曲率超椭圆 |
 | 卡片圆角（`CardCornerRadius`） | `10pt` | `16pt` |
 | 控件圆角（`ControlCornerRadius`） | `6pt` | `10pt` |
 | 表面材质与景深 | 细微渐变表面 + 克制外阴影 + 1px 柔和分隔线 | 高斯背景模糊（`DrawBackdropBlur`）+ 顶部高光镜面边（`TopSpecularHighlight`）+ 半透明微噪点玻璃质感 |
 | 侧边栏与工具栏 | 经典半透明 Vibrancy 磨砂材质 | 悬浮玻璃面板，增强边缘折射高光与层次浮起感 |
-| 适用场景 | 高密度专业生产力工具、企业办公软件 | 现代创意工具、仪表盘、新一代 macOS 审美产品 |
+| 适用场景 | 高密度工具软件、企业办公应用 | 创意工具、仪表盘或偏好现代透明质感的应用 |
 
 ```mermaid
 flowchart LR
     Theme["MacTheme"] --> Mode["外观模式<br/>Light / Dark"]
-    Theme --> Style["视觉代际<br/>Classic / LiquidGlass"]
-    Theme --> Accent["强调色<br/>8 种 Apple Accent"]
-    Accent --> Oklch["OKLCH 感知数学引擎<br/>OklchColorMath"]
+    Theme --> Style["视觉风格<br/>Classic / LiquidGlass"]
+    Theme --> Accent["强调色<br/>8 种系统强调色"]
+    Accent --> Oklch["OKLCH 配色计算<br/>OklchColorMath"]
     Oklch --> Hover["悬停 / 按压态色阶<br/>DeriveAccentShades"]
     Oklch --> Select["柔和选中高亮<br/>DeriveSelectionHighlight"]
-    Oklch --> Focus["3pt 苹果焦点环<br/>DeriveFocusRing"]
+    Oklch --> Focus["3pt 焦点环<br/>DeriveFocusRing"]
 ```
 
 ---
 
-## 3. 8 种苹果系统强调色（`MacAccentColor`）
+## 3. 8 种系统强调色（`MacAccentColor`）
 
-MacUI.Sharp 原生内置全部 8 种 macOS 系统强调色，并在浅色与深色模式下分别遵循 Apple HIG 校准色值（避免高饱和颜色在深色背景下刺眼）：
+MacUI.Sharp 内置全部 8 种 macOS 系统强调色，并在浅色和深色模式下分别校准了色值，避免高饱和颜色在深色背景下显得刺眼：
 
 | 枚举值 | 苹果名称 | 视觉气质 | 典型用途 |
 | :--- | :--- | :--- | :--- |
@@ -85,9 +85,9 @@ MacUI.Sharp 原生内置全部 8 种 macOS 系统强调色，并在浅色与深�
 
 ---
 
-## 4. OKLCH 感知色彩数学（`OklchColorMath`）
+## 4. OKLCH 配色计算（`OklchColorMath`）
 
-传统 RGB/HSL 调色存在严重的亮度感知失真（同样 50% 亮度的纯黄比纯蓝亮得多，且低饱和灰色与高饱和红粉色按同样系数拉亮会产生截然不同的视觉对比）。MacUI.Sharp 在 `MacUI.Sharp.Design` 中内置完整的 **sRGB ↔ Linear RGB ↔ LMS ↔ OKLab ↔ OKLCH** 转换引擎，并借助 `MathHelper.Cbrt` 在 `.NET 4.8` 与 `.NET 8–11` 上获得完全一致的浮点精度。
+直接用 RGB 或 HSL 调整亮度往往会出现明暗不均（同样 50% 亮度的黄色看起来比蓝色亮得多，低饱和灰色和高饱和红粉色用相同比例提亮后对比度差异也很大）。MacUI.Sharp 在 `MacUI.Sharp.Design` 中实现了 **sRGB ↔ Linear RGB ↔ LMS ↔ OKLab ↔ OKLCH** 转换，并通过 `MathHelper.Cbrt` 保证 `.NET Framework 4.8` 与 `.NET 8–11` 的计算结果一致。
 
 ### 4.1 色彩转换与感知微调
 
@@ -140,7 +140,7 @@ MacColor resolvedByMode = statusBadgeBg.Resolve(MacThemeMode.Dark);
 
 ### 5.2 Apple HIG 11 级排版字号（`MacTypographyRole`）
 
-MacUI.Sharp 完整复刻 Apple HIG 的 11 级文本层次，直接通过 `MacTypography` 或 `theme.Typography` 获取对应的 `MacTextStyle`：
+MacUI.Sharp 内置了 Apple HIG 的 11 级字号与行高规范，可直接通过 `MacTypography` 或 `theme.Typography` 获取对应的 `MacTextStyle`：
 
 | 排版角色 (`MacTypographyRole`) | 标准字号 (pt) | 行高 (pt) | 字重 | 使用场景 |
 | :--- | :---: | :---: | :--- | :--- |
@@ -171,7 +171,7 @@ MacUI.Sharp 完整复刻 Apple HIG 的 11 级文本层次，直接通过 `MacTyp
 
 ## 6. 多语言国际化切换（`MacLocalization`）与内置控件联动
 
-除外观主题外，桌面应用的本地化体验同样决定第一印象。MacUI.Sharp 在 `MacUI.Sharp.Localization` 中内置零依赖跨框架国际化引擎 **`MacLocalization`**，预置简体中文（`zh-CN`）与英文（`en-US`）完整词条，并支持运行时无重启热切换与自定义业务字典。
+`MacUI.Sharp.Localization` 内置了无外部依赖的多语言组件 **`MacLocalization`**，自带简体中文（`zh-CN`）与英文（`en-US`）词条，支持运行时直接切换以及追加自定义业务字典。
 
 ### 6.1 运行时热切换与自定义词典
 
@@ -221,7 +221,7 @@ string quickLabel = MacLocalization.Current.Pick("应用更改", "Apply Changes"
 
 ## 7. 材质与几何渲染缓存（`SquirclePathCache` 与 `FrostedGrainShaderCache`）
 
-苹果风格界面在单帧内往往会绘制数十至上百个超椭圆（Squircle）圆角卡片、按钮与 Liquid Glass 磨砂玻璃面板。为了避免每帧重复构造原生 Skia 对象与 GPU 着色器，`MacUI.Sharp.Skia` 在 **`SkiaResourceCaches`** 中内置了两套线程安全的进程级资源缓存：
+界面单帧内通常会绘制几十上百个超椭圆（Squircle）圆角卡片、按钮与 Liquid Glass 磨砂面板。为避免每帧反复创建底层 Skia 对象与着色器，`MacUI.Sharp.Skia` 在 **`SkiaResourceCaches`** 中提供了两套线程安全的进程级缓存：
 
 ### 7.1 `SquirclePathCache`（超椭圆路径 LRU 缓存）
 
@@ -232,7 +232,7 @@ string quickLabel = MacLocalization.Current.Pick("应用更改", "Apply Changes"
 ### 7.2 `FrostedGrainShaderCache`（磨砂微噪点着色器单例）
 
 - Liquid Glass 与 macOS Vibrancy 磨砂面板在背景高斯模糊之上叠加了一层极细微的蚀刻玻璃颗粒（`NoiseOpacity`）。
-- `FrostedGrainShaderCache` 通过 `Lazy<SKShader?>`（`ExecutionAndPublication` 线程安全模式）在进程生命周期内仅创建一次确定性 Perlin 分形噪声着色器（`BaseFrequencyX = 0.65f`、`BaseFrequencyY = 0.65f`、`NumOctaves = 1`、`Seed = 0f`），供全部 `SkiaMacCanvas` 实例零开销共享复用，既避免每帧重建 Shader 的 GPU 管线抖动，也保证相邻帧噪点稳定不闪烁。
+- `FrostedGrainShaderCache` 通过 `Lazy<SKShader?>`（`ExecutionAndPublication` 线程安全模式）在进程生命周期内仅创建一次确定性 Perlin 分形噪声着色器（`BaseFrequencyX = 0.65f`、`BaseFrequencyY = 0.65f`、`NumOctaves = 1`、`Seed = 0f`），供全部 `SkiaMacCanvas` 实例共享复用，避免每帧重建 Shader 带来的开销，也保证相邻帧之间噪点稳定不闪烁。
 
 ```csharp
 using MacUI.Sharp.Skia;

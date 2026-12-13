@@ -1,38 +1,28 @@
-# Security Policy / 安全策略
+# Security Policy / 安全说明
 
-## Supported Versions / 受支持的版本
+## 支持版本
 
-Security fixes are actively provided for the following release lines of **MacUI.Sharp** (`MacUI.Sharp`, `MacUI.Sharp.Skia`, `MacUI.Sharp.Win32`, and `MacUI.Sharp.Linux`):
+当前为 **MacUI.Sharp** 以下版本提供安全修复（涵盖 `MacUI.Sharp`、`MacUI.Sharp.Skia`、`MacUI.Sharp.Win32` 与 `MacUI.Sharp.Linux`）：
 
-| Version / 版本 | Supported / 是否支持 |
+| 版本 | 是否维护 |
 | :--- | :---: |
-| `1.0.x` (including `1.0.0-rc.1`) | ✅ Supported |
-| `< 1.0.0` | ❌ Unsupported |
+| `V0.1-RC`（包版本 `0.1.0-rc.1`）及后续 `0.1.x` | ✅ 支持 |
 
 ---
 
-## Reporting a Vulnerability / 漏洞披露渠道
+## 漏洞反馈方式
 
-**Please do NOT report security vulnerabilities through public GitHub issues, pull requests, or discussions.**
-**请勿通过公开的 GitHub Issue、PR 或讨论区披露安全漏洞。**
+**请不要在公开的 Issue、PR 或讨论区中直接披露安全漏洞。**  
+**Please do not report security vulnerabilities in public GitHub issues or pull requests.**
 
-Instead, please report potential vulnerabilities privately using **GitHub Security Advisories**:
+如发现可能的安全隐患（例如 Win32/X11 原生互操作内存越界、剪贴板/输入法处理异常或渲染资源生命周期问题），请通过 GitHub Security Advisories 私密提交：
 
 👉 **<https://github.com/xiaobai-Lethe/MacUI.Sharp/security/advisories/new>**
 
-### What to Include in Your Report / 报告建议包含的信息
+提交时请尽量附带：
 
-To help us triage and remediate the issue quickly, please include:
+1. 受影响的包名和版本（例如 `MacUI.Sharp.Win32 0.1.0-rc.1` / `V0.1-RC`）；
+2. 运行环境（操作系统及 .NET 版本）；
+3. 简短的复现步骤或最小示例代码。
 
-1. **Affected Package(s) & Version**: e.g. `MacUI.Sharp.Win32 1.0.0-rc.1`, `MacUI.Sharp.Linux`, `MacUI.Sharp.Skia`, or `MacUI.Sharp`.
-2. **Target Framework & OS**: e.g. `net48` / `net8.0`–`net11.0`, Windows 10/11 or Linux X11 distribution.
-3. **Vulnerability Details & Impact**: e.g. unsafe memory access or buffer over-read in P/Invoke interop (`Win32Native` / `X11Native`), clipboard/IME handling issues, native surface lifecycle use-after-free, or denial-of-service crashes.
-4. **Minimal Reproduction Steps / Proof of Concept**: Clear code or steps to verify the issue.
-
-### Response & Disclosure Timeline / 响应与修复流程
-
-- **Acknowledgment**: Within **72 hours** of receiving a report.
-- **Triage & Verification**: Within **7 days**, we will confirm the impact and target fix timeline.
-- **Coordinated Release**: Once a patch is verified across all 5 TFMs (`net48;net8.0;net9.0;net10.0;net11.0`), we will publish a patched NuGet release and coordinate public disclosure via the GitHub Security Advisory with full credit to the reporter (unless anonymity is requested).
-
-Thank you for helping keep MacUI.Sharp and its users safe!
+我们会在收到反馈后尽快确认并发布修复版本，感谢你一起维护社区安全！
