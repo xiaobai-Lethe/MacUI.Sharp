@@ -72,8 +72,7 @@ export default withMermaid(
           items: [
             { text: 'GitHub 仓库', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp' },
             { text: 'Releases 发布记录', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },
-            { text: 'Issues 问题反馈', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/issues' },
-            { text: '迁移指南（WinForms / WPF / Avalonia）', link: '/usage/migration-guide' }
+            { text: 'Issues 问题反馈', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/issues' }
           ]
         }
       ],
@@ -85,8 +84,7 @@ export default withMermaid(
           items: [
             { text: '快速开始', link: '/usage/getting-started' },
             { text: '统一工具类与快捷入口', link: '/usage/unified-helpers' },
-            { text: '主题、液态玻璃与多语言', link: '/usage/theming-and-liquid-glass' },
-            { text: '从 WinForms / WPF / Avalonia 迁移', link: '/usage/migration-guide' }
+            { text: '主题、液态玻璃与多语言', link: '/usage/theming-and-liquid-glass' }
           ]
         },
         {
@@ -105,7 +103,7 @@ export default withMermaid(
           text: '核心架构与平台开发',
           collapsed: false,
           items: [
-            { text: '核心架构与渲染管线', link: '/development/architecture' },
+            { text: '核心架构与渲染API', link: '/development/architecture' },
             { text: 'Win32 & Linux X11 平台后端', link: '/development/platform-backends' },
             { text: '自定义控件与测试指南', link: '/development/custom-controls' }
           ]

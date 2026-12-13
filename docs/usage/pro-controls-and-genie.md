@@ -10,19 +10,19 @@
 
 ## 目录
 
-1. [实验性功能：macOS 神奇最小化 / 恢复效果（Genie Effect）](#1-实验性功能macos-神奇最小化--恢复效果genie-effect)
-2. [多语言国际化引擎（`MacLocalization`）](#2-多语言国际化引擎maclocalization)
-3. [9 个专业开发与工作台控件](#3-9-个专业开发与工作台控件)
-   - [3.1 `MacCodeEditor` — Xcode 多语言代码编辑器](#31-maccodeeditor--xcode-多语言代码编辑器)
-   - [3.2 `MacPropertyGrid` — Xcode 属性检查器](#32-macpropertygrid--xcode-属性检查器)
-   - [3.3 `MacSvgIcon` — W3C SVG 路径解析与 26 套预设](#33-macsvgicon--w3c-svg-路径解析与-26-套预设)
-   - [3.4 `MacKeyRecorder` — macOS 快捷键录制器](#34-mackeyrecorder--macos-快捷键录制器)
-   - [3.5 `MacCascader` — 多级联毛玻璃选择器](#35-maccascader--多级联毛玻璃选择器)
-   - [3.6 `MacColumnView` — Finder Miller 多栏浏览器](#36-maccolumnview--finder-miller-多栏浏览器)
-   - [3.7 `MacSplitView` — 三栏弹簧折叠工作台](#37-macsplitview--三栏弹簧折叠工作台)
-   - [3.8 `MacStatusBar` — Xcode / Finder 三区状态栏](#38-macstatusbar--xcode--finder-三区状态栏)
-   - [3.9 `MacTrayIcon` — 原生系统托盘与气泡通知](#39-mactrayicon--原生系统托盘与气泡通知)
-4. [双向平滑滚动（`MacScrollViewer` + 水平 `MacScrollBar`）](#4-双向平滑滚动macscrollviewer--水平-macscrollbar)
+1. [实验性功能：macOS 神奇最小化 / 恢复效果（Genie Effect）](#_1-实验性功能-macos-神奇最小化-恢复效果-genie-effect)
+2. [多语言国际化引擎（`MacLocalization`）](#_2-多语言国际化引擎-maclocalization)
+3. [9 个专业开发与工作台控件](#_3-9-个专业开发与工作台控件)
+   - [3.1 `MacCodeEditor` — Xcode 多语言代码编辑器](#_3-1-maccodeeditor-—-xcode-多语言代码编辑器)
+   - [3.2 `MacPropertyGrid` — Xcode 属性检查器](#_3-2-macpropertygrid-—-xcode-属性检查器)
+   - [3.3 `MacSvgIcon` — W3C SVG 路径解析与 26 套预设](#_3-3-macsvgicon-—-w3c-svg-路径解析与-26-套预设)
+   - [3.4 `MacKeyRecorder` — macOS 快捷键录制器](#_3-4-mackeyrecorder-—-macos-快捷键录制器)
+   - [3.5 `MacCascader` — 多级联毛玻璃选择器](#_3-5-maccascader-—-多级联毛玻璃选择器)
+   - [3.6 `MacColumnView` — Finder Miller 多栏浏览器](#_3-6-maccolumnview-—-finder-miller-多栏浏览器)
+   - [3.7 `MacSplitView` — 三栏弹簧折叠工作台](#_3-7-macsplitview-—-三栏弹簧折叠工作台)
+   - [3.8 `MacStatusBar` — Xcode / Finder 三区状态栏](#_3-8-macstatusbar-—-xcode-finder-三区状态栏)
+   - [3.9 `MacTrayIcon` — 原生系统托盘与气泡通知](#_3-9-mactrayicon-—-原生系统托盘与气泡通知)
+4. [双向平滑滚动（`MacScrollViewer` + 水平 `MacScrollBar`）](#_4-双向平滑滚动-macscrollviewer-水平-macscrollbar)
 
 ---
 

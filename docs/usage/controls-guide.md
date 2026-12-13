@@ -13,19 +13,19 @@
 
 | 章节 | 分类 | 包含组件（共 125 个 UI 元素 + `MacTrayIcon` + 15 个核心模块） |
 | :---: | :--- | :--- |
-| **第 1 章** | [窗口骨架与展示表面](#1-窗口骨架与展示表面) | `MacWindowRoot`, `MacTitleBar`, `MacTrafficLights`, `MacToolbar`, `MacSidebar`, `MacCard`, `MacGlassPanel`, `MacBorder`, `MacGroupBox`, `MacDivider`, `MacExpander`, `MacImage`, `MacImagePreview`, `MacWatermark` |
-| **第 2 章** | [布局与双向滚动容器](#2-布局与双向滚动容器) | `MacStackPanel`, `MacGrid`, `MacDockPanel`, `MacWrapPanel`, `MacUniformGrid`, `MacViewbox`, `MacResizablePane`, `MacScrollViewer`（双向平滑）, `MacScrollBar`（垂直/水平） |
-| **第 3 章** | [核心引擎与响应式绑定](#3-核心引擎与响应式绑定) | `MacObservableProperty<T>`, `MacObservableList<T>`, `IMacCommand` / `MacRelayCommand`, `MacValidator<T>`, `MacPopupLayer` / `PopupPositioner`, `MacVirtualizingViewport`, `MacSelectionModel`, `IMacClipboard` / `InMemoryClipboard`, `MacTextSelection` / `MacUndoRedoStack<T>`, `MacImageSource`, `SpringAnimation` / `MacSprings`, `OklchColorMath` / `MacTheme`, `MacFluentExtensions`, `MacLocalization`, `IMacTextMeasurer` / `MacGenieMeshCalculator` |
-| **第 4 章** | [按钮家族](#4-按钮家族) | `MacPushButton`, `MacIconButton`, `MacToggleButton`, `MacToggleButtonGroup`, `MacSplitButton`, `MacDropDownButton`, `MacRepeatButton`, `MacHyperlinkButton`, `MacFloatButton`, `MacBackButton`, `MacHelpButton`, `MacDisclosureButton`, `MacStepper` |
-| **第 5 章** | [菜单、Spotlight 与浮层](#5-菜单spotlight-与浮层) | `MacMenuBar`, `MacContextMenu`, `MacCommandPalette`, `MacPopover`, `MacPopup`, `MacTooltip`, `MacAlertDialog`, `MacSheet`, `MacDrawer`, `MacToastManager`, `MacNotificationCenter`, `MacTourOverlay` |
-| **第 6 章** | [选择器、开关与穿梭框](#6-选择器开关与穿梭框) | `MacSwitch`, `MacCheckBox`, `MacRadioButton`, `MacSegmentedControl`, `MacPopUpButton`, `MacComboBox`, `MacEditableComboBox`, `MacAutoCompleteBox`, `MacMultiSelect`, `MacTagInput`, `MacCheckBoxList`, `MacTransfer` |
-| **第 7 章** | [文本与富表单输入](#7-文本与富表单输入) | `MacLabel`, `MacTextField`, `MacSearchField`, `MacTextArea`, `MacNumericUpDown`, `MacOtpInput`, `MacFileUploadDragger`, `MacSearchHighlightText`, `MacSelectableText` |
-| **第 8 章** | [日期、时间与色彩选择器](#8-日期时间与色彩选择器) | `MacCalendar`, `MacDatePicker`, `MacDateRangePicker`, `MacTimePicker`, `MacColorWell`, `MacColorPicker`, `MacColorView` |
-| **第 9 章** | [反馈、徽章、进度与指示器](#9-反馈徽章进度与指示器) | `MacAlertBanner`, `MacBadge`, `MacTag`, `MacAvatar`, `MacAvatarGroup`, `MacSkeleton`, `MacEmptyState`, `MacResultView`, `MacProgressBar`, `MacProgressRing`, `MacCapacityIndicator`, `MacSlider`, `MacRangeSlider`, `MacRatingIndicator`, `MacRelevanceIndicator`, `MacBatteryIndicator`, `MacSignalIndicator` |
-| **第 10 章** | [导航、折叠与展示/Markdown](#10-导航折叠与展示markdown) | `MacTabView`, `MacListView`, `MacBreadcrumb`, `MacPagination`, `MacSteps`, `MacPageHeader`, `MacCollapse`, `MacDescriptions`, `MacStatistic`, `MacTimeline`, `MacCarousel`, `MacPipsPager`, `MacMarkdownView` |
-| **第 11 章** | [企业级表格、树与原生图表](#11-企业级表格树与原生图表) | `MacDataGrid`, `MacTableView`, `MacTreeView`, `MacTreeDataGrid`, `MacTreeSelect`, `MacVirtualListView`, `MacChart` |
-| **第 12 章** | [专业工作区、Finder 与 iMessage](#12-专业工作区finder-与-imessage) | `MacDockWorkspace`, `MacFileDialogView`, `MacChatView` |
-| **第 13 章** | [专业开发、多栏工作台与系统托盘](#13-专业开发多栏工作台与系统托盘) | `MacCascader`, `MacColumnView`, `MacSplitView`, `MacKeyRecorder`, `MacStatusBar`, `MacCodeEditor`, `MacPropertyGrid`, `MacSvgIcon`, `MacTrayIcon` |
+| **第 1 章** | [窗口骨架与展示表面](#_1-窗口骨架与展示表面) | `MacWindowRoot`, `MacTitleBar`, `MacTrafficLights`, `MacToolbar`, `MacSidebar`, `MacCard`, `MacGlassPanel`, `MacBorder`, `MacGroupBox`, `MacDivider`, `MacExpander`, `MacImage`, `MacImagePreview`, `MacWatermark` |
+| **第 2 章** | [布局与双向滚动容器](#_2-布局与双向滚动容器) | `MacStackPanel`, `MacGrid`, `MacDockPanel`, `MacWrapPanel`, `MacUniformGrid`, `MacViewbox`, `MacResizablePane`, `MacScrollViewer`（双向平滑）, `MacScrollBar`（垂直/水平） |
+| **第 3 章** | [核心引擎与响应式绑定](#_3-核心引擎与响应式绑定) | `MacObservableProperty<T>`, `MacObservableList<T>`, `IMacCommand` / `MacRelayCommand`, `MacValidator<T>`, `MacPopupLayer` / `PopupPositioner`, `MacVirtualizingViewport`, `MacSelectionModel`, `IMacClipboard` / `InMemoryClipboard`, `MacTextSelection` / `MacUndoRedoStack<T>`, `MacImageSource`, `SpringAnimation` / `MacSprings`, `OklchColorMath` / `MacTheme`, `MacFluentExtensions`, `MacLocalization`, `IMacTextMeasurer` / `MacGenieMeshCalculator` |
+| **第 4 章** | [按钮家族](#_4-按钮家族) | `MacPushButton`, `MacIconButton`, `MacToggleButton`, `MacToggleButtonGroup`, `MacSplitButton`, `MacDropDownButton`, `MacRepeatButton`, `MacHyperlinkButton`, `MacFloatButton`, `MacBackButton`, `MacHelpButton`, `MacDisclosureButton`, `MacStepper` |
+| **第 5 章** | [菜单、Spotlight 与浮层](#_5-菜单、spotlight-与浮层) | `MacMenuBar`, `MacContextMenu`, `MacCommandPalette`, `MacPopover`, `MacPopup`, `MacTooltip`, `MacAlertDialog`, `MacSheet`, `MacDrawer`, `MacToastManager`, `MacNotificationCenter`, `MacTourOverlay` |
+| **第 6 章** | [选择器、开关与穿梭框](#_6-选择器、开关与穿梭框) | `MacSwitch`, `MacCheckBox`, `MacRadioButton`, `MacSegmentedControl`, `MacPopUpButton`, `MacComboBox`, `MacEditableComboBox`, `MacAutoCompleteBox`, `MacMultiSelect`, `MacTagInput`, `MacCheckBoxList`, `MacTransfer` |
+| **第 7 章** | [文本与富表单输入](#_7-文本与富表单输入) | `MacLabel`, `MacTextField`, `MacSearchField`, `MacTextArea`, `MacNumericUpDown`, `MacOtpInput`, `MacFileUploadDragger`, `MacSearchHighlightText`, `MacSelectableText` |
+| **第 8 章** | [日期、时间与色彩选择器](#_8-日期、时间与色彩选择器) | `MacCalendar`, `MacDatePicker`, `MacDateRangePicker`, `MacTimePicker`, `MacColorWell`, `MacColorPicker`, `MacColorView` |
+| **第 9 章** | [反馈、徽章、进度与指示器](#_9-反馈、徽章、进度与指示器) | `MacAlertBanner`, `MacBadge`, `MacTag`, `MacAvatar`, `MacAvatarGroup`, `MacSkeleton`, `MacEmptyState`, `MacResultView`, `MacProgressBar`, `MacProgressRing`, `MacCapacityIndicator`, `MacSlider`, `MacRangeSlider`, `MacRatingIndicator`, `MacRelevanceIndicator`, `MacBatteryIndicator`, `MacSignalIndicator` |
+| **第 10 章** | [导航、折叠与展示/Markdown](#_10-导航、折叠与展示-markdown) | `MacTabView`, `MacListView`, `MacBreadcrumb`, `MacPagination`, `MacSteps`, `MacPageHeader`, `MacCollapse`, `MacDescriptions`, `MacStatistic`, `MacTimeline`, `MacCarousel`, `MacPipsPager`, `MacMarkdownView` |
+| **第 11 章** | [企业级表格、树与原生图表](#_11-企业级表格、树与原生图表) | `MacDataGrid`, `MacTableView`, `MacTreeView`, `MacTreeDataGrid`, `MacTreeSelect`, `MacVirtualListView`, `MacChart` |
+| **第 12 章** | [专业工作区、Finder 与 iMessage](#_12-专业工作区、finder-与-imessage) | `MacDockWorkspace`, `MacFileDialogView`, `MacChatView` |
+| **第 13 章** | [专业开发、多栏工作台与系统托盘](#_13-专业开发、多栏工作台与系统托盘) | `MacCascader`, `MacColumnView`, `MacSplitView`, `MacKeyRecorder`, `MacStatusBar`, `MacCodeEditor`, `MacPropertyGrid`, `MacSvgIcon`, `MacTrayIcon` |
 
 ---
 
@@ -129,7 +129,7 @@ root.Content = new MacWatermark("MacUI.Sharp CONFIDENTIAL", new MacScrollViewer 
 
 ## 2. 布局与双向滚动容器
 
-所有布局容器均位于 `MacUI.Sharp.Layout`（`MacScrollBar` 位于 `MacUI.Sharp.Controls`），严格遵循 `Measure` → `Arrange` 两阶段保留式脏标志布局协议（三栏弹簧工作台 `MacSplitView` 另见[第 13 章](#13-专业开发多栏工作台与系统托盘)）。
+所有布局容器均位于 `MacUI.Sharp.Layout`（`MacScrollBar` 位于 `MacUI.Sharp.Controls`），严格遵循 `Measure` → `Arrange` 两阶段保留式脏标志布局协议（三栏弹簧工作台 `MacSplitView` 另见[第 13 章](#_13-专业开发、多栏工作台与系统托盘)）。
 
 ### 2.1 组件参考表（9 个）
 
@@ -958,6 +958,6 @@ tray.ShowNotification("就绪", "MacUI.Sharp 工作台已启动");
 
 - [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md) — 9 个开发与工作台控件详解、Genie Effect 与 `MacLocalization`
 - [主题系统与 Liquid Glass 指南](./theming-and-liquid-glass.md) — OKLCH 配色计算、8 种系统强调色、多语言与 `SquirclePathCache`
-- [框架迁移指南](./migration-guide.md) — 从 AntdUI、Avalonia UI、Flutter `macos_ui` 或传统 WinForms 迁移对照表
+- [统一快捷封装指南](./unified-helpers.md) — `MacApp`、`MacConfig`、`MacMessage`、`MacNotification`、`MacModal` 与 `MacDispatcher`
 - [自定义控件开发指南](../development/custom-controls.md) — 继承 `MacElement` 编写自定义控件
 - [常见问题与排错手册](../help/faq-and-troubleshooting.md) — 性能调优、弹出层排错与 `.NET 4.8` 部署清单

@@ -8,21 +8,21 @@
 
 ## 目录
 
-1. [日历控件：`MacCalendar`](#1-日历控件maccalendar)
-2. [日期选择器：`MacDatePicker`](#2-日期选择器macdatepicker)
-3. [双月日期区间选择器：`MacDateRangePicker`](#3-双月日期区间选择器macdaterangepicker)
-4. [时间选择器与模拟表盘：`MacTimePicker`](#4-时间选择器与模拟表盘mactimepicker)
-5. [色彩选择器家族：`MacColorWell`、`MacColorPicker` 与 `MacColorView`](#5-色彩选择器家族maccolorwellmaccolorpicker-与-maccolorview)
-6. [路径面包屑：`MacBreadcrumb`](#6-路径面包屑macbreadcrumb)
-7. [智能省略分页栏：`MacPagination`](#7-智能省略分页栏macpagination)
-8. [多步骤进度条：`MacSteps`](#8-多步骤进度条macsteps)
-9. [页面顶栏：`MacPageHeader`](#9-页面顶栏macpageheader)
-10. [分组折叠面板与手风琴：`MacCollapse`](#10-分组折叠面板与手风琴maccollapse)
-11. [分组键值明细表：`MacDescriptions`](#11-分组键值明细表macdescriptions)
-12. [弹簧 KPI 统计卡片：`MacStatistic`](#12-弹簧-kpi-统计卡片macstatistic)
-13. [事件时间轴：`MacTimeline`](#13-事件时间轴mactimeline)
-14. [轮播图与胶囊页码点：`MacCarousel` 与 `MacPipsPager`](#14-轮播图与胶囊页码点maccarousel-与-macpipspager)
-15. [原生 Markdown 渲染视图：`MacMarkdownView` 与 `MacMarkdownParser`](#15-原生-markdown-渲染视图macmarkdownview-与-macmarkdownparser)
+1. [日历控件：`MacCalendar`](#_1-日历控件-maccalendar)
+2. [日期选择器：`MacDatePicker`](#_2-日期选择器-macdatepicker)
+3. [双月日期区间选择器：`MacDateRangePicker`](#_3-双月日期区间选择器-macdaterangepicker)
+4. [时间选择器与模拟表盘：`MacTimePicker`](#_4-时间选择器与模拟表盘-mactimepicker)
+5. [色彩选择器家族：`MacColorWell`、`MacColorPicker` 与 `MacColorView`](#_5-色彩选择器家族-maccolorwell、maccolorpicker-与-maccolorview)
+6. [路径面包屑：`MacBreadcrumb`](#_6-路径面包屑-macbreadcrumb)
+7. [智能省略分页栏：`MacPagination`](#_7-智能省略分页栏-macpagination)
+8. [多步骤进度条：`MacSteps`](#_8-多步骤进度条-macsteps)
+9. [页面顶栏：`MacPageHeader`](#_9-页面顶栏-macpageheader)
+10. [分组折叠面板与手风琴：`MacCollapse`](#_10-分组折叠面板与手风琴-maccollapse)
+11. [分组键值明细表：`MacDescriptions`](#_11-分组键值明细表-macdescriptions)
+12. [弹簧 KPI 统计卡片：`MacStatistic`](#_12-弹簧-kpi-统计卡片-macstatistic)
+13. [事件时间轴：`MacTimeline`](#_13-事件时间轴-mactimeline)
+14. [轮播图与胶囊页码点：`MacCarousel` 与 `MacPipsPager`](#_14-轮播图与胶囊页码点-maccarousel-与-macpipspager)
+15. [原生 Markdown 渲染视图：`MacMarkdownView` 与 `MacMarkdownParser`](#_15-原生-markdown-渲染视图-macmarkdownview-与-macmarkdownparser)
 
 ---
 
@@ -452,7 +452,7 @@ var hardwareSpecs = new MacDescriptions(title: "硬件概览", columns: 3, borde
     .AddItem("健康状态", "正常", valueColor: MacSystemColors.SystemGreen.Light)
     .AddItem("序列号", "C02MACUISHARP001", colSpan: 2)
     .AddItem("架构", "arm64")
-    .AddItem("备注", "已启用 GPU 加速 Skia 渲染管线与 Liquid Glass 毛玻璃材质。", colSpan: 3);
+    .AddItem("备注", "已启用 GPU 加速 Skia 渲染API与 Liquid Glass 毛玻璃材质。", colSpan: 3);
 ```
 
 ---

@@ -81,7 +81,7 @@ MacApp.Create()
 - **125 Ready-to-Use Controls**: Includes custom window chrome, sidebars, bidirectional scroll viewers, buttons, forms, menus, overlays, date/time/color pickers, 100k-row virtualized data grids, charts, code editor, property grid, and native system tray icons.
 - **Crisp HiDPI & ClearType Text**: Built-in Windows Per-Monitor V2 DPI awareness, ClearType subpixel hinting, and physical-pixel baseline snapping (`MacTextRenderingMode`).
 - **Fluent App & Utility Facades**: Launch apps and trigger UI feedback in one line with `MacApp`, `MacConfig`, `MacMessage`, `MacNotification`, `MacModal`, `MacDrawerHost`, `MacDispatcher`, and `MacEventHub`.
-- **Resilient Rendering Pipeline**: Automatic GPU-to-CPU fallback (`ANGLE D3D11 → WGL → Software` on Windows; `EGL → GLX → Software` on Linux) with built-in problematic GPU driver blacklisting.
+- **Resilient Rendering API**: Automatic GPU-to-CPU fallback (`ANGLE D3D11 → WGL → Software` on Windows; `EGL → GLX → Software` on Linux) with built-in problematic GPU driver blacklisting.
 - **Built-In Localization & Native IME**: Live Simplified Chinese / English switching (`MacLocalization`) plus Win32 `Imm32` and Linux `XIM` IME support.
 - **Experimental macOS Genie Effect**: Optional curved Genie and Scale window minimize/restore animations.
 

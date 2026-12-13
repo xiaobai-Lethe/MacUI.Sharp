@@ -215,7 +215,7 @@ string quickLabel = MacLocalization.Current.Pick("应用更改", "Apply Changes"
 | **表格、树与图表** | `MacDataGrid`, `MacTreeView`, `MacTreeDataGrid`, `MacTreeSelect`, `MacVirtualListView`, `MacChart` | `暂无数据 / No Data`、`总计 / Total`、搜索占位词、默认系列/扇区标签 |
 | **弹窗、引导与专业控件** | `MacAlertDialog`, `MacTourOverlay`, `MacEmptyState`, `MacCodeEditor`, `MacPropertyGrid`, `MacKeyRecorder`, `MacCascader`, `MacColumnView`, `MacStatusBar`, `MacSearchField` | 默认确认/取消按钮、步骤进度（`第 1 / 4 步` / `1 / 4`）、`录制快捷键 / Record Shortcut`、`请选择... / Select...`、`正在处理... / Working...` |
 
-更多多语言与专业控件用法请参阅 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md#2-多语言国际化引擎maclocalization)。
+更多多语言与专业控件用法请参阅 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md#_2-多语言国际化引擎-maclocalization)。
 
 ---
 

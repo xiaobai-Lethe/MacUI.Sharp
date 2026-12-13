@@ -6,7 +6,7 @@ MacUI.Sharp 通过 `IPlatformHost`、`IPlatformWindow` 与 `ISurfacePresenter` �
 
 ## 1. 通用呈现器降级引擎
 
-所有平台共用 `MacUI.Sharp.Abstractions` 中的三个核心组件来确保渲染管线**永远不会因显卡驱动缺失或虚拟化环境崩溃**：
+所有平台共用 `MacUI.Sharp.Abstractions` 中的三个核心组件来确保渲染API**永远不会因显卡驱动缺失或虚拟化环境崩溃**：
 
 1. **`MacPlatformOptions`**：允许开发者自定义 `PreferredBackends` 候选优先级、是否开启 `EnableVulkan`、是否启用 `EnableDriverBlacklist`（默认 `true`），以及追加业务自定义的 `AdditionalBlacklistedRenderers`。
 2. **`GpuDriverBlacklist`**：基于真实桌面踩坑经验（借鉴 Avalonia X11/Win32 稳定性防护），默认拦截以下已知易导致 OpenGL/EGL 渲染异常、花屏或极慢卡顿的软件模拟驱动标识（不区分大小写子串匹配）：
@@ -197,5 +197,5 @@ foreach (var attempt in diagnostics.Attempts)
 | Windows Win32 (ANGLE / WGL / DIBSection) | ✅ 已实现 | 完整支持无边框自绘、Per-Monitor V2 DPI、`Imm32` IME 候选跟随、`Win32TrayIcon`、`Win32GenieAnimator` 与按需休眠 |
 | Linux X11 (EGL / GLX / XPutImage) | ✅ 已实现 | 完整支持 32-bit ARGB、Motif/EWMH、`XIM` UTF-8 中文输入、`LinuxTrayIcon`、`X11GenieAnimator` 与按需等待 |
 | Linux 原生 Wayland (`libwayland-client`) | 🗺️ 规划中 | 通过 `xdg-shell`、`xdg-decoration`、`wl_egl` 与 `wl_shm` 消除 XWayland 分数缩放模糊 |
-| 原生 Vulkan Skia 渲染管线 | 🔬 探测就绪 | 基于 `Win32VulkanProbe` / `X11VulkanProbe` 接入 Skia `GRVkBackendContext` Swapchain |
+| 原生 Vulkan Skia 渲染API | 🔬 探测就绪 | 基于 `Win32VulkanProbe` / `X11VulkanProbe` 接入 Skia `GRVkBackendContext` Swapchain |
 | macOS Cocoa / Metal 宿主 | 🗺️ 规划中 | 复用同一套 `MacUI.Sharp` 控件树，对接 `NSWindow` + `CAMetalLayer` 实现原生三端同构 |

@@ -8,16 +8,16 @@
 
 ## 目录
 
-1. [上下文菜单：`MacContextMenu` 与 `MacMenuItem`](#1-上下文菜单maccontextmenu-与-macmenuitem)
-2. [顶部菜单栏：`MacMenuBar`](#2-顶部菜单栏macmenubar)
-3. [气泡卡片与轻量浮层：`MacPopover` 与 `MacPopup`](#3-气泡卡片与轻量浮层macpopover-与-macpopup)
-4. [Spotlight `⌘K` 命令面板：`MacCommandPalette`](#4-spotlight-k-命令面板maccommandpalette)
-5. [选择器家族：`MacPopUpButton`、`MacMultiSelect`、`MacTransfer` 等](#5-选择器家族macpopupbuttonmacmultiselectmactransfer-等)
-6. [高级文本与表单输入：`MacTextArea`、`MacTextField` 剪贴板与撤销/重做](#6-高级文本与表单输入mactextareamactextfield-剪贴板与撤销重做)
-7. [顶部胶囊轻提示：`MacToastManager`](#7-顶部胶囊轻提示mactoastmanager)
-8. [右上角通知中心：`MacNotificationCenter`](#8-右上角通知中心macnotificationcenter)
-9. [四边滑出抽屉：`MacDrawer`](#9-四边滑出抽屉macdrawer)
-10. [聚光灯新手引导：`MacTourOverlay`](#10-聚光灯新手引导mactouroverlay)
+1. [上下文菜单：`MacContextMenu` 与 `MacMenuItem`](#_1-上下文菜单-maccontextmenu-与-macmenuitem)
+2. [顶部菜单栏：`MacMenuBar`](#_2-顶部菜单栏-macmenubar)
+3. [气泡卡片与轻量浮层：`MacPopover` 与 `MacPopup`](#_3-气泡卡片与轻量浮层-macpopover-与-macpopup)
+4. [Spotlight `⌘K` 命令面板：`MacCommandPalette`](#_4-spotlight-⌘k-命令面板-maccommandpalette)
+5. [选择器家族：`MacPopUpButton`、`MacMultiSelect`、`MacTransfer` 等](#_5-选择器家族-macpopupbutton、macmultiselect、mactransfer-等)
+6. [高级文本与表单输入：`MacTextArea`、`MacTextField` 剪贴板与撤销/重做](#_6-高级文本与表单输入-mactextarea、mactextfield-剪贴板与撤销-重做)
+7. [顶部胶囊轻提示：`MacToastManager`](#_7-顶部胶囊轻提示-mactoastmanager)
+8. [右上角通知中心：`MacNotificationCenter`](#_8-右上角通知中心-macnotificationcenter)
+9. [四边滑出抽屉：`MacDrawer`](#_9-四边滑出抽屉-macdrawer)
+10. [聚光灯新手引导：`MacTourOverlay`](#_10-聚光灯新手引导-mactouroverlay)
 
 ---
 

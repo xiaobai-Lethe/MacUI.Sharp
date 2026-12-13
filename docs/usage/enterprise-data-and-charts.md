@@ -2,22 +2,22 @@
 
 本文档详细介绍 **MacUI.Sharp** 企业级数据与专业工作区套件的完整用法，涵盖十万行级虚拟化数据网格（`MacDataGrid` / `MacTableView`）、层级树与百万级虚拟列表家族（`MacTreeNode` / `MacTreeView` / `MacTreeDataGrid` / `MacTreeSelect` / `MacVirtualListView`）、原生六合一图表引擎（`MacChart` / `MacChartScaleMath`）、Xcode 风格四区可停靠工作区（`MacDockWorkspace`）、Finder 原生文件对话框（`MacFileDialogView`）以及 Apple Messages (iMessage) 风格会话视图（`MacChatView`）。
 
-所有控件均遵循 Apple macOS Sequoia & Liquid Glass 视觉语言，内置 Squircle 超椭圆圆角、顶部高光倒角、悬浮 `MacScrollBar`、严格 O(visible) 虚拟化渲染管线与完整键鼠交互，并在 `.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`（Windows / Linux）下行为完全一致。
+所有控件均遵循 Apple macOS Sequoia & Liquid Glass 视觉语言，内置 Squircle 超椭圆圆角、顶部高光倒角、悬浮 `MacScrollBar`、严格 O(visible) 虚拟化渲染API与完整键鼠交互，并在 `.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`（Windows / Linux）下行为完全一致。
 
 ---
 
 ## 目录
 
-1. [整体企业级架构总览](#1-整体企业级架构总览)
-2. [虚拟化数据网格与表格：`MacDataGrid` 与 `MacTableView`](#2-虚拟化数据网格与表格macdatagrid-与-mactableview)
-3. [层级树视图：`MacTreeNode` 与 `MacTreeView`](#3-层级树视图mactreenode-与-mactreeview)
-4. [多列树表格：`MacTreeDataGrid`](#4-多列树表格mactreedatagrid)
-5. [毛玻璃树形下拉选择器：`MacTreeSelect`](#5-毛玻璃树形下拉选择器mactreeselect)
-6. [十万级虚拟列表：`MacVirtualListView`](#6-十万级虚拟列表macvirtuallistview)
-7. [原生数据可视化图表：`MacChart` 与 `MacChartScaleMath`](#7-原生数据可视化图表macchart-与-macchartscalemath)
-8. [Xcode 风格四区可停靠工作区：`MacDockWorkspace`](#8-xcode-风格四区可停靠工作区macdockworkspace)
-9. [Finder 风格文件对话框：`MacFileDialogView`](#9-finder-风格文件对话框macfiledialogview)
-10. [iMessage 风格聊天视图：`MacChatView`](#10-imessage-风格聊天视图macchatview)
+1. [整体企业级架构总览](#_1-整体企业级架构总览)
+2. [虚拟化数据网格与表格：`MacDataGrid` 与 `MacTableView`](#_2-虚拟化数据网格与表格-macdatagrid-与-mactableview)
+3. [层级树视图：`MacTreeNode` 与 `MacTreeView`](#_3-层级树视图-mactreenode-与-mactreeview)
+4. [多列树表格：`MacTreeDataGrid`](#_4-多列树表格-mactreedatagrid)
+5. [毛玻璃树形下拉选择器：`MacTreeSelect`](#_5-毛玻璃树形下拉选择器-mactreeselect)
+6. [十万级虚拟列表：`MacVirtualListView`](#_6-十万级虚拟列表-macvirtuallistview)
+7. [原生数据可视化图表：`MacChart` 与 `MacChartScaleMath`](#_7-原生数据可视化图表-macchart-与-macchartscalemath)
+8. [Xcode 风格四区可停靠工作区：`MacDockWorkspace`](#_8-xcode-风格四区可停靠工作区-macdockworkspace)
+9. [Finder 风格文件对话框：`MacFileDialogView`](#_9-finder-风格文件对话框-macfiledialogview)
+10. [iMessage 风格聊天视图：`MacChatView`](#_10-imessage-风格聊天视图-macchatview)
 
 ---
 

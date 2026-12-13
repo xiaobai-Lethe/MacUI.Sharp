@@ -6,21 +6,21 @@
 
 ## 目录
 
-1. [`.NET Framework 4.8` 部署与编译检查清单](#1-net-framework-48-部署与编译检查清单)
-2. [NuGet 打包、符号包与多框架分发指南](#2-nuget-打包符号包与多框架分发指南)
-3. [十万行 `MacDataGrid` 与 `MacVirtualListView` 虚拟化性能调优](#3-十万行-macdatagrid-与-macvirtuallistview-虚拟化性能调优)
-4. [`MacPopupLayer` Z-Order 层级、视口翻转与轻关闭排错](#4-macpopuplayer-z-order-层级视口翻转与轻关闭排错)
-5. [原生剪贴板（`Win32Clipboard` / `X11Clipboard`）、中文 IME 输入与无头测试](#5-原生剪贴板win32clipboard--x11clipboard中文-ime-输入与无头测试)
-6. [GPU 后端诊断、强制软件渲染与 Demo CLI 参数](#6-gpu-后端诊断强制软件渲染与-demo-cli-参数)
-7. [虚拟机、远程桌面与老旧核显（`llvmpipe` / `SVGA3D`）自动恢复](#7-虚拟机远程桌面与老旧核显llvmpipe--svga3d自动恢复)
-8. [Linux X11 系统运行依赖、Wayland 与无头容器检查](#8-linux-x11-系统运行依赖wayland-与无头容器检查)
-9. [高分屏（HiDPI / 4K / 多屏混搭）清晰度排查](#9-高分屏hidpi--4k--多屏混搭清晰度排查)
-10. [字体与中日韩（CJK）文本回退说明](#10-字体与中日韩cjk文本回退说明)
-11. [构建与 xUnit v3 测试常见问题](#11-构建与-xunit-v3-测试常见问题)
-12. [实验性功能：macOS 神奇最小化 / 恢复效果（Genie Effect）常见问题](#12-实验性功能macos-神奇最小化--恢复效果genie-effect常见问题)
-13. [自定义 `MacLocalization` 多语言字典与实时热切换](#13-自定义-maclocalization-多语言字典与实时热切换)
-14. [按需渲染节能（`RenderOnDemand`）与自定义控件动画唤醒](#14-按需渲染节能renderondemand与自定义控件动画唤醒)
-15. [双向滚动（`MacScrollViewer`）与独立水平 `MacScrollBar` 常见误区](#15-双向滚动macscrollviewer与独立水平-macscrollbar-常见误区)
+1. [`.NET Framework 4.8` 部署与编译检查清单](#_1-net-framework-4-8-部署与编译检查清单)
+2. [NuGet 打包、符号包与多框架分发指南](#_2-nuget-打包、符号包与多框架分发指南)
+3. [十万行 `MacDataGrid` 与 `MacVirtualListView` 虚拟化性能调优](#_3-十万行-macdatagrid-与-macvirtuallistview-虚拟化性能调优)
+4. [`MacPopupLayer` Z-Order 层级、视口翻转与轻关闭排错](#_4-macpopuplayer-z-order-层级、视口翻转与轻关闭排错)
+5. [原生剪贴板（`Win32Clipboard` / `X11Clipboard`）、中文 IME 输入与无头测试](#_5-原生剪贴板-win32clipboard-x11clipboard-、中文-ime-输入与无头测试)
+6. [GPU 后端诊断、强制软件渲染与 Demo CLI 参数](#_6-gpu-后端诊断、强制软件渲染与-demo-cli-参数)
+7. [虚拟机、远程桌面与老旧核显（`llvmpipe` / `SVGA3D`）自动恢复](#_7-虚拟机、远程桌面与老旧核显-llvmpipe-svga3d-自动恢复)
+8. [Linux X11 系统运行依赖、Wayland 与无头容器检查](#_8-linux-x11-系统运行依赖、wayland-与无头容器检查)
+9. [高分屏（HiDPI / 4K / 多屏混搭）清晰度排查](#_9-高分屏-hidpi-4k-多屏混搭-清晰度排查)
+10. [字体与中日韩（CJK）文本回退说明](#_10-字体与中日韩-cjk-文本回退说明)
+11. [构建与 xUnit v3 测试常见问题](#_11-构建与-xunit-v3-测试常见问题)
+12. [实验性功能：macOS 神奇最小化 / 恢复效果（Genie Effect）常见问题](#_12-实验性功能-macos-神奇最小化-恢复效果-genie-effect-常见问题)
+13. [自定义 `MacLocalization` 多语言字典与实时热切换](#_13-自定义-maclocalization-多语言字典与实时热切换)
+14. [按需渲染节能（`RenderOnDemand`）与自定义控件动画唤醒](#_14-按需渲染节能-renderondemand-与自定义控件动画唤醒)
+15. [双向滚动（`MacScrollViewer`）与独立水平 `MacScrollBar` 常见误区](#_15-双向滚动-macscrollviewer-与独立水平-macscrollbar-常见误区)
 
 ---
 
@@ -232,7 +232,7 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --scale-effect
 dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --software
 dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --vulkan
 
-# 离屏软件渲染单页 2x Retina PNG 截图（验证渲染管线，无需 GPU 或显示器）
+# 离屏软件渲染单页 2x Retina PNG 截图（验证渲染API，无需 GPU 或显示器）
 dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --theme dark --style glass --screenshot out/dark-glass.png
 
 # 离屏批量导出全部 14 页 2x Retina PNG，或导出 Genie Effect 形变演示图

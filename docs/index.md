@@ -36,7 +36,7 @@ features:
     details: 可在设置里体验仿 macOS 的窗口最小化/还原曲线动画（Genie Effect），同时提供 Windows 与 Linux 系统托盘和桌面通知。
   - icon: ⬡
     title: 兼顾老项目与最新 .NET
-    details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，单套代码编译运行，配套 2,065 项跨版本自动化单元测试。
+    details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，单套代码编译运行，配套 2,130 项跨版本自动化单元测试。
   - icon: ⚡
     title: 静止低占用，中文排版顺手
     details: 界面无操作时自动休眠减少耗电；内置路径与模糊缓存，基于真实字体测量处理中文换行、光标定位与输入法候选框跟随。
@@ -151,7 +151,7 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net11.0 -- --genie --page prost
   <div class="macui-quickstart-actions">
     <a class="macui-pill-link primary" :href="withBase('/usage/getting-started')">查看上手教程 →</a>
     <a class="macui-pill-link secondary" :href="withBase('/development/architecture')">了解内部架构</a>
-    <a class="macui-pill-link secondary" :href="withBase('/usage/migration-guide')">从 WinForms / WPF / Avalonia 迁移</a>
+    <a class="macui-pill-link secondary" :href="withBase('/usage/unified-helpers')">统一快捷封装</a>
   </div>
   </div>
 </section>

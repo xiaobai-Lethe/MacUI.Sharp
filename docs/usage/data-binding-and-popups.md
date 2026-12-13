@@ -8,14 +8,14 @@
 
 ## 目录
 
-1. [响应式属性与双向绑定：`MacObservableProperty<T>`](#1-响应式属性与双向绑定macobservablepropertyt)
-2. [可观察集合：`MacObservableList<T>`](#2-可观察集合macobservablelistt)
-3. [命令模式：`IMacCommand` / `MacRelayCommand` / `MacRelayCommand<T>`](#3-命令模式imaccommand--macrelaycommand--macrelaycommandt)
-4. [声明式表单校验：`MacValidator<T>` 与 `MacValidationRules`](#4-声明式表单校验macvalidatort-与-macvalidationrules)
-5. [智能弹出层与自动翻转定位：`MacPopupLayer` & `PopupPositioner`](#5-智能弹出层与自动翻转定位macpopuplayer--popuppositioner)
-6. [十万行 O(1) 虚拟化引擎：`MacVirtualizingViewport`](#6-十万行-o1-虚拟化引擎macvirtualizingviewport)
-7. [跨平台剪贴板：`IMacClipboard` 与 `InMemoryClipboard`](#7-跨平台剪贴板imacclipboard-与-inmemoryclipboard)
-8. [图像数据源与 Skia 渲染管线：`MacImageSource`](#8-图像数据源与-skia-渲染管线macimagesource)
+1. [响应式属性与双向绑定：`MacObservableProperty<T>`](#_1-响应式属性与双向绑定-macobservableproperty-t)
+2. [可观察集合：`MacObservableList<T>`](#_2-可观察集合-macobservablelist-t)
+3. [命令模式：`IMacCommand` / `MacRelayCommand` / `MacRelayCommand<T>`](#_3-命令模式-imaccommand-macrelaycommand-macrelaycommand-t)
+4. [声明式表单校验：`MacValidator<T>` 与 `MacValidationRules`](#_4-声明式表单校验-macvalidator-t-与-macvalidationrules)
+5. [智能弹出层与自动翻转定位：`MacPopupLayer` & `PopupPositioner`](#_5-智能弹出层与自动翻转定位-macpopuplayer-popuppositioner)
+6. [十万行 O(1) 虚拟化引擎：`MacVirtualizingViewport`](#_6-十万行-o-1-虚拟化引擎-macvirtualizingviewport)
+7. [跨平台剪贴板：`IMacClipboard` 与 `InMemoryClipboard`](#_7-跨平台剪贴板-imacclipboard-与-inmemoryclipboard)
+8. [图像数据源与 Skia 渲染API：`MacImageSource`](#_8-图像数据源与-skia-渲染api-macimagesource)
 
 ---
 
@@ -367,7 +367,7 @@ IMacClipboard? activeClipboard = MacWindowRoot.FindFor(myTextField)?.Clipboard;
 
 ---
 
-## 8. 图像数据源与 Skia 渲染管线：`MacImageSource`
+## 8. 图像数据源与 Skia 渲染API：`MacImageSource`
 
 `MacImageSource`（位于 `MacUI.Sharp.Primitives`）是渲染器无关的不可变图像容器，内部自动分配唯一 `CacheId`（`Guid`），配合 `MacUI.Sharp.Skia` 中的 **`SkiaImageCache`**（线程安全有界 LRU 缓存，默认保留 128 张已解码 `SKImage` 并支持租约防并发释放）实现高性能图像渲染。
 
