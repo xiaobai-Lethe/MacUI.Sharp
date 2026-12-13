@@ -113,7 +113,7 @@ jobs:
           Get-ChildItem ./nupkgs
 
       - name: Upload release NuGet artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-nupkgs-${{ steps.meta.outputs.tag }}
           path: ./nupkgs/*
