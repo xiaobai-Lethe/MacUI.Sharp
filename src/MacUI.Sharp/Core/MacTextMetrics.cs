@@ -21,6 +21,12 @@ public static class MacTextMetrics
     /// </summary>
     public static MacTextRenderingMode TextRenderingMode { get; set; } = MacTextRenderingMode.Auto;
 
+    /// <summary>
+    /// Optional complex-script text shaper (implemented via SkiaSharp.HarfBuzz) for ligatures,
+    /// RTL/BiDi shaping, and Emoji ZWJ cluster analysis.
+    /// </summary>
+    public static IMacTextShaper? TextShaper { get; set; }
+
     public static float EstimateCharWidth(char c, float fontSize, MacFontWeight weight)
     {
         float weightFactor = weight >= MacFontWeight.SemiBold ? 1.045f : 1f;

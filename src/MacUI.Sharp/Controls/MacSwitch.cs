@@ -180,7 +180,7 @@ public class MacSwitch : MacElement
         MacCornerRadius trackRadius = new(trackH * 0.5f);
 
         // Focus ring halo
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
             canvas.DrawRoundRect(
                 trackRect.Inflate(2.5f, 2.5f),
@@ -264,4 +264,19 @@ public class MacSwitch : MacElement
             canvas.DrawText(_label, labelRect, textStyle);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ToggleSwitch;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_label))
+            return _label;
+        return Name ?? string.Empty;
+    }
+
+    public override string? GetAccessibilityValue() => _isOn ? "On" : "Off";
+
+    public override bool? GetAccessibilityCheckedState() => _isOn;
 }

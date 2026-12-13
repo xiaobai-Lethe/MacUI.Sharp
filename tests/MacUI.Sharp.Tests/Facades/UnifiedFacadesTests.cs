@@ -654,6 +654,12 @@ public sealed class UnifiedFacadesTests : IDisposable
         public Func<bool>? HasPendingRenderCallback { get; set; }
         public MacWindowMinimizeEffect MinimizeEffect { get; set; }
         public int MinimizeEffectDurationMs { get; set; } = 360;
+        public IMacNativeChildHost? NativeChildHost { get; set; }
+        public IMacAccessibilityProvider? AccessibilityProvider { get; set; }
+        public MacImageSource? WindowIcon { get; private set; }
+        public MacWindowBackdropType Backdrop { get; private set; }
+        public MacTaskbarProgressState TaskbarProgressState { get; private set; }
+        public double TaskbarProgressValue { get; private set; }
         public bool IsDisposed { get; private set; }
 
         public event Action<IMacCanvas, MacSize, float>? RenderFrame;
@@ -669,6 +675,9 @@ public sealed class UnifiedFacadesTests : IDisposable
         public event Action<MacTextInputEventArgs>? TextInput;
         public event Action<MacImeCompositionEventArgs>? ImeComposition;
         public event Action<bool>? ActivationChanged;
+        public event Action<MacWindowClosingEventArgs>? Closing;
+        public event Action<MacFileDropEventArgs>? FilesDropped;
+        public event Action<MacThemeMode>? SystemThemeChanged;
         public event Action? Closed;
 
         public void Show()
@@ -677,7 +686,10 @@ public sealed class UnifiedFacadesTests : IDisposable
 
         public void Close()
         {
-            Closed?.Invoke();
+            var args = new MacWindowClosingEventArgs(MacWindowCloseReason.Programmatic);
+            Closing?.Invoke(args);
+            if (!args.Cancel)
+                Closed?.Invoke();
         }
 
         public void Minimize()
@@ -708,6 +720,22 @@ public sealed class UnifiedFacadesTests : IDisposable
         {
         }
 
+        public void SetWindowIcon(MacImageSource? icon)
+        {
+            WindowIcon = icon;
+        }
+
+        public void SetBackdrop(MacWindowBackdropType backdrop)
+        {
+            Backdrop = backdrop;
+        }
+
+        public void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0)
+        {
+            TaskbarProgressState = state;
+            TaskbarProgressValue = progress;
+        }
+
         public void Dispose()
         {
             IsDisposed = true;
@@ -724,6 +752,9 @@ public sealed class UnifiedFacadesTests : IDisposable
             _ = TextInput;
             _ = ImeComposition;
             _ = ActivationChanged;
+            _ = Closing;
+            _ = FilesDropped;
+            _ = SystemThemeChanged;
         }
     }
 }

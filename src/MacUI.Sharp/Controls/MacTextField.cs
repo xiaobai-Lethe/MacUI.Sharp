@@ -626,6 +626,20 @@ public class MacTextField : MacElement
         _caretVisible = true;
     }
 
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.TextBox;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_placeholder))
+            return _placeholder;
+        return Name ?? string.Empty;
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _isPassword ? new string('\u2022', _text.Length) : _text;
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         float h = GetFieldBoxHeight();
@@ -646,19 +660,23 @@ public class MacTextField : MacElement
         MacColor errorRed = MacInputHelpers.ResolveValidationErrorColor(theme);
 
         // 3px translucent macOS focus ring halo (red on validation error)
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
-            MacColor focusHalo = hasError
-                ? errorRed.WithOpacity(theme.IsDark ? 0.42 : 0.32)
-                : theme.FocusRingColor;
-
-            canvas.DrawRoundRect(
-                boxRect.Inflate(2.5f, 2.5f),
-                new MacCornerRadius(radius + 2.5f),
-                fill: null,
-                stroke: ApplyElementOpacity(focusHalo),
-                strokeWidth: 3f,
-                squircle: true);
+            if (hasError)
+            {
+                MacColor focusHalo = errorRed.WithOpacity(theme.IsDark ? 0.42 : 0.32);
+                canvas.DrawRoundRect(
+                    boxRect.Inflate(2.5f, 2.5f),
+                    new MacCornerRadius(radius + 2.5f),
+                    fill: null,
+                    stroke: ApplyElementOpacity(focusHalo),
+                    strokeWidth: 3f,
+                    squircle: true);
+            }
+            else
+            {
+                DrawFocusRing(canvas, boxRect, radius);
+            }
         }
 
         // Recessed macOS input well
@@ -738,7 +756,7 @@ public class MacTextField : MacElement
                     if (hasComposition)
                     {
                         float compStartX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart, style);
-                        float compEndX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart + compLength, style);
+                        float compEndX = Math.Max(compStartX + 2f, MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart + compLength, style));
                         float textBandH = Math.Min(textRect.Height - 6f, style.FontSize * 1.2f);
                         float underlineY = textRect.Y + (textRect.Height + textBandH) * 0.5f;
                         MacColor underlineColor = hasError

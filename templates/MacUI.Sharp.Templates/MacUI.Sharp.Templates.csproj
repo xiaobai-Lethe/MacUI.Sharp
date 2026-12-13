@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <PackageType>Template</PackageType>
+    <PackageId>MacUI.Sharp.Templates</PackageId>
+    <Title>MacUI.Sharp.Templates</Title>
+    <Description>MacUI.Sharp 的 dotnet new 项目模板包，内置标准桌面应用模板（macui-app）与 MVVM 多窗口模板（macui-mvvm），支持 .NET 4.8 及 .NET 8-11、Windows（Win32）与 Linux（X11/Wayland）跨平台、Per-Monitor V2 高分屏清晰文字与中英文切换。 | Official dotnet new project templates for MacUI.Sharp providing the desktop starter (macui-app) and MVVM multi-window starter (macui-mvvm), supporting .NET 4.8 and .NET 8-11 across Windows (Win32) and Linux (X11/Wayland) with Per-Monitor V2 HiDPI text and bilingual localization.</Description>
+    <PackageTags>$(PackageTags);templates;dotnet-new;project-template;mvvm;desktop-app</PackageTags>
+
+    <!-- Pure content template package: do not compile template source files or produce a DLL / symbol package -->
+    <IncludeContentInPack>true</IncludeContentInPack>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <ContentTargetFolders>content</ContentTargetFolders>
+    <IncludeSymbols>false</IncludeSymbols>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NoBuild>true</NoBuild>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="content\**\*" Exclude="content\**\bin\**;content\**\obj\**" PackagePath="content" />
+  </ItemGroup>
+
+</Project>

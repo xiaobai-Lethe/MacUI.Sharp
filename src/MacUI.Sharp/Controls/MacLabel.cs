@@ -189,4 +189,17 @@ public class MacLabel : MacElement
 
         canvas.DrawText(_text, textRect, ResolveTextStyle());
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Text;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_text))
+            return _text;
+        return Name ?? string.Empty;
+    }
+
+    public override string? GetAccessibilityValue() => _text;
 }

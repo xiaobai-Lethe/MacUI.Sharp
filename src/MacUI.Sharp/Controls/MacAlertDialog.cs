@@ -419,4 +419,11 @@ public class MacAlertDialog : MacElement
             canvas.DrawText(_message, new MacRect(inner.X, y, inner.Width, msgH + 6f), msgStyle);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Dialog;
+
+    public override string GetAccessibilityName() =>
+        !string.IsNullOrEmpty(AccessibilityName) ? AccessibilityName! : Title;
+
+    public override string? GetAccessibilityValue() => _message;
 }

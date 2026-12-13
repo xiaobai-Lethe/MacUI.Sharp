@@ -1,4 +1,5 @@
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Theme;
 
 namespace MacUI.Sharp.Abstractions;
 
@@ -13,7 +14,9 @@ public enum RenderBackendType
     Glx = 3,
     Egl = 4,
     Vulkan = 5,
-    Software = 6
+    Software = 6,
+    WaylandEgl = 7,
+    WaylandShm = 8
 }
 
 public enum MacWindowState
@@ -54,6 +57,16 @@ public sealed class MacWindowOptions
     /// Configures animated window minimize/restore transition effects (Genie / Scale) and mesh quality.
     /// </summary>
     public MacWindowTransitionOptions TransitionOptions { get; set; } = new();
+
+    /// <summary>
+    /// Optional window icon displayed in the OS taskbar, window switcher, and native title bar.
+    /// </summary>
+    public MacImageSource? Icon { get; set; }
+
+    /// <summary>
+    /// Optional OS-level translucent window backdrop material (e.g. Windows 11 Mica/Acrylic or macOS vibrancy).
+    /// </summary>
+    public MacWindowBackdropType Backdrop { get; set; } = MacWindowBackdropType.None;
 }
 
 public sealed class MacPlatformOptions
@@ -88,6 +101,12 @@ public sealed class MacPlatformOptions
     public bool RenderOnDemand { get; set; } = true;
 
     public bool EnablePerMonitorDpi { get; set; } = true;
+
+    /// <summary>
+    /// When running on a Linux Wayland session (<c>WAYLAND_DISPLAY</c> set), attempts native Wayland
+    /// presentation before falling back to X11/XWayland.
+    /// </summary>
+    public bool PreferWayland { get; set; }
 }
 
 /// <summary>
@@ -256,6 +275,31 @@ public interface IPlatformWindow : IDisposable
     /// </summary>
     void SetImeCaretRect(MacRect dipRect);
 
+    /// <summary>
+    /// Applies a native OS window icon for taskbar and Alt+Tab presentation.
+    /// </summary>
+    void SetWindowIcon(MacImageSource? icon);
+
+    /// <summary>
+    /// Applies an OS-level translucent backdrop (Windows 11 Mica/Acrylic, macOS vibrancy) when supported.
+    /// </summary>
+    void SetBackdrop(MacWindowBackdropType backdrop);
+
+    /// <summary>
+    /// Updates the OS taskbar / dock progress bar state and normalized progress value (<c>0.0..1.0</c>).
+    /// </summary>
+    void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0);
+
+    /// <summary>
+    /// Optional host interface allowing native child handles (HWND / X11 Window / NSView) to be embedded.
+    /// </summary>
+    IMacNativeChildHost? NativeChildHost { get; }
+
+    /// <summary>
+    /// Optional accessibility tree provider bridged to Windows UI Automation / Linux AT-SPI2 / macOS VoiceOver.
+    /// </summary>
+    IMacAccessibilityProvider? AccessibilityProvider { get; set; }
+
     event Action<IMacCanvas, MacSize, float>? RenderFrame;
     event Action<MacSize>? Resized;
     event Action<float>? DpiChanged;
@@ -269,6 +313,9 @@ public interface IPlatformWindow : IDisposable
     event Action<MacTextInputEventArgs>? TextInput;
     event Action<MacImeCompositionEventArgs>? ImeComposition;
     event Action<bool>? ActivationChanged;
+    event Action<MacWindowClosingEventArgs>? Closing;
+    event Action<MacFileDropEventArgs>? FilesDropped;
+    event Action<MacThemeMode>? SystemThemeChanged;
     event Action? Closed;
 }
 

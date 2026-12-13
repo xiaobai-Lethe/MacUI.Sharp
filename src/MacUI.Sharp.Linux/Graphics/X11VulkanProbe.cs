@@ -4,7 +4,34 @@ using MacUI.Sharp.Platform;
 namespace MacUI.Sharp.Linux;
 
 /// <summary>
-/// Safely probes for Vulkan runtime availability on Linux via <c>dlopen("libvulkan.so.1")</c>.
+/// Detailed Vulkan loader and window-system surface entry-point diagnostics for Linux (X11 + Wayland).
+/// </summary>
+public sealed class LinuxVulkanDiagnostics
+{
+    public LinuxVulkanDiagnostics(
+        bool loaderAvailable,
+        string loaderVersion,
+        bool hasXlibSurfaceEntryPoint,
+        bool hasWaylandSurfaceEntryPoint,
+        string description)
+    {
+        LoaderAvailable = loaderAvailable;
+        LoaderVersion = loaderVersion ?? string.Empty;
+        HasXlibSurfaceEntryPoint = hasXlibSurfaceEntryPoint;
+        HasWaylandSurfaceEntryPoint = hasWaylandSurfaceEntryPoint;
+        Description = description ?? string.Empty;
+    }
+
+    public bool LoaderAvailable { get; }
+    public string LoaderVersion { get; }
+    public bool HasXlibSurfaceEntryPoint { get; }
+    public bool HasWaylandSurfaceEntryPoint { get; }
+    public string Description { get; }
+}
+
+/// <summary>
+/// Safely probes for Vulkan runtime availability and Xlib/Wayland KHR surface entry points on Linux
+/// via <c>dlopen("libvulkan.so.1")</c>.
 /// </summary>
 public static class X11VulkanProbe
 {
@@ -12,42 +39,110 @@ public static class X11VulkanProbe
     private delegate int VkEnumerateInstanceVersionDelegate(out uint apiVersion);
 
     /// <summary>
-    /// Probes whether <c>libvulkan.so.1</c> is installed and queries its Vulkan loader API version.
+    /// Probes whether <c>libvulkan.so.1</c> is installed and queries its Vulkan loader API version
+    /// alongside <c>vkCreateXlibSurfaceKHR</c> and <c>vkCreateWaylandSurfaceKHR</c> readiness.
     /// </summary>
     public static (bool Available, string Description) Probe()
     {
+        LinuxVulkanDiagnostics diag = ProbeDetailed();
+        return (diag.LoaderAvailable, diag.Description);
+    }
+
+    /// <summary>
+    /// Performs a detailed Linux Vulkan loader probe checking <c>vkEnumerateInstanceVersion</c>,
+    /// <c>vkCreateXlibSurfaceKHR</c>, and <c>vkCreateWaylandSurfaceKHR</c> symbol resolution.
+    /// Never throws on non-Linux or systems without Vulkan drivers installed.
+    /// </summary>
+    public static LinuxVulkanDiagnostics ProbeDetailed()
+    {
         if (!PlatformInfo.IsLinux)
-            return (false, "Linux Vulkan probe is only supported on Linux.");
+        {
+            return new LinuxVulkanDiagnostics(
+                loaderAvailable: false,
+                loaderVersion: string.Empty,
+                hasXlibSurfaceEntryPoint: false,
+                hasWaylandSurfaceEntryPoint: false,
+                description: "Linux Vulkan probe is only supported on Linux.");
+        }
 
         IntPtr handle = IntPtr.Zero;
         try
         {
             handle = X11Native.dlopen("libvulkan.so.1", X11Native.RTLD_LAZY | X11Native.RTLD_LOCAL);
             if (handle == IntPtr.Zero)
-                return (false, "libvulkan.so.1 not found on system.");
+            {
+                return new LinuxVulkanDiagnostics(
+                    loaderAvailable: false,
+                    loaderVersion: string.Empty,
+                    hasXlibSurfaceEntryPoint: false,
+                    hasWaylandSurfaceEntryPoint: false,
+                    description: "libvulkan.so.1 not found on system.");
+            }
+
+            bool hasXlibSurface = X11Native.dlsym(handle, "vkCreateXlibSurfaceKHR") != IntPtr.Zero;
+            bool hasWaylandSurface = X11Native.dlsym(handle, "vkCreateWaylandSurfaceKHR") != IntPtr.Zero;
+            string surfaceSummary = FormatSurfaceSummary(hasXlibSurface, hasWaylandSurface);
 
             IntPtr sym = X11Native.dlsym(handle, "vkEnumerateInstanceVersion");
             if (sym == IntPtr.Zero)
-                return (true, "Vulkan 1.0 loader present (libvulkan.so.1)");
+            {
+                return new LinuxVulkanDiagnostics(
+                    loaderAvailable: true,
+                    loaderVersion: "1.0",
+                    hasXlibSurfaceEntryPoint: hasXlibSurface,
+                    hasWaylandSurfaceEntryPoint: hasWaylandSurface,
+                    description: $"Vulkan 1.0 loader present (libvulkan.so.1; {surfaceSummary})");
+            }
 
             var enumerate = Marshal.GetDelegateForFunctionPointer<VkEnumerateInstanceVersionDelegate>(sym);
             int vkResult = enumerate(out uint apiVersion);
             if (vkResult != 0)
-                return (true, $"Vulkan loader present (vkEnumerateInstanceVersion returned {vkResult})");
+            {
+                return new LinuxVulkanDiagnostics(
+                    loaderAvailable: true,
+                    loaderVersion: "1.0",
+                    hasXlibSurfaceEntryPoint: hasXlibSurface,
+                    hasWaylandSurfaceEntryPoint: hasWaylandSurface,
+                    description: $"Vulkan loader present (vkEnumerateInstanceVersion returned {vkResult}; {surfaceSummary})");
+            }
 
             uint major = (apiVersion >> 22) & 0x7Fu;
             uint minor = (apiVersion >> 12) & 0x3FFu;
             uint patch = apiVersion & 0xFFFu;
-            return (true, $"Vulkan {major}.{minor}.{patch} loader detected (libvulkan.so.1)");
+            string version = $"{major}.{minor}.{patch}";
+
+            return new LinuxVulkanDiagnostics(
+                loaderAvailable: true,
+                loaderVersion: version,
+                hasXlibSurfaceEntryPoint: hasXlibSurface,
+                hasWaylandSurfaceEntryPoint: hasWaylandSurface,
+                description: $"Vulkan {version} loader detected (libvulkan.so.1; {surfaceSummary})");
         }
         catch (Exception ex)
         {
-            return (false, $"Vulkan probe failed: {ex.Message}");
+            return new LinuxVulkanDiagnostics(
+                loaderAvailable: false,
+                loaderVersion: string.Empty,
+                hasXlibSurfaceEntryPoint: false,
+                hasWaylandSurfaceEntryPoint: false,
+                description: $"Vulkan probe failed: {ex.Message}");
         }
         finally
         {
             if (handle != IntPtr.Zero)
                 X11Native.dlclose(handle);
         }
+    }
+
+    /// <summary>
+    /// Formats a consistent readiness summary string for Xlib and Wayland Vulkan WSI surface entry points.
+    /// </summary>
+    public static string FormatSurfaceSummary(bool hasXlibSurface, bool hasWaylandSurface)
+    {
+        return string.Concat(
+            "vkCreateXlibSurfaceKHR=",
+            hasXlibSurface ? "available" : "missing",
+            ", vkCreateWaylandSurfaceKHR=",
+            hasWaylandSurface ? "available" : "missing");
     }
 }

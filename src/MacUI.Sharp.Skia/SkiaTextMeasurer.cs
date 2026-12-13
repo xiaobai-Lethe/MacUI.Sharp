@@ -292,6 +292,12 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         {
             if (!hasLetterSpacing)
             {
+                if (SkiaHarfBuzzTextShaper.Shared.RequiresComplexShaping(line, style) &&
+                    SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(line, primaryFont, out float shapedWidth))
+                {
+                    return shapedWidth;
+                }
+
                 return Math.Max(0f, primaryFont.MeasureText(line));
             }
 
@@ -314,7 +320,15 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 SKFont activeFont = ownedRunFont ?? primaryFont;
                 if (!hasLetterSpacing)
                 {
-                    totalWidth += activeFont.MeasureText(segment);
+                    if (SkiaHarfBuzzTextShaper.Shared.RequiresComplexShaping(segment, style) &&
+                        SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(segment, activeFont, out float shapedSegmentWidth))
+                    {
+                        totalWidth += shapedSegmentWidth;
+                    }
+                    else
+                    {
+                        totalWidth += activeFont.MeasureText(segment);
+                    }
                 }
                 else
                 {
@@ -643,7 +657,13 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             int codePoint = DecodeCodePoint(text, charIndex, nextIndex);
 
             SKTypeface charTypeface;
-            if (IsIgnoredForFallback(codePoint) || primaryTypeface.ContainsGlyph(codePoint))
+            if (IsJoinerOrVariationSelector(codePoint))
+            {
+                // Keep Emoji ZWJ, ZWNJ, and variation selectors attached to the active run so
+                // HarfBuzz receives intact grapheme clusters without splitting across typefaces.
+                charTypeface = charIndex > 0 ? currentTypeface : primaryTypeface;
+            }
+            else if (IsIgnoredForFallback(codePoint) || primaryTypeface.ContainsGlyph(codePoint))
             {
                 charTypeface = primaryTypeface;
             }
@@ -716,7 +736,18 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
     }
 
     private static bool IsIgnoredForFallback(int codePoint) =>
-        codePoint < 0x20 || codePoint == 0x00AD || codePoint == 0x200B || codePoint == 0xFEFF;
+        codePoint < 0x20 ||
+        codePoint == 0x00AD ||
+        codePoint == 0x200B ||
+        codePoint == 0xFEFF ||
+        IsJoinerOrVariationSelector(codePoint);
+
+    private static bool IsJoinerOrVariationSelector(int codePoint) =>
+        codePoint == 0x200C ||
+        codePoint == 0x200D ||
+        codePoint == 0x20E3 ||
+        codePoint == 0xFE0E ||
+        codePoint == 0xFE0F;
 
     private static List<string> TokenizeForWrap(string text)
     {

@@ -5,9 +5,12 @@ using MacUI.Sharp.Core;
 using MacUI.Sharp.Demo.Pages;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
+using MacUI.Sharp.Linux;
 using MacUI.Sharp.Localization;
+using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
+using MacUI.Sharp.Win32;
 
 namespace MacUI.Sharp.Demo;
 
@@ -93,6 +96,7 @@ public static class ShowcaseWindowFactory
 
         MacTheme initialTheme = MacTheme.Create(initialMode, initialStyle, initialAccent);
         var root = new MacWindowRoot(initialTheme);
+        root.SetWindowIcon(DemoChrome.GetBrandWindowIcon());
 
         string runtimeLabel = GetFriendlyRuntimeLabel();
         string effectiveBackend = string.IsNullOrWhiteSpace(backendLabel) ? "Skia GPU / Software" : backendLabel!;
@@ -323,6 +327,45 @@ public static class ShowcaseWindowFactory
             root.Theme = root.Theme.WithMode(next);
         };
 
+        // --- V0.2 Window-Scoped Global Hotkeys ---
+        root.Hotkeys.Register(
+            MacKey.D,
+            MacKeyModifiers.Control | MacKeyModifiers.Shift,
+            () =>
+            {
+                MacThemeMode next = root.Theme.IsDark ? MacThemeMode.Light : MacThemeMode.Dark;
+                root.Theme = root.Theme.WithMode(next);
+                toastManager.Show(
+                    next == MacThemeMode.Dark
+                        ? DemoStrings.T("已通过快捷键切换为深色模式（Ctrl+Shift+D）", "Switched to Dark Mode (Ctrl+Shift+D)")
+                        : DemoStrings.T("已通过快捷键切换为浅色模式（Ctrl+Shift+D）", "Switched to Light Mode (Ctrl+Shift+D)"),
+                    MacAlertSeverity.Info,
+                    2.2);
+            },
+            id: "demo-toggle-dark");
+
+        root.Hotkeys.Register(
+            MacKey.G,
+            MacKeyModifiers.Control | MacKeyModifiers.Shift,
+            () =>
+            {
+                MacVisualStyle next = root.Theme.IsLiquidGlass ? MacVisualStyle.Classic : MacVisualStyle.LiquidGlass;
+                root.Theme = root.Theme.WithStyle(next);
+                toastManager.Show(
+                    next == MacVisualStyle.LiquidGlass
+                        ? DemoStrings.T("已通过快捷键切换为液态玻璃风格（Ctrl+Shift+G）", "Switched to Liquid Glass style (Ctrl+Shift+G)")
+                        : DemoStrings.T("已通过快捷键切换为经典 Sequoia 风格（Ctrl+Shift+G）", "Switched to Classic Sequoia style (Ctrl+Shift+G)"),
+                    MacAlertSeverity.Info,
+                    2.2);
+            },
+            id: "demo-toggle-glass");
+
+        root.Hotkeys.Register(
+            MacKey.L,
+            MacKeyModifiers.Control | MacKeyModifiers.Shift,
+            ToggleLanguage,
+            id: "demo-toggle-language");
+
         // --- Build all 14 modular pages ---
         BuildAllPages(context);
 
@@ -511,6 +554,81 @@ public static class ShowcaseWindowFactory
             ctx.Root.Theme = ctx.Root.Theme.WithMode(isOn ? MacThemeMode.Dark : MacThemeMode.Light);
         };
 
+        var followSystemSwitch = new MacSwitch(
+            MacConfig.FollowSystemTheme,
+            DemoStrings.T("跟随系统外观", "Follow System Theme"));
+        followSystemSwitch.SnapAnimation();
+        followSystemSwitch.Toggled += isOn =>
+        {
+            MacConfig.FollowSystemTheme = isOn;
+            if (isOn)
+            {
+                MacThemeMode systemMode = DetectSystemThemeModeSafe(ctx.Root.Theme.Mode);
+                if (ctx.Root.Theme.Mode != systemMode)
+                    ctx.Root.Theme = ctx.Root.Theme.WithMode(systemMode);
+
+                ctx.ToastManager.Show(
+                    DemoStrings.T(
+                        "已开启跟随系统外观，明暗模式会自动跟随操作系统切换。",
+                        "Follow System Theme enabled — Light/Dark mode will match your OS."),
+                    MacAlertSeverity.Info,
+                    2.4);
+            }
+            else
+            {
+                ctx.ToastManager.Show(
+                    DemoStrings.T("已关闭跟随系统外观，可随时手动切换明暗模式。", "Follow System Theme turned off."),
+                    MacAlertSeverity.Info,
+                    2.2);
+            }
+        };
+
+        static int BackdropToSegmentIndex(MacWindowBackdropType backdrop) => backdrop switch
+        {
+            MacWindowBackdropType.Mica => 1,
+            MacWindowBackdropType.Acrylic => 2,
+            MacWindowBackdropType.Tabbed or MacWindowBackdropType.MicaAlt => 3,
+            _ => 0
+        };
+
+        static MacWindowBackdropType SegmentIndexToBackdrop(int idx) => idx switch
+        {
+            1 => MacWindowBackdropType.Mica,
+            2 => MacWindowBackdropType.Acrylic,
+            3 => MacWindowBackdropType.Tabbed,
+            _ => MacWindowBackdropType.None
+        };
+
+        MacWindowBackdropType initialBackdrop = ctx.Root.Backdrop != MacWindowBackdropType.None
+            ? ctx.Root.Backdrop
+            : MacConfig.Backdrop;
+
+        var backdropSegment = new MacSegmentedControl(
+            new[]
+            {
+                DemoStrings.T("无", "None"),
+                "Mica",
+                "Acrylic",
+                "Tabbed"
+            })
+        {
+            SelectedIndex = BackdropToSegmentIndex(initialBackdrop)
+        };
+        backdropSegment.SnapAnimation();
+        backdropSegment.SelectedIndexChanged += idx =>
+        {
+            MacWindowBackdropType nextBackdrop = SegmentIndexToBackdrop(idx);
+            MacConfig.SetBackdrop(nextBackdrop);
+            ctx.Root.SetBackdrop(nextBackdrop);
+            string backdropName = nextBackdrop == MacWindowBackdropType.None
+                ? DemoStrings.T("无", "None")
+                : nextBackdrop.ToString();
+            ctx.ToastManager.Show(
+                DemoStrings.F("窗口背景材质已切换为：{0}", "Window backdrop set to: {0}", backdropName),
+                MacAlertSeverity.Info,
+                2.2);
+        };
+
         var accentPicker = new MacPopUpButton(DemoStrings.T("强调色", "Accent Color"));
         accentPicker
             .AddItem(new MacSelectOption("Blue", DemoStrings.T("蓝色", "Blue")))
@@ -579,8 +697,11 @@ public static class ShowcaseWindowFactory
             new MacLabel(DemoStrings.T("外观风格", "Appearance"), MacTypographyRole.Headline),
             drawerGlassSwitch,
             drawerDarkSwitch,
+            followSystemSwitch,
             new MacLabel(DemoStrings.T("强调色", "Accent Color"), MacTypographyRole.Caption1) { IsSecondary = true },
             accentPicker,
+            new MacLabel(DemoStrings.T("窗口背景材质", "Window Backdrop"), MacTypographyRole.Caption1) { IsSecondary = true },
+            backdropSegment,
             new MacLabel(DemoStrings.T("文字清晰度（HiDPI）", "Text Sharpness (HiDPI)"), MacTypographyRole.Caption1) { IsSecondary = true },
             textRenderingSegment,
             new MacDivider(),
@@ -591,6 +712,12 @@ public static class ShowcaseWindowFactory
         var resetBtn = new MacPushButton(DemoStrings.T("恢复默认", "Reset"), MacButtonVariant.Secondary, ControlSize.Regular);
         resetBtn.Clicked += () =>
         {
+            MacConfig.FollowSystemTheme = false;
+            followSystemSwitch.IsOn = false;
+            MacConfig.SetBackdrop(MacWindowBackdropType.None);
+            ctx.Root.SetBackdrop(MacWindowBackdropType.None);
+            backdropSegment.SelectedIndex = 0;
+
             ctx.Root.Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
             MacConfig.SetTextRenderingMode(MacTextRenderingMode.Auto);
             textRenderingSegment.SelectedIndex = 0;
@@ -732,6 +859,27 @@ public static class ShowcaseWindowFactory
             "prostudio" or "pro" or "labs" or "experimental" or "genie" or "settings" or "code" or "svg" => PageProStudio,
             _ => PageOverview
         };
+    }
+
+    private static MacThemeMode DetectSystemThemeModeSafe(MacThemeMode fallback)
+    {
+        try
+        {
+            if (PlatformInfo.IsWindows)
+                return Win32SystemThemeProvider.DetectCurrentSystemThemeMode();
+
+            if (PlatformInfo.IsLinux)
+            {
+                using var provider = new LinuxSystemThemeProvider();
+                return provider.DetectSystemThemeMode();
+            }
+        }
+        catch
+        {
+            // Keep current appearance safely in restricted or headless environments.
+        }
+
+        return fallback;
     }
 
     public static string GetFriendlyRuntimeLabel()

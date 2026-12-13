@@ -14,6 +14,10 @@
 | `MacDrawerHost` | 一行从窗口任意边缘滑出抽屉面板 | `MacDrawerHost.Open("属性", panel)` |
 | `MacDispatcher` | 后台线程切回 UI 线程，以及自带防抖（Debounce）与节流（Throttle） | `MacDispatcher.Debounce("search", 250, ...)` |
 | `MacEventHub` | 轻量级强类型事件总线，用于页面与组件间解耦通信 | `MacEventHub.Publish(new UserLoggedIn(...))` |
+| `MacFileDialog` | 跨平台系统原生打开文件、保存文件与选择文件夹对话框（V0.2） | `MacFileDialog.OpenFile("选择文件")` |
+| `MacWindowManager` | 多窗口与模态子窗口管理，焦点切换自动联动 `MacUIContext`（V0.2） | `MacWindowManager.Open(options, root => ...)` |
+| `MacHotkeyManager` | 窗口级快捷键注册、按 ID 替换与 `IDisposable` 注销（V0.2） | `root.Hotkeys.Register(MacKey.D, ..., () => ...)` |
+| `MacBindableObject` | 零样板 MVVM 基类与一行控件数据绑定扩展（V0.2） | `label.BindText(vm, nameof(vm.Title), m => m.Title)` |
 
 下面按日常使用顺序逐个说明。
 
@@ -48,7 +52,7 @@ MacApp.Create()
         var toastBtn = new MacPushButton("弹出提示", MacButtonVariant.Primary);
         toastBtn.Clicked += () => MacMessage.Success("你好，MacUI.Sharp！");
 
-        return new MacCard("欢迎使用 MacUI.Sharp", "V0.1-RC")
+        return new MacCard("欢迎使用 MacUI.Sharp", "V0.2-RC")
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                 .AddRange(darkSwitch, toastBtn)
@@ -65,6 +69,8 @@ MacApp.Create()
 - `UseTheme(...)` / `UseLanguage(...)`：初始化全局主题与语言（会自动同步到 `MacConfig`）。
 - `UseMinimizeEffect(effect, durationMs)`：配置最小化/还原过渡效果（`None`、`Genie`、`Scale`）。
 - `UseHighDpi(bool)` / `UseTextRendering(MacTextRenderingMode)`：控制每显示器高分屏缩放（默认开启）与文字清晰度模式（默认 `Auto` / ClearType 像素对齐）。
+- `UseIcon(MacImageSource)` / `UseBackdrop(MacWindowBackdropType)` / `FollowSystemTheme(bool)`：配置任务栏窗口图标、Windows 11 Mica/Acrylic/Tabbed 材质与跟随系统深浅色外观（V0.2）。
+- `PreferWayland(bool)` / `OnClosing(handler)` / `UseHotkey(key, modifiers, handler)`：可选启用 Linux 原生 Wayland、拦截窗口关闭确认与注册启动快捷键（V0.2）。
 - `UseRenderOnDemand(bool)` / `UseTargetFps(int)` / `UseSoftwareRenderer(bool)`：按需渲染、帧率上限与强制软件渲染。
 - `UseSidebar(root => sidebar)`：挂载左侧 `MacSidebar` 导航栏。
 - `ConfigureWindow((root, window) => ...)`：在进入消息循环前拿到 `MacWindowRoot` 与底层 `IPlatformWindow` 做补充设置（例如挂托盘图标或全局快捷键）。
@@ -120,6 +126,10 @@ MacConfig.SetMinimizeEffect(MacWindowMinimizeEffect.Genie, durationMs: 360);
 
 // 调整高分屏文字渲染模式（Auto / ClearTypeGridFit / AntiAliasGridFit / SmoothAntiAlias）
 MacConfig.SetTextRenderingMode(MacTextRenderingMode.ClearTypeGridFit);
+
+// V0.2：跟随系统外观 & 全局窗口背景材质（None / Mica / MicaAlt / Acrylic / Tabbed）
+MacConfig.FollowSystemTheme = true;
+MacConfig.SetBackdrop(MacWindowBackdropType.Mica);
 
 // 监听全局变化
 MacConfig.ThemeChanged += theme => Console.WriteLine($"当前主题：{theme.Mode} / {theme.Style}");
@@ -323,3 +333,9 @@ MacEventHub.Publish(new ProjectOpenedMessage(@"D:\Work\DemoApp"));
 ```
 
 `MacEventHub.Publish<TMessage>` 在触发回调前会先拍下订阅者快照，并检查取消标记；因此在回调函数内部安全地新增订阅、取消自己或其他订阅者，都不会抛出集合修改异常。
+
+---
+
+## 6. V0.2 新增桌面能力快捷入口
+
+V0.2 还补齐了 **`MacFileDialog`**（系统原生文件/目录选择器）、**`MacWindowManager`**（多窗口与模态子窗口）、**`MacHotkeyManager`**（`root.Hotkeys` 快捷键管理）与 **`MacBindableObject`**（一行 MVVM 绑定扩展）。完整用法与代码示例请参见 [V0.2 平台能力与脚手架指南](/usage/v02-platform-and-dx)。

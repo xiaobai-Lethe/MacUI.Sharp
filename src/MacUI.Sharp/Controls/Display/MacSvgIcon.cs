@@ -698,6 +698,7 @@ public class MacSvgIcon : MacElement
 {
     private string? _pathData;
     private string? _presetName;
+    private MacSvgDocument? _svgDocument;
     private MacSize _viewBoxSize = new(24f, 24f);
     private float _iconSize = 20f;
     private MacColor? _fillColor;
@@ -731,6 +732,52 @@ public class MacSvgIcon : MacElement
             _presetName = presetOrPath;
         else
             _pathData = presetOrPath;
+    }
+
+    /// <summary>
+    /// Creates a <see cref="MacSvgIcon"/> configured to render a full multi-layer color SVG XML document.
+    /// </summary>
+    public static MacSvgIcon FromSvgXml(string svgXml, float size = 24f)
+    {
+        MacSvgDocument doc = MacSvgDocument.Parse(svgXml);
+        return new MacSvgIcon
+        {
+            SvgDocument = doc,
+            IconSize = size
+        };
+    }
+
+    /// <summary>
+    /// Creates a <see cref="MacSvgIcon"/> by loading and parsing a full multi-layer color SVG file from disk.
+    /// </summary>
+    public static MacSvgIcon FromSvgFile(string path, float size = 24f)
+    {
+        MacSvgDocument doc = MacSvgDocument.FromFile(path);
+        return new MacSvgIcon
+        {
+            SvgDocument = doc,
+            IconSize = size
+        };
+    }
+
+    /// <summary>
+    /// Optional parsed multi-layer color <see cref="MacSvgDocument"/>. When assigned, renders full color
+    /// gradients, shapes, and layers instead of the monochrome <see cref="PathData"/>/<see cref="PresetName"/>.
+    /// </summary>
+    public MacSvgDocument? SvgDocument
+    {
+        get => _svgDocument;
+        set
+        {
+            if (ReferenceEquals(_svgDocument, value))
+                return;
+            _svgDocument = value;
+            if (value != null && !value.ViewBox.IsEmpty)
+                _viewBoxSize = value.ViewBox.Size;
+            _cachedScaledPath = null;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
     }
 
     /// <summary>
@@ -897,10 +944,25 @@ public class MacSvgIcon : MacElement
     /// </summary>
     public MacVectorPath ParsedPath => EnsureParsedPath();
 
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Image;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_presetName))
+            return _presetName!;
+        return Name ?? string.Empty;
+    }
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
-        float vbW = Math.Max(0.001f, _viewBoxSize.Width);
-        float vbH = Math.Max(0.001f, _viewBoxSize.Height);
+        MacSize sourceBox = _svgDocument != null && !_svgDocument.ViewBox.IsEmpty
+            ? _svgDocument.ViewBox.Size
+            : _viewBoxSize;
+
+        float vbW = Math.Max(0.001f, sourceBox.Width);
+        float vbH = Math.Max(0.001f, sourceBox.Height);
         float w = _iconSize;
         float h = _iconSize;
 
@@ -917,12 +979,36 @@ public class MacSvgIcon : MacElement
         if (Bounds.IsEmpty)
             return;
 
-        MacVectorPath rawPath = EnsureParsedPath();
-        if (rawPath.Commands.Count == 0)
-            return;
-
         MacRect inner = Bounds.Deflate(Padding);
         if (inner.IsEmpty)
+            return;
+
+        if (_svgDocument != null)
+        {
+            MacColor currentColor = _fillColor ?? _strokeColor ?? EffectiveTheme.LabelColor;
+            if (Math.Abs(_rotationDegrees) > 0.001f)
+            {
+                canvas.Save();
+                try
+                {
+                    canvas.Rotate(_rotationDegrees, inner.CenterX, inner.CenterY);
+                    _svgDocument.Render(canvas, inner, EffectiveOpacity, currentColor);
+                }
+                finally
+                {
+                    canvas.Restore();
+                }
+            }
+            else
+            {
+                _svgDocument.Render(canvas, inner, EffectiveOpacity, currentColor);
+            }
+
+            return;
+        }
+
+        MacVectorPath rawPath = EnsureParsedPath();
+        if (rawPath.Commands.Count == 0)
             return;
 
         MacVectorPath scaledPath = GetOrBuildScaledPath(rawPath, inner);

@@ -202,6 +202,36 @@ public static class MacUIContext
             _current = ContextState.Empty;
     }
 
+    internal static void SwitchActive(
+        MacWindowRoot root,
+        MacToastManager? toastManager = null,
+        MacNotificationCenter? notificationCenter = null,
+        MacDrawer? drawer = null,
+        IPlatformWindow? window = null,
+        IPlatformHost? host = null)
+    {
+        if (root == null)
+            return;
+
+        lock (Sync)
+        {
+            int token = ++_nextToken;
+            _current = new ContextState(token, root, toastManager, notificationCenter, drawer, window, host);
+        }
+    }
+
+    internal static void ClearIfRoot(MacWindowRoot root)
+    {
+        if (root == null)
+            return;
+
+        lock (Sync)
+        {
+            if (ReferenceEquals(_current.Root, root))
+                _current = ContextState.Empty;
+        }
+    }
+
     internal static ContextState Snapshot()
     {
         lock (Sync)

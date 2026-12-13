@@ -4,7 +4,9 @@ using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Skia;
 using MacUI.Sharp.Theme;
+using SkiaSharp;
 
 namespace MacUI.Sharp.Demo;
 
@@ -597,6 +599,111 @@ public sealed class DemoOverlayHost : MacElement
 /// </summary>
 public static class DemoChrome
 {
+    private static readonly object BrandIconLock = new();
+    private static MacImageSource? _cachedBrandWindowIcon;
+
+    /// <summary>
+    /// Exact Obsidian / Emerald-Teal / Warm-Gold MacUI.Sharp brand logo SVG (synced with docs/public/logo.svg).
+    /// </summary>
+    public const string BrandLogoSvgXml =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"128\" height=\"128\" viewBox=\"0 0 128 128\" fill=\"none\" role=\"img\" aria-label=\"MacUI.Sharp\">\n" +
+        "  <defs>\n" +
+        "    <linearGradient id=\"tile-bg\" x1=\"16\" y1=\"8\" x2=\"112\" y2=\"120\" gradientUnits=\"userSpaceOnUse\">\n" +
+        "      <stop offset=\"0%\" stop-color=\"#1E2129\" />\n" +
+        "      <stop offset=\"55%\" stop-color=\"#13151B\" />\n" +
+        "      <stop offset=\"100%\" stop-color=\"#0B0D11\" />\n" +
+        "    </linearGradient>\n" +
+        "    <linearGradient id=\"tile-rim\" x1=\"64\" y1=\"6\" x2=\"64\" y2=\"122\" gradientUnits=\"userSpaceOnUse\">\n" +
+        "      <stop offset=\"0%\" stop-color=\"#FFFFFF\" stop-opacity=\"0.24\" />\n" +
+        "      <stop offset=\"50%\" stop-color=\"#94A3B8\" stop-opacity=\"0.08\" />\n" +
+        "      <stop offset=\"100%\" stop-color=\"#2DD4BF\" stop-opacity=\"0.22\" />\n" +
+        "    </linearGradient>\n" +
+        "    <radialGradient id=\"ambient-teal\" cx=\"38%\" cy=\"32%\" r=\"60%\">\n" +
+        "      <stop offset=\"0%\" stop-color=\"#14B8A6\" stop-opacity=\"0.34\" />\n" +
+        "      <stop offset=\"100%\" stop-color=\"#14B8A6\" stop-opacity=\"0\" />\n" +
+        "    </radialGradient>\n" +
+        "    <radialGradient id=\"ambient-gold\" cx=\"76%\" cy=\"74%\" r=\"52%\">\n" +
+        "      <stop offset=\"0%\" stop-color=\"#F59E0B\" stop-opacity=\"0.26\" />\n" +
+        "      <stop offset=\"100%\" stop-color=\"#F59E0B\" stop-opacity=\"0\" />\n" +
+        "    </radialGradient>\n" +
+        "    <linearGradient id=\"prism-teal\" x1=\"24\" y1=\"28\" x2=\"86\" y2=\"98\" gradientUnits=\"userSpaceOnUse\">\n" +
+        "      <stop offset=\"0%\" stop-color=\"#5EEAD4\" />\n" +
+        "      <stop offset=\"52%\" stop-color=\"#14B8A6\" />\n" +
+        "      <stop offset=\"100%\" stop-color=\"#0D9488\" />\n" +
+        "    </linearGradient>\n" +
+        "    <linearGradient id=\"prism-gold\" x1=\"62\" y1=\"28\" x2=\"104\" y2=\"98\" gradientUnits=\"userSpaceOnUse\">\n" +
+        "      <stop offset=\"0%\" stop-color=\"#FDE68A\" />\n" +
+        "      <stop offset=\"55%\" stop-color=\"#F59E0B\" />\n" +
+        "      <stop offset=\"100%\" stop-color=\"#EA580C\" />\n" +
+        "    </linearGradient>\n" +
+        "    <linearGradient id=\"glass-pane\" x1=\"42\" y1=\"30\" x2=\"86\" y2=\"86\" gradientUnits=\"userSpaceOnUse\">\n" +
+        "      <stop offset=\"0%\" stop-color=\"#FFFFFF\" stop-opacity=\"0.92\" />\n" +
+        "      <stop offset=\"100%\" stop-color=\"#CBD5E1\" stop-opacity=\"0.78\" />\n" +
+        "    </linearGradient>\n" +
+        "    <clipPath id=\"tile-clip\">\n" +
+        "      <rect x=\"6\" y=\"6\" width=\"116\" height=\"116\" rx=\"28\" />\n" +
+        "    </clipPath>\n" +
+        "  </defs>\n" +
+        "  <rect x=\"6\" y=\"6\" width=\"116\" height=\"116\" rx=\"28\" fill=\"url(#tile-bg)\" />\n" +
+        "  <g clip-path=\"url(#tile-clip)\">\n" +
+        "    <rect x=\"6\" y=\"6\" width=\"116\" height=\"116\" fill=\"url(#ambient-teal)\" />\n" +
+        "    <rect x=\"6\" y=\"6\" width=\"116\" height=\"116\" fill=\"url(#ambient-gold)\" />\n" +
+        "  </g>\n" +
+        "  <rect x=\"7\" y=\"7\" width=\"114\" height=\"114\" rx=\"27\" stroke=\"url(#tile-rim)\" stroke-width=\"2\" />\n" +
+        "  <path d=\"M30 92V40C30 34.48 34.48 30 40 30H45.2C48.8 30 52.12 31.94 53.88 35.08L68.5 61.2L57.8 78.6L46 57.5V92C46 95.31 43.31 98 40 98H36C32.69 98 30 95.31 30 92Z\" fill=\"url(#prism-teal)\" />\n" +
+        "  <path d=\"M98 92V40C98 34.48 93.52 30 88 30H82.8C79.2 30 75.88 31.94 74.12 35.08L60.2 60L70.8 77.6L82 57.5V92C82 95.31 84.69 98 88 98H92C95.31 98 98 95.31 98 92Z\" fill=\"url(#prism-gold)\" />\n" +
+        "  <path d=\"M64 53.5L74.8 72.2C76.2 74.6 74.46 77.6 71.7 77.6H56.3C53.54 77.6 51.8 74.6 53.2 72.2L64 53.5Z\" fill=\"url(#glass-pane)\" />\n" +
+        "  <circle cx=\"96\" cy=\"24\" r=\"3.2\" fill=\"#2DD4BF\" />\n" +
+        "  <circle cx=\"105\" cy=\"24\" r=\"3.2\" fill=\"#F59E0B\" />\n" +
+        "</svg>";
+
+    /// <summary>
+    /// Renders and caches a crisp 64x64 PNG window icon directly from <see cref="BrandLogoSvgXml"/>
+    /// for OS taskbar and titlebar presentation via <see cref="MacWindowRoot.SetWindowIcon"/>.
+    /// </summary>
+    public static MacImageSource GetBrandWindowIcon()
+    {
+        if (_cachedBrandWindowIcon != null)
+            return _cachedBrandWindowIcon;
+
+        lock (BrandIconLock)
+        {
+            if (_cachedBrandWindowIcon != null)
+                return _cachedBrandWindowIcon;
+
+            try
+            {
+                const int iconSize = 64;
+                MacSvgDocument doc = MacSvgDocument.Parse(BrandLogoSvgXml);
+                using SkiaSurfaceHost surfaceHost = SkiaSurfaceHost.CreateSoftware(iconSize, iconSize);
+                using SkiaMacCanvas canvas = surfaceHost.CreateCanvas();
+                canvas.Clear(MacColor.Transparent);
+                doc.Render(canvas, new MacRect(0f, 0f, iconSize, iconSize), opacity: 1f, currentColor: MacColor.White);
+                surfaceHost.Flush();
+
+                using SKImage snapshot = surfaceHost.Surface.Snapshot();
+                using SKData? encoded = snapshot.Encode(SKEncodedImageFormat.Png, 100);
+                if (encoded != null)
+                {
+                    _cachedBrandWindowIcon = MacImageSource.FromBytes(encoded.ToArray(), "macui-sharp-icon.png");
+                    return _cachedBrandWindowIcon;
+                }
+            }
+            catch
+            {
+                // Fall back to a crisp procedural gradient icon if offscreen encoding is unavailable.
+            }
+
+            _cachedBrandWindowIcon = MacImageSource.CreateGradientBitmap(
+                64,
+                64,
+                MacColor.FromHex("#14B8A6"),
+                MacColor.FromHex("#0F172A"),
+                "macui-sharp-icon");
+            return _cachedBrandWindowIcon;
+        }
+    }
+
     public static MacStackPanel CreatePageRoot() =>
         new MacStackPanel(MacOrientation.Vertical, 16f)
             .WithPadding(22f, 18f, 22f, 28f);

@@ -1,6 +1,7 @@
 using System.IO;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Linux;
 using MacUI.Sharp.Localization;
 using MacUI.Sharp.Platform;
@@ -469,6 +470,7 @@ public static class Program
             BorderlessCustomChrome = true,
             Resizable = true,
             StartCentered = true,
+            Icon = DemoChrome.GetBrandWindowIcon(),
             TransitionOptions = new MacWindowTransitionOptions
             {
                 MinimizeEffect = options.InitialMinimizeEffect
@@ -497,10 +499,19 @@ public static class Program
             backendLabel: activeBackendSummary,
             initialLanguage: options.Language);
 
+        IDisposable? configBinding = null;
         try
         {
+            MacDispatcher.Bind(host);
+            MacWindowManager.BindHost(host);
+
+            MacConfig.SetTheme(root.Theme);
+            configBinding = MacConfig.AttachWindow(root, window);
+            root.ThemeChanged += theme => MacConfig.SetTheme(theme);
+
             root.AttachPlatformWindow(window);
             context.BindPlatformWindow(window);
+            MacWindowManager.RegisterExistingWindow(root, window, feedbackHost: null, binding: null, isModal: false, owner: null, ownsWindow: false);
             ShowcaseWindowFactory.UpdateBackendSubtitle(root, activeBackendSummary);
 
             if (options.InitialMinimizeEffect != MacWindowMinimizeEffect.None)
@@ -519,6 +530,11 @@ public static class Program
         }
         finally
         {
+            MacWindowManager.CloseAll();
+            MacWindowManager.UnbindHost();
+            MacDispatcher.CancelAll();
+            MacDispatcher.Unbind();
+            configBinding?.Dispose();
             context.DisposePlatformResources();
         }
     }

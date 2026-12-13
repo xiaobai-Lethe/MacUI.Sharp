@@ -170,6 +170,7 @@ public abstract class MacElement
             if (_isVisible == value)
                 return;
             _isVisible = value;
+            OnVisibilityChanged(_isVisible);
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -193,6 +194,28 @@ public abstract class MacElement
 
     public bool IsHitTestVisible { get; set; } = true;
     public bool IsFocusable { get; set; }
+
+    /// <summary>
+    /// Controls whether Apple's soft outer keyboard focus ring halo is rendered when this element has focus.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool ShowFocusRing { get; set; } = true;
+
+    /// <summary>
+    /// Default corner radius (in DIP) used by <see cref="DrawFocusRing"/> when rendering the keyboard focus halo.
+    /// Defaults to <c>7</c>.
+    /// </summary>
+    public float FocusRingCornerRadius { get; set; } = 7f;
+
+    /// <summary>
+    /// Optional explicit screen-reader accessible name overriding the control's inferred text/label.
+    /// </summary>
+    public string? AccessibilityName { get; set; }
+
+    /// <summary>
+    /// Optional screen-reader help description exposed to OS accessibility frameworks.
+    /// </summary>
+    public string? AccessibilityHelpText { get; set; }
 
     public bool IsHovered { get; internal set; }
     public bool IsPressed { get; internal set; }
@@ -560,11 +583,21 @@ public abstract class MacElement
     protected virtual bool HitTestSelf(MacPoint point) => true;
 
     /// <summary>
-    /// Requests a repaint of this element and bubbles the invalidation to the window root.
+    /// Requests a repaint of this element's arranged <see cref="Bounds"/> (or full window if not yet arranged)
+    /// and bubbles the dirty region to the window root.
     /// </summary>
     public virtual void InvalidateVisual()
     {
-        Parent?.InvalidateVisual();
+        InvalidateVisual(Bounds.IsEmpty ? (MacRect?)null : Bounds);
+    }
+
+    /// <summary>
+    /// Requests a partial or full repaint and propagates <paramref name="dirtyBounds"/> up to the owning
+    /// window root. Passing <see langword="null"/> or an empty rectangle marks the entire viewport dirty.
+    /// </summary>
+    public virtual void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        Parent?.InvalidateVisual(dirtyBounds);
     }
 
     /// <summary>
@@ -664,6 +697,59 @@ public abstract class MacElement
         return opacity >= 0.999f ? color : color.MultiplyOpacity(opacity);
     }
 
+    /// <summary>
+    /// Draws Apple's signature 3px translucent outer keyboard focus ring halo around <paramref name="rect"/>
+    /// when this element is focused, enabled, focusable, and <see cref="ShowFocusRing"/> is <see langword="true"/>.
+    /// </summary>
+    protected void DrawFocusRing(IMacCanvas canvas, MacRect rect, float cornerRadius)
+    {
+        if (canvas == null || !IsFocused || !IsEnabled || !ShowFocusRing || !IsFocusable || rect.IsEmpty)
+            return;
+
+        MacTheme theme = EffectiveTheme;
+        float safeRadius = Math.Max(0f, cornerRadius);
+        MacRect haloRect = rect.Inflate(2.5f, 2.5f);
+        MacCornerRadius haloCorner = new(safeRadius + 2.5f);
+
+        canvas.DrawRoundRect(
+            haloRect,
+            haloCorner,
+            fill: null,
+            stroke: ApplyElementOpacity(theme.FocusRingColor),
+            strokeWidth: 3f,
+            squircle: true);
+    }
+
+    /// <summary>
+    /// Returns the semantic accessibility role reported to OS screen readers (Windows UIA, Linux AT-SPI2).
+    /// </summary>
+    public virtual MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Custom;
+
+    /// <summary>
+    /// Returns the accessible display name reported to OS screen readers.
+    /// </summary>
+    public virtual string GetAccessibilityName() =>
+        !string.IsNullOrEmpty(AccessibilityName) ? AccessibilityName! : (Name ?? string.Empty);
+
+    /// <summary>
+    /// Returns the current accessible value string (such as input text, slider value, or selection label),
+    /// or <see langword="null"/> when not applicable.
+    /// </summary>
+    public virtual string? GetAccessibilityValue() => null;
+
+    /// <summary>
+    /// Returns the toggle/checked state for checkable controls (<see langword="true"/>, <see langword="false"/>,
+    /// or <see langword="null"/> when indeterminate or not checkable).
+    /// </summary>
+    public virtual bool? GetAccessibilityCheckedState() => null;
+
+    /// <summary>
+    /// Called immediately after <see cref="IsVisible"/> changes.
+    /// </summary>
+    protected virtual void OnVisibilityChanged(bool isVisible)
+    {
+    }
+
     public virtual void OnPointerEntered(MacPointerEventArgs e)
     {
     }
@@ -714,6 +800,14 @@ public abstract class MacElement
     public virtual MacRect? GetImeCaretRect() => null;
 
     public virtual void OnFocusChanged(bool isFocused)
+    {
+    }
+
+    /// <summary>
+    /// Receives OS file drag-and-drop notifications routed to this element or bubbled from a descendant.
+    /// Set <see cref="MacFileDropEventArgs.Handled"/> to <see langword="true"/> to stop further bubbling.
+    /// </summary>
+    public virtual void OnFilesDropped(MacFileDropEventArgs e)
     {
     }
 

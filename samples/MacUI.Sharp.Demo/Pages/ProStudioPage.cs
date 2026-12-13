@@ -1,9 +1,11 @@
 using System.Globalization;
+using System.IO;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
@@ -27,9 +29,10 @@ public static class ProStudioPage
         page.Add(DemoChrome.CreatePageTitleHeader(
             DemoStrings.T("进阶控件与实验功能", "Pro & Experimental"),
             DemoStrings.T(
-                "体验窗口最小化动画、系统托盘通知、代码编辑器、属性面板、矢量图标、多级选择器和可折叠三栏布局。",
-                "Try smooth window minimize animations, system tray notifications, a code editor, property inspector, vector icons, and collapsible split panes.")));
+                "体验 V0.2 彩色 SVG、多帧动图、系统文件选择、多窗口、原生控件嵌入，以及窗口动画、代码编辑器、属性面板与三栏布局。",
+                "Explore V0.2 full-color SVG, animated images, native file pickers, child windows, native control hosting, plus minimize animations, code editor, property inspector, and split panes.")));
 
+        page.Add(BuildV02PlatformAndEngineCard(ctx));
         page.Add(BuildExperimentalGenieCard(ctx));
         page.Add(BuildCodeEditorAndKeyRecorderCard(ctx));
         page.Add(BuildPropertyGridAndSvgStudioCard(ctx));
@@ -37,6 +40,572 @@ public static class ProStudioPage
         page.Add(BuildSplitWorkspaceAndStatusBarCard(ctx));
 
         return page;
+    }
+
+    // =========================================================================
+    // Section 0: V0.2 Platform & Engine Live Showcase
+    // =========================================================================
+    private static MacElement BuildV02PlatformAndEngineCard(DemoContext ctx)
+    {
+        // --- Tile 1: Full-Color Multi-Layer SVG vs. Monochrome Vector Icons ---
+        MacSvgIcon colorBrandLogo = MacSvgIcon.FromSvgXml(DemoChrome.BrandLogoSvgXml, 68f);
+        int svgLayers = colorBrandLogo.SvgDocument?.ElementCount ?? 0;
+        int svgGradients = colorBrandLogo.SvgDocument?.GradientCount ?? 0;
+
+        var monoSparkles = new MacSvgIcon(nameof(MacSvgPresets.Sparkles), 26f)
+        {
+            UseStrokeMode = true,
+            StrokeWidth = 1.75f,
+            StrokeColor = MacColor.FromHex("#14B8A6")
+        };
+        var monoLayers = new MacSvgIcon(nameof(MacSvgPresets.Layers), 26f)
+        {
+            UseStrokeMode = true,
+            StrokeWidth = 1.75f,
+            StrokeColor = MacColor.FromHex("#F59E0B")
+        };
+        var monoShield = new MacSvgIcon(nameof(MacSvgPresets.Shield), 26f)
+        {
+            UseStrokeMode = true,
+            StrokeWidth = 1.75f,
+            StrokeColor = MacColor.FromHex("#3B82F6")
+        };
+
+        var monoPairCol = new MacStackPanel(MacOrientation.Vertical, 6f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            new MacLabel(DemoStrings.T("单色线性图标", "Monochrome Icons"), MacTypographyRole.Caption2) { IsSecondary = true },
+            new MacStackPanel(MacOrientation.Horizontal, 10f)
+            {
+                VerticalChildAlignment = MacVerticalAlignment.Center
+            }.AddRange(monoSparkles, monoLayers, monoShield));
+
+        var svgRow = new MacStackPanel(MacOrientation.Horizontal, 16f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            colorBrandLogo,
+            monoPairCol);
+
+        var svgHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            new MacLabel(DemoStrings.T("彩色多层 SVG", "Full-Color SVG"), MacTypographyRole.Headline),
+            new DemoChrome.StatusChip(
+                DemoStrings.F("{0} 图层 · {1} 渐变", "{0} layers · {1} gradients", svgLayers, svgGradients),
+                highlight: true));
+
+        var svgTile = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                svgHeaderRow,
+                svgRow,
+                new MacLabel(
+                    DemoStrings.T(
+                        "直接解析完整 SVG 文档，支持线性/径向渐变、裁剪路径与多图层叠加，也能与经典单色矢量图标混排。",
+                        "Renders multi-layer SVG documents with linear/radial gradients and clip paths right beside monochrome vector icons."),
+                    MacTypographyRole.Caption1)
+                {
+                    IsSecondary = true,
+                    WordWrap = true
+                }),
+            cornerRadius: 10f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        // --- Tile 2: Animated Multi-Frame Image (MacImage + MacAnimatedImageData) ---
+        MacImageSource pulsingBadgeSource = CreatePulsingBadgeImageSource();
+        var animatedBadge = new MacImage(pulsingBadgeSource, MacImageStretch.Uniform)
+        {
+            Width = 76f,
+            Height = 76f,
+            CornerRadius = new MacCornerRadius(16f),
+            UseSquircle = true,
+            PlayAnimation = true
+        };
+
+        var animHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            new MacLabel(DemoStrings.T("多帧动图播放", "Animated Image"), MacTypographyRole.Headline),
+            new DemoChrome.StatusChip(
+                DemoStrings.F("{0} 帧循环", "{0}-Frame Loop", animatedBadge.FrameCount),
+                highlight: false));
+
+        var playPauseBtn = new MacPushButton(
+            DemoStrings.T("暂停动图", "Pause"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small);
+        playPauseBtn.Clicked += () =>
+        {
+            animatedBadge.PlayAnimation = !animatedBadge.PlayAnimation;
+            playPauseBtn.Text = animatedBadge.PlayAnimation
+                ? DemoStrings.T("暂停动图", "Pause")
+                : DemoStrings.T("继续播放", "Play");
+        };
+
+        var resetAnimBtn = new MacPushButton(
+            DemoStrings.T("回到首帧", "Reset"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small);
+        resetAnimBtn.Clicked += () => animatedBadge.ResetAnimation();
+
+        var animControlsCol = new MacStackPanel(MacOrientation.Vertical, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            new MacLabel(
+                DemoStrings.T(
+                    "由 4 帧渐变像素序列实时驱动，兼容多帧 GIF 与动态 WebP。",
+                    "Driven live by a 4-frame procedural gradient sequence — works seamlessly with animated GIF & WebP."),
+                MacTypographyRole.Caption1)
+            {
+                IsSecondary = true,
+                WordWrap = true
+            },
+            new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f).AddRange(playPauseBtn, resetAnimBtn));
+
+        var animContentGrid = new MacGrid { ColumnSpacing = 14f };
+        animContentGrid.Columns.Add(MacGridLength.Auto);
+        animContentGrid.Columns.Add(MacGridLength.Star(1f));
+        animContentGrid.Rows.Add(MacGridLength.Auto);
+        animContentGrid.Add(animatedBadge, 0, 0);
+        animContentGrid.Add(animControlsCol, 0, 1);
+
+        var animTile = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                animHeaderRow,
+                animContentGrid),
+            cornerRadius: 10f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        // --- Tile 3: OS Native File Picker & Multi-Window Child Window ---
+        var pickerReadout = new MacLabel(
+            DemoStrings.T(
+                "尚未选择文件 · 快捷键：Ctrl+Shift+D 切换深浅色，Ctrl+Shift+G 切换液态玻璃",
+                "No file picked yet · Hotkeys: Ctrl+Shift+D Dark Mode, Ctrl+Shift+G Liquid Glass"),
+            MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        var openFileBtn = new MacPushButton(
+            DemoStrings.T("打开文件", "Open File"),
+            MacButtonVariant.Primary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Folder
+        };
+        openFileBtn.Clicked += () =>
+        {
+            if (!MacFileDialog.HasProvider)
+            {
+                ctx.ToastManager.Show(
+                    DemoStrings.T("当前为离线环境，桌面窗口运行时可直接打开系统文件选择器。", "Native file pickers are available when running in a desktop window."),
+                    MacAlertSeverity.Info,
+                    3.0);
+                return;
+            }
+
+            var filters = new[]
+            {
+                new MacFileDialogFilter(DemoStrings.T("常用图片", "Images"), "png", "jpg", "jpeg", "gif", "webp", "svg"),
+                new MacFileDialogFilter(DemoStrings.T("代码与文本", "Code & Text"), "cs", "json", "md", "txt"),
+                new MacFileDialogFilter(DemoStrings.T("所有文件", "All Files"), "*")
+            };
+
+            MacFileDialogResult result = MacFileDialog.OpenFile(
+                title: DemoStrings.T("选择一个文件", "Choose a File"),
+                filters: filters);
+
+            if (result.Confirmed && !string.IsNullOrEmpty(result.FirstPath))
+            {
+                string fileName = Path.GetFileName(result.FirstPath!);
+                pickerReadout.Text = DemoStrings.F("已选文件：{0}", "Selected file: {0}", result.FirstPath!);
+                ctx.ToastManager.Success(DemoStrings.F("已选择文件：{0}", "Opened file: {0}", fileName));
+            }
+            else
+            {
+                ctx.ToastManager.Show(
+                    DemoStrings.T("已取消文件选择。", "File selection cancelled."),
+                    MacAlertSeverity.Info,
+                    2.0);
+            }
+        };
+
+        var pickFolderBtn = new MacPushButton(
+            DemoStrings.T("选择文件夹", "Pick Folder"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Folder
+        };
+        pickFolderBtn.Clicked += () =>
+        {
+            if (!MacFileDialog.HasProvider)
+            {
+                ctx.ToastManager.Show(
+                    DemoStrings.T("当前为离线环境，桌面窗口运行时可直接打开系统文件夹选择器。", "Native folder pickers are available when running in a desktop window."),
+                    MacAlertSeverity.Info,
+                    3.0);
+                return;
+            }
+
+            MacFileDialogResult result = MacFileDialog.OpenFolder(
+                title: DemoStrings.T("选择一个文件夹", "Choose a Folder"));
+
+            if (result.Confirmed && !string.IsNullOrEmpty(result.FirstPath))
+            {
+                pickerReadout.Text = DemoStrings.F("已选目录：{0}", "Selected folder: {0}", result.FirstPath!);
+                ctx.ToastManager.Success(DemoStrings.F("已选择目录：{0}", "Picked folder: {0}", result.FirstPath!));
+            }
+            else
+            {
+                ctx.ToastManager.Show(
+                    DemoStrings.T("已取消文件夹选择。", "Folder selection cancelled."),
+                    MacAlertSeverity.Info,
+                    2.0);
+            }
+        };
+
+        int childWindowCounter = 0;
+        var childWindowBtn = new MacPushButton(
+            DemoStrings.T("打开独立子窗口", "Open Child Window"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Layers
+        };
+        childWindowBtn.Clicked += () =>
+        {
+            if (MacWindowManager.Host == null)
+            {
+                ctx.ToastManager.Show(
+                    DemoStrings.T("独立子窗口需要在桌面窗口模式下体验。", "Open Child Window requires an interactive desktop window session."),
+                    MacAlertSeverity.Info,
+                    2.8);
+                return;
+            }
+
+            int number = ++childWindowCounter;
+            var childOptions = new MacWindowOptions
+            {
+                Title = DemoStrings.F("独立子窗口 #{0}", "Child Window #{0}", number),
+                Width = 480,
+                Height = 320,
+                MinWidth = 360,
+                MinHeight = 240,
+                BorderlessCustomChrome = true,
+                Resizable = true,
+                StartCentered = true,
+                Icon = DemoChrome.GetBrandWindowIcon(),
+                Backdrop = MacConfig.Backdrop
+            };
+
+            MacWindowManager.Open(
+                childOptions,
+                childRoot =>
+                {
+                    var childThemeBtn = new MacPushButton(
+                        DemoStrings.T("同步切换深浅色", "Toggle Dark Mode"),
+                        MacButtonVariant.Primary,
+                        ControlSize.Small)
+                    {
+                        Icon = MacIconGlyph.Moon
+                    };
+                    childThemeBtn.Clicked += () => MacConfig.ToggleDarkMode();
+
+                    var childCloseBtn = new MacPushButton(
+                        DemoStrings.T("关闭子窗口", "Close Window"),
+                        MacButtonVariant.Secondary,
+                        ControlSize.Small);
+                    childCloseBtn.Clicked += () => childRoot.AttachedWindow?.Close();
+
+                    return new MacCard(
+                        DemoStrings.F("欢迎来到独立子窗口 #{0}", "Welcome to Child Window #{0}", number),
+                        DemoStrings.T("与主窗口实时共享主题、语言与强调色", "Shares live theme, language, and accent with the main window"))
+                    {
+                        Content = new MacStackPanel(MacOrientation.Vertical, 12f).AddRange(
+                            new MacLabel(
+                                DemoStrings.T(
+                                    "由 MacWindowManager 创建并托管，关闭时自动释放资源，无需手写窗口生命周期样板代码。",
+                                    "Managed by MacWindowManager with automatic theme sync and clean resource disposal on close."),
+                                MacTypographyRole.Body)
+                            {
+                                IsSecondary = true,
+                                WordWrap = true
+                            },
+                            new MacStackPanel(MacOrientation.Horizontal, 10f)
+                            {
+                                VerticalChildAlignment = MacVerticalAlignment.Center
+                            }.AddRange(childThemeBtn, childCloseBtn))
+                    }.WithMargin(18f);
+                },
+                owner: ctx.Root);
+
+            pickerReadout.Text = DemoStrings.F(
+                "当前已打开 {0} 个托管窗口（主窗口与子窗口主题实时联动）",
+                "{0} managed windows open (theme synced across windows)",
+                MacWindowManager.Windows.Count);
+            ctx.ToastManager.Success(DemoStrings.F("已打开独立子窗口 #{0}。", "Opened Child Window #{0}.", number));
+        };
+
+        var pickerAndWindowTile = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 10f).AddRange(
+                new MacLabel(DemoStrings.T("系统文件选择与多窗口", "Native Pickers & Multi-Window"), MacTypographyRole.Headline),
+                new MacLabel(
+                    DemoStrings.T(
+                        "直接调用操作系统原生文件与目录对话框，或拉起与主窗口同步主题的独立子窗口。",
+                        "Invoke native OS file/folder pickers or spawn secondary windows synchronized with the main window theme."),
+                    MacTypographyRole.Caption1)
+                {
+                    IsSecondary = true,
+                    WordWrap = true
+                },
+                new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f).AddRange(openFileBtn, pickFolderBtn, childWindowBtn),
+                pickerReadout),
+            cornerRadius: 10f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        // --- Tile 4: Native Control Host Preview (WebView2 / VLC / Child Window Slot) ---
+        var nativeHostPreview = new MacNativeControlHost(
+            placeholderText: DemoStrings.T(
+                "原生控件槽位（可嵌入 WebView2 / VLC / 原生子窗口）",
+                "Native Control Slot (WebView2 / VLC / Child Window)"))
+        {
+            Height = 112f,
+            CornerRadius = 10f
+        };
+
+        var nativeHostTile = new ThemedSurfaceBox(
+            new MacStackPanel(MacOrientation.Vertical, 8f).AddRange(
+                new MacStackPanel(MacOrientation.Horizontal, 8f)
+                {
+                    VerticalChildAlignment = MacVerticalAlignment.Center
+                }.AddRange(
+                    new MacLabel(DemoStrings.T("原生控件嵌入预览", "Native Control Host"), MacTypographyRole.Headline),
+                    new MacTag("HWND / X11", MacTagColor.Blue)),
+                nativeHostPreview,
+                new MacLabel(
+                    DemoStrings.T(
+                        "自动按布局和高分屏比例同步物理像素区域；未挂载句柄或离线渲染时显示占位预览。",
+                        "Automatically syncs HiDPI physical pixel bounds; displays a clean preview card when detached."),
+                    MacTypographyRole.Caption1)
+                {
+                    IsSecondary = true,
+                    WordWrap = true
+                }),
+            cornerRadius: 10f,
+            useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        // --- Row 3: Dirty-Rect Partial Repaint & Accessibility Tree Live Readout ---
+        var partialRepaintSwitch = new MacSwitch(
+            ctx.Root.EnablePartialRepaint,
+            DemoStrings.T("局部脏矩形重绘", "Partial Repaint"),
+            ControlSize.Small);
+        partialRepaintSwitch.SnapAnimation();
+
+        var telemetryLabel = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        void RefreshEngineReadout()
+        {
+            var a11yBuilder = new MacAccessibilityTreeBuilder(ctx.Root);
+            MacAccessibilityNode rootNode = a11yBuilder.BuildAccessibilityTree();
+            int nodeCount = CountAccessibilityNodes(rootNode);
+            string repaintState = ctx.Root.EnablePartialRepaint
+                ? DemoStrings.T("已开启", "Enabled")
+                : DemoStrings.T("全量重绘", "Full Repaint");
+            string lastMode = ctx.Root.LastFrameWasPartialRepaint
+                ? DemoStrings.T("上一帧：局部裁剪", "Last frame: Partial")
+                : DemoStrings.T("上一帧：全屏", "Last frame: Full");
+
+            telemetryLabel.Text = DemoStrings.F(
+                "脏矩形重绘：{0}（累计 {1} 帧局部刷新 · {2}）  ·  无障碍辅助树：{3} 个可见节点",
+                "Dirty-Rect Repaint: {0} ({1} partial frames · {2})  ·  Accessibility Tree: {3} live nodes",
+                repaintState,
+                ctx.Root.PartialRepaintFrameCount,
+                lastMode,
+                nodeCount);
+        }
+
+        partialRepaintSwitch.Toggled += enabled =>
+        {
+            ctx.Root.EnablePartialRepaint = enabled;
+            RefreshEngineReadout();
+        };
+
+        var refreshStatsBtn = new MacPushButton(
+            DemoStrings.T("刷新读数", "Refresh"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Info
+        };
+        refreshStatsBtn.Clicked += () =>
+        {
+            RefreshEngineReadout();
+            ctx.ToastManager.Show(
+                DemoStrings.T("已更新局部重绘与无障碍树统计。", "Updated partial repaint & accessibility tree readout."),
+                MacAlertSeverity.Info,
+                1.8);
+        };
+
+        RefreshEngineReadout();
+
+        var telemetryRowGrid = new MacGrid { ColumnSpacing = 12f };
+        telemetryRowGrid.Columns.Add(MacGridLength.Auto);
+        telemetryRowGrid.Columns.Add(MacGridLength.Star(1f));
+        telemetryRowGrid.Columns.Add(MacGridLength.Auto);
+        telemetryRowGrid.Rows.Add(MacGridLength.Auto);
+        telemetryRowGrid.Add(partialRepaintSwitch, 0, 0);
+        telemetryRowGrid.Add(telemetryLabel, 0, 1);
+        telemetryRowGrid.Add(refreshStatsBtn, 0, 2);
+
+        var telemetryStrip = new FirstRenderTelemetryBox(telemetryRowGrid, RefreshEngineReadout)
+        {
+            Padding = new MacThickness(14f, 10f)
+        };
+
+        var cardBody = new MacStackPanel(MacOrientation.Vertical, 12f).AddRange(
+            DemoChrome.CreateTwoColumnGrid(svgTile, animTile, 14f),
+            DemoChrome.CreateTwoColumnGrid(pickerAndWindowTile, nativeHostTile, 14f),
+            telemetryStrip);
+
+        return new MacCard(
+            DemoStrings.T("V0.2 新能力体验", "V0.2 Platform & Engine"),
+            DemoStrings.T(
+                "彩色多层 SVG、多帧动图、系统原生文件选择、独立子窗口、原生控件嵌入与无障碍/局部重绘状态",
+                "Full-color SVG, animated images, native file pickers, child windows, native control host & live engine stats"))
+        {
+            Content = cardBody
+        };
+    }
+
+    private static MacImageSource CreatePulsingBadgeImageSource()
+    {
+        const int size = 76;
+        const int frameCount = 4;
+        var frames = new MacAnimatedImageFrame[frameCount];
+
+        MacColor obsidian = MacColor.FromHex("#111622");
+        MacColor teal = MacColor.FromHex("#14B8A6");
+        MacColor mint = MacColor.FromHex("#5EEAD4");
+        MacColor gold = MacColor.FromHex("#F59E0B");
+
+        for (int f = 0; f < frameCount; f++)
+        {
+            double phase = f * (Math.PI * 0.5);
+            double pulse = 0.5 + 0.5 * Math.Sin(phase);
+            double ringRadius = 0.24 + 0.14 * pulse;
+            byte[] pixels = new byte[size * size * 4];
+
+            for (int y = 0; y < size; y++)
+            {
+                double ny = (double)y / (size - 1);
+                int row = y * size * 4;
+
+                for (int x = 0; x < size; x++)
+                {
+                    double nx = (double)x / (size - 1);
+                    double dx = nx - 0.5;
+                    double dy = ny - 0.5;
+                    double dist = Math.Sqrt(dx * dx + dy * dy);
+
+                    MacColor c = MacColor.Lerp(obsidian, MacColor.FromHex("#1B2436"), ny);
+
+                    double tealGlow = Math.Exp(-((nx - (0.34 + 0.08 * pulse)) * (nx - (0.34 + 0.08 * pulse)) +
+                                                 (ny - 0.36) * (ny - 0.36)) * 8.5);
+                    c = MacColor.Lerp(c, teal, tealGlow * (0.55 + 0.30 * pulse));
+
+                    double goldGlow = Math.Exp(-((nx - (0.68 - 0.08 * pulse)) * (nx - (0.68 - 0.08 * pulse)) +
+                                                 (ny - 0.66) * (ny - 0.66)) * 9.5);
+                    c = MacColor.Lerp(c, gold, goldGlow * (0.42 + 0.28 * (1.0 - pulse)));
+
+                    double ringDist = Math.Abs(dist - ringRadius);
+                    double ringMask = Math.Exp(-(ringDist * ringDist) * 260.0);
+                    c = MacColor.Lerp(c, mint, ringMask * 0.72);
+
+                    double coreMask = Math.Exp(-(dist * dist) * 42.0);
+                    c = MacColor.Lerp(c, MacColor.White, coreMask * (0.28 + 0.22 * pulse));
+
+                    int idx = row + x * 4;
+                    pixels[idx + 0] = c.B;
+                    pixels[idx + 1] = c.G;
+                    pixels[idx + 2] = c.R;
+                    pixels[idx + 3] = 255;
+                }
+            }
+
+            frames[f] = new MacAnimatedImageFrame(pixels, size, size, durationMs: 320);
+        }
+
+        return MacImageSource.FromAnimatedData(new MacAnimatedImageData(frames, repetitionCount: 0), "v02-pulsing-badge");
+    }
+
+    private static int CountAccessibilityNodes(MacAccessibilityNode node)
+    {
+        int total = 1;
+        for (int i = 0; i < node.Children.Count; i++)
+            total += CountAccessibilityNodes(node.Children[i]);
+        return total;
+    }
+
+    private sealed class FirstRenderTelemetryBox : MacElement
+    {
+        private readonly Action _onFirstRender;
+        private bool _refreshedOnce;
+
+        public FirstRenderTelemetryBox(MacElement content, Action onFirstRender)
+        {
+            _onFirstRender = onFirstRender;
+            AddChild(content);
+        }
+
+        protected override void OnRender(IMacCanvas canvas)
+        {
+            if (!_refreshedOnce)
+            {
+                _refreshedOnce = true;
+                _onFirstRender();
+            }
+
+            if (Bounds.IsEmpty)
+                return;
+
+            MacTheme theme = EffectiveTheme;
+            MacColor fill = theme.IsDark
+                ? MacColor.FromRgba(255, 255, 255, 0.045)
+                : MacColor.FromRgba(0, 0, 0, 0.028);
+            MacColor border = theme.IsDark
+                ? MacColor.FromRgba(255, 255, 255, 0.12)
+                : theme.BorderLow;
+
+            canvas.DrawRoundRect(
+                Bounds,
+                new MacCornerRadius(10f),
+                new MacSolidBrush(ApplyElementOpacity(fill)),
+                stroke: ApplyElementOpacity(border),
+                strokeWidth: 1f,
+                squircle: true);
+        }
     }
 
     // =========================================================================

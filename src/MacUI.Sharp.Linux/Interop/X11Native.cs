@@ -69,6 +69,7 @@ public static class X11Native
     // Selection & Predefined Atoms
     public const long CurrentTime = 0L;
     public const int XA_ATOM = 4;
+    public const int XA_CARDINAL = 6;
     public const int XA_STRING = 31;
 
     // X11 Modifier Masks
@@ -619,6 +620,24 @@ public static class X11Native
 
     [DllImport(LibX11)]
     public static extern int XResizeWindow(IntPtr display, IntPtr window, uint width, uint height);
+
+    [DllImport(LibX11)]
+    public static extern int XMoveResizeWindow(IntPtr display, IntPtr window, int x, int y, uint width, uint height);
+
+    [DllImport(LibX11)]
+    public static extern int XReparentWindow(IntPtr display, IntPtr window, IntPtr parent, int x, int y);
+
+    [DllImport(LibX11)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XTranslateCoordinates(
+        IntPtr display,
+        IntPtr srcWindow,
+        IntPtr destWindow,
+        int srcX,
+        int srcY,
+        out int destX,
+        out int destY,
+        out IntPtr childReturn);
 
     [DllImport(LibX11)]
     public static extern int XGetWindowAttributes(IntPtr display, IntPtr window, out XWindowAttributes attributes);

@@ -1,4 +1,5 @@
 using System.IO;
+using MacUI.Sharp.Abstractions;
 
 namespace MacUI.Sharp.Primitives;
 
@@ -24,7 +25,8 @@ public sealed class MacImageSource
         byte[]? bgraPixels,
         int pixelWidth,
         int pixelHeight,
-        string? sourceName)
+        string? sourceName,
+        MacAnimatedImageData? animatedData = null)
     {
         CacheId = Guid.NewGuid();
         EncodedBytes = encodedBytes;
@@ -32,7 +34,13 @@ public sealed class MacImageSource
         PixelWidth = pixelWidth;
         PixelHeight = pixelHeight;
         SourceName = sourceName;
+        AnimatedData = animatedData;
     }
+
+    /// <summary>
+    /// Optional pluggable multi-frame image decoder (auto-registered by <c>MacUI.Sharp.Skia</c> via <c>SKCodec</c>).
+    /// </summary>
+    public static IMacAnimatedImageDecoder? AnimatedDecoder { get; set; }
 
     public Guid CacheId { get; }
     public byte[]? EncodedBytes { get; }
@@ -40,9 +48,48 @@ public sealed class MacImageSource
     public int PixelWidth { get; }
     public int PixelHeight { get; }
     public string? SourceName { get; }
+    public MacAnimatedImageData? AnimatedData { get; }
 
     public bool IsRawBgra => BgraPixels != null && PixelWidth > 0 && PixelHeight > 0;
     public bool IsEncoded => EncodedBytes != null && EncodedBytes.Length > 0;
+    public bool IsAnimated => AnimatedData != null && AnimatedData.FrameCount > 1;
+
+    /// <summary>
+    /// Creates an animated <see cref="MacImageSource"/> directly from decoded animation frames.
+    /// </summary>
+    public static MacImageSource FromAnimatedData(MacAnimatedImageData animatedData, string? sourceName = null)
+    {
+        if (animatedData == null || animatedData.FrameCount == 0)
+            throw new ArgumentException("Animated image data must contain at least one frame.", nameof(animatedData));
+
+        MacAnimatedImageFrame first = animatedData.Frames[0];
+        return new MacImageSource(null, first.BgraPixels, first.Width, first.Height, sourceName, animatedData);
+    }
+
+    /// <summary>
+    /// Attempts to decode multi-frame animation data (GIF / animated WebP) from this source's encoded bytes.
+    /// </summary>
+    public bool TryGetAnimatedData(out MacAnimatedImageData? animatedData)
+    {
+        if (AnimatedData != null && AnimatedData.FrameCount > 1)
+        {
+            animatedData = AnimatedData;
+            return true;
+        }
+
+        IMacAnimatedImageDecoder? decoder = AnimatedDecoder;
+        if (decoder != null && EncodedBytes != null && EncodedBytes.Length > 0 &&
+            decoder.TryDecode(EncodedBytes, out MacAnimatedImageData? decoded) &&
+            decoded != null &&
+            decoded.FrameCount > 1)
+        {
+            animatedData = decoded;
+            return true;
+        }
+
+        animatedData = null;
+        return false;
+    }
 
     public static MacImageSource FromBytes(byte[] encodedBytes, string? sourceName = null)
     {

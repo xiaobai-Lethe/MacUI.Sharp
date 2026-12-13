@@ -70,7 +70,7 @@ flowchart TD
 
 - **ANGLE EGL（`RenderBackendType.AngleEgl`）**：通过 `Avalonia.Angle.Windows.Natives` 随包分发的 `av_libGLESv2.dll` / `av_libEGL.dll`，将 OpenGL ES / EGL 调用翻译为原生 **Direct3D 11** 指令，再绑定至 SkiaSharp `GRContext.CreateGl(GRGlInterface.CreateAngle())`。在 Windows 上具备最稳定的驱动兼容性、低功耗与高帧率表现。
 - **原生 WGL（`RenderBackendType.Wgl`）**：使用 `opengl32.dll` 与 `gdi32.dll` 创建双缓冲 OpenGL 渲染上下文并校验 `GL_RENDERER`（黑名单过滤 `Microsoft Basic Render Driver`），绑定至 `GRContext.CreateGl()`。
-- **Vulkan 探测（`Win32VulkanProbe`）**：动态加载 `vulkan-1.dll` 并检查 `vkCreateInstance` 与物理设备可用性，为未来全面启用 Skia Vulkan 管线提供运行时能力检测与诊断信息。
+- **Vulkan 探测与桥接（`Win32VulkanProbe` / `Win32VulkanPresenter`）**：动态加载 `vulkan-1.dll` 并校验 `vkCreateInstance`、`vkEnumeratePhysicalDevices`、驱动黑名单与 `vkCreateWin32SurfaceKHR` 导出，将详细诊断信息写入 `BackendSelectionResult`，当宿主运行时或 GPU 不支持 Vulkan Swapchain 时平滑回退至 ANGLE / WGL / 软件渲染。
 - **GDI `DIBSection` 软件兜底（`RenderBackendType.Software`）**：使用 `CreateDIBSection` 分配 32 位 BGRA 顶向下位图共享内存，直接包装为 `SKSurface.Create(info, pixelPtr, rowBytes)`，帧末调用 `BitBlt` 提交到窗口 `HDC`。**零 GPU 依赖，100% 可在 RDP、Server Core 和虚拟机中运行。**
 
 ### 2.4 Win32 `Imm32` 中文 / CJK 输入法与候选窗跟随
@@ -104,6 +104,20 @@ flowchart TD
 
 - **原生高刷自动探测**：调用 `Win32Native.QueryPrimaryMonitorRefreshRate()`（钳制在 `30–240 Hz`）；当 `MacPlatformOptions.TargetFps <= 0` 时自动匹配显示器原生刷新率（60 / 120 / 144 / 240 Hz）。
 - **按需休眠（`RenderOnDemand = true`）**：每轮循环先 `PeekMessageW` 排空原生消息并消费跨线程 `PostToUiThread` 队列，随后检查 `HasAnyPendingRender()`（查询窗口脏状态及 `MacWindowRoot.HasPendingRender`）。当无待绘帧且 UI 队列为空时，调用 **`MsgWaitForMultipleObjects(0, IntPtr.Zero, false, 100, QS_ALLINPUT)`** 进入内核级零 CPU 占用等待，任一输入事件或 `WM_MACUI_WAKE` 唤醒消息均可立即打断休眠。
+
+### 2.8 V0.2 Windows 原生桌面扩展（对话框、拖放、材质、进度、嵌入与 UIA）
+
+V0.2 在 `MacUI.Sharp.Win32` 中新增了完整的 Windows 桌面集成能力：
+
+- **系统文件对话框（`Win32FileDialogProvider`）**：通过 `comdlg32.dll`（`GetOpenFileNameW` / `GetSaveFileNameW`）与 `shell32.dll`（`SHBrowseForFolderW`）响应 `MacFileDialog`。
+- **拖放与关闭拦截**：接入 `WM_DROPFILES` 文件拖放并向上冒泡 `MacFileDropEventArgs`；在 `WM_CLOSE` 前触发可取消的 `Closing` 事件。
+- **图标、任务栏进度、系统材质与主题监听**：
+  - `SetWindowIcon` 构造 32×32 / 16×16 `HICON` 并通过 `WM_SETICON` 绑定至窗口与任务栏；
+  - `SetTaskbarProgress` 通过 `ITaskbarList3` COM vtable 驱动任务栏进度条；
+  - `SetBackdrop` 接入 Windows 11 DWM 系统材质（`Mica`、`MicaAlt` / `Tabbed`、`Acrylic`）；
+  - `Win32SystemThemeProvider` 读取并监控注册表 `AppsUseLightTheme` 变更。
+- **原生子控件嵌入（`Win32NativeChildHost`）**：将 WebView2、VLC 等外部 `HWND` 以 `WS_CHILD | WS_CLIPSIBLINGS` 挂载到 `MacNativeControlHost` 并自动同步物理像素位置。
+- **UI Automation 无障碍（`Win32AccessibilityProvider`）**：实现 `IRawElementProviderSimple` / `IRawElementProviderFragment` / `IRawElementProviderFragmentRoot` COM 接口，把 `MacAccessibilityTreeBuilder` 树暴露给 Windows 旁白与辅助工具。
 
 ---
 
@@ -162,6 +176,15 @@ Linux X11 宿主直接通过 P/Invoke 调用 `libX11.so.6`，不依赖 GTK 或 Q
 
 与 Win32 宿主类似，`LinuxPlatformHost` 在 `RenderOnDemand = true` 且无待绘制窗口、无挂起 `XPending` 事件及无 UI 线程任务时，调用 `X11Native.TryWaitForDisplayEvent(_display, idleWaitMs)` 对 X11 连接描述符执行阻塞等待（不支持时短暂 `Thread.Sleep`），大幅降低桌面静止时的 CPU 占用与笔记本功耗。
 
+### 3.7 V0.2 Linux 原生桌面扩展（对话框、XDND、AT-SPI2 与可选 Wayland）
+
+V0.2 为 `MacUI.Sharp.Linux` 补齐了与 Windows 对齐的桌面原生集成，并新增了可选的原生 Wayland 宿主：
+
+- **文件对话框与文件拖放**：`LinuxFileDialogProvider` 自动探测调用 `zenity` / `kdialog`；`X11Window` 接入 `XDND` 协议解码 `file://` URI 列表触发 `FilesDropped`。
+- **窗口图标、模糊背景与系统主题**：`SetWindowIcon` 写入 EWMH `_NET_WM_ICON`；`SetBackdrop` 支持 KDE/KWin 模糊背景属性；`LinuxSystemThemeProvider` 按序探测 `GTK_THEME`、XDG Desktop Portal 与 `gsettings` 深浅色偏好。
+- **原生子窗口与 AT-SPI2 无障碍**：`X11NativeChildHost` 通过 `XReparentWindow` / `XMoveResizeWindow` 嵌入原生 X11 子窗口；`LinuxAccessibilityBridge` 将 `IMacAccessibilityProvider` 语义树映射为 AT-SPI2 角色、状态集与 D-Bus 对象路径。
+- **原生 Wayland 可选启用（`WaylandWindow`）**：设置 `MacPlatformOptions.PreferWayland = true`（或调用 `MacApp.Create().PreferWayland()`）时，在可用 Wayland 会话下通过 `libwayland-client` 创建支持每像素透明与 `WaylandEgl` / `WaylandShm` 的原生 Wayland 窗口；无 Wayland 环境时自动无缝回退至 X11 窗口。
+
 ---
 
 ## 4. 查看运行时后端诊断信息
@@ -190,12 +213,11 @@ foreach (var attempt in diagnostics.Attempts)
 
 ---
 
-## 5. 平台能力矩阵与未来演进路线图
+## 5. 平台能力矩阵与演进路线图
 
 | 目标平台 / 能力 | 当前状态 | 说明 / 规划方向 |
 | :--- | :--- | :--- |
-| Windows Win32 (ANGLE / WGL / DIBSection) | ✅ 已实现 | 完整支持无边框自绘、Per-Monitor V2 DPI、`Imm32` IME 候选跟随、`Win32TrayIcon`、`Win32GenieAnimator` 与按需休眠 |
-| Linux X11 (EGL / GLX / XPutImage) | ✅ 已实现 | 完整支持 32-bit ARGB、Motif/EWMH、`XIM` UTF-8 中文输入、`LinuxTrayIcon`、`X11GenieAnimator` 与按需等待 |
-| Linux 原生 Wayland (`libwayland-client`) | 🗺️ 规划中 | 通过 `xdg-shell`、`xdg-decoration`、`wl_egl` 与 `wl_shm` 消除 XWayland 分数缩放模糊 |
-| 原生 Vulkan Skia 渲染API | 🔬 探测就绪 | 基于 `Win32VulkanProbe` / `X11VulkanProbe` 接入 Skia `GRVkBackendContext` Swapchain |
-| macOS Cocoa / Metal 宿主 | 🗺️ 规划中 | 复用同一套 `MacUI.Sharp` 控件树，对接 `NSWindow` + `CAMetalLayer` 实现原生三端同构 |
+| Windows Win32 (`ANGLE` / `WGL` / `DIBSection`) | ✅ 已实现 | 完整支持无边框自绘、Per-Monitor V2 DPI、`Imm32` IME、文件对话框、拖放、Mica/Acrylic 材质、任务栏进度、`Win32NativeChildHost`、`Win32AccessibilityProvider`（UIA）、系统托盘与 Genie 动画 |
+| Linux X11 (`EGL` / `GLX` / `XPutImage`) | ✅ 已实现 | 完整支持 32-bit ARGB、Motif/EWMH、`XIM` 中文输入、`zenity`/`kdialog` 对话框、`XDND` 拖放、`_NET_WM_ICON`、`X11NativeChildHost`、`LinuxAccessibilityBridge`（AT-SPI2）、系统托盘与 Genie 动画 |
+| Linux 原生 Wayland (`libwayland-client`) | ✅ 可选启用 | 通过 `MacApp.Create().PreferWayland()` 启用 `WaylandWindow`（`WaylandEgl` / `WaylandShm`），支持每像素透明、系统主题监听与 AT-SPI2，不可用时自动回退 X11 |
+| 原生 Vulkan Skia 渲染API | 🔬 探测与桥接就绪 | `Win32VulkanPresenter` / `X11VulkanProbe` 已实现硬件、黑名单与表面导出诊断，并在不支持时自动回退 ANGLE / EGL / 软件渲染 |

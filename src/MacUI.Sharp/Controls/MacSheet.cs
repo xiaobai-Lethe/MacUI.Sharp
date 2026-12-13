@@ -210,4 +210,17 @@ public class MacSheet : MacElement
                 roundCap: false);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Dialog;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_title))
+            return _title!;
+        return Name ?? string.Empty;
+    }
+
+    public override string? GetAccessibilityValue() => _subtitle;
 }

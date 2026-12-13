@@ -27,7 +27,8 @@
 | **`MacUI.Sharp`** | 核心框架、主题、布局、125 个控件与统一封装 | `dotnet add package MacUI.Sharp --prerelease` |
 | **`MacUI.Sharp.Skia`** | SkiaSharp 渲染后端、超椭圆圆角与毛玻璃效果 | `dotnet add package MacUI.Sharp.Skia --prerelease` |
 | **`MacUI.Sharp.Win32`** | Windows 原生窗口、高分屏、IME 与系统托盘 | `dotnet add package MacUI.Sharp.Win32 --prerelease` |
-| **`MacUI.Sharp.Linux`** | Linux X11 原生窗口、DPI 缩放、XIM 与系统托盘 | `dotnet add package MacUI.Sharp.Linux --prerelease` |
+| **`MacUI.Sharp.Linux`** | Linux X11 / Wayland 原生窗口、DPI 缩放、XIM 与系统托盘 | `dotnet add package MacUI.Sharp.Linux --prerelease` |
+| **`MacUI.Sharp.Templates`** | 官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`） | `dotnet new install MacUI.Sharp.Templates::0.2.0-rc.1` |
 
 ### 快速上手
 
@@ -55,7 +56,7 @@ MacApp.Create()
         var toastBtn = new MacPushButton("弹出提示", MacButtonVariant.Primary);
         toastBtn.Clicked += () => MacMessage.Success("你好，MacUI.Sharp！");
 
-        return new MacCard("欢迎使用 MacUI.Sharp", "V0.1-RC")
+        return new MacCard("欢迎使用 MacUI.Sharp", "V0.2-RC")
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                 .AddRange(darkSwitch, toastBtn)
@@ -92,7 +93,8 @@ MacApp.Create()
 | **`MacUI.Sharp`** | Core framework, themes, layouts, 125 controls, and unified facades | `dotnet add package MacUI.Sharp --prerelease` |
 | **`MacUI.Sharp.Skia`** | SkiaSharp rendering backend, Apple Squircles, and Liquid Glass blur | `dotnet add package MacUI.Sharp.Skia --prerelease` |
 | **`MacUI.Sharp.Win32`** | Native Windows (Win32) windowing, Per-Monitor V2 HiDPI, IME & tray | `dotnet add package MacUI.Sharp.Win32 --prerelease` |
-| **`MacUI.Sharp.Linux`** | Native Linux (X11) windowing, DPI scaling, XIM & tray | `dotnet add package MacUI.Sharp.Linux --prerelease` |
+| **`MacUI.Sharp.Linux`** | Native Linux (X11 / Wayland) windowing, DPI scaling, XIM & tray | `dotnet add package MacUI.Sharp.Linux --prerelease` |
+| **`MacUI.Sharp.Templates`** | Official `dotnet new` project templates (`macui-app` / `macui-mvvm`) | `dotnet new install MacUI.Sharp.Templates::0.2.0-rc.1` |
 
 ### Quick Start
 
@@ -120,7 +122,7 @@ MacApp.Create()
         var toastBtn = new MacPushButton("Show Toast", MacButtonVariant.Primary);
         toastBtn.Clicked += () => MacMessage.Success("Hello from MacUI.Sharp!");
 
-        return new MacCard("Welcome to MacUI.Sharp", "V0.1-RC")
+        return new MacCard("Welcome to MacUI.Sharp", "V0.2-RC")
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                 .AddRange(darkSwitch, toastBtn)

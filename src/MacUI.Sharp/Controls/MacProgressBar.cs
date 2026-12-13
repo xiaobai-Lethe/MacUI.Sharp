@@ -139,4 +139,11 @@ public class MacProgressBar : MacElement
             }
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ProgressBar;
+
+    public override string? GetAccessibilityValue() =>
+        _isIndeterminate
+            ? "Indeterminate"
+            : ((int)Math.Round(Progress * 100f)).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%";
 }

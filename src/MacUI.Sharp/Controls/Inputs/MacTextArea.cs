@@ -691,6 +691,19 @@ public class MacTextArea : MacElement
         }
     }
 
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.TextBox;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_placeholder))
+            return _placeholder;
+        return Name ?? string.Empty;
+    }
+
+    public override string? GetAccessibilityValue() => _text;
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         float w = float.IsInfinity(availableSize.Width) ? 320f : availableSize.Width;
@@ -735,19 +748,23 @@ public class MacTextArea : MacElement
         MacColor errorRed = MacInputHelpers.ResolveValidationErrorColor(theme);
 
         // 1. 3px translucent macOS focus ring halo
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
-            MacColor focusHalo = hasError
-                ? errorRed.WithOpacity(theme.IsDark ? 0.42 : 0.32)
-                : theme.FocusRingColor;
-
-            canvas.DrawRoundRect(
-                editorRect.Inflate(2.5f, 2.5f),
-                new MacCornerRadius(radius + 2.5f),
-                fill: null,
-                stroke: ApplyElementOpacity(focusHalo),
-                strokeWidth: 3f,
-                squircle: true);
+            if (hasError)
+            {
+                MacColor focusHalo = errorRed.WithOpacity(theme.IsDark ? 0.42 : 0.32);
+                canvas.DrawRoundRect(
+                    editorRect.Inflate(2.5f, 2.5f),
+                    new MacCornerRadius(radius + 2.5f),
+                    fill: null,
+                    stroke: ApplyElementOpacity(focusHalo),
+                    strokeWidth: 3f,
+                    squircle: true);
+            }
+            else
+            {
+                DrawFocusRing(canvas, editorRect, radius);
+            }
         }
 
         // 2. Recessed macOS editor surface
@@ -937,7 +954,7 @@ public class MacTextArea : MacElement
                             int relStart = MathHelper.Clamp(lineCompStart - span.StartIndex, 0, lineText.Length);
                             int relEnd = MathHelper.Clamp(lineCompEnd - span.StartIndex, 0, lineText.Length);
                             float u0 = MacInputHelpers.MeasurePrefixWidth(canvas, lineText, relStart, textStyle);
-                            float u1 = MacInputHelpers.MeasurePrefixWidth(canvas, lineText, relEnd, textStyle);
+                            float u1 = Math.Max(u0 + 2f, MacInputHelpers.MeasurePrefixWidth(canvas, lineText, relEnd, textStyle));
                             float underlineY = y + lineHeight - 2.5f;
                             MacColor underlineColor = hasError
                                 ? errorRed

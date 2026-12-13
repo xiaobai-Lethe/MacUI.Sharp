@@ -68,18 +68,25 @@ public sealed class MacPointerEventArgs
 
 public sealed class MacScrollEventArgs
 {
-    public MacScrollEventArgs(MacPoint position, float deltaX, float deltaY, MacKeyModifiers modifiers = MacKeyModifiers.None)
+    public MacScrollEventArgs(
+        MacPoint position,
+        float deltaX,
+        float deltaY,
+        MacKeyModifiers modifiers = MacKeyModifiers.None,
+        bool isPrecisionTouchpad = false)
     {
         Position = position;
         DeltaX = deltaX;
         DeltaY = deltaY;
         Modifiers = modifiers;
+        IsPrecisionTouchpad = isPrecisionTouchpad;
     }
 
     public MacPoint Position { get; }
     public float DeltaX { get; }
     public float DeltaY { get; }
     public MacKeyModifiers Modifiers { get; }
+    public bool IsPrecisionTouchpad { get; }
     public bool Handled { get; set; }
 }
 

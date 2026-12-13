@@ -252,7 +252,7 @@ public class MacSlider : MacElement
         MacRect thumbRect = new(thumbCenterX - halfThumb, trackCenterY - halfThumb, thumbD, thumbD);
         MacCornerRadius thumbRadius = new(halfThumb);
 
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
             canvas.DrawEllipse(
                 thumbRect.Inflate(2.5f, 2.5f),
@@ -282,4 +282,9 @@ public class MacSlider : MacElement
             stroke: ApplyElementOpacity(thumbBorder),
             strokeWidth: 0.75f);
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Slider;
+
+    public override string? GetAccessibilityValue() =>
+        _value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
 }

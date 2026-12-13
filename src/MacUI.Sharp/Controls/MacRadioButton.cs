@@ -177,7 +177,7 @@ public class MacRadioButton : MacElement
         bool pressed = IsPressed || _pressedInside;
 
         // Focus ring halo
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
             canvas.DrawEllipse(
                 circle.Inflate(2.5f, 2.5f),
@@ -250,4 +250,19 @@ public class MacRadioButton : MacElement
             canvas.DrawText(_label, textRect, textStyle);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.RadioButton;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_label))
+            return _label;
+        return Name ?? string.Empty;
+    }
+
+    public override string? GetAccessibilityValue() => _isSelected ? "Selected" : "Unselected";
+
+    public override bool? GetAccessibilityCheckedState() => _isSelected;
 }

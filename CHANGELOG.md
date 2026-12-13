@@ -4,6 +4,46 @@
 
 ---
 
+## [V0.2-RC] - 2026-12-14
+
+**MacUI.Sharp** 第二候选版本（对应 NuGet 包版本 `0.2.0-rc.1`），聚焦 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 桌面原生集成、渲染引擎效率升级、无障碍访问、轻量 MVVM 与官方 `dotnet new` 脚手架模板，持续全量支持 `.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`。
+
+### 新增功能
+
+#### 原生桌面集成与窗口能力（P0）
+- **原生文件与目录选择器（`MacFileDialog`）**：统一封装 `OpenFile`、`OpenFiles`、`SaveFile`、`OpenFolder` 及其异步重载；Windows 自动对接 `comdlg32` / `shell32` 系统对话框，Linux 自动探测并调用 `zenity` / `kdialog`。
+- **操作系统文件拖放（`FilesDropped`）**：Windows 接入 `WM_DROPFILES`、Linux 接入 `XDND` 协议，拖入文件后自动按命中区域冒泡至 `MacElement.OnFilesDropped`，并派发窗口级 `MacWindowRoot.FilesDropped` 事件。
+- **多窗口协调与模态子窗口（`MacWindowManager`）**：支持随时通过 `MacWindowManager.Open(...)` 与 `OpenDialog(...)` 打开独立工具窗口或模态对话框，自动同步 `MacConfig` 主题/语言/材质，并在焦点切换时自动更新 `MacUIContext`。
+- **可取消窗口关闭拦截（`Closing`）**：点击关闭按钮或按下 `Alt+F4` 前触发 `MacWindowRoot.Closing`（`MacWindowClosingEventArgs`），设置 `e.Cancel = true` 即可拦截并提示保存未保存更改。
+- **窗口图标、任务栏进度、系统材质与主题跟随**：
+  - `SetWindowIcon(MacImageSource)`：Windows 设置 `WM_SETICON`（大小图标），Linux 写入 EWMH `_NET_WM_ICON`。
+  - `SetTaskbarProgress(state, progress)`：Windows 通过 `ITaskbarList3` 在任务栏图标上显示正常/不确定/暂停/错误进度。
+  - `SetBackdrop(MacWindowBackdropType)`：支持 Windows 11 原生 `Mica`、`MicaAlt` / `Tabbed`、`Acrylic` 背景材质与 Linux KDE Blur-Behind，并可通过 `MacConfig.SetBackdrop(...)` 全局同步。
+  - **跟随系统外观（`MacConfig.FollowSystemTheme`）**：Windows 监听注册表 `AppsUseLightTheme` 变化，Linux 探测 XDG Portal / `gsettings` / `GTK_THEME`，实时自动切换浅色/深色模式。
+- **原生子控件嵌入容器（`MacNativeControlHost`）**：配合 `Win32NativeChildHost`（`HWND`）与 `X11NativeChildHost`（X11 `Window`）在控件树中嵌入 WebView2、VLC 或其他原生子窗口，自动按高分屏比例同步物理像素区域。
+- **窗口级快捷键管理（`MacHotkeyManager`）**：提供 `root.Hotkeys.Register(...)` 与 `MacAppBuilder.UseHotkey(...)`，支持按 ID 替换与 `IDisposable` 自动注销。
+
+#### 渲染与多媒体引擎升级（P1）
+- **脏矩形局部重绘（`MacDirtyRectTracker`）**：默认开启 `MacWindowRoot.EnablePartialRepaint`，将局部控件更新合并为最小脏区域并在重绘时裁剪光栅化范围，大面积变化或透明窗口自动回退全屏重绘。
+- **HarfBuzz 复杂文字塑形（`SkiaHarfBuzzTextShaper`）**：接入 `SkiaSharp.HarfBuzz`，支持代码连字、Emoji ZWJ 组合及阿拉伯语/希伯来语/天城文等复杂脚本，内置线程安全 LRU 缓存与优雅回退。
+- **多帧动图播放（`MacAnimatedImageData` & `SkiaAnimatedImageDecoder`）**：`MacImage` 原生支持多帧 GIF、动态 WebP 与程序化帧序列，提供 `PlayAnimation`、`ResetAnimation()` 与循环次数控制。
+- **完整多图层彩色 SVG（`MacSvgDocument`）**：`MacSvgIcon.FromSvgXml(...)` 与 `FromSvgFile(...)` 现已支持解析完整 W3C SVG 文档，涵盖 `<defs>`、线性/径向渐变、`<clipPath>`、`<g>` 嵌套与基础几何图形。
+- **跨平台无障碍访问（Accessibility）**：新增 `MacAccessibilityTreeBuilder`，Windows 接入原生 UI Automation（`Win32AccessibilityProvider`），Linux 接入 AT-SPI2 桥接（`LinuxAccessibilityBridge`）。
+
+#### 平台拓展、MVVM 与官方脚手架（P2）
+- **Linux 原生 Wayland 可选启用**：新增 `WaylandWindow` 与 `MacAppBuilder.PreferWayland()`（`MacPlatformOptions.PreferWayland`），支持 `WaylandShm` / `WaylandEgl` 与透明圆角，在非 Wayland 会话下自动无缝回退 X11。
+- **Windows Vulkan 硬件探测桥接（`Win32VulkanPresenter`）**：在显式开启 `EnableVulkan` 时校验物理设备、驱动黑名单与 Win32 Surface 导出，不满足条件时记录诊断日志并自动回退 ANGLE / WGL / 软件渲染。
+- **轻量 MVVM 绑定（`MacBindableObject`）**：提供零样板 `SetProperty`、`Subscribe` 以及面向 `MacLabel`、`MacTextField`、`MacTextArea`、`MacCheckBox`、`MacSwitch`、`MacSlider`、`MacProgressBar` 与可见性/可用性的一行绑定扩展。
+- **官方 `dotnet new` 项目模板包（`MacUI.Sharp.Templates`）**：发布独立 NuGet 模板包，内置 `macui-app`（标准桌面应用）与 `macui-mvvm`（MVVM 多窗口工作台）两套脚手架，支持 `-f net48|net8.0|net9.0|net10.0|net11.0` 与 `--lang zh-CN|en-US`。
+
+#### 示例、测试、文档与发布流程
+- 14 页双语 Demo 设置抽屉新增「跟随系统外观」与「窗口背景材质」实时切换，并启用品牌窗口图标与全局快捷键（`Ctrl+Shift+D` / `Ctrl+Shift+G` / `Ctrl+Shift+L`）；进阶页面新增「V0.2 新能力体验」专区。
+- 443 项 xUnit v3 单元测试在 5 个目标框架（`net48` / `net8.0` / `net9.0` / `net10.0` / `net11.0`）上共 **2,215 次**执行 100% 通过。
+- CI 与 Release 工作流同步打包并发布第 5 个 NuGet 包 `MacUI.Sharp.Templates`。
+- 文档站新增《V0.2 平台能力与脚手架指南》并更新统一封装与平台后端文档。
+
+---
+
 ## [V0.1-RC] - 2026-12-14
 
 **MacUI.Sharp** 首个公开候选版本（对应 NuGet 包版本 `0.1.0-rc.1`），面向 Windows（Win32）和 Linux（X11），支持 `.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`。
@@ -42,4 +82,5 @@
 
 ---
 
+[V0.2-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC
 [V0.1-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.1-RC

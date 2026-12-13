@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>MacUIApp</RootNamespace>
+    <AssemblyName>MacUIApp</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest Condition="'$(OS)' == 'Windows_NT'">app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MacUI.Sharp" Version="0.2.0-rc.1" />
+    <PackageReference Include="MacUI.Sharp.Skia" Version="0.2.0-rc.1" />
+    <PackageReference Include="MacUI.Sharp.Win32" Version="0.2.0-rc.1" />
+    <PackageReference Include="MacUI.Sharp.Linux" Version="0.2.0-rc.1" />
+  </ItemGroup>
+
+  <!-- Allow building net48 cleanly on both Windows and Linux without requiring the local .NET Framework 4.8 Targeting Pack -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

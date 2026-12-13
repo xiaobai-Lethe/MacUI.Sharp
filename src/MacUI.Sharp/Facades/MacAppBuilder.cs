@@ -50,7 +50,7 @@ public static class MacApp
     }
 
     /// <summary>
-    /// Registers the factory used to create the native Linux (<c>X11</c>) platform host.
+    /// Registers the factory used to create the native Linux (<c>X11/Wayland</c>) platform host.
     /// </summary>
     public static void RegisterLinuxHostFactory(Func<IPlatformHost> factory)
     {
@@ -141,7 +141,7 @@ public static class MacApp
         }
 
         throw new PlatformNotSupportedException(
-            "MacApp.Create().Run() automatically supports Windows (Win32) and Linux (X11). " +
+            "MacApp.Create().Run() automatically supports Windows (Win32) and Linux (X11/Wayland). " +
             "Provide a custom platform host via UseHost(...) or UseHostFactory(...).");
     }
 
@@ -213,11 +213,17 @@ public sealed class MacAppBuilder
     private bool _forceSoftwareRenderer;
     private MacTextRenderingMode? _textRenderingMode;
     private bool _enableHighDpi = true;
+    private MacImageSource? _icon;
+    private MacWindowBackdropType? _backdrop;
+    private bool? _followSystemTheme;
+    private bool _preferWayland;
 
     private Func<MacWindowRoot, MacSidebar>? _sidebarFactory;
     private MacElement? _staticContent;
     private Func<MacWindowRoot, MacElement>? _contentFactory;
     private readonly List<Action<MacWindowRoot, IPlatformWindow>> _windowConfigurators = new();
+    private readonly List<Action<MacWindowClosingEventArgs>> _closingHandlers = new();
+    private readonly List<HotkeyRegistrationSpec> _hotkeys = new();
 
     internal MacAppBuilder()
     {
@@ -341,6 +347,53 @@ public sealed class MacAppBuilder
         return this;
     }
 
+    public MacAppBuilder UseIcon(MacImageSource? icon)
+    {
+        _icon = icon;
+        return this;
+    }
+
+    public MacAppBuilder UseBackdrop(MacWindowBackdropType backdrop)
+    {
+        _backdrop = backdrop;
+        return this;
+    }
+
+    public MacAppBuilder FollowSystemTheme(bool enabled = true)
+    {
+        _followSystemTheme = enabled;
+        return this;
+    }
+
+    public MacAppBuilder PreferWayland(bool enabled = true)
+    {
+        _preferWayland = enabled;
+        return this;
+    }
+
+    public MacAppBuilder OnClosing(Action<MacWindowClosingEventArgs> handler)
+    {
+        if (handler == null)
+            throw new ArgumentNullException(nameof(handler));
+
+        _closingHandlers.Add(handler);
+        return this;
+    }
+
+    public MacAppBuilder UseHotkey(MacKey key, MacKeyModifiers modifiers, Action handler) =>
+        UseHotkey(key, modifiers, handler, id: null);
+
+    public MacAppBuilder UseHotkey(MacKey key, MacKeyModifiers modifiers, Action handler, string? id)
+    {
+        if (handler == null)
+            throw new ArgumentNullException(nameof(handler));
+        if (key == MacKey.Unknown)
+            throw new ArgumentException("Hotkey must specify a valid MacKey.", nameof(key));
+
+        _hotkeys.Add(new HotkeyRegistrationSpec(key, modifiers, handler, id));
+        return this;
+    }
+
     public MacAppBuilder UseSidebar(MacSidebar sidebar)
     {
         if (sidebar == null)
@@ -399,7 +452,8 @@ public sealed class MacAppBuilder
             platformWindow: null,
             host: null,
             configBinding: out _,
-            uiContextBinding: out _);
+            uiContextBinding: out _,
+            feedbackHost: out _);
     }
 
     /// <summary>
@@ -445,6 +499,8 @@ public sealed class MacAppBuilder
                 Resizable = _resizable,
                 StartCentered = true,
                 TitleBarHeight = (int)MacTitleBar.DefaultHeight,
+                Icon = _icon,
+                Backdrop = _backdrop ?? MacConfig.Backdrop,
                 TransitionOptions = new MacWindowTransitionOptions
                 {
                     MinimizeEffect = MacConfig.MinimizeEffect,
@@ -460,14 +516,30 @@ public sealed class MacAppBuilder
                     ? new[] { RenderBackendType.Software }
                     : Array.Empty<RenderBackendType>(),
                 EnableDriverBlacklist = true,
-                EnablePerMonitorDpi = _enableHighDpi
+                EnablePerMonitorDpi = _enableHighDpi,
+                PreferWayland = _preferWayland
             };
 
             window = host.CreateWindow(windowOptions, platformOptions);
             MacDispatcher.Bind(host);
+            MacWindowManager.BindHost(host);
 
-            MacWindowRoot root = BuildRootInternal(window, host, out configBinding, out uiContextBinding);
+            MacWindowRoot root = BuildRootInternal(
+                window,
+                host,
+                out configBinding,
+                out uiContextBinding,
+                out MacFeedbackHost feedbackHost);
             root.AttachPlatformWindow(window);
+
+            MacWindowManager.RegisterExistingWindow(
+                root,
+                window,
+                feedbackHost: feedbackHost,
+                binding: null,
+                isModal: false,
+                owner: null,
+                ownsWindow: false);
 
             for (int i = 0; i < _windowConfigurators.Count; i++)
                 _windowConfigurators[i](root, window);
@@ -476,6 +548,8 @@ public sealed class MacAppBuilder
         }
         finally
         {
+            MacWindowManager.CloseAll();
+            MacWindowManager.UnbindHost();
             MacDispatcher.CancelAll();
             MacDispatcher.Unbind();
             uiContextBinding?.Dispose();
@@ -504,13 +578,20 @@ public sealed class MacAppBuilder
 
         if (_textRenderingMode.HasValue)
             MacConfig.SetTextRenderingMode(_textRenderingMode.Value);
+
+        if (_followSystemTheme.HasValue)
+            MacConfig.FollowSystemTheme = _followSystemTheme.Value;
+
+        if (_backdrop.HasValue)
+            MacConfig.SetBackdrop(_backdrop.Value);
     }
 
     private MacWindowRoot BuildRootInternal(
         IPlatformWindow? platformWindow,
         IPlatformHost? host,
         out IDisposable configBinding,
-        out IDisposable uiContextBinding)
+        out IDisposable uiContextBinding,
+        out MacFeedbackHost feedbackHost)
     {
         ApplyConfiguredGlobals();
 
@@ -518,7 +599,23 @@ public sealed class MacAppBuilder
         root.TitleBar.Title = _title;
         root.TitleBar.Subtitle = _subtitle;
 
-        var feedbackHost = new MacFeedbackHost();
+        if (_icon != null)
+            root.SetWindowIcon(_icon);
+
+        MacWindowBackdropType effectiveBackdrop = _backdrop ?? MacConfig.Backdrop;
+        if (effectiveBackdrop != MacWindowBackdropType.None)
+            root.SetBackdrop(effectiveBackdrop);
+
+        for (int i = 0; i < _closingHandlers.Count; i++)
+            root.Closing += _closingHandlers[i];
+
+        for (int i = 0; i < _hotkeys.Count; i++)
+        {
+            HotkeyRegistrationSpec hk = _hotkeys[i];
+            root.Hotkeys.Register(hk.Key, hk.Modifiers, hk.Handler, hk.Id);
+        }
+
+        feedbackHost = new MacFeedbackHost();
 
         configBinding = MacConfig.AttachWindow(root, platformWindow);
         uiContextBinding = MacUIContext.Register(
@@ -540,5 +637,21 @@ public sealed class MacAppBuilder
         root.Content = feedbackHost;
 
         return root;
+    }
+
+    private readonly struct HotkeyRegistrationSpec
+    {
+        public HotkeyRegistrationSpec(MacKey key, MacKeyModifiers modifiers, Action handler, string? id)
+        {
+            Key = key;
+            Modifiers = modifiers;
+            Handler = handler;
+            Id = id;
+        }
+
+        public MacKey Key { get; }
+        public MacKeyModifiers Modifiers { get; }
+        public Action Handler { get; }
+        public string? Id { get; }
     }
 }

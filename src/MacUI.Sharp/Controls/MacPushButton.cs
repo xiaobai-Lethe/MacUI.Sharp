@@ -171,6 +171,17 @@ public class MacPushButton : MacElement
         return new MacSize(totalW, height);
     }
 
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_text))
+            return _text;
+        return Name ?? string.Empty;
+    }
+
     protected override void OnRender(IMacCanvas canvas)
     {
         MacTheme theme = EffectiveTheme;
@@ -183,17 +194,7 @@ public class MacPushButton : MacElement
         bool pressed = IsPressed || _pressedInside;
 
         // 1. Focus ring halo
-        if (IsFocused && IsEnabled)
-        {
-            MacRect focusRect = Bounds.Inflate(2.5f, 2.5f);
-            canvas.DrawRoundRect(
-                focusRect,
-                new MacCornerRadius(radiusValue + 2.5f),
-                fill: null,
-                stroke: ApplyElementOpacity(theme.FocusRingColor),
-                strokeWidth: 3f,
-                squircle: true);
-        }
+        DrawFocusRing(canvas, Bounds, radiusValue);
 
         MacColor foreground;
 

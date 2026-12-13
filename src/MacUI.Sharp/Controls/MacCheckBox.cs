@@ -148,16 +148,7 @@ public class MacCheckBox : MacElement
         bool pressed = IsPressed || _pressedInside;
 
         // Focus halo around checkbox box
-        if (IsFocused && IsEnabled)
-        {
-            canvas.DrawRoundRect(
-                boxRect.Inflate(2.5f, 2.5f),
-                new MacCornerRadius(radius + 2.5f),
-                fill: null,
-                stroke: ApplyElementOpacity(theme.FocusRingColor),
-                strokeWidth: 3f,
-                squircle: true);
-        }
+        DrawFocusRing(canvas, boxRect, radius);
 
         if (active)
         {
@@ -239,4 +230,21 @@ public class MacCheckBox : MacElement
             canvas.DrawText(_label, textRect, textStyle);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.CheckBox;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_label))
+            return _label;
+        return Name ?? string.Empty;
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _isIndeterminate ? "Indeterminate" : (_isChecked ? "Checked" : "Unchecked");
+
+    public override bool? GetAccessibilityCheckedState() =>
+        _isIndeterminate ? (bool?)null : _isChecked;
 }

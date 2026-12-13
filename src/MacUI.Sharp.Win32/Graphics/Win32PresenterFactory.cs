@@ -78,7 +78,7 @@ public static class Win32PresenterFactory
             {
                 RenderBackendType.AngleEgl => TryCreateAngle(hwnd, width, height, options),
                 RenderBackendType.Wgl => TryCreateWgl(hwnd, width, height, options),
-                RenderBackendType.Vulkan => ProbeVulkan(),
+                RenderBackendType.Vulkan => TryCreateVulkan(hwnd, width, height, options),
                 RenderBackendType.Software => CreateSoftware(hwnd, width, height),
                 _ => (null, string.Empty, $"Backend '{backend}' is not supported on Windows.")
             });
@@ -115,13 +115,14 @@ public static class Win32PresenterFactory
         return (presenter, description, failure);
     }
 
-    private static (ISurfacePresenter? Presenter, string Description, string? FailureReason) ProbeVulkan()
+    private static (ISurfacePresenter? Presenter, string Description, string? FailureReason) TryCreateVulkan(
+        IntPtr hwnd,
+        int width,
+        int height,
+        MacPlatformOptions options)
     {
-        var (available, description) = Win32VulkanProbe.Probe();
-        string reason = available
-            ? $"{description}; Skia Vulkan swapchain bridge not enabled in this build, continuing fallback."
-            : description;
-        return (null, string.Empty, reason);
+        var (presenter, description, failure) = Win32VulkanPresenter.TryCreate(hwnd, width, height, options);
+        return (presenter, description, failure);
     }
 
     private static (ISurfacePresenter? Presenter, string Description, string? FailureReason) CreateSoftware(

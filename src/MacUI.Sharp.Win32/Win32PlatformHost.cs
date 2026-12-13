@@ -26,6 +26,8 @@ public sealed class Win32PlatformHost : IPlatformHost
         // so Windows never falls back to blurry DWM bitmap scaling even without an app.manifest.
         Win32Native.TryEnablePerMonitorDpiAwareness();
         RegisterTrayBackend();
+        if (PlatformInfo.IsWindows)
+            MacFileDialog.RegisterProvider(new Win32FileDialogProvider());
         MacApp.RegisterWindowsHostFactory(
             () => new Win32PlatformHost(),
             (win, isDark) =>

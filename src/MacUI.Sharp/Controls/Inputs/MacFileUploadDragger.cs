@@ -55,6 +55,7 @@ public class MacFileUploadDragger : MacElement
     private int _hoveredCloseChipIndex = -1;
     private int _pressedCloseChipIndex = -1;
 
+    public event Action<IReadOnlyList<string>>? FilesAdded;
     public event Action<IReadOnlyList<string>>? FilesChanged;
     public event Action? BrowseClicked;
 
@@ -132,7 +133,7 @@ public class MacFileUploadDragger : MacElement
         if (files == null)
             return;
 
-        bool addedAny = false;
+        List<string>? added = null;
         foreach (string raw in files)
         {
             if (string.IsNullOrWhiteSpace(raw))
@@ -146,14 +147,33 @@ public class MacFileUploadDragger : MacElement
                 continue;
 
             _files.Add(trimmed);
-            addedAny = true;
+            added ??= new List<string>();
+            added.Add(trimmed);
         }
 
-        if (addedAny)
+        if (added != null && added.Count > 0)
         {
             InvalidateMeasure();
             InvalidateVisual();
+            FilesAdded?.Invoke(added.AsReadOnly());
             FilesChanged?.Invoke(_files.AsReadOnly());
+        }
+    }
+
+    /// <summary>
+    /// Handles OS file drag-and-drop onto this drop zone, adding all accepted dropped file paths
+    /// and marking the drop event as handled.
+    /// </summary>
+    public override void OnFilesDropped(MacFileDropEventArgs e)
+    {
+        if (e == null || !IsEnabled)
+            return;
+
+        IsDragOver = false;
+        if (e.Files != null && e.Files.Count > 0)
+        {
+            AddFiles(e.Files);
+            e.Handled = true;
         }
     }
 
@@ -324,7 +344,7 @@ public class MacFileUploadDragger : MacElement
         MacCornerRadius corner = new(radius);
 
         // 1. Focus ring halo around the drop zone
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
             canvas.DrawRoundRect(
                 zone.Inflate(2.5f, 2.5f),

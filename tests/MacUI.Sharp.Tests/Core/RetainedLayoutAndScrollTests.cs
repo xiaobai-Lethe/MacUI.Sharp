@@ -146,6 +146,8 @@ public sealed class RetainedLayoutAndScrollTests
         public Func<bool>? HasPendingRenderCallback { get; set; }
         public MacWindowMinimizeEffect MinimizeEffect { get; set; } = MacWindowMinimizeEffect.None;
         public int MinimizeEffectDurationMs { get; set; } = 360;
+        public IMacNativeChildHost? NativeChildHost { get; set; }
+        public IMacAccessibilityProvider? AccessibilityProvider { get; set; }
 
         public int InvalidateCount { get; private set; }
         public int ImeCaretRectCalls { get; private set; }
@@ -159,6 +161,9 @@ public sealed class RetainedLayoutAndScrollTests
         public void SetCursor(MacCursorType cursor) { }
         public void Invalidate() => InvalidateCount++;
         public void PlayMinimizeEffectPreview() { }
+        public void SetWindowIcon(MacImageSource? icon) { }
+        public void SetBackdrop(MacWindowBackdropType backdrop) { }
+        public void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0) { }
         public void Dispose() { }
 
         public void SetImeCaretRect(MacRect dipRect)
@@ -182,6 +187,9 @@ public sealed class RetainedLayoutAndScrollTests
         public event Action<MacTextInputEventArgs>? TextInput { add { } remove { } }
         public event Action<MacImeCompositionEventArgs>? ImeComposition;
         public event Action<bool>? ActivationChanged { add { } remove { } }
+        public event Action<MacWindowClosingEventArgs>? Closing { add { } remove { } }
+        public event Action<MacFileDropEventArgs>? FilesDropped { add { } remove { } }
+        public event Action<MacThemeMode>? SystemThemeChanged { add { } remove { } }
         public event Action? Closed { add { } remove { } }
     }
 

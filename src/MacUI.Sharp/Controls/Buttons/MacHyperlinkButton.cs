@@ -226,7 +226,7 @@ public class MacHyperlinkButton : MacElement
             Math.Max(0f, fitsWithoutTrim ? measured.Width + 2f : maxTextW),
             inner.Height);
 
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
             MacRect focusRect = new(
                 textX - 4f,
@@ -265,4 +265,16 @@ public class MacHyperlinkButton : MacElement
                 roundCap: true);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Link;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        string display = GetDisplayText();
+        return !string.IsNullOrEmpty(display) ? display : (Name ?? string.Empty);
+    }
+
+    public override string? GetAccessibilityValue() => _uri;
 }

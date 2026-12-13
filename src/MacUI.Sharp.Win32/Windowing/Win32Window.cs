@@ -4,8 +4,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
+using MacUI.Sharp.Theme;
 using SkiaSharp;
 
 namespace MacUI.Sharp.Win32;
@@ -52,6 +54,21 @@ public static class Win32ImeHelper
 public sealed class Win32Window : IPlatformWindow
 {
     private const float DefaultResizeBorderDip = 6f;
+    private const int CoENotInitialized = unchecked((int)0x800401F0);
+    private static readonly Guid ClsidTaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
+    private static readonly Guid IidTaskbarList3 = new("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF");
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate uint ComReleaseDelegate(IntPtr self);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int TaskbarHrInitDelegate(IntPtr self);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int TaskbarSetProgressValueDelegate(IntPtr self, IntPtr hwnd, ulong ullCompleted, ulong ullTotal);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int TaskbarSetProgressStateDelegate(IntPtr self, IntPtr hwnd, uint tbpFlags);
 
     private readonly MacWindowOptions _windowOptions;
     private readonly MacPlatformOptions _platformOptions;
@@ -89,6 +106,14 @@ public sealed class Win32Window : IPlatformWindow
     private bool _isPlayingTransition;
     private SKImage? _minimizedSnapshot;
     private MacRect _preMinimizeScreenRect;
+    private MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
+    private bool _isDarkTitleBarHint;
+    private IntPtr _bigIconHandle;
+    private IntPtr _smallIconHandle;
+    private IntPtr _taskbarList3Ptr;
+    private bool _taskbarList3InitAttempted;
+    private bool _comInitializedForTaskbar;
+    private Win32AccessibilityProvider? _uiaProvider;
 
     internal Win32Window(MacWindowOptions windowOptions, MacPlatformOptions platformOptions)
     {
@@ -151,11 +176,21 @@ public sealed class Win32Window : IPlatformWindow
         }
 
         Clipboard = new Win32Clipboard(_hwnd);
+        NativeChildHost = new Win32NativeChildHost(_hwnd);
+
+        try
+        {
+            Win32Native.DragAcceptFiles(_hwnd, true);
+        }
+        catch
+        {
+            // Ignore shell drag-and-drop registration failures in restricted sessions.
+        }
 
         _dpiScale = _platformOptions.EnablePerMonitorDpi ? Win32Native.QueryDpiScaleForWindow(_hwnd) : 1f;
         if (_windowOptions.BorderlessCustomChrome)
         {
-            Win32Native.ApplyDwmWindowChrome(_hwnd, darkMode: false, roundedCorners: true);
+            Win32Native.ApplyDwmWindowChrome(_hwnd, darkMode: false, roundedCorners: true, _windowOptions.Backdrop);
             Win32Native.SetWindowPos(
                 _hwnd,
                 IntPtr.Zero,
@@ -166,6 +201,12 @@ public sealed class Win32Window : IPlatformWindow
                 Win32Native.SWP_FRAMECHANGED | Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE |
                 Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
         }
+
+        if (_windowOptions.Backdrop != MacWindowBackdropType.None)
+            SetBackdrop(_windowOptions.Backdrop);
+
+        if (_windowOptions.Icon != null)
+            SetWindowIcon(_windowOptions.Icon);
 
         UpdateClientMetrics();
 
@@ -210,6 +251,10 @@ public sealed class Win32Window : IPlatformWindow
 
     public IMacClipboard Clipboard { get; }
 
+    public IMacNativeChildHost? NativeChildHost { get; }
+
+    public IMacAccessibilityProvider? AccessibilityProvider { get; set; }
+
     public Func<MacPoint, MacHitTestResult>? HitTestCallback { get; set; }
 
     public Func<bool>? HasPendingRenderCallback { get; set; }
@@ -246,6 +291,9 @@ public sealed class Win32Window : IPlatformWindow
     public event Action<MacTextInputEventArgs>? TextInput;
     public event Action<MacImeCompositionEventArgs>? ImeComposition;
     public event Action<bool>? ActivationChanged;
+    public event Action<MacWindowClosingEventArgs>? Closing;
+    public event Action<MacFileDropEventArgs>? FilesDropped;
+    public event Action<MacThemeMode>? SystemThemeChanged;
     public event Action? Closed;
 
     public void Show()
@@ -406,8 +454,125 @@ public sealed class Win32Window : IPlatformWindow
     /// </summary>
     public void SetDarkTitleBarHint(bool isDark)
     {
+        _isDarkTitleBarHint = isDark;
         if (!_disposed && _hwnd != IntPtr.Zero)
-            Win32Native.ApplyDwmWindowChrome(_hwnd, isDark, _windowOptions.BorderlessCustomChrome);
+            Win32Native.ApplyDwmWindowChrome(_hwnd, _isDarkTitleBarHint, _windowOptions.BorderlessCustomChrome, _backdrop);
+    }
+
+    /// <summary>
+    /// Applies a native Win32 taskbar and title-bar icon decoded from <paramref name="icon"/>
+    /// (both 32x32 <c>ICON_BIG</c> and 16x16 <c>ICON_SMALL</c>) and releases any previously allocated <c>HICON</c> handles.
+    /// </summary>
+    public void SetWindowIcon(MacImageSource? icon)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        if (icon == null)
+        {
+            Win32Native.SendMessageW(_hwnd, Win32Native.WM_SETICON, new IntPtr(Win32Native.ICON_BIG), IntPtr.Zero);
+            Win32Native.SendMessageW(_hwnd, Win32Native.WM_SETICON, new IntPtr(Win32Native.ICON_SMALL), IntPtr.Zero);
+            DestroyOwnedIcons();
+            return;
+        }
+
+        IntPtr newBig = IntPtr.Zero;
+        IntPtr newSmall = IntPtr.Zero;
+
+        try
+        {
+            using SKBitmap? decoded = DecodeIconBitmap(icon);
+            if (decoded == null || decoded.Width <= 0 || decoded.Height <= 0)
+                return;
+
+            newBig = CreateHIconFromBitmap(decoded, 32, 32);
+            newSmall = CreateHIconFromBitmap(decoded, 16, 16);
+
+            if (newBig == IntPtr.Zero && newSmall == IntPtr.Zero)
+                return;
+
+            IntPtr oldBig = _bigIconHandle;
+            IntPtr oldSmall = _smallIconHandle;
+
+            _bigIconHandle = newBig;
+            _smallIconHandle = newSmall;
+
+            Win32Native.SendMessageW(
+                _hwnd,
+                Win32Native.WM_SETICON,
+                new IntPtr(Win32Native.ICON_BIG),
+                newBig != IntPtr.Zero ? newBig : newSmall);
+
+            Win32Native.SendMessageW(
+                _hwnd,
+                Win32Native.WM_SETICON,
+                new IntPtr(Win32Native.ICON_SMALL),
+                newSmall != IntPtr.Zero ? newSmall : newBig);
+
+            if (oldBig != IntPtr.Zero)
+                Win32Native.DestroyIcon(oldBig);
+            if (oldSmall != IntPtr.Zero)
+                Win32Native.DestroyIcon(oldSmall);
+        }
+        catch
+        {
+            if (newBig != IntPtr.Zero && newBig != _bigIconHandle)
+                Win32Native.DestroyIcon(newBig);
+            if (newSmall != IntPtr.Zero && newSmall != _smallIconHandle)
+                Win32Native.DestroyIcon(newSmall);
+        }
+    }
+
+    /// <summary>
+    /// Applies a Windows 11 DWM translucent system backdrop material (Mica, MicaAlt/Tabbed, Acrylic, or None)
+    /// and updates DWM client frame margins accordingly.
+    /// </summary>
+    public void SetBackdrop(MacWindowBackdropType backdrop)
+    {
+        _backdrop = backdrop;
+        if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        Win32Native.ApplyDwmBackdrop(_hwnd, backdrop);
+    }
+
+    /// <summary>
+    /// Updates the Windows shell taskbar button progress state and normalized value (<c>0.0..1.0</c>)
+    /// using the <c>ITaskbarList3</c> COM vtable interface. Safely ignored in headless or non-Explorer sessions.
+    /// </summary>
+    public void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        try
+        {
+            IntPtr taskbarPtr = EnsureTaskbarList3();
+            if (taskbarPtr == IntPtr.Zero)
+                return;
+
+            uint tbpFlags = Win32Native.MapTaskbarProgressState(state);
+
+            if (state == MacTaskbarProgressState.Normal ||
+                state == MacTaskbarProgressState.Error ||
+                state == MacTaskbarProgressState.Paused)
+            {
+                double safeProgress = double.IsNaN(progress) || double.IsInfinity(progress)
+                    ? 0.0
+                    : MathHelper.Clamp(progress, 0.0, 1.0);
+                ulong completed = (ulong)Math.Round(safeProgress * 10000.0);
+
+                var setValue = GetComVtableDelegate<TaskbarSetProgressValueDelegate>(taskbarPtr, 9);
+                setValue(taskbarPtr, _hwnd, completed, 10000UL);
+            }
+
+            var setState = GetComVtableDelegate<TaskbarSetProgressStateDelegate>(taskbarPtr, 10);
+            setState(taskbarPtr, _hwnd, tbpFlags);
+        }
+        catch
+        {
+            // Ignore COM / Explorer shell errors in headless or minimal Windows sessions.
+        }
     }
 
     internal void RenderNow()
@@ -479,6 +644,8 @@ public sealed class Win32Window : IPlatformWindow
 
         _disposed = true;
         ReplaceMinimizedSnapshot(null);
+        ReleaseTaskbarList3();
+        _uiaProvider = null;
         _presenter.Dispose();
 
         if (_hwnd != IntPtr.Zero)
@@ -488,6 +655,7 @@ public sealed class Win32Window : IPlatformWindow
             Win32Native.DestroyWindow(hwnd);
         }
 
+        DestroyOwnedIcons();
         Win32Native.UnregisterClassW(_className, _hInstance);
     }
 
@@ -833,12 +1001,52 @@ public sealed class Win32Window : IPlatformWindow
                 return IntPtr.Zero;
             }
 
+            case Win32Native.WM_DROPFILES:
+            {
+                HandleDropFiles(wParam);
+                return IntPtr.Zero;
+            }
+
+            case Win32Native.WM_SETTINGCHANGE:
+            {
+                if (lParam != IntPtr.Zero)
+                {
+                    string? setting = Marshal.PtrToStringUni(lParam);
+                    if (string.Equals(setting, "ImmersiveColorSet", StringComparison.OrdinalIgnoreCase))
+                    {
+                        MacThemeMode mode = Win32SystemThemeProvider.DetectCurrentSystemThemeMode();
+                        SystemThemeChanged?.Invoke(mode);
+                    }
+                }
+                break;
+            }
+
+            case Win32Native.WM_GETOBJECT:
+            {
+                int objId = unchecked((int)lParam.ToInt64());
+                if (objId == Win32AccessibilityProvider.UiaRootObjectId && AccessibilityProvider != null)
+                {
+                    _uiaProvider ??= new Win32AccessibilityProvider(hWnd, () => AccessibilityProvider, () => _dpiScale);
+                    IntPtr uiaResult = Win32AccessibilityProvider.ReturnRawElementProvider(hWnd, wParam, lParam, _uiaProvider);
+                    if (uiaResult != IntPtr.Zero)
+                        return uiaResult;
+                }
+                break;
+            }
+
             case Win32Native.WM_MACUI_WAKE:
                 return IntPtr.Zero;
 
             case Win32Native.WM_CLOSE:
+            {
+                var closingArgs = new MacWindowClosingEventArgs(MacWindowCloseReason.User);
+                Closing?.Invoke(closingArgs);
+                if (closingArgs.Cancel)
+                    return IntPtr.Zero;
+
                 Win32Native.DestroyWindow(hWnd);
                 return IntPtr.Zero;
+            }
 
             case Win32Native.WM_DESTROY:
                 if (!_isClosed)
@@ -1264,5 +1472,240 @@ public sealed class Win32Window : IPlatformWindow
 
         _minimizedSnapshot?.Dispose();
         _minimizedSnapshot = nextSnapshot;
+    }
+
+    private void HandleDropFiles(IntPtr hDrop)
+    {
+        if (hDrop == IntPtr.Zero)
+            return;
+
+        try
+        {
+            MacPoint dipPos = MacPoint.Zero;
+            if (Win32Native.DragQueryPoint(hDrop, out Win32Native.POINT pt))
+                dipPos = new MacPoint(pt.X / _dpiScale, pt.Y / _dpiScale);
+
+            uint fileCount = Win32Native.DragQueryFileW(hDrop, 0xFFFFFFFFu, null, 0);
+            if (fileCount == 0)
+                return;
+
+            uint safeCount = Math.Min(fileCount, 4096u);
+            var files = new List<string>((int)safeCount);
+            for (uint i = 0; i < safeCount; i++)
+            {
+                uint charLen = Win32Native.DragQueryFileW(hDrop, i, null, 0);
+                if (charLen == 0)
+                    continue;
+
+                char[] buffer = new char[charLen + 1];
+                uint copied = Win32Native.DragQueryFileW(hDrop, i, buffer, (uint)buffer.Length);
+                if (copied > 0)
+                    files.Add(new string(buffer, 0, (int)copied));
+            }
+
+            if (files.Count > 0)
+            {
+                FilesDropped?.Invoke(new MacFileDropEventArgs(dipPos, files, Win32Native.GetCurrentKeyModifiers()));
+            }
+        }
+        catch
+        {
+            // Ignore transient shell drag-and-drop query failures.
+        }
+        finally
+        {
+            try
+            {
+                Win32Native.DragFinish(hDrop);
+            }
+            catch
+            {
+                // Ignore cleanup errors.
+            }
+        }
+    }
+
+    private static SKBitmap? DecodeIconBitmap(MacImageSource icon)
+    {
+        if (icon.IsRawBgra && icon.BgraPixels != null && icon.PixelWidth > 0 && icon.PixelHeight > 0)
+        {
+            var info = new SKImageInfo(icon.PixelWidth, icon.PixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+            var bitmap = new SKBitmap(info);
+            int expectedBytes = Math.Min(icon.BgraPixels.Length, info.BytesSize);
+            if (expectedBytes > 0)
+                Marshal.Copy(icon.BgraPixels, 0, bitmap.GetPixels(), expectedBytes);
+            return bitmap;
+        }
+
+        if (icon.IsEncoded && icon.EncodedBytes != null && icon.EncodedBytes.Length > 0)
+            return SKBitmap.Decode(icon.EncodedBytes);
+
+        return null;
+    }
+
+    private static unsafe IntPtr CreateHIconFromBitmap(SKBitmap source, int width, int height)
+    {
+        var targetInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        using var resized = new SKBitmap(targetInfo);
+        using (var canvas = new SKCanvas(resized))
+        using (SKImage sourceImage = SKImage.FromBitmap(source))
+        {
+            canvas.Clear(SKColors.Transparent);
+            canvas.DrawImage(
+                sourceImage,
+                new SKRect(0f, 0f, width, height),
+                new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+            canvas.Flush();
+        }
+
+        IntPtr hColor = IntPtr.Zero;
+        IntPtr hMask = IntPtr.Zero;
+
+        try
+        {
+            var bmi = new Win32Native.BITMAPINFO
+            {
+                bmiHeader = new Win32Native.BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf(typeof(Win32Native.BITMAPINFOHEADER)),
+                    biWidth = width,
+                    biHeight = -height,
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = Win32Native.BI_RGB,
+                    biSizeImage = (uint)(width * height * 4)
+                }
+            };
+
+            hColor = Win32Native.CreateDIBSection(
+                IntPtr.Zero,
+                ref bmi,
+                Win32Native.DIB_RGB_COLORS,
+                out IntPtr dibBits,
+                IntPtr.Zero,
+                0);
+
+            if (hColor == IntPtr.Zero || dibBits == IntPtr.Zero)
+                return IntPtr.Zero;
+
+            long byteCount = (long)width * height * 4;
+            Buffer.MemoryCopy(resized.GetPixels().ToPointer(), dibBits.ToPointer(), byteCount, byteCount);
+
+            hMask = Win32Native.CreateBitmap(width, height, 1, 1, IntPtr.Zero);
+            if (hMask == IntPtr.Zero)
+                return IntPtr.Zero;
+
+            var iconInfo = new Win32Native.ICONINFO
+            {
+                fIcon = true,
+                xHotspot = 0,
+                yHotspot = 0,
+                hbmMask = hMask,
+                hbmColor = hColor
+            };
+
+            return Win32Native.CreateIconIndirect(ref iconInfo);
+        }
+        finally
+        {
+            if (hColor != IntPtr.Zero)
+                Win32Native.DeleteObject(hColor);
+            if (hMask != IntPtr.Zero)
+                Win32Native.DeleteObject(hMask);
+        }
+    }
+
+    private void DestroyOwnedIcons()
+    {
+        if (_bigIconHandle != IntPtr.Zero)
+        {
+            IntPtr hBig = _bigIconHandle;
+            _bigIconHandle = IntPtr.Zero;
+            Win32Native.DestroyIcon(hBig);
+        }
+
+        if (_smallIconHandle != IntPtr.Zero)
+        {
+            IntPtr hSmall = _smallIconHandle;
+            _smallIconHandle = IntPtr.Zero;
+            Win32Native.DestroyIcon(hSmall);
+        }
+    }
+
+    private IntPtr EnsureTaskbarList3()
+    {
+        if (_taskbarList3Ptr != IntPtr.Zero)
+            return _taskbarList3Ptr;
+
+        if (_taskbarList3InitAttempted)
+            return IntPtr.Zero;
+
+        _taskbarList3InitAttempted = true;
+
+        Guid clsid = ClsidTaskbarList;
+        Guid iid = IidTaskbarList3;
+        int hr = Win32Native.CoCreateInstance(ref clsid, IntPtr.Zero, Win32Native.CLSCTX_INPROC_SERVER, ref iid, out IntPtr ppv);
+
+        if (hr == CoENotInitialized)
+        {
+            int initHr = Win32Native.CoInitializeEx(IntPtr.Zero, Win32Native.COINIT_APARTMENTTHREADED);
+            if (initHr == 0 || initHr == 1)
+                _comInitializedForTaskbar = true;
+
+            hr = Win32Native.CoCreateInstance(ref clsid, IntPtr.Zero, Win32Native.CLSCTX_INPROC_SERVER, ref iid, out ppv);
+        }
+
+        if (hr < 0 || ppv == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        var hrInit = GetComVtableDelegate<TaskbarHrInitDelegate>(ppv, 3);
+        int initResult = hrInit(ppv);
+        if (initResult < 0)
+        {
+            var release = GetComVtableDelegate<ComReleaseDelegate>(ppv, 2);
+            release(ppv);
+            return IntPtr.Zero;
+        }
+
+        _taskbarList3Ptr = ppv;
+        return _taskbarList3Ptr;
+    }
+
+    private void ReleaseTaskbarList3()
+    {
+        if (_taskbarList3Ptr != IntPtr.Zero)
+        {
+            IntPtr ptr = _taskbarList3Ptr;
+            _taskbarList3Ptr = IntPtr.Zero;
+            try
+            {
+                var release = GetComVtableDelegate<ComReleaseDelegate>(ptr, 2);
+                release(ptr);
+            }
+            catch
+            {
+                // Ignore COM release errors during shutdown.
+            }
+        }
+
+        if (_comInitializedForTaskbar)
+        {
+            _comInitializedForTaskbar = false;
+            try
+            {
+                Win32Native.CoUninitialize();
+            }
+            catch
+            {
+                // Ignore COM teardown errors during shutdown.
+            }
+        }
+    }
+
+    private static T GetComVtableDelegate<T>(IntPtr comPtr, int slotIndex) where T : Delegate
+    {
+        IntPtr vtable = Marshal.ReadIntPtr(comPtr);
+        IntPtr fnPtr = Marshal.ReadIntPtr(vtable, slotIndex * IntPtr.Size);
+        return Marshal.GetDelegateForFunctionPointer<T>(fnPtr);
     }
 }

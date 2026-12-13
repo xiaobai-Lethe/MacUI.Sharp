@@ -57,7 +57,7 @@ flowchart TB
 | `src/MacUI.Sharp.Win32` | `MacUI.Sharp.Win32` | Windows 原生窗口循环（按需休眠）、`WM_NCCALCSIZE` / `WM_NCHITTEST` 无边框自绘、`Imm32` IME 候选跟随、`Win32TrayIcon`、`Win32GenieAnimator`、Per-Monitor V2 DPI、ANGLE/WGL/Vulkan/DIBSection 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives` |
 | `src/MacUI.Sharp.Linux` | `MacUI.Sharp.Linux` | Linux X11 原生事件循环（按需等待）、32 位 ARGB 视觉、`_MOTIF_WM_HINTS` / `_NET_WM_MOVERESIZE`、`XIM` UTF-8 IME、`LinuxTrayIcon`、`X11GenieAnimator`、EGL/GLX/Vulkan/XPutImage 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | 系统原生 `libX11` / `libEGL` / `libGL` |
 | `samples/MacUI.Sharp.Demo` | `MacUI.Sharp.Demo` | 14 页中英文交互式示例程序（展示全部 125 个控件，支持 `--lang`、`--genie`、`--screenshot-all` 与 `--screenshot-genie`） | 上述全部 4 个核心项目 | 继承自项目引用 |
-| `tests/MacUI.Sharp.Tests` | `MacUI.Sharp.Tests` | 覆盖 `.NET Framework 4.8` 及 `.NET 8–11` 的单元测试套件（2,130 项），涵盖色彩、排版、字体测量、脏标志布局、虚拟化、全部 125 个控件、Genie 网格计算、Skia 缓存与驱动降级策略 | 上述全部 4 个核心项目 | `xunit.v3.mtp-v1` (Microsoft Testing Platform) |
+| `tests/MacUI.Sharp.Tests` | `MacUI.Sharp.Tests` | 覆盖 `.NET Framework 4.8` 及 `.NET 8–11` 的单元测试套件（2,215 项），涵盖色彩、排版、字体测量、脏标志布局、虚拟化、全部 125 个控件、Genie 网格计算、Skia 缓存与驱动降级策略 | 上述全部 4 个核心项目 | `xunit.v3.mtp-v1` (Microsoft Testing Platform) |
 
 ---
 
@@ -195,7 +195,7 @@ MacUI.Sharp/
 ├── samples/
 │   └── MacUI.Sharp.Demo/          # 14 页中英文示例程序（125 控件 + Genie/Retina 截图导出）
 ├── tests/
-│   └── MacUI.Sharp.Tests/         # xUnit v3 单元测试套件（支持 net48 及 net8.0–11.0，2,130 项测试）
+│   └── MacUI.Sharp.Tests/         # xUnit v3 单元测试套件（支持 net48 及 net8.0–11.0，2,215 项测试）
 └── docs/
     ├── development/               # 架构设计、平台后端、自定义控件开发指南
     ├── usage/                     # 快速上手、统一快捷封装、125 控件百科、专业控件与 Genie、主题与 Liquid Glass、企业级数据与图表

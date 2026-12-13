@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.1.0-rc.1</Version>
+    <Version>0.2.0-rc.1</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.1-RC (0.1.0-rc.1): 首个候选版本，内置经典 Sequoia 与液态玻璃风格、125 个控件、统一快捷封装（MacApp/MacConfig/MacMessage 等）、Windows 原生圆角与 Per-Monitor V2 高分屏 ClearType 文字渲染、中英文切换与实验性神奇最小化效果。 | Initial release candidate with Classic Sequoia &amp; Liquid Glass styles, 125 controls, unified facades (MacApp/MacConfig/MacMessage), native Windows DWM rounded corners &amp; Per-Monitor V2 HiDPI ClearType text, bilingual localization, and experimental Genie transitions.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.2-RC (0.2.0-rc.1): 面向 Windows 与 Linux 的重要平台与引擎升级，新增系统原生文件选择器（MacFileDialog）、操作系统文件拖放、多窗口协调（MacWindowManager）、窗口关闭拦截（Closing）、窗口图标/任务栏进度/Win11 Mica 与 Acrylic 材质/跟随系统外观、原生子控件嵌入（MacNativeControlHost）、窗口快捷键（MacHotkeyManager）、脏矩形局部重绘、HarfBuzz 复杂文字塑形、多帧动图（GIF/WebP）、完整多图层彩色 SVG、UIA/AT-SPI2 无障碍访问、可选 Linux 原生 Wayland、轻量 MVVM 绑定（MacBindableObject）与官方 dotnet new 脚手架包（MacUI.Sharp.Templates）。 | Major Windows &amp; Linux platform &amp; engine upgrade adding native OS file/folder pickers (MacFileDialog), OS file drag-and-drop, multi-window orchestration (MacWindowManager), cancellable Closing, window icon / taskbar progress / Win11 Mica &amp; Acrylic backdrop / Follow System Theme, MacNativeControlHost (WebView2/VLC), MacHotkeyManager, dirty-rect partial repaint, HarfBuzz shaping, animated GIF/WebP, full-color multi-layer SVG, UIA/AT-SPI2 accessibility, opt-in native Linux Wayland, MacBindableObject MVVM helpers, and official MacUI.Sharp.Templates dotnet new templates.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

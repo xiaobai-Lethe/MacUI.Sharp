@@ -131,10 +131,10 @@ public static class X11PresenterFactory
 
     private static (ISurfacePresenter? Presenter, string Description, string? FailureReason) ProbeVulkan()
     {
-        var (available, description) = X11VulkanProbe.Probe();
-        string reason = available
-            ? $"{description}; Skia Vulkan swapchain bridge not enabled in this build, continuing fallback."
-            : description;
+        LinuxVulkanDiagnostics diag = X11VulkanProbe.ProbeDetailed();
+        string reason = diag.LoaderAvailable
+            ? $"{diag.Description}; Skia Vulkan swapchain bridge not enabled in this build, continuing fallback."
+            : diag.Description;
         return (null, string.Empty, reason);
     }
 

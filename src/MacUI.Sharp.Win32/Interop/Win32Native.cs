@@ -19,6 +19,10 @@ public static class Win32Native
     public const string Kernel32 = "kernel32.dll";
     public const string Imm32 = "imm32.dll";
     public const string Shell32 = "shell32.dll";
+    public const string ComDlg32 = "comdlg32.dll";
+    public const string Ole32 = "ole32.dll";
+    public const string Advapi32 = "advapi32.dll";
+    public const string UiAutomationCore = "uiautomationcore.dll";
 
     // Special HWND constants
     public static readonly IntPtr HWND_MESSAGE = new(-3);
@@ -26,6 +30,7 @@ public static class Win32Native
     // Window Styles
     public const uint WS_OVERLAPPED = 0x00000000;
     public const uint WS_POPUP = 0x80000000;
+    public const uint WS_CHILD = 0x40000000;
     public const uint WS_VISIBLE = 0x10000000;
     public const uint WS_CLIPSIBLINGS = 0x04000000;
     public const uint WS_CLIPCHILDREN = 0x02000000;
@@ -75,10 +80,13 @@ public static class Win32Native
     public const uint WM_CLOSE = 0x0010;
     public const uint WM_QUIT = 0x0012;
     public const uint WM_ERASEBKGND = 0x0014;
+    public const uint WM_SETTINGCHANGE = 0x001A;
     public const uint WM_CANCELMODE = 0x001F;
     public const uint WM_SETCURSOR = 0x0020;
     public const uint WM_GETMINMAXINFO = 0x0024;
+    public const uint WM_GETOBJECT = 0x003D;
     public const uint WM_CONTEXTMENU = 0x007B;
+    public const uint WM_SETICON = 0x0080;
     public const uint WM_NCCALCSIZE = 0x0083;
     public const uint WM_NCHITTEST = 0x0084;
     public const uint WM_NCACTIVATE = 0x0086;
@@ -105,6 +113,7 @@ public static class Win32Native
     public const uint WM_MOUSEWHEEL = 0x020A;
     public const uint WM_MOUSEHWHEEL = 0x020E;
     public const uint WM_CAPTURECHANGED = 0x0215;
+    public const uint WM_DROPFILES = 0x0233;
     public const uint WM_IME_SETCONTEXT = 0x0281;
     public const uint WM_IME_NOTIFY = 0x0282;
     public const uint WM_MOUSELEAVE = 0x02A3;
@@ -147,12 +156,24 @@ public static class Win32Native
     // SystemMetrics / Monitor
     public const int SM_CXSCREEN = 0;
     public const int SM_CYSCREEN = 1;
+    public const int SM_CXICON = 11;
+    public const int SM_CYICON = 12;
     public const int SM_CXSIZEFRAME = 32;
     public const int SM_CYSIZEFRAME = 33;
     public const int SM_CXDOUBLECLK = 36;
     public const int SM_CYDOUBLECLK = 37;
+    public const int SM_CXSMICON = 49;
+    public const int SM_CYSMICON = 50;
     public const int SM_CXPADDEDBORDER = 92;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    // GetWindowLong / SetWindowLong indices
+    public const int GWL_STYLE = -16;
+    public const int GWL_EXSTYLE = -20;
+
+    // WM_SETICON wParam values
+    public const int ICON_SMALL = 0;
+    public const int ICON_BIG = 1;
 
     // Display Settings
     public const int ENUM_CURRENT_SETTINGS = -1;
@@ -175,7 +196,51 @@ public static class Win32Native
     public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
     public const int DWMWCP_ROUND = 2;
+
+    // DWM System Backdrop Types (Windows 11 22H2+)
+    public const int DWMSBT_AUTO = 0;
+    public const int DWMSBT_NONE = 1;
+    public const int DWMSBT_MAINWINDOW = 2;
+    public const int DWMSBT_TRANSIENTWINDOW = 3;
+    public const int DWMSBT_TABBEDWINDOW = 4;
+
+    // Taskbar Progress (ITaskbarList3 TBPFLAG) & COM constants
+    public const uint TBPF_NOPROGRESS = 0x00000000;
+    public const uint TBPF_INDETERMINATE = 0x00000001;
+    public const uint TBPF_NORMAL = 0x00000002;
+    public const uint TBPF_ERROR = 0x00000004;
+    public const uint TBPF_PAUSED = 0x00000008;
+    public const uint CLSCTX_INPROC_SERVER = 0x00000001;
+    public const uint COINIT_APARTMENTTHREADED = 0x00000002;
+
+    // Common File Dialog (comdlg32) flags
+    public const uint OFN_OVERWRITEPROMPT = 0x00000002;
+    public const uint OFN_HIDEREADONLY = 0x00000004;
+    public const uint OFN_NOCHANGEDIR = 0x00000008;
+    public const uint OFN_ALLOWMULTISELECT = 0x00000200;
+    public const uint OFN_PATHMUSTEXIST = 0x00000800;
+    public const uint OFN_FILEMUSTEXIST = 0x00001000;
+    public const uint OFN_EXPLORER = 0x00080000;
+
+    // Folder Picker (SHBrowseForFolderW) flags & messages
+    public const uint BIF_RETURNONLYFSDIRS = 0x00000001;
+    public const uint BIF_EDITBOX = 0x00000010;
+    public const uint BIF_NEWDIALOGSTYLE = 0x00000040;
+    public const uint BIF_USENEWUI = BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+    public const uint BFFM_INITIALIZED = 1;
+    public const uint BFFM_SETSELECTIONW = 0x0467;
+
+    // Registry & Wait constants (advapi32 / kernel32)
+    public static readonly IntPtr HKEY_CURRENT_USER = new(unchecked((int)0x80000001));
+    public const uint KEY_READ = 0x00020019;
+    public const uint KEY_NOTIFY = 0x00000010;
+    public const uint RRF_RT_REG_DWORD = 0x00000010;
+    public const uint REG_NOTIFY_CHANGE_LAST_SET = 0x00000004;
+    public const int ERROR_SUCCESS = 0;
+    public const uint WAIT_OBJECT_0 = 0x00000000;
+    public const uint INFINITE = 0xFFFFFFFF;
 
     // Layered Window & Per-Pixel Alpha Blending Constants
     public const uint ULW_ALPHA = 0x00000002;
@@ -301,6 +366,7 @@ public static class Win32Native
     public const int WHEEL_DELTA = 120;
 
     public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    public delegate int BrowseCallbackProc(IntPtr hwnd, uint uMsg, IntPtr lParam, IntPtr lpData);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct WNDCLASSEXW
@@ -577,6 +643,58 @@ public static class Win32Native
         public IntPtr hBalloonIcon;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ICONINFO
+    {
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fIcon;
+        public uint xHotspot;
+        public uint yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct OPENFILENAMEW
+    {
+        public uint lStructSize;
+        public IntPtr hwndOwner;
+        public IntPtr hInstance;
+        public IntPtr lpstrFilter;
+        public IntPtr lpstrCustomFilter;
+        public uint nMaxCustFilter;
+        public uint nFilterIndex;
+        public IntPtr lpstrFile;
+        public uint nMaxFile;
+        public IntPtr lpstrFileTitle;
+        public uint nMaxFileTitle;
+        public IntPtr lpstrInitialDir;
+        public IntPtr lpstrTitle;
+        public uint Flags;
+        public ushort nFileOffset;
+        public ushort nFileExtension;
+        public IntPtr lpstrDefExt;
+        public IntPtr lCustData;
+        public IntPtr lpfnHook;
+        public IntPtr lpTemplateName;
+        public IntPtr pvReserved;
+        public uint dwReserved;
+        public uint FlagsEx;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BROWSEINFOW
+    {
+        public IntPtr hwndOwner;
+        public IntPtr pidlRoot;
+        public IntPtr pszDisplayName;
+        public IntPtr lpszTitle;
+        public uint ulFlags;
+        public IntPtr lpfn;
+        public IntPtr lParam;
+        public int iImage;
+    }
+
     // Kernel32
     [DllImport(Kernel32, CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr GetModuleHandleW(string? lpModuleName);
@@ -606,6 +724,28 @@ public static class Win32Native
 
     [DllImport(Kernel32, SetLastError = true)]
     public static extern UIntPtr GlobalSize(IntPtr hMem);
+
+    [DllImport(Kernel32, CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr CreateEventW(
+        IntPtr lpEventAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bManualReset,
+        [MarshalAs(UnmanagedType.Bool)] bool bInitialState,
+        string? lpName);
+
+    [DllImport(Kernel32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetEvent(IntPtr hEvent);
+
+    [DllImport(Kernel32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport(Kernel32, SetLastError = true)]
+    public static extern uint WaitForMultipleObjects(
+        uint nCount,
+        IntPtr[] lpHandles,
+        [MarshalAs(UnmanagedType.Bool)] bool bWaitAll,
+        uint dwMilliseconds);
 
     // User32
     [DllImport(User32, CharSet = CharSet.Unicode, SetLastError = true)]
@@ -690,6 +830,41 @@ public static class Win32Native
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
+
+    [DllImport(User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+
+    [DllImport(User32, SetLastError = true)]
+    public static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
+
+    [DllImport(User32)]
+    public static extern IntPtr GetParent(IntPtr hWnd);
+
+    [DllImport(User32, EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLongW32(IntPtr hWnd, int nIndex);
+
+    [DllImport(User32, EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtrW64(IntPtr hWnd, int nIndex);
+
+    [DllImport(User32, EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowLongW32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport(User32, EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtrW64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    public static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex) =>
+        IntPtr.Size == 8 ? GetWindowLongPtrW64(hWnd, nIndex) : new IntPtr(GetWindowLongW32(hWnd, nIndex));
+
+    public static IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong) =>
+        IntPtr.Size == 8 ? SetWindowLongPtrW64(hWnd, nIndex, dwNewLong) : new IntPtr(SetWindowLongW32(hWnd, nIndex, dwNewLong.ToInt32()));
+
+    [DllImport(User32, SetLastError = true)]
+    public static extern IntPtr CreateIconIndirect(ref ICONINFO piconinfo);
+
+    [DllImport(User32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool DestroyIcon(IntPtr hIcon);
 
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -851,6 +1026,9 @@ public static class Win32Native
     public static extern bool DeleteObject(IntPtr hObject);
 
     [DllImport(Gdi32, SetLastError = true)]
+    public static extern IntPtr CreateBitmap(int nWidth, int nHeight, uint nPlanes, uint nBitCount, IntPtr lpBits);
+
+    [DllImport(Gdi32, SetLastError = true)]
     public static extern IntPtr CreateDIBSection(
         IntPtr hdc,
         ref BITMAPINFO pbmi,
@@ -936,13 +1114,90 @@ public static class Win32Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ImmSetCandidateWindow(IntPtr hIMC, ref CANDIDATEFORM lpCandidate);
 
-    // SHELL32 (System Tray & Taskbar)
+    // SHELL32 (System Tray, Taskbar, Drag & Drop, Folder Picker)
     [DllImport(Shell32, CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool Shell_NotifyIconW(uint dwMessage, ref NOTIFYICONDATAW lpData);
 
     [DllImport(Shell32)]
     public static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
+
+    [DllImport(Shell32)]
+    public static extern void DragAcceptFiles(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool fAccept);
+
+    [DllImport(Shell32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool DragQueryPoint(IntPtr hDrop, out POINT lppt);
+
+    [DllImport(Shell32, CharSet = CharSet.Unicode)]
+    public static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, [Out] char[]? lpszFile, uint cch);
+
+    [DllImport(Shell32)]
+    public static extern void DragFinish(IntPtr hDrop);
+
+    [DllImport(Shell32, CharSet = CharSet.Unicode)]
+    public static extern IntPtr SHBrowseForFolderW(ref BROWSEINFOW lpbi);
+
+    [DllImport(Shell32, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SHGetPathFromIDListW(IntPtr pidl, [Out] char[] pszPath);
+
+    // COMDLG32 (Native Open / Save File Dialogs)
+    [DllImport(ComDlg32, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetOpenFileNameW(ref OPENFILENAMEW lpofn);
+
+    [DllImport(ComDlg32, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetSaveFileNameW(ref OPENFILENAMEW lpofn);
+
+    // OLE32 (COM Initialization, TaskbarList3, Shell Memory)
+    [DllImport(Ole32)]
+    public static extern void CoTaskMemFree(IntPtr pv);
+
+    [DllImport(Ole32)]
+    public static extern int CoInitializeEx(IntPtr pvReserved, uint dwCoInit);
+
+    [DllImport(Ole32)]
+    public static extern void CoUninitialize();
+
+    [DllImport(Ole32)]
+    public static extern int CoCreateInstance(
+        ref Guid rclsid,
+        IntPtr pUnkOuter,
+        uint dwClsContext,
+        ref Guid riid,
+        out IntPtr ppv);
+
+    // ADVAPI32 (Windows Registry Theme Detection & Notification)
+    [DllImport(Advapi32, CharSet = CharSet.Unicode)]
+    public static extern int RegGetValueW(
+        IntPtr hkey,
+        string? lpSubKey,
+        string? lpValue,
+        uint dwFlags,
+        out uint pdwType,
+        out int pvData,
+        ref uint pcbData);
+
+    [DllImport(Advapi32, CharSet = CharSet.Unicode)]
+    public static extern int RegOpenKeyExW(
+        IntPtr hKey,
+        string lpSubKey,
+        uint ulOptions,
+        uint samDesired,
+        out IntPtr phkResult);
+
+    [DllImport(Advapi32)]
+    public static extern int RegCloseKey(IntPtr hKey);
+
+    [DllImport(Advapi32)]
+    public static extern int RegNotifyChangeKeyValue(
+        IntPtr hKey,
+        [MarshalAs(UnmanagedType.Bool)] bool bWatchSubtree,
+        uint dwNotifyFilter,
+        IntPtr hEvent,
+        [MarshalAs(UnmanagedType.Bool)] bool fAsynchronous);
 
     [DllImport("shcore.dll")]
     private static extern int SetProcessDpiAwareness(int awareness);
@@ -1051,25 +1306,19 @@ public static class Win32Native
 
     public static void ApplyDwmWindowChrome(IntPtr hwnd, bool darkMode = false, bool roundedCorners = true)
     {
+        ApplyDwmWindowChrome(hwnd, darkMode, roundedCorners, MacWindowBackdropType.None);
+    }
+
+    public static void ApplyDwmWindowChrome(
+        IntPtr hwnd,
+        bool darkMode,
+        bool roundedCorners,
+        MacWindowBackdropType backdrop)
+    {
         if (hwnd == IntPtr.Zero)
             return;
 
-        try
-        {
-            // Extend 1px bottom margin into client area to preserve native DWM drop shadow on borderless windows.
-            var margins = new MARGINS
-            {
-                cxLeftWidth = 0,
-                cxRightWidth = 0,
-                cyTopHeight = 0,
-                cyBottomHeight = 1
-            };
-            DwmExtendFrameIntoClientArea(hwnd, ref margins);
-        }
-        catch
-        {
-            // DWM unavailable.
-        }
+        ApplyDwmFrameMargins(hwnd, extendEntireClientArea: backdrop != MacWindowBackdropType.None);
 
         if (roundedCorners)
         {
@@ -1092,6 +1341,83 @@ public static class Win32Native
         catch
         {
             // Ignore if unsupported.
+        }
+    }
+
+    /// <summary>
+    /// Maps a <see cref="MacWindowBackdropType"/> to the Windows 11 <c>DWM_SYSTEMBACKDROP_TYPE</c> attribute value.
+    /// </summary>
+    public static int MapBackdropTypeToDwm(MacWindowBackdropType backdrop) => backdrop switch
+    {
+        MacWindowBackdropType.Mica => DWMSBT_MAINWINDOW,
+        MacWindowBackdropType.Acrylic => DWMSBT_TRANSIENTWINDOW,
+        MacWindowBackdropType.Tabbed => DWMSBT_TABBEDWINDOW,
+        MacWindowBackdropType.MicaAlt => DWMSBT_TABBEDWINDOW,
+        _ => DWMSBT_NONE
+    };
+
+    /// <summary>
+    /// Maps a <see cref="MacTaskbarProgressState"/> to its Win32 <c>ITaskbarList3</c> <c>TBPFLAG</c> bitmask.
+    /// </summary>
+    public static uint MapTaskbarProgressState(MacTaskbarProgressState state) => state switch
+    {
+        MacTaskbarProgressState.Indeterminate => TBPF_INDETERMINATE,
+        MacTaskbarProgressState.Normal => TBPF_NORMAL,
+        MacTaskbarProgressState.Error => TBPF_ERROR,
+        MacTaskbarProgressState.Paused => TBPF_PAUSED,
+        _ => TBPF_NOPROGRESS
+    };
+
+    /// <summary>
+    /// Applies Windows 11 Mica / Acrylic / Tabbed system backdrop via <c>DWMWA_SYSTEMBACKDROP_TYPE (38)</c>
+    /// and adjusts DWM client frame margins accordingly.
+    /// </summary>
+    public static void ApplyDwmBackdrop(IntPtr hwnd, MacWindowBackdropType backdrop)
+    {
+        if (!PlatformInfo.IsWindows || hwnd == IntPtr.Zero)
+            return;
+
+        ApplyDwmFrameMargins(hwnd, extendEntireClientArea: backdrop != MacWindowBackdropType.None);
+
+        try
+        {
+            int dwmValue = MapBackdropTypeToDwm(backdrop);
+            DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref dwmValue, sizeof(int));
+        }
+        catch
+        {
+            // Pre-Windows 11 22H2 or DWM unavailable.
+        }
+    }
+
+    private static void ApplyDwmFrameMargins(IntPtr hwnd, bool extendEntireClientArea)
+    {
+        if (!PlatformInfo.IsWindows || hwnd == IntPtr.Zero)
+            return;
+
+        try
+        {
+            var margins = extendEntireClientArea
+                ? new MARGINS
+                {
+                    cxLeftWidth = -1,
+                    cxRightWidth = -1,
+                    cyTopHeight = -1,
+                    cyBottomHeight = -1
+                }
+                : new MARGINS
+                {
+                    cxLeftWidth = 0,
+                    cxRightWidth = 0,
+                    cyTopHeight = 0,
+                    cyBottomHeight = 1
+                };
+
+            DwmExtendFrameIntoClientArea(hwnd, ref margins);
+        }
+        catch
+        {
+            // DWM unavailable.
         }
     }
 

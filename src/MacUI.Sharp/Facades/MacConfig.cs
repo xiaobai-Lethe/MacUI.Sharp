@@ -27,6 +27,8 @@ public static class MacConfig
     private static MacTheme _theme = MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue);
     private static bool _animationEnabled = true;
     private static bool _renderOnDemand = true;
+    private static bool _followSystemTheme;
+    private static MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
     private static MacWindowMinimizeEffect _minimizeEffect = MacWindowMinimizeEffect.None;
     private static int _minimizeDurationMs = DefaultMinimizeDurationMs;
 
@@ -49,6 +51,11 @@ public static class MacConfig
     /// Raised whenever <see cref="Language"/> changes via <see cref="MacConfig"/> or <see cref="MacLocalization.Current"/>.
     /// </summary>
     public static event Action<string>? LanguageChanged;
+
+    /// <summary>
+    /// Raised whenever the global OS window <see cref="Backdrop"/> material changes.
+    /// </summary>
+    public static event Action<MacWindowBackdropType>? BackdropChanged;
 
     /// <summary>
     /// Gets or sets the active global <see cref="MacTheme"/>.
@@ -149,6 +156,38 @@ public static class MacConfig
             lock (Sync)
                 _renderOnDemand = value;
         }
+    }
+
+    /// <summary>
+    /// Gets or sets whether attached windows automatically switch between Light and Dark mode
+    /// when the host operating system appearance changes (default <see langword="false"/>).
+    /// </summary>
+    public static bool FollowSystemTheme
+    {
+        get
+        {
+            lock (Sync)
+                return _followSystemTheme;
+        }
+        set
+        {
+            lock (Sync)
+                _followSystemTheme = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the global OS-level translucent window backdrop material (e.g. Mica/Acrylic)
+    /// synchronized across all attached windows (default <see cref="MacWindowBackdropType.None"/>).
+    /// </summary>
+    public static MacWindowBackdropType Backdrop
+    {
+        get
+        {
+            lock (Sync)
+                return _backdrop;
+        }
+        set => SetBackdrop(value);
     }
 
     /// <summary>
@@ -347,6 +386,39 @@ public static class MacConfig
     }
 
     /// <summary>
+    /// Updates the global OS translucent window backdrop material and synchronizes all attached windows.
+    /// </summary>
+    public static void SetBackdrop(MacWindowBackdropType backdrop)
+    {
+        List<WindowBindingSnapshot>? targets = null;
+        bool changed;
+
+        lock (Sync)
+        {
+            changed = _backdrop != backdrop;
+            _backdrop = backdrop;
+            if (changed)
+                targets = SnapshotLiveWindowsLocked();
+        }
+
+        if (!changed)
+            return;
+
+        if (targets != null)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                WindowBindingSnapshot target = targets[i];
+                target.Root.SetBackdrop(backdrop);
+                if (target.Window != null && !ReferenceEquals(target.Root.AttachedWindow, target.Window))
+                    target.Window.SetBackdrop(backdrop);
+            }
+        }
+
+        BackdropChanged?.Invoke(backdrop);
+    }
+
+    /// <summary>
     /// Attaches a <see cref="MacWindowRoot"/> (and optional native <see cref="IPlatformWindow"/>) so that
     /// future <see cref="MacConfig"/> theme, language, and minimize-effect updates synchronize automatically.
     /// Uses weak references internally and detaches deterministically when the returned handle is disposed.
@@ -358,6 +430,7 @@ public static class MacConfig
 
         MacTheme currentTheme;
         MacWindowMinimizeEffect currentEffect;
+        MacWindowBackdropType currentBackdrop;
         int currentDuration;
         int id;
 
@@ -369,14 +442,19 @@ public static class MacConfig
 
             currentTheme = _theme;
             currentEffect = _minimizeEffect;
+            currentBackdrop = _backdrop;
             currentDuration = _minimizeDurationMs;
         }
 
         root.Theme = currentTheme;
+        if (currentBackdrop != MacWindowBackdropType.None)
+            root.SetBackdrop(currentBackdrop);
         if (platformWindow != null)
         {
             platformWindow.MinimizeEffect = currentEffect;
             platformWindow.MinimizeEffectDurationMs = currentDuration;
+            if (currentBackdrop != MacWindowBackdropType.None && !ReferenceEquals(root.AttachedWindow, platformWindow))
+                platformWindow.SetBackdrop(currentBackdrop);
             MacApp.TrySyncDarkTitleBar(platformWindow, currentTheme.IsDark);
         }
 
@@ -425,10 +503,12 @@ public static class MacConfig
         {
             _animationEnabled = true;
             _renderOnDemand = true;
+            _followSystemTheme = false;
         }
 
         SetTheme(MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue));
         SetMinimizeEffect(MacWindowMinimizeEffect.None, DefaultMinimizeDurationMs);
+        SetBackdrop(MacWindowBackdropType.None);
         SetTextRenderingMode(MacTextRenderingMode.Auto);
         MacLocalization.Current.CurrentLanguage = MacLocalization.English;
     }

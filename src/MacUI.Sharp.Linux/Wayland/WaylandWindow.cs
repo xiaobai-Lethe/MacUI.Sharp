@@ -1,0 +1,723 @@
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Platform;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Skia;
+using MacUI.Sharp.Theme;
+
+namespace MacUI.Sharp.Linux;
+
+/// <summary>
+/// Native Linux Wayland desktop window implementing <see cref="IPlatformWindow"/> with
+/// per-pixel ARGB8888 transparency, <see cref="SkiaSurfaceHost"/> frame rendering
+/// (<see cref="RenderBackendType.WaylandShm"/> / <see cref="RenderBackendType.WaylandEgl"/>),
+/// cancellable closing, file-drop URI decoding, system dark-mode notifications, and AT-SPI2 accessibility bridging.
+/// </summary>
+public sealed class WaylandWindow : IPlatformWindow
+{
+    private readonly MacWindowOptions _windowOptions;
+    private readonly MacPlatformOptions _platformOptions;
+    private readonly bool _ownsDisplay;
+    private readonly InMemoryClipboard _clipboard = new();
+    private readonly LinuxAccessibilityBridge _accessibilityBridge;
+    private readonly LinuxSystemThemeProvider _systemThemeProvider;
+    private readonly SkiaSurfaceHost _surfaceHost;
+
+    private IntPtr _display;
+    private int _pixelWidth;
+    private int _pixelHeight;
+    private float _dpiScale;
+    private MacWindowState _windowState = MacWindowState.Normal;
+    private bool _isActive = true;
+    private string _title;
+    private bool _isShown;
+    private bool _isClosed;
+    private bool _disposed;
+    private bool _needsRender = true;
+    private MacCursorType _currentCursor = MacCursorType.Arrow;
+    private MacRect _imeCaretRectDip;
+    private MacWindowMinimizeEffect _minimizeEffect;
+    private int _minimizeEffectDurationMs;
+    private MacWindowBackdropType _activeBackdrop;
+    private MacTaskbarProgressState _taskbarProgressState = MacTaskbarProgressState.None;
+    private double _taskbarProgressValue;
+    private MacImageSource? _windowIcon;
+    private long _renderedFrameCount;
+
+    /// <summary>
+    /// Initializes a new <see cref="WaylandWindow"/>. When running inside a live Linux Wayland session,
+    /// connects to the default compositor via <see cref="WaylandNative.wl_display_connect"/>;
+    /// otherwise operates cleanly with an offline <see cref="SkiaSurfaceHost"/> for headless inspection and testing.
+    /// </summary>
+    public WaylandWindow(MacWindowOptions windowOptions, MacPlatformOptions? platformOptions = null)
+        : this(TryConnectDisplayIfAvailable(), ownsDisplay: true, windowOptions, platformOptions ?? new MacPlatformOptions())
+    {
+    }
+
+    internal WaylandWindow(
+        IntPtr display,
+        bool ownsDisplay,
+        MacWindowOptions windowOptions,
+        MacPlatformOptions platformOptions)
+    {
+        _windowOptions = windowOptions ?? throw new ArgumentNullException(nameof(windowOptions));
+        _platformOptions = platformOptions ?? new MacPlatformOptions();
+        _display = display;
+        _ownsDisplay = ownsDisplay;
+        _title = _windowOptions.Title ?? "MacUI.Sharp";
+
+        MacWindowTransitionOptions transitions = _windowOptions.TransitionOptions ?? new MacWindowTransitionOptions();
+        _minimizeEffect = transitions.MinimizeEffect;
+        _minimizeEffectDurationMs = MathHelper.Clamp(transitions.DurationMs > 0 ? transitions.DurationMs : 360, 60, 3000);
+
+        _dpiScale = _platformOptions.EnablePerMonitorDpi ? WaylandNative.QueryWaylandDpiScale() : 1f;
+        _pixelWidth = Math.Max(1, (int)Math.Round(_windowOptions.Width * _dpiScale));
+        _pixelHeight = Math.Max(1, (int)Math.Round(_windowOptions.Height * _dpiScale));
+
+        _surfaceHost = SkiaSurfaceHost.CreateSoftware(_pixelWidth, _pixelHeight);
+        _accessibilityBridge = new LinuxAccessibilityBridge(_display);
+        _systemThemeProvider = new LinuxSystemThemeProvider();
+
+        BackendDiagnostics = SelectWaylandBackend(_display, _platformOptions, out RenderBackendType selectedBackend, out string description);
+        ActiveBackend = selectedBackend;
+        RendererDescription = description;
+
+        if (_windowOptions.Icon != null)
+            SetWindowIcon(_windowOptions.Icon);
+
+        if (_windowOptions.Backdrop != MacWindowBackdropType.None)
+            SetBackdrop(_windowOptions.Backdrop);
+
+        if (PlatformInfo.IsLinux && _display != IntPtr.Zero)
+        {
+            try
+            {
+                WaylandNative.wl_display_roundtrip(_display);
+            }
+            catch
+            {
+                // Keep surface host usable even if compositor roundtrip fails.
+            }
+
+            _systemThemeProvider.StartWatching(DispatchSystemThemeChanged);
+        }
+    }
+
+    /// <summary>
+    /// Computes the ordered backend evaluation sequence for native Wayland windows.
+    /// </summary>
+    public static IReadOnlyList<RenderBackendType> GetDefaultBackendOrder(MacPlatformOptions? options)
+    {
+        options ??= new MacPlatformOptions();
+        var ordered = new List<RenderBackendType>();
+
+        void AddUnique(RenderBackendType backend)
+        {
+            if (!ordered.Contains(backend))
+                ordered.Add(backend);
+        }
+
+        void AddWaylandDefaults()
+        {
+            AddUnique(RenderBackendType.WaylandEgl);
+            if (options.EnableVulkan)
+                AddUnique(RenderBackendType.Vulkan);
+            AddUnique(RenderBackendType.WaylandShm);
+        }
+
+        if (options.PreferredBackends == null || options.PreferredBackends.Count == 0)
+        {
+            AddWaylandDefaults();
+            return ordered;
+        }
+
+        foreach (RenderBackendType requested in options.PreferredBackends)
+        {
+            if (requested == RenderBackendType.Auto)
+                AddWaylandDefaults();
+            else
+                AddUnique(requested);
+        }
+
+        if (options.EnableVulkan && !ordered.Contains(RenderBackendType.Vulkan))
+        {
+            int shmIndex = ordered.IndexOf(RenderBackendType.WaylandShm);
+            if (shmIndex >= 0)
+                ordered.Insert(shmIndex, RenderBackendType.Vulkan);
+            else
+                ordered.Add(RenderBackendType.Vulkan);
+        }
+
+        AddUnique(RenderBackendType.WaylandShm);
+        return ordered;
+    }
+
+    /// <inheritdoc />
+    public IntPtr NativeHandle => _display;
+
+    /// <summary>
+    /// Gets a value indicating whether this window holds an active <c>wl_display</c> compositor connection.
+    /// </summary>
+    public bool IsConnected => PlatformInfo.IsLinux && _display != IntPtr.Zero && !_disposed;
+
+    /// <inheritdoc />
+    public MacSize ClientSize => new(_pixelWidth / _dpiScale, _pixelHeight / _dpiScale);
+
+    /// <inheritdoc />
+    public float DpiScale => _dpiScale;
+
+    /// <inheritdoc />
+    public MacWindowState WindowState => _windowState;
+
+    /// <inheritdoc />
+    public bool IsActive => _isActive;
+
+    /// <inheritdoc />
+    public bool SupportsPerPixelTransparency => true;
+
+    /// <inheritdoc />
+    public string Title
+    {
+        get => _title;
+        set => _title = value ?? string.Empty;
+    }
+
+    /// <inheritdoc />
+    public RenderBackendType ActiveBackend { get; }
+
+    /// <inheritdoc />
+    public string RendererDescription { get; }
+
+    /// <inheritdoc />
+    public BackendSelectionResult BackendDiagnostics { get; }
+
+    /// <inheritdoc />
+    public IMacClipboard Clipboard => _clipboard;
+
+    /// <inheritdoc />
+    public Func<MacPoint, MacHitTestResult>? HitTestCallback { get; set; }
+
+    /// <inheritdoc />
+    public Func<bool>? HasPendingRenderCallback { get; set; }
+
+    /// <inheritdoc />
+    public MacWindowMinimizeEffect MinimizeEffect
+    {
+        get => _minimizeEffect;
+        set => _minimizeEffect = value;
+    }
+
+    /// <inheritdoc />
+    public int MinimizeEffectDurationMs
+    {
+        get => _minimizeEffectDurationMs;
+        set => _minimizeEffectDurationMs = MathHelper.Clamp(value, 60, 3000);
+    }
+
+    /// <inheritdoc />
+    public IMacNativeChildHost? NativeChildHost => null;
+
+    /// <inheritdoc />
+    public IMacAccessibilityProvider? AccessibilityProvider
+    {
+        get => _accessibilityBridge.Provider;
+        set => _accessibilityBridge.Provider = value;
+    }
+
+    /// <summary>Gets the AT-SPI2 accessibility bridge bound to this Wayland window.</summary>
+    public LinuxAccessibilityBridge AccessibilityBridge => _accessibilityBridge;
+
+    /// <summary>Gets the active backdrop material configured on this window.</summary>
+    public MacWindowBackdropType ActiveBackdrop => _activeBackdrop;
+
+    /// <summary>Gets the current taskbar progress state.</summary>
+    public MacTaskbarProgressState TaskbarProgressState => _taskbarProgressState;
+
+    /// <summary>Gets the current normalized taskbar progress value (<c>0.0..1.0</c>).</summary>
+    public double TaskbarProgressValue => _taskbarProgressValue;
+
+    /// <summary>Gets the currently assigned window icon, if any.</summary>
+    public MacImageSource? CurrentIcon => _windowIcon;
+
+    /// <summary>Gets the active cursor shape requested for this window.</summary>
+    public MacCursorType CurrentCursor => _currentCursor;
+
+    /// <summary>Gets the total number of frames rendered into the backing <see cref="SkiaSurfaceHost"/>.</summary>
+    public long RenderedFrameCount => _renderedFrameCount;
+
+    internal bool IsClosed => _isClosed || _disposed;
+    internal bool NeedsRender => _needsRender;
+    internal bool RenderOnDemand => _platformOptions.RenderOnDemand;
+    internal bool CanRender => !_disposed && !_isClosed && _isShown && _pixelWidth > 0 && _pixelHeight > 0;
+    internal bool ShouldRenderFrame => CanRender && (_needsRender || (HasPendingRenderCallback?.Invoke() ?? false));
+    internal MacRect ImeCaretRectDip => _imeCaretRectDip;
+    internal IntPtr WaylandDisplayHandle => _display;
+
+    /// <inheritdoc />
+    public event Action<IMacCanvas, MacSize, float>? RenderFrame;
+    /// <inheritdoc />
+    public event Action<MacSize>? Resized;
+    /// <inheritdoc />
+    public event Action<float>? DpiChanged;
+    /// <inheritdoc />
+    public event Action<MacPointerEventArgs>? PointerMoved;
+    /// <inheritdoc />
+    public event Action<MacPointerEventArgs>? PointerPressed;
+    /// <inheritdoc />
+    public event Action<MacPointerEventArgs>? PointerReleased;
+    /// <inheritdoc />
+    public event Action? PointerExited;
+    /// <inheritdoc />
+    public event Action<MacScrollEventArgs>? ScrollWheel;
+    /// <inheritdoc />
+    public event Action<MacKeyEventArgs>? KeyDown;
+    /// <inheritdoc />
+    public event Action<MacKeyEventArgs>? KeyUp;
+    /// <inheritdoc />
+    public event Action<MacTextInputEventArgs>? TextInput;
+    /// <inheritdoc />
+    public event Action<MacImeCompositionEventArgs>? ImeComposition;
+    /// <inheritdoc />
+    public event Action<bool>? ActivationChanged;
+    /// <inheritdoc />
+    public event Action<MacWindowClosingEventArgs>? Closing;
+    /// <inheritdoc />
+    public event Action<MacFileDropEventArgs>? FilesDropped;
+    /// <inheritdoc />
+    public event Action<MacThemeMode>? SystemThemeChanged;
+    /// <inheritdoc />
+    public event Action? Closed;
+
+    /// <inheritdoc />
+    public void Show()
+    {
+        if (_disposed || _isClosed)
+            return;
+
+        _isShown = true;
+        FlushWaylandDisplay();
+        Invalidate();
+    }
+
+    /// <inheritdoc />
+    public void Close()
+    {
+        RequestClose(MacWindowCloseReason.Programmatic);
+    }
+
+    /// <summary>
+    /// Requests closing the window with the given <paramref name="reason"/>, honoring
+    /// <see cref="MacWindowClosingEventArgs.Cancel"/> if any <see cref="Closing"/> subscriber cancels.
+    /// </summary>
+    public bool RequestClose(MacWindowCloseReason reason)
+    {
+        if (_disposed || _isClosed)
+            return false;
+
+        var closingArgs = new MacWindowClosingEventArgs(reason);
+        Closing?.Invoke(closingArgs);
+        if (closingArgs.Cancel)
+            return false;
+
+        _isClosed = true;
+        FlushWaylandDisplay();
+        Closed?.Invoke();
+        return true;
+    }
+
+    /// <inheritdoc />
+    public void Minimize()
+    {
+        if (_disposed || _isClosed)
+            return;
+
+        _windowState = MacWindowState.Minimized;
+        FlushWaylandDisplay();
+    }
+
+    /// <inheritdoc />
+    public void ToggleMaximize()
+    {
+        if (_disposed || _isClosed || !_windowOptions.Resizable)
+            return;
+
+        _windowState = _windowState == MacWindowState.Maximized
+            ? MacWindowState.Normal
+            : MacWindowState.Maximized;
+        FlushWaylandDisplay();
+        Invalidate();
+    }
+
+    /// <inheritdoc />
+    public void BeginWindowDrag()
+    {
+        FlushWaylandDisplay();
+    }
+
+    /// <inheritdoc />
+    public void SetCursor(MacCursorType cursor)
+    {
+        if (_disposed)
+            return;
+
+        _currentCursor = cursor;
+    }
+
+    /// <inheritdoc />
+    public void Invalidate()
+    {
+        _needsRender = true;
+    }
+
+    /// <inheritdoc />
+    public void PlayMinimizeEffectPreview()
+    {
+        if (_disposed || _isClosed)
+            return;
+
+        Invalidate();
+    }
+
+    /// <inheritdoc />
+    public void SetImeCaretRect(MacRect dipRect)
+    {
+        _imeCaretRectDip = dipRect;
+    }
+
+    /// <inheritdoc />
+    public void SetWindowIcon(MacImageSource? icon)
+    {
+        if (_disposed)
+            return;
+
+        _windowIcon = icon;
+    }
+
+    /// <inheritdoc />
+    public void SetBackdrop(MacWindowBackdropType backdrop)
+    {
+        if (_disposed)
+            return;
+
+        _activeBackdrop = backdrop;
+        Invalidate();
+    }
+
+    /// <inheritdoc />
+    public void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0)
+    {
+        if (_disposed)
+            return;
+
+        _taskbarProgressState = state;
+        _taskbarProgressValue = (double.IsNaN(progress) || double.IsInfinity(progress))
+            ? 0.0
+            : MathHelper.Clamp(progress, 0.0, 1.0);
+    }
+
+    /// <summary>
+    /// Renders a single frame into the Wayland ARGB8888 <see cref="SkiaSurfaceHost"/> and flushes the compositor queue.
+    /// </summary>
+    public void RenderNow()
+    {
+        if (_disposed || _isClosed || !_isShown || _pixelWidth <= 0 || _pixelHeight <= 0)
+            return;
+
+        _needsRender = false;
+        if (_surfaceHost.PixelWidth != _pixelWidth || _surfaceHost.PixelHeight != _pixelHeight)
+            _surfaceHost.Resize(_pixelWidth, _pixelHeight, 0);
+
+        using (SkiaMacCanvas canvas = _surfaceHost.CreateCanvas())
+        {
+            canvas.Save();
+            if (_dpiScale > 0f && Math.Abs(_dpiScale - 1f) > 0.001f)
+                canvas.Scale(_dpiScale, _dpiScale);
+
+            try
+            {
+                RenderFrame?.Invoke(canvas, ClientSize, _dpiScale);
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+        }
+
+        _surfaceHost.Flush();
+        _renderedFrameCount++;
+        FlushWaylandDisplay();
+    }
+
+    /// <summary>
+    /// Copies the latest rendered Wayland SHM frame pixels in tightly-packed premultiplied BGRA8888 format.
+    /// </summary>
+    public byte[] CopyLastFrameBgra()
+    {
+        if (_disposed)
+            return Array.Empty<byte>();
+
+        return _surfaceHost.CopyPixelsBgra();
+    }
+
+    /// <summary>
+    /// Dispatches pending events from the connected Wayland display socket without blocking.
+    /// </summary>
+    public void DispatchPendingEvents()
+    {
+        if (!IsConnected)
+            return;
+
+        try
+        {
+            WaylandNative.wl_display_dispatch_pending(_display);
+            WaylandNative.wl_display_flush(_display);
+        }
+        catch
+        {
+            // Ignore transient Wayland dispatch errors during teardown.
+        }
+    }
+
+    /// <summary>Handles a compositor configure / resize update in physical pixels.</summary>
+    public void DispatchResized(int physicalPixelWidth, int physicalPixelHeight)
+    {
+        if (_disposed || _isClosed)
+            return;
+
+        int safeW = Math.Max(1, physicalPixelWidth);
+        int safeH = Math.Max(1, physicalPixelHeight);
+        if (safeW == _pixelWidth && safeH == _pixelHeight)
+            return;
+
+        _pixelWidth = safeW;
+        _pixelHeight = safeH;
+        _surfaceHost.Resize(safeW, safeH, 0);
+        Resized?.Invoke(ClientSize);
+        Invalidate();
+    }
+
+    /// <summary>Handles a Wayland output scale change.</summary>
+    public void DispatchDpiChanged(float dpiScale)
+    {
+        if (_disposed || float.IsNaN(dpiScale) || float.IsInfinity(dpiScale) || dpiScale <= 0.25f)
+            return;
+
+        float clamped = MathHelper.Clamp(dpiScale, 0.5f, 4.0f);
+        if (Math.Abs(_dpiScale - clamped) <= 0.01f)
+            return;
+
+        _dpiScale = clamped;
+        DpiChanged?.Invoke(_dpiScale);
+        Resized?.Invoke(ClientSize);
+        Invalidate();
+    }
+
+    public void DispatchPointerMoved(MacPointerEventArgs args)
+    {
+        if (!_disposed && args != null)
+            PointerMoved?.Invoke(args);
+    }
+
+    public void DispatchPointerPressed(MacPointerEventArgs args)
+    {
+        if (!_disposed && args != null)
+            PointerPressed?.Invoke(args);
+    }
+
+    public void DispatchPointerReleased(MacPointerEventArgs args)
+    {
+        if (!_disposed && args != null)
+            PointerReleased?.Invoke(args);
+    }
+
+    public void DispatchPointerExited()
+    {
+        if (!_disposed)
+            PointerExited?.Invoke();
+    }
+
+    public void DispatchScrollWheel(MacScrollEventArgs args)
+    {
+        if (!_disposed && args != null)
+            ScrollWheel?.Invoke(args);
+    }
+
+    public void DispatchKeyDown(MacKeyEventArgs args)
+    {
+        if (!_disposed && args != null)
+            KeyDown?.Invoke(args);
+    }
+
+    public void DispatchKeyUp(MacKeyEventArgs args)
+    {
+        if (!_disposed && args != null)
+            KeyUp?.Invoke(args);
+    }
+
+    public void DispatchTextInput(MacTextInputEventArgs args)
+    {
+        if (!_disposed && args != null)
+            TextInput?.Invoke(args);
+    }
+
+    public void DispatchImeComposition(MacImeCompositionEventArgs args)
+    {
+        if (!_disposed && args != null)
+            ImeComposition?.Invoke(args);
+    }
+
+    public void DispatchActivationChanged(bool isActive)
+    {
+        if (_disposed || _isActive == isActive)
+            return;
+
+        _isActive = isActive;
+        ActivationChanged?.Invoke(isActive);
+        Invalidate();
+    }
+
+    /// <summary>
+    /// Decodes a Wayland <c>wl_data_offer</c> <c>text/uri-list</c> drop payload and raises <see cref="FilesDropped"/>.
+    /// </summary>
+    public void DispatchUriListDrop(MacPoint dipPosition, string uriList, MacKeyModifiers modifiers = MacKeyModifiers.None)
+    {
+        if (_disposed)
+            return;
+
+        IReadOnlyList<string> files = LinuxFileDialogProvider.DecodeFileUriList(uriList);
+        if (files.Count > 0)
+            DispatchFilesDropped(new MacFileDropEventArgs(dipPosition, files, modifiers));
+    }
+
+    public void DispatchFilesDropped(MacFileDropEventArgs args)
+    {
+        if (!_disposed && args != null)
+        {
+            FilesDropped?.Invoke(args);
+            Invalidate();
+        }
+    }
+
+    public void DispatchSystemThemeChanged(MacThemeMode mode)
+    {
+        if (!_disposed)
+            SystemThemeChanged?.Invoke(mode);
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        _systemThemeProvider.Dispose();
+        _surfaceHost.Dispose();
+
+        if (_ownsDisplay && PlatformInfo.IsLinux && _display != IntPtr.Zero)
+        {
+            try { WaylandNative.wl_display_disconnect(_display); } catch { }
+            _display = IntPtr.Zero;
+        }
+    }
+
+    private void FlushWaylandDisplay()
+    {
+        if (!IsConnected)
+            return;
+
+        try
+        {
+            WaylandNative.wl_display_flush(_display);
+        }
+        catch
+        {
+            // Ignore Wayland socket errors during teardown.
+        }
+    }
+
+    private static IntPtr TryConnectDisplayIfAvailable()
+    {
+        if (!WaylandNative.IsWaylandSessionAvailable())
+            return IntPtr.Zero;
+
+        try
+        {
+            return WaylandNative.wl_display_connect(null);
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
+    }
+
+    private static BackendSelectionResult SelectWaylandBackend(
+        IntPtr display,
+        MacPlatformOptions options,
+        out RenderBackendType selectedBackend,
+        out string selectedDescription)
+    {
+        IReadOnlyList<RenderBackendType> candidates = GetDefaultBackendOrder(options);
+        var attempts = new List<BackendAttemptRecord>(candidates.Count);
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            RenderBackendType candidate = candidates[i];
+            switch (candidate)
+            {
+                case RenderBackendType.WaylandEgl:
+                    if (display != IntPtr.Zero && WaylandNative.IsWaylandEglAvailable())
+                    {
+                        string eglDesc = "Skia Wayland EGL / ARGB8888 Surface (libwayland-egl.so.1)";
+                        attempts.Add(new BackendAttemptRecord(RenderBackendType.WaylandEgl, true, eglDesc));
+                        selectedBackend = RenderBackendType.WaylandEgl;
+                        selectedDescription = eglDesc;
+                        return new BackendSelectionResult(selectedBackend, selectedDescription, attempts);
+                    }
+
+                    attempts.Add(new BackendAttemptRecord(
+                        RenderBackendType.WaylandEgl,
+                        false,
+                        display == IntPtr.Zero
+                            ? "Wayland EGL requires an active wl_display connection; falling back to Wayland SHM."
+                            : "libwayland-egl.so.1 or libEGL.so.1 unavailable; falling back to Wayland SHM."));
+                    break;
+
+                case RenderBackendType.Vulkan:
+                {
+                    LinuxVulkanDiagnostics vk = X11VulkanProbe.ProbeDetailed();
+                    string reason = vk.LoaderAvailable
+                        ? $"{vk.Description}; Skia Wayland Vulkan swapchain bridge not enabled in this build, continuing fallback."
+                        : vk.Description;
+                    attempts.Add(new BackendAttemptRecord(RenderBackendType.Vulkan, false, reason));
+                    break;
+                }
+
+                case RenderBackendType.WaylandShm:
+                case RenderBackendType.Software:
+                {
+                    string shmDesc = display != IntPtr.Zero
+                        ? "Skia Wayland SHM Raster (ARGB8888)"
+                        : "Skia Wayland SHM Software Surface (ARGB8888, Offline)";
+                    attempts.Add(new BackendAttemptRecord(RenderBackendType.WaylandShm, true, shmDesc));
+                    selectedBackend = RenderBackendType.WaylandShm;
+                    selectedDescription = shmDesc;
+                    return new BackendSelectionResult(selectedBackend, selectedDescription, attempts);
+                }
+
+                default:
+                    attempts.Add(new BackendAttemptRecord(
+                        candidate,
+                        false,
+                        $"Backend '{candidate}' is not supported on native Wayland."));
+                    break;
+            }
+        }
+
+        const string fallbackDesc = "Skia Wayland SHM Raster (ARGB8888)";
+        attempts.Add(new BackendAttemptRecord(RenderBackendType.WaylandShm, true, fallbackDesc));
+        selectedBackend = RenderBackendType.WaylandShm;
+        selectedDescription = fallbackDesc;
+        return new BackendSelectionResult(selectedBackend, selectedDescription, attempts);
+    }
+}

@@ -2,8 +2,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
+using MacUI.Sharp.Theme;
 using SkiaSharp;
 
 namespace MacUI.Sharp.Linux;
@@ -29,12 +31,40 @@ public sealed class X11Window : IPlatformWindow
     private readonly bool _has32BitArgb;
     private readonly ISurfacePresenter _presenter;
     private readonly X11Clipboard _clipboard;
+    private readonly X11NativeChildHost _nativeChildHost;
+    private readonly LinuxAccessibilityBridge _accessibilityBridge;
+    private readonly LinuxSystemThemeProvider _systemThemeProvider;
 
     private readonly IntPtr _wmDeleteWindowAtom;
     private readonly IntPtr _netWmStateAtom;
     private readonly IntPtr _netWmStateMaxHorzAtom;
     private readonly IntPtr _netWmStateMaxVertAtom;
     private readonly IntPtr _netWmMoveResizeAtom;
+    private readonly IntPtr _netWmIconAtom;
+    private readonly IntPtr _kdeBlurBehindRegionAtom;
+
+    // Xdnd v5 Drag & Drop atoms
+    private readonly IntPtr _xdndAwareAtom;
+    private readonly IntPtr _xdndEnterAtom;
+    private readonly IntPtr _xdndPositionAtom;
+    private readonly IntPtr _xdndStatusAtom;
+    private readonly IntPtr _xdndDropAtom;
+    private readonly IntPtr _xdndLeaveAtom;
+    private readonly IntPtr _xdndSelectionAtom;
+    private readonly IntPtr _xdndFinishedAtom;
+    private readonly IntPtr _xdndTypeListAtom;
+    private readonly IntPtr _xdndActionCopyAtom;
+    private readonly IntPtr _textUriListAtom;
+    private readonly IntPtr _xdndDataPropertyAtom;
+
+    private IntPtr _xdndSourceWindow;
+    private bool _xdndSupportsUriList;
+    private MacPoint _xdndLastDropPositionDip;
+
+    private MacWindowBackdropType _activeBackdrop;
+    private MacTaskbarProgressState _taskbarProgressState = MacTaskbarProgressState.None;
+    private double _taskbarProgressValue;
+    private MacImageSource? _windowIcon;
 
     private IntPtr _window;
     private IntPtr _currentCursor;
@@ -161,6 +191,9 @@ public sealed class X11Window : IPlatformWindow
         }
 
         _clipboard = new X11Clipboard(_display, _window);
+        _nativeChildHost = new X11NativeChildHost(_display, _window, _rootWindow);
+        _accessibilityBridge = new LinuxAccessibilityBridge(_window);
+        _systemThemeProvider = new LinuxSystemThemeProvider();
 
         X11Native.XStoreName(_display, _window, _title);
 
@@ -169,19 +202,45 @@ public sealed class X11Window : IPlatformWindow
         _netWmStateMaxHorzAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_MAXIMIZED_HORZ", false);
         _netWmStateMaxVertAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_MAXIMIZED_VERT", false);
         _netWmMoveResizeAtom = X11Native.XInternAtom(_display, "_NET_WM_MOVERESIZE", false);
+        _netWmIconAtom = X11Native.XInternAtom(_display, "_NET_WM_ICON", false);
+        _kdeBlurBehindRegionAtom = X11Native.XInternAtom(_display, "_KDE_NET_WM_BLUR_BEHIND_REGION", false);
+
+        // Xdnd v5 protocol atoms
+        _xdndAwareAtom = X11Native.XInternAtom(_display, "XdndAware", false);
+        _xdndEnterAtom = X11Native.XInternAtom(_display, "XdndEnter", false);
+        _xdndPositionAtom = X11Native.XInternAtom(_display, "XdndPosition", false);
+        _xdndStatusAtom = X11Native.XInternAtom(_display, "XdndStatus", false);
+        _xdndDropAtom = X11Native.XInternAtom(_display, "XdndDrop", false);
+        _xdndLeaveAtom = X11Native.XInternAtom(_display, "XdndLeave", false);
+        _xdndSelectionAtom = X11Native.XInternAtom(_display, "XdndSelection", false);
+        _xdndFinishedAtom = X11Native.XInternAtom(_display, "XdndFinished", false);
+        _xdndTypeListAtom = X11Native.XInternAtom(_display, "XdndTypeList", false);
+        _xdndActionCopyAtom = X11Native.XInternAtom(_display, "XdndActionCopy", false);
+        _textUriListAtom = X11Native.XInternAtom(_display, "text/uri-list", false);
+        _xdndDataPropertyAtom = X11Native.XInternAtom(_display, "MACUI_XDND_DATA", false);
 
         if (_wmDeleteWindowAtom != IntPtr.Zero)
             X11Native.XSetWMProtocols(_display, _window, new[] { _wmDeleteWindowAtom }, 1);
 
+        AdvertiseXdndAware();
         ApplySizeHints();
 
         if (_windowOptions.BorderlessCustomChrome)
             ApplyBorderlessMotifHints();
 
+        if (_windowOptions.Icon != null)
+            SetWindowIcon(_windowOptions.Icon);
+
+        if (_windowOptions.Backdrop != MacWindowBackdropType.None)
+            SetBackdrop(_windowOptions.Backdrop);
+
         if (_windowOptions.StartCentered)
             X11Native.XMoveWindow(_display, _window, x, y);
 
         InitializeXim();
+
+        if (PlatformInfo.IsLinux)
+            _systemThemeProvider.StartWatching(OnSystemThemeChanged);
 
         X11Native.XFlush(_display);
 
@@ -231,6 +290,29 @@ public sealed class X11Window : IPlatformWindow
 
     public IMacClipboard Clipboard => _clipboard;
 
+    public IMacNativeChildHost? NativeChildHost => _nativeChildHost;
+
+    public IMacAccessibilityProvider? AccessibilityProvider
+    {
+        get => _accessibilityBridge.Provider;
+        set => _accessibilityBridge.Provider = value;
+    }
+
+    /// <summary>Gets the AT-SPI2 accessibility bridge attached to this X11 window.</summary>
+    public LinuxAccessibilityBridge AccessibilityBridge => _accessibilityBridge;
+
+    /// <summary>Gets the active window backdrop material.</summary>
+    public MacWindowBackdropType ActiveBackdrop => _activeBackdrop;
+
+    /// <summary>Gets the current taskbar progress state.</summary>
+    public MacTaskbarProgressState TaskbarProgressState => _taskbarProgressState;
+
+    /// <summary>Gets the current normalized taskbar progress value (<c>0.0..1.0</c>).</summary>
+    public double TaskbarProgressValue => _taskbarProgressValue;
+
+    /// <summary>Gets the currently applied native window icon, if any.</summary>
+    public MacImageSource? CurrentIcon => _windowIcon;
+
     public Func<MacPoint, MacHitTestResult>? HitTestCallback { get; set; }
 
     public Func<bool>? HasPendingRenderCallback { get; set; }
@@ -268,6 +350,9 @@ public sealed class X11Window : IPlatformWindow
     public event Action<MacTextInputEventArgs>? TextInput;
     public event Action<MacImeCompositionEventArgs>? ImeComposition;
     public event Action<bool>? ActivationChanged;
+    public event Action<MacWindowClosingEventArgs>? Closing;
+    public event Action<MacFileDropEventArgs>? FilesDropped;
+    public event Action<MacThemeMode>? SystemThemeChanged;
     public event Action? Closed;
 
     public void Show()
@@ -283,7 +368,17 @@ public sealed class X11Window : IPlatformWindow
 
     public void Close()
     {
+        RequestClose(MacWindowCloseReason.Programmatic);
+    }
+
+    private void RequestClose(MacWindowCloseReason reason)
+    {
         if (_disposed || _isClosed)
+            return;
+
+        var closingArgs = new MacWindowClosingEventArgs(reason);
+        Closing?.Invoke(closingArgs);
+        if (closingArgs.Cancel)
             return;
 
         _isClosed = true;
@@ -493,6 +588,170 @@ public sealed class X11Window : IPlatformWindow
     {
         _imeCaretRectDip = dipRect;
         UpdateImeSpotCoordinates();
+    }
+
+    /// <inheritdoc />
+    public void SetWindowIcon(MacImageSource? icon)
+    {
+        if (_disposed || _window == IntPtr.Zero)
+            return;
+
+        _windowIcon = icon;
+
+        if (_netWmIconAtom == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (icon == null)
+            {
+                X11Native.XDeleteProperty(_display, _window, _netWmIconAtom);
+                X11Native.XFlush(_display);
+                return;
+            }
+
+            uint[]? iconData = EncodeNetWmIconData(icon);
+            if (iconData == null || iconData.Length < 3)
+                return;
+
+            IntPtr[] cardinals = new IntPtr[iconData.Length];
+            if (IntPtr.Size == 8)
+            {
+                for (int i = 0; i < iconData.Length; i++)
+                    cardinals[i] = new IntPtr(unchecked((long)iconData[i]));
+            }
+            else
+            {
+                for (int i = 0; i < iconData.Length; i++)
+                    cardinals[i] = new IntPtr(unchecked((int)iconData[i]));
+            }
+
+            IntPtr mem = Marshal.AllocHGlobal(cardinals.Length * IntPtr.Size);
+            try
+            {
+                Marshal.Copy(cardinals, 0, mem, cardinals.Length);
+                X11Native.XChangeProperty(
+                    _display,
+                    _window,
+                    _netWmIconAtom,
+                    new IntPtr(X11Native.XA_CARDINAL),
+                    32,
+                    X11Native.PropModeReplace,
+                    mem,
+                    cardinals.Length);
+                X11Native.XFlush(_display);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(mem);
+            }
+        }
+        catch
+        {
+            // Ignore non-fatal icon property errors on minimal X11 window managers.
+        }
+    }
+
+    /// <summary>
+    /// Encodes a <see cref="MacImageSource"/> (raw premultiplied BGRA or encoded PNG/JPEG/WebP bytes)
+    /// into an EWMH <c>_NET_WM_ICON</c> <c>CARDINAL</c> payload (<c>[width, height, ARGB32...]</c>).
+    /// </summary>
+    public static uint[]? EncodeNetWmIconData(MacImageSource? icon)
+    {
+        if (icon == null)
+            return null;
+
+        const int maxIconDimension = 256;
+
+        try
+        {
+            if (icon.IsRawBgra && icon.BgraPixels != null)
+            {
+                int width = icon.PixelWidth;
+                int height = icon.PixelHeight;
+                long requiredBytes = (long)width * height * 4L;
+                if (width <= 0 || height <= 0 || icon.BgraPixels.Length < requiredBytes)
+                    return null;
+
+                if (width <= maxIconDimension && height <= maxIconDimension)
+                    return PackPremultipliedBgraToNetWmIcon(icon.BgraPixels, width, height);
+
+                var srcInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+                using var srcBitmap = new SKBitmap(srcInfo);
+                IntPtr srcPixels = srcBitmap.GetPixels();
+                if (srcPixels == IntPtr.Zero || srcBitmap.ByteCount < requiredBytes)
+                    return null;
+
+                Marshal.Copy(icon.BgraPixels, 0, srcPixels, (int)requiredBytes);
+                return ConvertBitmapToNetWmIcon(srcBitmap, maxIconDimension);
+            }
+
+            if (icon.IsEncoded && icon.EncodedBytes != null && icon.EncodedBytes.Length > 0)
+            {
+                using SKBitmap? decoded = SKBitmap.Decode(icon.EncodedBytes);
+                if (decoded == null || decoded.Width <= 0 || decoded.Height <= 0)
+                    return null;
+
+                return ConvertBitmapToNetWmIcon(decoded, maxIconDimension);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    /// <inheritdoc />
+    public void SetBackdrop(MacWindowBackdropType backdrop)
+    {
+        if (_disposed || _window == IntPtr.Zero)
+            return;
+
+        _activeBackdrop = backdrop;
+
+        if (_kdeBlurBehindRegionAtom == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (backdrop == MacWindowBackdropType.None)
+            {
+                X11Native.XDeleteProperty(_display, _window, _kdeBlurBehindRegionAtom);
+            }
+            else
+            {
+                // Empty CARDINAL[32] property requests KWin / composited X11 blur behind the entire window.
+                X11Native.XChangeProperty(
+                    _display,
+                    _window,
+                    _kdeBlurBehindRegionAtom,
+                    new IntPtr(X11Native.XA_CARDINAL),
+                    32,
+                    X11Native.PropModeReplace,
+                    IntPtr.Zero,
+                    0);
+            }
+
+            X11Native.XFlush(_display);
+        }
+        catch
+        {
+            // Safely ignore on X11 window managers without KDE blur-behind support.
+        }
+    }
+
+    /// <inheritdoc />
+    public void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0)
+    {
+        if (_disposed)
+            return;
+
+        _taskbarProgressState = state;
+        _taskbarProgressValue = (double.IsNaN(progress) || double.IsInfinity(progress))
+            ? 0.0
+            : MathHelper.Clamp(progress, 0.0, 1.0);
     }
 
     internal void RenderNow()
@@ -756,9 +1015,32 @@ public sealed class X11Window : IPlatformWindow
                 _clipboard.HandleSelectionClear(ref ev.SelectionClearEvent);
                 break;
 
+            case X11Native.SelectionNotify:
+                if (_xdndSelectionAtom != IntPtr.Zero && ev.SelectionEvent.selection == _xdndSelectionAtom)
+                    HandleXdndSelectionNotify(ref ev.SelectionEvent);
+                break;
+
             case X11Native.ClientMessage:
-                if (ev.ClientMessageEvent.ptr1 == _wmDeleteWindowAtom)
-                    Close();
+                if (_wmDeleteWindowAtom != IntPtr.Zero && ev.ClientMessageEvent.ptr1 == _wmDeleteWindowAtom)
+                {
+                    RequestClose(MacWindowCloseReason.User);
+                }
+                else if (_xdndEnterAtom != IntPtr.Zero && ev.ClientMessageEvent.message_type == _xdndEnterAtom)
+                {
+                    HandleXdndEnter(ref ev.ClientMessageEvent);
+                }
+                else if (_xdndPositionAtom != IntPtr.Zero && ev.ClientMessageEvent.message_type == _xdndPositionAtom)
+                {
+                    HandleXdndPosition(ref ev.ClientMessageEvent);
+                }
+                else if (_xdndDropAtom != IntPtr.Zero && ev.ClientMessageEvent.message_type == _xdndDropAtom)
+                {
+                    HandleXdndDrop(ref ev.ClientMessageEvent);
+                }
+                else if (_xdndLeaveAtom != IntPtr.Zero && ev.ClientMessageEvent.message_type == _xdndLeaveAtom)
+                {
+                    HandleXdndLeave();
+                }
                 break;
 
             case X11Native.DestroyNotify:
@@ -809,6 +1091,8 @@ public sealed class X11Window : IPlatformWindow
             return;
 
         _disposed = true;
+        _systemThemeProvider.Dispose();
+        _nativeChildHost.DetachAll();
         ReplaceMinimizedSnapshot(null);
         _presenter.Dispose();
         DisposeNativeResources();
@@ -1127,5 +1411,373 @@ public sealed class X11Window : IPlatformWindow
 
         _minimizedSnapshot?.Dispose();
         _minimizedSnapshot = nextSnapshot;
+    }
+
+    private void OnSystemThemeChanged(MacThemeMode mode)
+    {
+        if (!_disposed && !_isClosed)
+            SystemThemeChanged?.Invoke(mode);
+    }
+
+    private void AdvertiseXdndAware()
+    {
+        if (_xdndAwareAtom == IntPtr.Zero || _window == IntPtr.Zero)
+            return;
+
+        IntPtr mem = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(mem, new IntPtr(5)); // Xdnd protocol version 5
+            X11Native.XChangeProperty(
+                _display,
+                _window,
+                _xdndAwareAtom,
+                new IntPtr(X11Native.XA_ATOM),
+                32,
+                X11Native.PropModeReplace,
+                mem,
+                1);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(mem);
+        }
+    }
+
+    private void HandleXdndEnter(ref X11Native.XClientMessageEvent msg)
+    {
+        _xdndSourceWindow = msg.ptr1;
+        _xdndSupportsUriList = false;
+
+        if (_xdndSourceWindow == IntPtr.Zero || _textUriListAtom == IntPtr.Zero)
+            return;
+
+        long flags = msg.ptr2.ToInt64();
+        bool hasMoreThanThreeTypes = (flags & 1L) != 0;
+
+        if (!hasMoreThanThreeTypes)
+        {
+            _xdndSupportsUriList =
+                msg.ptr3 == _textUriListAtom ||
+                msg.ptr4 == _textUriListAtom ||
+                msg.ptr5 == _textUriListAtom;
+            return;
+        }
+
+        if (_xdndTypeListAtom == IntPtr.Zero)
+            return;
+
+        try
+        {
+            int status = X11Native.XGetWindowProperty(
+                _display,
+                _xdndSourceWindow,
+                _xdndTypeListAtom,
+                IntPtr.Zero,
+                new IntPtr(1024),
+                false,
+                new IntPtr(X11Native.XA_ATOM),
+                out _,
+                out int actualFormat,
+                out IntPtr nitems,
+                out _,
+                out IntPtr propData);
+
+            if (status != 0 || propData == IntPtr.Zero)
+                return;
+
+            try
+            {
+                if (actualFormat != 32)
+                    return;
+
+                int count = (int)Math.Min(1024L, Math.Max(0L, nitems.ToInt64()));
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr atom = Marshal.ReadIntPtr(propData, i * IntPtr.Size);
+                    if (atom == _textUriListAtom)
+                    {
+                        _xdndSupportsUriList = true;
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                X11Native.XFree(propData);
+            }
+        }
+        catch
+        {
+            _xdndSupportsUriList = false;
+        }
+    }
+
+    private void HandleXdndPosition(ref X11Native.XClientMessageEvent msg)
+    {
+        IntPtr source = msg.ptr1;
+        if (source == IntPtr.Zero)
+            return;
+
+        if (_xdndSourceWindow == IntPtr.Zero)
+            _xdndSourceWindow = source;
+
+        long packedCoords = msg.ptr3.ToInt64();
+        int rootX = (short)((packedCoords >> 16) & 0xFFFF);
+        int rootY = (short)(packedCoords & 0xFFFF);
+
+        int clientX = rootX;
+        int clientY = rootY;
+        try
+        {
+            if (X11Native.XTranslateCoordinates(_display, _rootWindow, _window, rootX, rootY, out int winX, out int winY, out _))
+            {
+                clientX = winX;
+                clientY = winY;
+            }
+            else
+            {
+                MacRect screenRect = GetWindowScreenRect();
+                clientX = rootX - (int)Math.Round(screenRect.X);
+                clientY = rootY - (int)Math.Round(screenRect.Y);
+            }
+        }
+        catch
+        {
+            // Keep screen fallback coordinates if translation fails.
+        }
+
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        _xdndLastDropPositionDip = new MacPoint(clientX / scale, clientY / scale);
+
+        if (_xdndStatusAtom == IntPtr.Zero)
+            return;
+
+        var statusReply = new X11Native.XEvent();
+        statusReply.ClientMessageEvent = new X11Native.XClientMessageEvent
+        {
+            type = X11Native.ClientMessage,
+            display = _display,
+            window = source,
+            message_type = _xdndStatusAtom,
+            format = 32,
+            ptr1 = _window,
+            ptr2 = _xdndSupportsUriList ? new IntPtr(3) : IntPtr.Zero, // bit 0: accept drop; bit 1: want all XdndPosition updates
+            ptr3 = IntPtr.Zero,
+            ptr4 = IntPtr.Zero,
+            ptr5 = _xdndSupportsUriList ? _xdndActionCopyAtom : IntPtr.Zero
+        };
+
+        X11Native.XSendEvent(_display, source, false, IntPtr.Zero, ref statusReply);
+        X11Native.XFlush(_display);
+    }
+
+    private void HandleXdndDrop(ref X11Native.XClientMessageEvent msg)
+    {
+        IntPtr source = msg.ptr1 != IntPtr.Zero ? msg.ptr1 : _xdndSourceWindow;
+        _xdndSourceWindow = source;
+
+        if (!_xdndSupportsUriList ||
+            _xdndSelectionAtom == IntPtr.Zero ||
+            _textUriListAtom == IntPtr.Zero ||
+            _xdndDataPropertyAtom == IntPtr.Zero)
+        {
+            SendXdndFinished(source, accepted: false);
+            ResetXdndState();
+            return;
+        }
+
+        IntPtr timestamp = msg.ptr3 != IntPtr.Zero ? msg.ptr3 : new IntPtr(X11Native.CurrentTime);
+        X11Native.XDeleteProperty(_display, _window, _xdndDataPropertyAtom);
+        X11Native.XConvertSelection(
+            _display,
+            _xdndSelectionAtom,
+            _textUriListAtom,
+            _xdndDataPropertyAtom,
+            _window,
+            timestamp);
+        X11Native.XFlush(_display);
+    }
+
+    private void HandleXdndSelectionNotify(ref X11Native.XSelectionEvent selectionEvent)
+    {
+        IntPtr source = _xdndSourceWindow;
+        MacPoint dropPositionDip = _xdndLastDropPositionDip;
+        IReadOnlyList<string> droppedFiles = Array.Empty<string>();
+
+        if (selectionEvent.property != IntPtr.Zero)
+        {
+            string? uriList = ReadUtf8WindowProperty(selectionEvent.property, deleteProperty: true);
+            if (!string.IsNullOrWhiteSpace(uriList))
+                droppedFiles = LinuxFileDialogProvider.DecodeFileUriList(uriList);
+        }
+
+        bool accepted = droppedFiles.Count > 0;
+        SendXdndFinished(source, accepted);
+        ResetXdndState();
+
+        if (accepted)
+        {
+            FilesDropped?.Invoke(new MacFileDropEventArgs(dropPositionDip, droppedFiles));
+            Invalidate();
+        }
+    }
+
+    private void HandleXdndLeave()
+    {
+        ResetXdndState();
+    }
+
+    private void SendXdndFinished(IntPtr sourceWindow, bool accepted)
+    {
+        if (sourceWindow == IntPtr.Zero || _xdndFinishedAtom == IntPtr.Zero || _window == IntPtr.Zero)
+            return;
+
+        var finished = new X11Native.XEvent();
+        finished.ClientMessageEvent = new X11Native.XClientMessageEvent
+        {
+            type = X11Native.ClientMessage,
+            display = _display,
+            window = sourceWindow,
+            message_type = _xdndFinishedAtom,
+            format = 32,
+            ptr1 = _window,
+            ptr2 = accepted ? new IntPtr(1) : IntPtr.Zero,
+            ptr3 = accepted ? _xdndActionCopyAtom : IntPtr.Zero,
+            ptr4 = IntPtr.Zero,
+            ptr5 = IntPtr.Zero
+        };
+
+        X11Native.XSendEvent(_display, sourceWindow, false, IntPtr.Zero, ref finished);
+        X11Native.XFlush(_display);
+    }
+
+    private void ResetXdndState()
+    {
+        _xdndSourceWindow = IntPtr.Zero;
+        _xdndSupportsUriList = false;
+    }
+
+    private string? ReadUtf8WindowProperty(IntPtr property, bool deleteProperty)
+    {
+        try
+        {
+            int status = X11Native.XGetWindowProperty(
+                _display,
+                _window,
+                property,
+                IntPtr.Zero,
+                new IntPtr(1024 * 1024),
+                deleteProperty,
+                IntPtr.Zero,
+                out _,
+                out int actualFormat,
+                out IntPtr nitems,
+                out _,
+                out IntPtr propData);
+
+            if (status != 0 || propData == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                if (actualFormat != 8)
+                    return null;
+
+                long itemCount = nitems.ToInt64();
+                if (itemCount <= 0)
+                    return string.Empty;
+
+                int byteLength = (int)Math.Min(int.MaxValue, itemCount);
+                byte[] buffer = new byte[byteLength];
+                Marshal.Copy(propData, buffer, 0, byteLength);
+                return Encoding.UTF8.GetString(buffer, 0, byteLength);
+            }
+            finally
+            {
+                X11Native.XFree(propData);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static uint[] PackPremultipliedBgraToNetWmIcon(byte[] bgraPixels, int width, int height)
+    {
+        int pixelCount = checked(width * height);
+        uint[] result = new uint[checked(2 + pixelCount)];
+        result[0] = (uint)width;
+        result[1] = (uint)height;
+
+        for (int i = 0; i < pixelCount; i++)
+        {
+            int offset = i * 4;
+            byte b = bgraPixels[offset + 0];
+            byte g = bgraPixels[offset + 1];
+            byte r = bgraPixels[offset + 2];
+            byte a = bgraPixels[offset + 3];
+
+            if (a == 0)
+            {
+                result[2 + i] = 0u;
+            }
+            else if (a == 255)
+            {
+                result[2 + i] = ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
+            }
+            else
+            {
+                int halfA = a >> 1;
+                uint ur = (uint)Math.Min(255, (r * 255 + halfA) / a);
+                uint ug = (uint)Math.Min(255, (g * 255 + halfA) / a);
+                uint ub = (uint)Math.Min(255, (b * 255 + halfA) / a);
+                result[2 + i] = ((uint)a << 24) | (ur << 16) | (ug << 8) | ub;
+            }
+        }
+
+        return result;
+    }
+
+    private static uint[]? ConvertBitmapToNetWmIcon(SKBitmap source, int maxDimension)
+    {
+        int targetW = source.Width;
+        int targetH = source.Height;
+        if (targetW > maxDimension || targetH > maxDimension)
+        {
+            double scale = Math.Min((double)maxDimension / targetW, (double)maxDimension / targetH);
+            targetW = Math.Max(1, (int)Math.Round(targetW * scale));
+            targetH = Math.Max(1, (int)Math.Round(targetH * scale));
+        }
+
+        var dstInfo = new SKImageInfo(targetW, targetH, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        using var converted = new SKBitmap(dstInfo);
+        if (!source.ScalePixels(converted, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)))
+            return null;
+
+        IntPtr pixelPtr = converted.GetPixels();
+        if (pixelPtr == IntPtr.Zero)
+            return null;
+
+        int pixelCount = checked(targetW * targetH);
+        int byteCount = checked(pixelCount * 4);
+        byte[] bgra = new byte[byteCount];
+        Marshal.Copy(pixelPtr, bgra, 0, byteCount);
+
+        uint[] result = new uint[checked(2 + pixelCount)];
+        result[0] = (uint)targetW;
+        result[1] = (uint)targetH;
+        for (int i = 0; i < pixelCount; i++)
+        {
+            int offset = i * 4;
+            uint b = bgra[offset + 0];
+            uint g = bgra[offset + 1];
+            uint r = bgra[offset + 2];
+            uint a = bgra[offset + 3];
+            result[2 + i] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+
+        return result;
     }
 }

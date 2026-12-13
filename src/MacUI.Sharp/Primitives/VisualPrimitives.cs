@@ -208,6 +208,14 @@ public sealed record MacLinearGradientBrush(
 }
 
 /// <summary>
+/// Normalized radial gradient brush (Center and Radius are in <c>[0..1]</c> relative to target bounds).
+/// </summary>
+public sealed record MacRadialGradientBrush(
+    MacPoint Center,
+    float Radius,
+    IReadOnlyList<MacGradientStop> Stops) : MacBrush;
+
+/// <summary>
 /// Describes a macOS frosted vibrancy or Liquid Glass backdrop material.
 /// </summary>
 public sealed record MacBackdropBlurStyle(

@@ -1,0 +1,520 @@
+using System.Threading;
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+
+namespace MacUI.Sharp.Facades;
+
+/// <summary>
+/// Represents a live desktop window tracked by <see cref="MacWindowManager"/>, pairing its
+/// <see cref="MacWindowRoot"/> visual tree, native <see cref="IPlatformWindow"/>, embedded
+/// <see cref="MacFeedbackHost"/>, modal/owner metadata, and deterministic disposable bindings.
+/// </summary>
+public sealed class MacManagedWindow : IDisposable
+{
+    private readonly object _sync = new();
+    private readonly List<IDisposable> _bindings = new();
+    private readonly bool _ownsWindow;
+    private Action? _detachEvents;
+    private Action<MacManagedWindow>? _onDisposed;
+    private int _closedFlag;
+    private int _disposedFlag;
+
+    internal MacManagedWindow(
+        MacWindowRoot root,
+        IPlatformWindow window,
+        MacFeedbackHost? feedbackHost,
+        IEnumerable<IDisposable>? bindings,
+        bool isModal,
+        MacWindowRoot? owner,
+        bool ownsWindow,
+        Action<MacManagedWindow>? onDisposed)
+    {
+        Root = root ?? throw new ArgumentNullException(nameof(root));
+        Window = window ?? throw new ArgumentNullException(nameof(window));
+        FeedbackHost = feedbackHost;
+        IsModal = isModal;
+        Owner = owner;
+        _ownsWindow = ownsWindow;
+        _onDisposed = onDisposed;
+
+        if (bindings != null)
+        {
+            foreach (IDisposable binding in bindings)
+            {
+                if (binding != null)
+                    _bindings.Add(binding);
+            }
+        }
+    }
+
+    public MacWindowRoot Root { get; }
+
+    public IPlatformWindow Window { get; }
+
+    public MacFeedbackHost? FeedbackHost { get; }
+
+    public bool IsModal { get; }
+
+    public MacWindowRoot? Owner { get; }
+
+    public bool IsClosed => Volatile.Read(ref _closedFlag) != 0;
+
+    public bool IsActive => !IsClosed && Window.IsActive;
+
+    /// <summary>
+    /// Attaches an additional <see cref="IDisposable"/> resource or subscription to be disposed
+    /// automatically when this managed window closes.
+    /// </summary>
+    public void AddBinding(IDisposable binding)
+    {
+        if (binding == null)
+            throw new ArgumentNullException(nameof(binding));
+
+        bool alreadyDisposed;
+        lock (_sync)
+        {
+            alreadyDisposed = Volatile.Read(ref _disposedFlag) != 0;
+            if (!alreadyDisposed)
+                _bindings.Add(binding);
+        }
+
+        if (alreadyDisposed)
+            binding.Dispose();
+    }
+
+    /// <summary>
+    /// Requests the underlying native window to close.
+    /// </summary>
+    public void Close()
+    {
+        if (IsClosed)
+            return;
+
+        Window.Close();
+    }
+
+    internal void SetEventDetacher(Action detachEvents)
+    {
+        _detachEvents = detachEvents;
+    }
+
+    internal bool MarkClosedAndCleanup()
+    {
+        bool firstClose = Interlocked.Exchange(ref _closedFlag, 1) == 0;
+        DisposeInternal(notifyManager: false);
+        return firstClose;
+    }
+
+    public void Dispose()
+    {
+        DisposeInternal(notifyManager: true);
+    }
+
+    private void DisposeInternal(bool notifyManager)
+    {
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
+            return;
+
+        Interlocked.Exchange(ref _closedFlag, 1);
+
+        Action? detach = Interlocked.Exchange(ref _detachEvents, null);
+        detach?.Invoke();
+
+        IDisposable[] snapshot;
+        lock (_sync)
+        {
+            snapshot = _bindings.ToArray();
+            _bindings.Clear();
+        }
+
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            try
+            {
+                snapshot[i].Dispose();
+            }
+            catch
+            {
+                // Best-effort cleanup during window shutdown
+            }
+        }
+
+        if (_ownsWindow)
+        {
+            try
+            {
+                Window.Dispose();
+            }
+            catch
+            {
+                // Best-effort native window disposal
+            }
+        }
+
+        Action<MacManagedWindow>? onDisposed = Interlocked.Exchange(ref _onDisposed, null);
+        if (notifyManager)
+            onDisposed?.Invoke(this);
+    }
+}
+
+/// <summary>
+/// Centralized multi-window coordinator managing secondary tool windows, modal dialogs,
+/// lifecycle cleanup, and automatic <see cref="MacUIContext"/> switching when windows gain focus.
+/// </summary>
+public static class MacWindowManager
+{
+    private static readonly object Sync = new();
+    private static readonly List<MacManagedWindow> ManagedWindows = new();
+    private static IPlatformHost? _host;
+    private static MacManagedWindow? _activeWindow;
+
+    /// <summary>
+    /// Raised whenever a managed window is registered or opened.
+    /// </summary>
+    public static event Action<MacManagedWindow>? WindowOpened;
+
+    /// <summary>
+    /// Raised whenever a managed window closes or is disposed.
+    /// </summary>
+    public static event Action<MacManagedWindow>? WindowClosed;
+
+    /// <summary>
+    /// Gets the currently bound <see cref="IPlatformHost"/> used to spawn new native windows, if any.
+    /// </summary>
+    public static IPlatformHost? Host
+    {
+        get
+        {
+            lock (Sync)
+                return _host;
+        }
+    }
+
+    /// <summary>
+    /// Gets a snapshot of all currently open managed windows.
+    /// </summary>
+    public static IReadOnlyList<MacManagedWindow> Windows
+    {
+        get
+        {
+            lock (Sync)
+                return ManagedWindows.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Gets the most recently activated live managed window, or <see langword="null"/> when none are open.
+    /// </summary>
+    public static MacManagedWindow? ActiveWindow
+    {
+        get
+        {
+            lock (Sync)
+                return _activeWindow;
+        }
+    }
+
+    /// <summary>
+    /// Binds the active <see cref="IPlatformHost"/> used by <see cref="Open"/> and <see cref="OpenDialog(MacWindowOptions, Func{MacWindowRoot, MacElement}, MacWindowRoot?, Action{MacWindowRoot, IPlatformWindow}?)"/>.
+    /// </summary>
+    public static void BindHost(IPlatformHost host)
+    {
+        if (host == null)
+            throw new ArgumentNullException(nameof(host));
+
+        lock (Sync)
+            _host = host;
+    }
+
+    /// <summary>
+    /// Unbinds the current <see cref="IPlatformHost"/> (typically called on application exit or in tests).
+    /// </summary>
+    public static void UnbindHost()
+    {
+        lock (Sync)
+            _host = null;
+    }
+
+    /// <summary>
+    /// Registers an already-created <see cref="MacWindowRoot"/> and <see cref="IPlatformWindow"/>
+    /// with <see cref="MacWindowManager"/> so activation changes automatically switch <see cref="MacUIContext"/>.
+    /// </summary>
+    public static MacManagedWindow RegisterExistingWindow(
+        MacWindowRoot root,
+        IPlatformWindow window,
+        MacFeedbackHost? feedbackHost = null,
+        IDisposable? binding = null,
+        bool isModal = false,
+        MacWindowRoot? owner = null,
+        bool ownsWindow = false)
+    {
+        if (root == null)
+            throw new ArgumentNullException(nameof(root));
+        if (window == null)
+            throw new ArgumentNullException(nameof(window));
+
+        IDisposable[]? bindings = binding != null ? new[] { binding } : null;
+        var managed = new MacManagedWindow(
+            root,
+            window,
+            feedbackHost,
+            bindings,
+            isModal,
+            owner,
+            ownsWindow,
+            onDisposed: HandleManagedWindowClosed);
+
+        Action<bool> onActivationChanged = isActive =>
+        {
+            if (isActive)
+                HandleWindowActivated(managed);
+        };
+
+        Action onClosed = () => HandleManagedWindowClosed(managed);
+
+        window.ActivationChanged += onActivationChanged;
+        window.Closed += onClosed;
+        managed.SetEventDetacher(() =>
+        {
+            window.ActivationChanged -= onActivationChanged;
+            window.Closed -= onClosed;
+        });
+
+        bool shouldSwitchContext;
+        IPlatformHost? currentHost;
+        lock (Sync)
+        {
+            ManagedWindows.Add(managed);
+            shouldSwitchContext = _activeWindow == null || window.IsActive;
+            if (shouldSwitchContext)
+                _activeWindow = managed;
+            currentHost = _host ?? MacUIContext.Host;
+        }
+
+        if (shouldSwitchContext)
+        {
+            SwitchUiContext(managed, currentHost);
+        }
+
+        WindowOpened?.Invoke(managed);
+        return managed;
+    }
+
+    /// <summary>
+    /// Opens a new managed secondary window hosted by the currently bound <see cref="IPlatformHost"/>,
+    /// wires <see cref="MacConfig"/>, <see cref="MacFeedbackHost"/>, and <see cref="MacUIContext"/> activation tracking,
+    /// and shows the native window immediately.
+    /// </summary>
+    public static MacManagedWindow Open(
+        MacWindowOptions options,
+        Func<MacWindowRoot, MacElement> contentFactory,
+        MacWindowRoot? owner = null,
+        bool modal = false,
+        Action<MacWindowRoot, IPlatformWindow>? configure = null)
+    {
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+        if (contentFactory == null)
+            throw new ArgumentNullException(nameof(contentFactory));
+
+        IPlatformHost? host = Host ?? MacUIContext.Host;
+        if (host == null)
+        {
+            throw new InvalidOperationException(
+                "MacWindowManager is not bound to an IPlatformHost. Call MacWindowManager.BindHost(host) or launch via MacApp.Create().Run().");
+        }
+
+        if (options.Backdrop == MacWindowBackdropType.None && MacConfig.Backdrop != MacWindowBackdropType.None)
+            options.Backdrop = MacConfig.Backdrop;
+
+        var platformOptions = new MacPlatformOptions
+        {
+            RenderOnDemand = MacConfig.RenderOnDemand,
+            EnableDriverBlacklist = true,
+            EnablePerMonitorDpi = true
+        };
+
+        IPlatformWindow window = host.CreateWindow(options, platformOptions);
+        var root = new MacWindowRoot(MacConfig.Theme);
+        root.TitleBar.Title = options.Title ?? string.Empty;
+
+        if (options.Icon != null)
+            root.SetWindowIcon(options.Icon);
+        if (options.Backdrop != MacWindowBackdropType.None)
+            root.SetBackdrop(options.Backdrop);
+
+        var feedbackHost = new MacFeedbackHost();
+        IDisposable configBinding = MacConfig.AttachWindow(root, window);
+
+        try
+        {
+            MacElement content = contentFactory(root);
+            feedbackHost.Content = content;
+            root.Content = feedbackHost;
+            root.AttachPlatformWindow(window);
+
+            configure?.Invoke(root, window);
+
+            MacManagedWindow managed = RegisterExistingWindow(
+                root,
+                window,
+                feedbackHost,
+                binding: configBinding,
+                isModal: modal,
+                owner: owner,
+                ownsWindow: true);
+
+            window.Show();
+            return managed;
+        }
+        catch
+        {
+            configBinding.Dispose();
+            window.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens a new modal dialog window using the provided <see cref="MacWindowOptions"/>.
+    /// </summary>
+    public static MacManagedWindow OpenDialog(
+        MacWindowOptions options,
+        Func<MacWindowRoot, MacElement> contentFactory,
+        MacWindowRoot? owner = null,
+        Action<MacWindowRoot, IPlatformWindow>? configure = null)
+    {
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+
+        return Open(
+            options,
+            contentFactory,
+            owner: owner ?? ActiveWindow?.Root ?? MacUIContext.Root,
+            modal: true,
+            configure: configure);
+    }
+
+    /// <summary>
+    /// Opens a centered non-resizable modal dialog window with the specified title and dimensions.
+    /// </summary>
+    public static MacManagedWindow OpenDialog(
+        string title,
+        Func<MacWindowRoot, MacElement> contentFactory,
+        int width = 520,
+        int height = 380,
+        MacWindowRoot? owner = null,
+        Action<MacWindowRoot, IPlatformWindow>? configure = null)
+    {
+        int safeW = Math.Max(220, width);
+        int safeH = Math.Max(140, height);
+        var options = new MacWindowOptions
+        {
+            Title = title ?? string.Empty,
+            Width = safeW,
+            Height = safeH,
+            MinWidth = Math.Min(safeW, 220),
+            MinHeight = Math.Min(safeH, 140),
+            Resizable = false,
+            StartCentered = true,
+            BorderlessCustomChrome = true,
+            TitleBarHeight = (int)MacTitleBar.DefaultHeight,
+            Backdrop = MacConfig.Backdrop
+        };
+
+        return OpenDialog(options, contentFactory, owner, configure);
+    }
+
+    /// <summary>
+    /// Closes and cleans up all currently managed windows (secondary and modal windows first).
+    /// </summary>
+    public static void CloseAll()
+    {
+        MacManagedWindow[] snapshot;
+        lock (Sync)
+            snapshot = ManagedWindows.ToArray();
+
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            MacManagedWindow managed = snapshot[i];
+            try
+            {
+                if (!managed.IsClosed)
+                    managed.Close();
+            }
+            catch
+            {
+                // Continue closing remaining windows cleanly
+            }
+
+            HandleManagedWindowClosed(managed);
+        }
+    }
+
+    private static void HandleWindowActivated(MacManagedWindow managed)
+    {
+        if (managed.IsClosed)
+            return;
+
+        IPlatformHost? currentHost;
+        lock (Sync)
+        {
+            if (!ManagedWindows.Contains(managed))
+                return;
+
+            _activeWindow = managed;
+            currentHost = _host ?? MacUIContext.Host;
+        }
+
+        SwitchUiContext(managed, currentHost);
+    }
+
+    private static void HandleManagedWindowClosed(MacManagedWindow managed)
+    {
+        bool wasRemoved;
+        MacManagedWindow? fallbackActive = null;
+        IPlatformHost? currentHost;
+
+        lock (Sync)
+        {
+            wasRemoved = ManagedWindows.Remove(managed);
+            currentHost = _host ?? MacUIContext.Host;
+
+            if (ReferenceEquals(_activeWindow, managed))
+            {
+                _activeWindow = ManagedWindows.Count > 0
+                    ? ManagedWindows[ManagedWindows.Count - 1]
+                    : null;
+                fallbackActive = _activeWindow;
+            }
+        }
+
+        bool firstClose = managed.MarkClosedAndCleanup();
+
+        if (fallbackActive != null)
+        {
+            SwitchUiContext(fallbackActive, currentHost);
+        }
+        else if (wasRemoved && ActiveWindow == null)
+        {
+            MacUIContext.ClearIfRoot(managed.Root);
+        }
+
+        if (wasRemoved || firstClose)
+        {
+            WindowClosed?.Invoke(managed);
+        }
+    }
+
+    private static void SwitchUiContext(MacManagedWindow managed, IPlatformHost? host)
+    {
+        MacUIContext.SwitchActive(
+            managed.Root,
+            toastManager: managed.FeedbackHost?.ToastManager,
+            notificationCenter: managed.FeedbackHost?.NotificationCenter,
+            drawer: managed.FeedbackHost?.Drawer,
+            window: managed.Window,
+            host: host);
+    }
+}

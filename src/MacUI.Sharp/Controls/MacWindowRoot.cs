@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
+using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Input;
 using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
@@ -30,13 +32,19 @@ public class MacWindowRoot : MacElement
     private Action? _detachOverlayDismiss;
 
     private readonly Stopwatch _frameWatch = new();
+    private readonly MacDirtyRectTracker _dirtyTracker = new();
     private long _lastFrameTicks;
     private bool _visualInvalidated = true;
     private bool _layoutDirty = true;
+    private bool _hasRenderedFirstFrame;
     private MacSize _lastViewportSize = MacSize.Zero;
     private MacRect? _lastReportedImeRect;
+    private MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
+    private MacImageSource? _windowIcon;
 
     public event Action<MacTheme>? ThemeChanged;
+    public event Action<MacWindowClosingEventArgs>? Closing;
+    public event Action<MacFileDropEventArgs>? FilesDropped;
 
     public MacWindowRoot(MacTheme? theme = null)
     {
@@ -52,6 +60,8 @@ public class MacWindowRoot : MacElement
         PointerRouter = new PointerRouter();
         FocusManager = new FocusManager();
         AnimationClock = new AnimationClock();
+        Hotkeys = new MacHotkeyManager();
+        _dirtyTracker.MarkFullDirty();
     }
 
     public MacTheme Theme
@@ -134,8 +144,119 @@ public class MacWindowRoot : MacElement
     public PointerRouter PointerRouter { get; }
     public FocusManager FocusManager { get; }
     public AnimationClock AnimationClock { get; }
+    public MacHotkeyManager Hotkeys { get; }
     public MacPopupLayer PopupLayer { get; }
     public IMacClipboard Clipboard { get; set; } = new InMemoryClipboard();
+
+    /// <summary>
+    /// Currently attached native desktop window, or <see langword="null"/> when running headless.
+    /// </summary>
+    public IPlatformWindow? AttachedWindow => _attachedWindow;
+
+    /// <summary>
+    /// Gets or sets the OS-level translucent window backdrop material (e.g. Mica/Acrylic).
+    /// </summary>
+    public MacWindowBackdropType Backdrop
+    {
+        get => _backdrop;
+        set => SetBackdrop(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the OS taskbar and titlebar window icon.
+    /// </summary>
+    public MacImageSource? WindowIcon
+    {
+        get => _windowIcon;
+        set => SetWindowIcon(value);
+    }
+
+    /// <summary>
+    /// Enables retained dirty-rect partial repainting so small control updates clip rasterization
+    /// to the damaged area instead of redrawing the entire viewport (default <see langword="true"/>).
+    /// </summary>
+    public bool EnablePartialRepaint { get; set; } = true;
+
+    /// <summary>
+    /// Dirty rectangle rasterized during the most recent <see cref="RenderToCanvas"/> pass.
+    /// </summary>
+    public MacRect? LastFrameDirtyRect { get; private set; }
+
+    /// <summary>
+    /// Indicates whether the most recent <see cref="RenderToCanvas"/> pass executed as a partial dirty-rect repaint.
+    /// </summary>
+    public bool LastFrameWasPartialRepaint { get; private set; }
+
+    /// <summary>
+    /// Cumulative number of frames rasterized using partial dirty-rect clipping since creation.
+    /// </summary>
+    public int PartialRepaintFrameCount { get; private set; }
+
+    /// <summary>
+    /// Applies a native OS window icon to this window root and any attached <see cref="IPlatformWindow"/>.
+    /// </summary>
+    public void SetWindowIcon(MacImageSource? icon)
+    {
+        _windowIcon = icon;
+        _attachedWindow?.SetWindowIcon(icon);
+    }
+
+    /// <summary>
+    /// Applies an OS-level translucent backdrop material to this window root and any attached <see cref="IPlatformWindow"/>.
+    /// </summary>
+    public void SetBackdrop(MacWindowBackdropType backdrop)
+    {
+        if (_backdrop != backdrop)
+        {
+            _backdrop = backdrop;
+            _dirtyTracker.MarkFullDirty();
+            InvalidateVisual();
+        }
+
+        _attachedWindow?.SetBackdrop(backdrop);
+    }
+
+    /// <summary>
+    /// Updates the OS taskbar / dock progress indicator state and normalized progress value (<c>0.0..1.0</c>).
+    /// </summary>
+    public void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0)
+    {
+        double clamped = double.IsNaN(progress) || double.IsInfinity(progress)
+            ? 0.0
+            : MathHelper.Clamp(progress, 0.0, 1.0);
+        _attachedWindow?.SetTaskbarProgress(state, clamped);
+    }
+
+    /// <summary>
+    /// Routes an OS file drop payload by hit-testing at <see cref="MacFileDropEventArgs.Position"/>,
+    /// bubbling <see cref="MacElement.OnFilesDropped"/> up the parent chain until <see cref="MacFileDropEventArgs.Handled"/>
+    /// is set, and raising the window-level <see cref="FilesDropped"/> event.
+    /// </summary>
+    public void HandleFilesDropped(MacFileDropEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        MacElement? current = HitTest(e.Position);
+        while (current != null && !e.Handled)
+        {
+            current.OnFilesDropped(e);
+            current = current.Parent;
+        }
+
+        FilesDropped?.Invoke(e);
+    }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Window;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(TitleBar.Title))
+            return TitleBar.Title;
+        return !string.IsNullOrEmpty(Name) ? Name! : "Window";
+    }
 
     /// <summary>
     /// Returns <see langword="true"/> when a visual repaint, layout pass, animation clock entry,
@@ -223,6 +344,8 @@ public class MacWindowRoot : MacElement
 
         _attachedWindow = window;
         _lastReportedImeRect = null;
+        _hasRenderedFirstFrame = false;
+        _dirtyTracker.MarkFullDirty();
         Clipboard = window.Clipboard;
         IsWindowActive = window.IsActive;
         ActiveBackendLabel = string.IsNullOrWhiteSpace(window.RendererDescription)
@@ -231,6 +354,13 @@ public class MacWindowRoot : MacElement
 
         if (!string.IsNullOrWhiteSpace(TitleBar.Title))
             window.Title = TitleBar.Title;
+
+        if (_windowIcon != null)
+            window.SetWindowIcon(_windowIcon);
+        if (_backdrop != MacWindowBackdropType.None)
+            window.SetBackdrop(_backdrop);
+
+        window.AccessibilityProvider = new MacAccessibilityTreeBuilder(this);
 
         _frameWatch.Restart();
         _lastFrameTicks = _frameWatch.ElapsedTicks;
@@ -315,6 +445,13 @@ public class MacWindowRoot : MacElement
             SyncImeCaretRect();
         };
         Action<bool> onActivation = active => IsWindowActive = active;
+        Action<MacWindowClosingEventArgs> onClosing = e => Closing?.Invoke(e);
+        Action<MacFileDropEventArgs> onFilesDropped = HandleFilesDropped;
+        Action<MacThemeMode> onSystemThemeChanged = mode =>
+        {
+            if (MacConfig.FollowSystemTheme)
+                MacConfig.SetDarkMode(mode == MacThemeMode.Dark);
+        };
 
         window.RenderFrame += onRenderFrame;
         window.Resized += onResized;
@@ -328,6 +465,9 @@ public class MacWindowRoot : MacElement
         window.TextInput += onTextInput;
         window.ImeComposition += onImeComposition;
         window.ActivationChanged += onActivation;
+        window.Closing += onClosing;
+        window.FilesDropped += onFilesDropped;
+        window.SystemThemeChanged += onSystemThemeChanged;
 
         _detachWindowHandlers = () =>
         {
@@ -340,6 +480,7 @@ public class MacWindowRoot : MacElement
 
             window.HitTestCallback = null;
             window.HasPendingRenderCallback = null;
+            window.AccessibilityProvider = null;
             window.RenderFrame -= onRenderFrame;
             window.Resized -= onResized;
             window.PointerMoved -= onMove;
@@ -352,6 +493,12 @@ public class MacWindowRoot : MacElement
             window.TextInput -= onTextInput;
             window.ImeComposition -= onImeComposition;
             window.ActivationChanged -= onActivation;
+            window.Closing -= onClosing;
+            window.FilesDropped -= onFilesDropped;
+            window.SystemThemeChanged -= onSystemThemeChanged;
+
+            if (ReferenceEquals(_attachedWindow, window))
+                _attachedWindow = null;
         };
 
         window.Invalidate();
@@ -391,25 +538,83 @@ public class MacWindowRoot : MacElement
     /// <summary>
     /// Performs retained layout (Measure &amp; Arrange only when dirty or viewport resized) for
     /// <paramref name="viewportSize"/> and renders the complete macOS window chrome, sidebar,
-    /// content, titlebar, modal overlay, and outer specular rim.
+    /// content, titlebar, modal overlay, and outer specular rim, using dirty-rect partial repaint
+    /// clipping whenever safe and enabled via <see cref="EnablePartialRepaint"/>.
     /// </summary>
     public void RenderToCanvas(IMacCanvas canvas, MacSize viewportSize)
     {
         if (canvas == null || viewportSize.IsEmpty)
             return;
 
-        if (_layoutDirty || !ApproximatelySize(_lastViewportSize, viewportSize))
+        bool resized = !ApproximatelySize(_lastViewportSize, viewportSize);
+        bool hadLayoutPass = false;
+        if (_layoutDirty || resized)
         {
             Measure(viewportSize);
             Arrange(new MacRect(0f, 0f, viewportSize.Width, viewportSize.Height));
             _lastViewportSize = viewportSize;
             _layoutDirty = false;
+            hadLayoutPass = true;
+        }
+
+        if (hadLayoutPass || resized)
+            _dirtyTracker.MarkFullDirty();
+
+        MacRect viewportRect = new(0f, 0f, viewportSize.Width, viewportSize.Height);
+        MacRect? rawDirty = _dirtyTracker.ConsumeDirtyRect(viewportSize);
+
+        bool hasOpenOverlayOrPopup =
+            (_activeOverlay != null && _activeOverlay.IsVisible) ||
+            (PopupLayer.HasOpenPopups && PopupLayer.IsVisible);
+        bool hasTranslucentWindowBackdrop =
+            _backdrop != MacWindowBackdropType.None ||
+            _theme.WindowBackground.A < 255;
+
+        MacRect? paddedClip = null;
+        if (EnablePartialRepaint &&
+            _hasRenderedFirstFrame &&
+            rawDirty.HasValue &&
+            !hadLayoutPass &&
+            !resized &&
+            !hasOpenOverlayOrPopup &&
+            !hasTranslucentWindowBackdrop)
+        {
+            MacRect inflated = rawDirty.Value.Inflate(4f, 4f).Intersect(viewportRect);
+            float viewportArea = viewportSize.Width * viewportSize.Height;
+            if (!inflated.IsEmpty && viewportArea > 0f && (inflated.Width * inflated.Height) < (viewportArea * 0.90f))
+            {
+                paddedClip = inflated;
+            }
         }
 
         bool transparentCorners = _attachedWindow == null || _attachedWindow.SupportsPerPixelTransparency;
-        canvas.Clear(transparentCorners ? MacColor.Transparent : _theme.WindowBackground);
-        Render(canvas);
 
+        if (paddedClip.HasValue)
+        {
+            LastFrameDirtyRect = paddedClip.Value;
+            LastFrameWasPartialRepaint = true;
+            PartialRepaintFrameCount++;
+
+            canvas.Save();
+            try
+            {
+                canvas.ClipRect(paddedClip.Value);
+                Render(canvas);
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+        }
+        else
+        {
+            LastFrameDirtyRect = viewportRect;
+            LastFrameWasPartialRepaint = false;
+            canvas.Clear(transparentCorners ? MacColor.Transparent : _theme.WindowBackground);
+            Render(canvas);
+        }
+
+        _hasRenderedFirstFrame = true;
         _layoutDirty = false;
         _visualInvalidated = false;
         SyncImeCaretRect();
@@ -530,7 +735,17 @@ public class MacWindowRoot : MacElement
 
     public override void InvalidateVisual()
     {
+        InvalidateVisual(null);
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
         _visualInvalidated = true;
+        if (dirtyBounds.HasValue && !dirtyBounds.Value.IsEmpty)
+            _dirtyTracker.MarkDirty(dirtyBounds.Value);
+        else
+            _dirtyTracker.MarkFullDirty();
+
         _attachedWindow?.Invalidate();
     }
 
@@ -712,15 +927,25 @@ public class MacWindowRoot : MacElement
         PopupLayer.Arrange(bounds);
     }
 
+    public override void OnKeyDown(MacKeyEventArgs e)
+    {
+        HandleKeyDown(e);
+    }
+
     private void HandleKeyDown(MacKeyEventArgs e)
     {
+        if (e == null)
+            return;
+
         if (PopupLayer.HasOpenPopups && e.Key == MacKey.Escape)
         {
             PopupLayer.OnKeyDown(e);
             if (e.Handled)
                 return;
         }
-        if (e.Key == MacKey.Tab)
+
+        bool hasCommandModifier = (e.Modifiers & (MacKeyModifiers.Control | MacKeyModifiers.Alt | MacKeyModifiers.Meta)) != 0;
+        if (e.Key == MacKey.Tab && !hasCommandModifier)
         {
             MacElement focusScope = _activeOverlay ?? (MacElement)this;
             bool shift = (e.Modifiers & MacKeyModifiers.Shift) != 0;
@@ -748,6 +973,34 @@ public class MacWindowRoot : MacElement
                 e.Handled = true;
             }
         }
+
+        if (!e.Handled)
+        {
+            bool textInputActive = IsTextInputFocused(FocusManager.FocusedElement);
+            bool isGlobalTrigger = hasCommandModifier || (e.Key >= MacKey.F1 && e.Key <= MacKey.F12);
+            if (!textInputActive || isGlobalTrigger)
+            {
+                Hotkeys.TryHandle(e);
+            }
+        }
+    }
+
+    private static bool IsTextInputFocused(MacElement? element)
+    {
+        if (element == null)
+            return false;
+
+        if (element is MacKeyRecorder recorder)
+            return recorder.IsRecording;
+
+        return element is MacTextField
+            or MacTextArea
+            or MacCodeEditor
+            or MacEditableComboBox
+            or MacAutoCompleteBox
+            or MacOtpInput
+            or MacTagInput
+            or MacNumericUpDown;
     }
 
     private MacHitTestResult EvaluateWindowHitTest(IPlatformWindow window, MacPoint point)

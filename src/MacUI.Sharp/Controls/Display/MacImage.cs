@@ -1,4 +1,6 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
@@ -20,10 +22,20 @@ public class MacImage : MacElement
     private bool _useSquircle = true;
     private MacColor? _placeholderColor;
 
+    // Animated image playback state (GIF / APNG / animated WebP)
+    private bool _playAnimation = true;
+    private bool _triedAnimatedDecode;
+    private MacAnimatedImageData? _animatedData;
+    private MacImageSource?[]? _frameSources;
+    private int _currentFrameIndex;
+    private double _frameElapsedMs;
+    private int _completedLoops;
+
     public MacImage(MacImageSource? source = null, MacImageStretch stretch = MacImageStretch.Uniform)
     {
         _source = source;
         _stretch = stretch;
+        InitializeAnimationState();
     }
 
     public MacImageSource? Source
@@ -33,6 +45,7 @@ public class MacImage : MacElement
         {
             if (ReferenceEquals(_source, value)) return;
             _source = value;
+            InitializeAnimationState();
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -87,16 +100,144 @@ public class MacImage : MacElement
         }
     }
 
+    /// <summary>
+    /// Controls whether multi-frame animated images (GIF / APNG / animated WebP) automatically advance frames.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool PlayAnimation
+    {
+        get => _playAnimation;
+        set
+        {
+            if (_playAnimation == value) return;
+            _playAnimation = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the current <see cref="Source"/> contains multiple animation frames.
+    /// </summary>
+    public bool IsAnimated
+    {
+        get
+        {
+            EnsureAnimatedDataInitialized();
+            return _animatedData != null && _animatedData.FrameCount > 1;
+        }
+    }
+
+    /// <summary>
+    /// Gets the zero-based index of the currently displayed frame (always <c>0</c> for static images).
+    /// </summary>
+    public int CurrentFrameIndex => _currentFrameIndex;
+
+    /// <summary>
+    /// Gets the total number of frames in the current <see cref="Source"/> (<c>0</c> when no source is assigned).
+    /// </summary>
+    public int FrameCount
+    {
+        get
+        {
+            if (_source == null)
+                return 0;
+
+            EnsureAnimatedDataInitialized();
+            return _animatedData != null ? _animatedData.FrameCount : 1;
+        }
+    }
+
+    public override bool HasActiveAnimation => IsAnimated && _playAnimation && !HasCompletedRepetitions();
+
+    /// <summary>
+    /// Resets animated image playback back to frame <c>0</c>.
+    /// </summary>
+    public void ResetAnimation()
+    {
+        _currentFrameIndex = 0;
+        _frameElapsedMs = 0d;
+        _completedLoops = 0;
+        InvalidateVisual();
+    }
+
+    public override void OnAnimationTick(double deltaTime)
+    {
+        if (!IsVisible || !_playAnimation || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0d)
+            return;
+
+        EnsureAnimatedDataInitialized();
+        MacAnimatedImageData? data = _animatedData;
+        if (data == null || data.FrameCount <= 1 || HasCompletedRepetitions())
+            return;
+
+        _frameElapsedMs += deltaTime * 1000.0;
+        int frameCount = data.FrameCount;
+        bool frameChanged = false;
+        int maxSteps = Math.Max(4, frameCount * 2);
+
+        for (int step = 0; step < maxSteps; step++)
+        {
+            int durationMs = Math.Max(16, data.Frames[_currentFrameIndex].DurationMs);
+            if (_frameElapsedMs < durationMs)
+                break;
+
+            _frameElapsedMs -= durationMs;
+            int nextIndex = _currentFrameIndex + 1;
+            if (nextIndex >= frameCount)
+            {
+                _completedLoops++;
+                if (data.RepetitionCount > 0 && _completedLoops >= data.RepetitionCount)
+                {
+                    _currentFrameIndex = frameCount - 1;
+                    _frameElapsedMs = 0d;
+                    frameChanged = true;
+                    break;
+                }
+
+                nextIndex = 0;
+            }
+
+            _currentFrameIndex = nextIndex;
+            frameChanged = true;
+        }
+
+        if (frameChanged)
+            InvalidateVisual();
+    }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Image;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_source?.SourceName))
+            return _source!.SourceName!;
+        return Name ?? string.Empty;
+    }
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         MacSize inner = availableSize.Deflate(Padding);
         bool infW = float.IsInfinity(inner.Width) || float.IsNaN(inner.Width);
         bool infH = float.IsInfinity(inner.Height) || float.IsNaN(inner.Height);
 
+        EnsureAnimatedDataInitialized();
+        float natW = 0f;
+        float natH = 0f;
         if (_source != null && _source.PixelWidth > 0 && _source.PixelHeight > 0)
         {
-            float natW = _source.PixelWidth;
-            float natH = _source.PixelHeight;
+            natW = _source.PixelWidth;
+            natH = _source.PixelHeight;
+        }
+        else if (_animatedData != null && _animatedData.FrameCount > 0)
+        {
+            natW = _animatedData.Frames[0].Width;
+            natH = _animatedData.Frames[0].Height;
+        }
+
+        if (natW > 0f && natH > 0f)
+        {
             MacSize fitted = FitNaturalSize(natW, natH, inner, infW, infH, _stretch);
             return new MacSize(fitted.Width + Padding.Horizontal, fitted.Height + Padding.Vertical);
         }
@@ -155,13 +296,75 @@ public class MacImage : MacElement
             }
         }
 
+        MacImageSource activeSource = ResolveActiveImageSource();
         canvas.DrawImage(
-            _source,
+            activeSource,
             inner,
             _stretch,
             EffectiveOpacity,
             hasRadius ? _cornerRadius : (MacCornerRadius?)null,
             _useSquircle);
+    }
+
+    private void InitializeAnimationState()
+    {
+        _animatedData = null;
+        _frameSources = null;
+        _currentFrameIndex = 0;
+        _frameElapsedMs = 0d;
+        _completedLoops = 0;
+        _triedAnimatedDecode = false;
+
+        EnsureAnimatedDataInitialized();
+    }
+
+    private void EnsureAnimatedDataInitialized()
+    {
+        if (_animatedData != null || _source == null)
+            return;
+
+        // If a decoder is now available, retry even if an earlier check happened before decoder registration
+        if (_triedAnimatedDecode && MacImageSource.AnimatedDecoder == null)
+            return;
+
+        _triedAnimatedDecode = true;
+        if (_source.TryGetAnimatedData(out MacAnimatedImageData? data) && data != null && data.FrameCount > 1)
+        {
+            _animatedData = data;
+            _frameSources = new MacImageSource?[data.FrameCount];
+            _currentFrameIndex = MathHelper.Clamp(_currentFrameIndex, 0, data.FrameCount - 1);
+        }
+    }
+
+    private bool HasCompletedRepetitions()
+    {
+        MacAnimatedImageData? data = _animatedData;
+        return data != null && data.RepetitionCount > 0 && _completedLoops >= data.RepetitionCount;
+    }
+
+    private MacImageSource ResolveActiveImageSource()
+    {
+        EnsureAnimatedDataInitialized();
+        MacAnimatedImageData? data = _animatedData;
+        if (data == null || data.FrameCount <= 1)
+            return _source!;
+
+        int idx = MathHelper.Clamp(_currentFrameIndex, 0, data.FrameCount - 1);
+        _frameSources ??= new MacImageSource?[data.FrameCount];
+
+        MacImageSource? cached = _frameSources[idx];
+        if (cached != null)
+            return cached;
+
+        MacAnimatedImageFrame frame = data.Frames[idx];
+        string baseName = string.IsNullOrEmpty(_source?.SourceName) ? "animated" : _source!.SourceName!;
+        cached = MacImageSource.FromBgraPixels(
+            frame.Width,
+            frame.Height,
+            frame.BgraPixels,
+            baseName + "#frame" + idx.ToString(CultureInfo.InvariantCulture));
+        _frameSources[idx] = cached;
+        return cached;
     }
 
     private static MacSize FitNaturalSize(
