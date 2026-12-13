@@ -1,0 +1,42 @@
+<Project>
+  <PropertyGroup>
+    <MacUITargetFrameworks>net48;net8.0;net9.0;net10.0;net11.0</MacUITargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+
+    <!-- Package & Assembly Metadata -->
+    <Version>1.0.0-rc.1</Version>
+    <Authors>MacUI.Sharp Contributors</Authors>
+    <Company>MacUI.Sharp</Company>
+    <Product>MacUI.Sharp</Product>
+    <Copyright>Copyright (c) 2026 MacUI.Sharp Contributors</Copyright>
+    <Description>A photorealistic Apple macOS UI framework in C# for Windows &amp; Linux (.NET Framework 4.8 and .NET 8-11), featuring Classic (macOS Sequoia) and Liquid Glass (macOS 26 Tahoe) visual generations, 125+ native controls, real SKFont CJK measurement, Win32/X11 IME, and experimental macOS Genie window transitions.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://xiaobai-Lethe.github.io/MacUI.Sharp/</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/xiaobai-Lethe/MacUI.Sharp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;hig;genie;windows;linux;csharp;dotnet;net48</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>1.0.0-rc.1 release candidate with Classic (macOS Sequoia) and Liquid Glass (macOS 26 Tahoe) themes, OKLCH color math, RK4 spring physics, 125 macOS controls, Skia GPU/LRU caching, real SKFont CJK layout measurement, Win32/X11 native IME and system tray, experimental macOS Genie Effect transitions, and strict 5-TFM support (net48, net8.0, net9.0, net10.0, net11.0).</PackageReleaseNotes>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <DebugType>portable</DebugType>
+  </PropertyGroup>
+
+  <!-- Include repository README and LICENSE inside NuGet packages -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)README.md')" />
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)LICENSE')" />
+  </ItemGroup>
+
+  <!-- Allow building net48 on both Windows and Linux without requiring the local .NET Framework 4.8 Targeting Pack -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

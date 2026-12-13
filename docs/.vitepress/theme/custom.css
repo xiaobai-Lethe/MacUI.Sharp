@@ -1,0 +1,587 @@
+/* ==========================================================================
+   MacUI.Sharp — Apple macOS Sequoia & Tahoe Liquid Glass VitePress Theme
+   ========================================================================== */
+
+:root {
+  /* Typography */
+  --vp-font-family-base: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
+    "Segoe UI", system-ui, sans-serif;
+  --vp-font-family-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, "Cascadia Mono", monospace;
+
+  /* Apple System Blue Palette (Light) */
+  --vp-c-brand-1: #007aff;
+  --vp-c-brand-2: #0066d6;
+  --vp-c-brand-3: #0051b5;
+  --vp-c-brand-soft: rgba(0, 122, 255, 0.12);
+
+  /* macOS Sequoia / Tahoe Surface Tokens (Light) */
+  --vp-c-bg: #fbfbfd;
+  --vp-c-bg-alt: #f3f4f7;
+  --vp-c-bg-elv: rgba(255, 255, 255, 0.88);
+  --vp-c-bg-soft: #f2f3f7;
+  --vp-c-divider: rgba(0, 0, 0, 0.08);
+  --vp-c-border: rgba(0, 0, 0, 0.1);
+
+  /* Hero Gradient & Glow */
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(
+    135deg,
+    #007aff 0%,
+    #26a4ff 48%,
+    #5856d6 100%
+  );
+  --vp-home-hero-image-background-image: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 122, 255, 0.22) 0%,
+    rgba(88, 86, 214, 0.14) 46%,
+    transparent 74%
+  );
+  --vp-home-hero-image-filter: blur(56px);
+
+  /* Custom Liquid Glass Tokens */
+  --macui-nav-glass: rgba(251, 251, 253, 0.76);
+  --macui-card-bg: rgba(255, 255, 255, 0.78);
+  --macui-card-bg-hover: rgba(255, 255, 255, 0.96);
+  --macui-card-border: rgba(0, 0, 0, 0.075);
+  --macui-card-border-hover: rgba(0, 122, 255, 0.34);
+  --macui-card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --macui-card-shadow: 0 2px 10px rgba(15, 23, 42, 0.045),
+    0 10px 28px -12px rgba(15, 23, 42, 0.08);
+  --macui-card-shadow-hover: 0 14px 36px -12px rgba(0, 122, 255, 0.18),
+    0 4px 14px rgba(15, 23, 42, 0.06);
+  --macui-hero-shadow: 0 28px 64px -16px rgba(15, 23, 42, 0.24),
+    0 8px 22px -6px rgba(15, 23, 42, 0.12),
+    0 0 0 1px rgba(0, 0, 0, 0.08);
+  --macui-badge-bg: rgba(0, 122, 255, 0.1);
+  --macui-badge-text: #0066d6;
+  --macui-img-frame: #eef1f6;
+}
+
+.dark {
+  /* Apple System Blue Palette (Dark) */
+  --vp-c-brand-1: #0a84ff;
+  --vp-c-brand-2: #409cff;
+  --vp-c-brand-3: #0070e0;
+  --vp-c-brand-soft: rgba(10, 132, 255, 0.16);
+
+  /* macOS Dark Mode Surface Tokens */
+  --vp-c-bg: #141518;
+  --vp-c-bg-alt: #1b1c20;
+  --vp-c-bg-elv: rgba(30, 32, 38, 0.88);
+  --vp-c-bg-soft: #1e2025;
+  --vp-c-divider: rgba(255, 255, 255, 0.09);
+  --vp-c-border: rgba(255, 255, 255, 0.12);
+
+  /* Hero Gradient & Glow */
+  --vp-home-hero-name-background: linear-gradient(
+    135deg,
+    #5ac8fa 0%,
+    #0a84ff 52%,
+    #bf5af2 100%
+  );
+  --vp-home-hero-image-background-image: radial-gradient(
+    circle at 50% 50%,
+    rgba(10, 132, 255, 0.3) 0%,
+    rgba(191, 90, 242, 0.16) 48%,
+    transparent 74%
+  );
+
+  /* Custom Liquid Glass Tokens (Dark) */
+  --macui-nav-glass: rgba(20, 21, 24, 0.76);
+  --macui-card-bg: rgba(30, 32, 38, 0.72);
+  --macui-card-bg-hover: rgba(38, 41, 49, 0.88);
+  --macui-card-border: rgba(255, 255, 255, 0.09);
+  --macui-card-border-hover: rgba(64, 156, 255, 0.45);
+  --macui-card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --macui-card-shadow: 0 4px 16px rgba(0, 0, 0, 0.28),
+    0 12px 32px -12px rgba(0, 0, 0, 0.45);
+  --macui-card-shadow-hover: 0 18px 42px -14px rgba(10, 132, 255, 0.28),
+    0 6px 20px rgba(0, 0, 0, 0.45);
+  --macui-hero-shadow: 0 32px 72px -16px rgba(0, 0, 0, 0.65),
+    0 10px 26px -6px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
+  --macui-badge-bg: rgba(10, 132, 255, 0.18);
+  --macui-badge-text: #64b5ff;
+  --macui-img-frame: #0f1013;
+}
+
+/* Global Crisp Typography */
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* ==========================================================================
+   Frosted Liquid Glass Navbar
+   ========================================================================== */
+
+.VPNavBar:not(.home.top) {
+  background-color: var(--macui-nav-glass) !important;
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
+
+.VPNavBar.has-sidebar .content-body {
+  background-color: transparent !important;
+}
+
+.VPNavBarTitle .logo {
+  height: 26px;
+  width: 26px;
+  margin-right: 10px;
+}
+
+.VPNavBarTitle .title {
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+/* Local Search Pill Refinement */
+.DocSearch-Button,
+.VPNavBarSearch .DocSearch-Button {
+  border-radius: 999px !important;
+  border: 1px solid var(--macui-card-border);
+  background: var(--macui-card-bg);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.DocSearch-Button:hover {
+  border-color: var(--vp-c-brand-1);
+  box-shadow: 0 0 0 3px var(--vp-c-brand-soft);
+}
+
+/* ==========================================================================
+   Home Hero — Apple Product Showcase Elevation
+   ========================================================================== */
+
+.VPHero .name {
+  letter-spacing: -0.03em;
+  font-weight: 750;
+}
+
+.VPHero .text {
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+}
+
+.VPHero .tagline {
+  line-height: 1.65;
+  color: var(--vp-c-text-2);
+}
+
+.VPHero .image-src {
+  border-radius: 16px;
+  box-shadow: var(--macui-hero-shadow);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  max-width: min(100%, 480px);
+  max-height: 360px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.VPHero .image-src:hover {
+  transform: translateY(-3px) scale(1.012);
+}
+
+@media (min-width: 960px) {
+  .VPHero.has-image .image-container {
+    width: 480px;
+    height: 360px;
+    transform: translate(-12px, -12px);
+  }
+}
+
+/* Apple-Style Action Buttons */
+.VPButton {
+  border-radius: 999px !important;
+  font-weight: 560 !important;
+  letter-spacing: -0.01em;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s ease,
+    background-color 0.22s ease,
+    border-color 0.22s ease !important;
+}
+
+.VPButton.brand {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 6px 18px -6px rgba(0, 122, 255, 0.55);
+}
+
+.VPButton.brand:hover {
+  transform: translateY(-1.5px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    0 10px 24px -6px rgba(0, 122, 255, 0.65);
+}
+
+.VPButton.alt {
+  background-color: var(--macui-card-bg) !important;
+  border: 1px solid var(--macui-card-border) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.VPButton.alt:hover {
+  transform: translateY(-1.5px);
+  border-color: var(--macui-card-border-hover) !important;
+  box-shadow: var(--macui-card-shadow);
+}
+
+/* ==========================================================================
+   Feature Cards — Squircle Liquid Glass Surfaces
+   ========================================================================== */
+
+.VPFeature {
+  border-radius: 18px !important;
+  background: var(--macui-card-bg) !important;
+  border: 1px solid var(--macui-card-border) !important;
+  box-shadow: var(--macui-card-inset), var(--macui-card-shadow);
+  backdrop-filter: saturate(150%) blur(14px);
+  -webkit-backdrop-filter: saturate(150%) blur(14px);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.28s ease,
+    box-shadow 0.28s ease,
+    background-color 0.28s ease !important;
+}
+
+.VPFeature:hover {
+  transform: translateY(-3px);
+  background: var(--macui-card-bg-hover) !important;
+  border-color: var(--macui-card-border-hover) !important;
+  box-shadow: var(--macui-card-inset), var(--macui-card-shadow-hover);
+}
+
+.VPFeature .icon {
+  border-radius: 12px !important;
+  background: var(--macui-badge-bg) !important;
+  color: var(--vp-c-brand-1);
+  font-size: 20px !important;
+  width: 44px !important;
+  height: 44px !important;
+  margin-bottom: 16px !important;
+}
+
+.VPFeature .title {
+  letter-spacing: -0.015em;
+  font-weight: 650;
+}
+
+/* ==========================================================================
+   Home Visual Gallery & Quick Start Sections
+   ========================================================================== */
+
+.macui-home-section {
+  max-width: 1152px;
+  margin: 64px auto 0;
+  padding: 0 24px;
+}
+
+.macui-section-header {
+  text-align: center;
+  max-width: 720px;
+  margin: 0 auto 36px;
+}
+
+.macui-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: var(--macui-badge-bg);
+  color: var(--macui-badge-text);
+  margin-bottom: 12px;
+}
+
+.macui-section-title {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  font-size: clamp(26px, 3.2vw, 34px) !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.028em !important;
+  line-height: 1.24 !important;
+  color: var(--vp-c-text-1);
+}
+
+.macui-section-desc {
+  margin: 12px auto 0 !important;
+  font-size: 15.5px;
+  line-height: 1.68;
+  color: var(--vp-c-text-2);
+}
+
+/* Responsive 2-Column Showcase Gallery */
+.macui-gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.macui-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--macui-card-bg);
+  border: 1px solid var(--macui-card-border);
+  box-shadow: var(--macui-card-inset), var(--macui-card-shadow);
+  backdrop-filter: saturate(160%) blur(16px);
+  -webkit-backdrop-filter: saturate(160%) blur(16px);
+  text-decoration: none !important;
+  color: inherit !important;
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.3s ease,
+    box-shadow 0.3s ease,
+    background-color 0.3s ease;
+}
+
+.macui-card:hover {
+  transform: translateY(-4px);
+  background: var(--macui-card-bg-hover);
+  border-color: var(--macui-card-border-hover);
+  box-shadow: var(--macui-card-inset), var(--macui-card-shadow-hover);
+}
+
+.macui-card-media {
+  position: relative;
+  overflow: hidden;
+  background: var(--macui-img-frame);
+  border-bottom: 1px solid var(--macui-card-border);
+  aspect-ratio: 16 / 10;
+}
+
+.macui-card-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.macui-card:hover .macui-card-media img {
+  transform: scale(1.025);
+}
+
+.macui-card-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding: 20px 22px 22px;
+}
+
+.macui-badge {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--macui-badge-bg);
+  color: var(--macui-badge-text);
+  margin-bottom: 10px;
+}
+
+.macui-card-title {
+  margin: 0 0 8px !important;
+  font-size: 18px !important;
+  font-weight: 660 !important;
+  letter-spacing: -0.018em;
+  line-height: 1.35;
+  color: var(--vp-c-text-1);
+}
+
+.macui-card-desc {
+  margin: 0 !important;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--vp-c-text-2);
+  flex: 1;
+}
+
+.macui-card-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+}
+
+/* Featured Wide Spotlight Card (Genie Effect) */
+.macui-card-wide {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1.42fr 1fr;
+  align-items: stretch;
+}
+
+.macui-card-wide .macui-card-media {
+  border-bottom: none;
+  border-right: 1px solid var(--macui-card-border);
+  aspect-ratio: auto;
+  min-height: 290px;
+}
+
+.macui-card-wide .macui-card-body {
+  justify-content: center;
+  padding: 28px 30px;
+}
+
+.macui-card-wide .macui-card-title {
+  font-size: 22px !important;
+}
+
+/* Quick Start Glass Panel */
+.macui-quickstart-box {
+  border-radius: 22px;
+  padding: 30px 32px;
+  background: var(--macui-card-bg);
+  border: 1px solid var(--macui-card-border);
+  box-shadow: var(--macui-card-inset), var(--macui-card-shadow);
+  backdrop-filter: saturate(160%) blur(16px);
+  -webkit-backdrop-filter: saturate(160%) blur(16px);
+}
+
+.macui-quickstart-box div[class*="language-"] {
+  margin: 14px 0 0 !important;
+}
+
+.macui-quickstart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.macui-pill-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 18px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.macui-pill-link.primary {
+  background: var(--vp-c-brand-1);
+  color: #ffffff !important;
+  box-shadow: 0 6px 16px -6px rgba(0, 122, 255, 0.55);
+}
+
+.macui-pill-link.primary:hover {
+  background: var(--vp-c-brand-2);
+  transform: translateY(-1px);
+}
+
+.macui-pill-link.secondary {
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1) !important;
+  border: 1px solid var(--macui-card-border);
+}
+
+.macui-pill-link.secondary:hover {
+  border-color: var(--macui-card-border-hover);
+  transform: translateY(-1px);
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 900px) {
+  .macui-card-wide {
+    grid-template-columns: 1fr;
+  }
+
+  .macui-card-wide .macui-card-media {
+    border-right: none;
+    border-bottom: 1px solid var(--macui-card-border);
+    min-height: 220px;
+  }
+}
+
+@media (max-width: 768px) {
+  .macui-home-section {
+    margin-top: 48px;
+    padding: 0 18px;
+  }
+
+  .macui-gallery {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+
+  .macui-quickstart-box {
+    padding: 22px 20px;
+  }
+}
+
+/* ==========================================================================
+   Documentation Content Polish (Images, Code Blocks, Tables, Mermaid)
+   ========================================================================== */
+
+.vp-doc img {
+  border-radius: 12px;
+  box-shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.18),
+    0 0 0 1px var(--macui-card-border);
+}
+
+.dark .vp-doc img {
+  box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.vp-doc div[class*="language-"] {
+  border-radius: 12px;
+  border: 1px solid var(--macui-card-border);
+}
+
+.vp-doc .custom-block {
+  border-radius: 14px;
+}
+
+.vp-doc table {
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.vp-doc .mermaid {
+  display: flex;
+  justify-content: center;
+  padding: 20px 16px;
+  margin: 20px 0;
+  border-radius: 16px;
+  background: var(--macui-card-bg);
+  border: 1px solid var(--macui-card-border);
+  overflow-x: auto;
+}
+
+/* Footer Subtle Polish */
+.VPFooter {
+  border-top: 1px solid var(--vp-c-divider) !important;
+  margin-top: 48px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .VPHero .image-src,
+  .VPButton,
+  .VPFeature,
+  .macui-card,
+  .macui-card-media img,
+  .macui-pill-link {
+    transition: none !important;
+  }
+}

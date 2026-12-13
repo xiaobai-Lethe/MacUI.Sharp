@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <RootNamespace>MacUI.Sharp.Win32</RootNamespace>
+    <AssemblyName>MacUI.Sharp.Win32</AssemblyName>
+    <PackageId>MacUI.Sharp.Win32</PackageId>
+    <Title>MacUI.Sharp.Win32</Title>
+    <Description>Native Windows (Win32) platform host and windowing backend for MacUI.Sharp (.NET Framework 4.8 and .NET 8-11). Features borderless macOS window chrome, Per-Monitor V2 HiDPI support, native clipboard/IME, GPU driver blacklisting, and automatic fallback (ANGLE EGL/D3D11, WGL, Vulkan probe, and GDI DIBSection).</Description>
+    <PackageTags>$(PackageTags);win32;angle;egl;opengl;wgl;vulkan;gdi;windowing</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" />
+    <ProjectReference Include="..\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Angle.Windows.Natives" />
+  </ItemGroup>
+
+</Project>

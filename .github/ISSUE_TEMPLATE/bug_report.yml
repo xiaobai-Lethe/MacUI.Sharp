@@ -1,0 +1,131 @@
+name: "🐛 Bug Report / 缺陷反馈"
+description: "Report a bug, crash, rendering glitch, or platform compatibility issue / 报告缺陷、崩溃、渲染异常或平台兼容问题"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!IMPORTANT]
+        > **提交前请先阅读 / Please read before submitting**
+        >
+        > 1. 请先查阅 [在线文档与百科 (Online Wiki)](https://xiaobai-Lethe.github.io/MacUI.Sharp/) 与 [常见问题排查 (FAQ & Troubleshooting)](https://xiaobai-Lethe.github.io/MacUI.Sharp/help/faq-and-troubleshooting)，并搜索已有 Issues，避免重复提交。
+        > 2. **Bug vs. Feature Request / 缺陷与功能建议的区别**：
+        >    - **Bug（本模板）**：框架**已实现**的功能出现异常——崩溃、抛异常、布局错乱、渲染花屏、IME/输入异常，或实际行为与文档不符。
+        >    - **Feature Request（功能建议模板）**：框架**尚未提供**的新控件、新属性/事件/方法或平台扩展能力。
+        >    - *Rule of thumb*: **Should work but doesn't → Bug**; **Never existed yet → Feature Request**.
+
+  - type: input
+    id: version
+    attributes:
+      label: "MacUI.Sharp Version / 版本号"
+      description: "Specify the NuGet version or Git commit SHA you are testing. / 请填写您使用的 NuGet 版本号或 Git 提交哈希。"
+      placeholder: "e.g. 1.0.0-rc.1 or commit abc1234"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tfm
+    attributes:
+      label: "Target Framework (TFM) / 目标框架"
+      description: "Select all target frameworks where this bug occurs. / 请勾选出现此问题的全部目标框架（可多选）。"
+      multiple: true
+      options:
+        - "net48 (.NET Framework 4.8)"
+        - "net8.0"
+        - "net9.0"
+        - "net10.0"
+        - "net11.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: "Operating System / 操作系统"
+      description: "Select the operating system(s) where the issue reproduces. / 请选择复现问题的操作系统（可多选）。"
+      multiple: true
+      options:
+        - "Windows 11"
+        - "Windows 10"
+        - "Linux (Ubuntu/Debian X11)"
+        - "Linux (Fedora/Arch/Other X11)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: render-backend
+    attributes:
+      label: "Active Render Backend / 当前渲染后端"
+      description: "Which Skia / GPU presentation backend was active when the issue occurred? / 发生问题时实际激活的渲染后端是什么？"
+      options:
+        - "ANGLE EGL (D3D11)"
+        - "Win32 WGL"
+        - "Linux EGL"
+        - "Linux GLX"
+        - "CPU Software Fallback"
+        - "Unknown"
+
+  - type: dropdown
+    id: visual-style
+    attributes:
+      label: "Visual Style & Theme / 视觉风格与主题"
+      description: "Select the active macOS visual generation and appearance mode. / 选择复现时的 macOS 视觉代际与明暗主题。"
+      options:
+        - "Liquid Glass (Light)"
+        - "Liquid Glass (Dark)"
+        - "Classic Sequoia (Light)"
+        - "Classic Sequoia (Dark)"
+
+  - type: textarea
+    id: bug-description
+    attributes:
+      label: "Bug Description / 缺陷描述"
+      description: "Provide a clear and concise description of what went wrong. / 请清晰、准确地描述发生的异常现象。"
+      placeholder: "Describe the incorrect behavior, visual glitch, or exception..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: "Steps to Reproduce / 复现步骤"
+      description: "List exact steps so maintainers can reliably reproduce the issue. / 请提供可稳定复现的逐步操作说明。"
+      placeholder: |
+        1. Create a window with ...
+        2. Switch theme / click / type ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: "Expected Behavior / 预期行为"
+      description: "Describe what you expected to happen instead. / 请描述您期望的正确行为或 macOS 视觉表现。"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro-artifacts
+    attributes:
+      label: "Minimal Repro / Screenshots / Logs / 最小复现代码、截图与日志"
+      description: |
+        Attach 2x Retina screenshots, GIFs, stack traces, `dotnet --info` output, or a minimal C# repro snippet/repo link.
+        请贴入最小可复现代码片段（或仓库链接）、报错堆栈、DPI 缩放比例与截图/录屏（可直接拖入图片）。
+      placeholder: |
+        ```csharp
+        // Minimal repro snippet
+        ```
+
+        Stack trace / dotnet --info:
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Pre-submission Checklist / 提交前自查"
+      options:
+        - label: "I have searched existing issues and read the Online Wiki / FAQ. (我已搜索历史 Issue 并查阅了在线文档/FAQ)"
+          required: true
+        - label: "I have verified whether this still reproduces on the latest version. (我已确认最新版本仍存在此问题)"
+          required: false

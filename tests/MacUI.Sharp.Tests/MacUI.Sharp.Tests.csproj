@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <RootNamespace>MacUI.Sharp.Tests</RootNamespace>
+    <AssemblyName>MacUI.Sharp.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.mtp-v1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MacUI.Sharp\MacUI.Sharp.csproj" />
+    <ProjectReference Include="..\..\src\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" />
+    <ProjectReference Include="..\..\src\MacUI.Sharp.Win32\MacUI.Sharp.Win32.csproj" />
+    <ProjectReference Include="..\..\src\MacUI.Sharp.Linux\MacUI.Sharp.Linux.csproj" />
+  </ItemGroup>
+
+</Project>

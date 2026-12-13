@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <RootNamespace>MacUI.Sharp.Skia</RootNamespace>
+    <AssemblyName>MacUI.Sharp.Skia</AssemblyName>
+    <PackageId>MacUI.Sharp.Skia</PackageId>
+    <Title>MacUI.Sharp.Skia</Title>
+    <Description>SkiaSharp rendering backend for MacUI.Sharp (.NET Framework 4.8 and .NET 8-11). Provides SkiaMacCanvas, G2 continuous-curvature Apple Squircle path generation, Liquid Glass real-time backdrop blur, font and image caches, GPU/software surface hosting, and HiDPI PNG snapshot export.</Description>
+    <PackageTags>$(PackageTags);skia;skiasharp;rendering;squircle;backdrop-blur;graphics</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "📚 Online Wiki & Documentation / 在线文档与百科"
+    url: https://xiaobai-Lethe.github.io/MacUI.Sharp/
+    about: "Read the official MacUI.Sharp VitePress documentation (Getting Started, Architecture, Liquid Glass, Platform Backends). / 阅读官方在线文档与快速开始指南。"
+  - name: "🧩 Controls Reference (125 Controls) / 全套控件百科"
+    url: https://xiaobai-Lethe.github.io/MacUI.Sharp/usage/controls-guide
+    about: "Browse all 125 macOS controls, 13 core engines, properties, events, and copy-paste C# recipes. / 查阅全部 125 个 macOS 控件与 13 大核心引擎用法。"
+  - name: "🛠️ FAQ & Troubleshooting / 常见问题与故障排查"
+    url: https://xiaobai-Lethe.github.io/MacUI.Sharp/help/faq-and-troubleshooting
+    about: "Find solutions for GPU/ANGLE/X11 rendering, HiDPI scaling, CJK/IME, net48 compatibility, and packaging. / 排查渲染后端、高分屏、中文输入法与 net48 兼容问题。"

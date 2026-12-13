@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  DOTNET_NOLOGO: "true"
+
+jobs:
+  build-and-test-windows:
+    name: Build & Test (Windows — All 5 TFMs)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 / 9 / 10 SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+
+      - name: Setup .NET 11 SDK (GA)
+        id: setup-dotnet-11-ga
+        continue-on-error: true
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Setup .NET 11 SDK (Preview fallback)
+        if: steps.setup-dotnet-11-ga.outcome != 'success'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
+
+      - name: Display .NET SDK environment
+        shell: pwsh
+        run: dotnet --info
+
+      - name: Build solution (Release, zero warnings)
+        shell: pwsh
+        run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true
+
+      - name: Run xUnit v3 tests across all 5 TFMs (net48, net8.0–net11.0)
+        shell: pwsh
+        run: dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build
+
+      - name: Pack all 4 NuGet packages
+        shell: pwsh
+        run: |
+          $projects = @(
+            "src/MacUI.Sharp/MacUI.Sharp.csproj",
+            "src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj",
+            "src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj",
+            "src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj"
+          )
+          foreach ($proj in $projects) {
+            dotnet pack $proj -c Release --no-build -o ./nupkgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-ChildItem ./nupkgs
+
+      - name: Upload NuGet packages artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macui-sharp-nupkgs
+          path: ./nupkgs/*
+          retention-days: 14
+
+  build-and-test-linux:
+    name: Build & Test (Linux — net8.0–net11.0)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 / 9 / 10 SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+
+      - name: Setup .NET 11 SDK (GA)
+        id: setup-dotnet-11-ga
+        continue-on-error: true
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Setup .NET 11 SDK (Preview fallback)
+        if: steps.setup-dotnet-11-ga.outcome != 'success'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
+
+      - name: Display .NET SDK environment
+        shell: bash
+        run: dotnet --info
+
+      - name: Build solution (All 4 libraries + Demo + Tests, Release, zero warnings)
+        shell: bash
+        run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true
+
+      - name: Run xUnit v3 tests on Linux-supported TFMs (net8.0–net11.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tfm in net8.0 net9.0 net10.0 net11.0; do
+            echo "::group::Testing MacUI.Sharp.Tests ($tfm)"
+            dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build --framework "$tfm"
+            echo "::endgroup::"
+          done

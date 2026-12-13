@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <RootNamespace>MacUI.Sharp.Linux</RootNamespace>
+    <AssemblyName>MacUI.Sharp.Linux</AssemblyName>
+    <PackageId>MacUI.Sharp.Linux</PackageId>
+    <Title>MacUI.Sharp.Linux</Title>
+    <Description>Native Linux (X11) platform host and windowing backend for MacUI.Sharp (.NET Framework 4.8 and .NET 8-11). Features frameless macOS window chrome, X11 DPI/clipboard/input routing, GPU driver blacklisting, and automatic fallback (EGL, GLX, Vulkan probe, and XPutImage CPU software rendering).</Description>
+    <PackageTags>$(PackageTags);x11;egl;glx;opengl;vulkan;windowing</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" />
+    <ProjectReference Include="..\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" />
+  </ItemGroup>
+
+</Project>

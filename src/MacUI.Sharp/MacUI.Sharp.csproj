@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <RootNamespace>MacUI.Sharp</RootNamespace>
+    <AssemblyName>MacUI.Sharp</AssemblyName>
+    <PackageId>MacUI.Sharp</PackageId>
+    <Title>MacUI.Sharp</Title>
+    <Description>Core photorealistic Apple macOS UI framework in C# for Windows and Linux (.NET Framework 4.8 and .NET 8-11). Includes Classic (macOS Sequoia) and Liquid Glass (macOS 26 Tahoe) themes, OKLCH color math, RK4 spring physics, layout containers, data binding, overlay popups, and 100+ native-feel macOS controls.</Description>
+    <PackageTags>$(PackageTags);controls;theme;oklch;spring-physics;mvvm;cross-platform</PackageTags>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,68 @@
+name: "✨ Feature Request / 功能建议与新控件请求"
+description: "Propose a new macOS control or framework enhancement / 提议新的 macOS 控件或框架功能增强"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!NOTE]
+        > **MacUI.Sharp 范围说明 / Scope Guidelines**
+        >
+        > MacUI.Sharp 致力于打造轻量、高保真的纯 C# macOS 桌面 UI 框架（严格支持 `net48;net8.0;net9.0;net10.0;net11.0`，Windows & Linux）。
+        > - **✅ 欢迎提议**：新的 macOS HIG / AntdUI / Avalonia 对标控件、现有控件 API 增强、Skia/Liquid Glass/Genie 渲染能力、Win32/Linux 原生平台集成、IME/本地化与文档改进。
+        > - **❌ 超出范围**：内置浏览器内核（CefSharp/WebView2）、ORM/数据库驱动、HTTP 业务封装或其他引入庞大非 UI 依赖的需求。
+        >
+        > 请先查阅 [125+ 控件百科 (Controls Guide)](https://xiaobai-Lethe.github.io/MacUI.Sharp/usage/controls-guide) 与历史 Issues，确认该功能尚未存在。
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: "Category / 功能类别"
+      description: "Select the area that best matches your proposal. / 请选择最符合该建议的模块类别。"
+      options:
+        - "New Control"
+        - "Rendering / Skia / Genie Effect"
+        - "Win32 / Linux Platform"
+        - "Localization / IME"
+        - "Documentation / Wiki"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem-and-motivation
+    attributes:
+      label: "Problem & Motivation / 背景与使用场景"
+      description: |
+        Explain what problem this solves, the real-world use case, and any macOS HIG / AntdUI / Avalonia parity expectations.
+        请描述该功能解决什么痛点、典型应用场景，以及您当前的替代方案。
+      placeholder: "Why is this control or capability needed? How do you work around it today?"
+    validations:
+      required: true
+
+  - type: textarea
+    id: api-proposal
+    attributes:
+      label: "API Design Proposal & Expected Behavior / 建议的 API 设计与行为"
+      description: |
+        Sketch the proposed C# API (control name, properties, events, fluent extensions) and expected behavior across Classic Sequoia & Liquid Glass, Light & Dark modes, keyboard/IME, and .NET Framework 4.8.
+        请给出期望的 C# API 草案（类名、属性、事件、流式扩展）及在 Classic/Liquid Glass、浅色/深色与键盘交互下的表现。
+      placeholder: |
+        ```csharp
+        var control = new MacExampleControl
+        {
+            // Proposed properties & events
+        };
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: visual-reference
+    attributes:
+      label: "Visual References & Additional Context / 视觉参考与补充说明"
+      description: |
+        Drag and drop macOS screenshots, Apple HIG links, Figma mockups, or references from AntdUI / Avalonia.
+        欢迎附带 macOS 原生截图、Apple HIG 链接、设计稿或 AntdUI/Avalonia 对标参考图。
+      placeholder: "Links, screenshots, or alternative approaches considered..."

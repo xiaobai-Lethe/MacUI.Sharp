@@ -1,0 +1,153 @@
+name: Release & Publish NuGet
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v1.0.0-rc.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  DOTNET_NOLOGO: "true"
+
+jobs:
+  release:
+    name: Build, Test, Pack & Release (All 5 TFMs)
+    runs-on: windows-latest
+    env:
+      HAS_NUGET_API_KEY: ${{ secrets.NUGET_API_KEY != '' }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = "${{ github.ref_name }}"
+          }
+          if (-not $tag.StartsWith("v")) {
+            Write-Error "Release tag '$tag' must start with 'v' (e.g. v1.0.0-rc.1)."
+            exit 1
+          }
+          $version = $tag.Substring(1)
+          $isPrerelease = $version.Contains("-")
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          Write-Host "Release Tag     : $tag"
+          Write-Host "Package Version : $version"
+          Write-Host "Prerelease      : $isPrerelease"
+
+      - name: Setup .NET 8 / 9 / 10 SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+
+      - name: Setup .NET 11 SDK (GA)
+        id: setup-dotnet-11-ga
+        continue-on-error: true
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Setup .NET 11 SDK (Preview fallback)
+        if: steps.setup-dotnet-11-ga.outcome != 'success'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
+
+      - name: Display .NET SDK environment
+        shell: pwsh
+        run: dotnet --info
+
+      - name: Build solution (Release, zero warnings)
+        shell: pwsh
+        run: |
+          dotnet build MacUI.Sharp.sln -c Release `
+            -p:TreatWarningsAsErrors=true `
+            -p:ContinuousIntegrationBuild=true `
+            -p:Version=${{ steps.meta.outputs.version }}
+
+      - name: Run full 5-TFM xUnit v3 test suite
+        shell: pwsh
+        run: dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build
+
+      - name: Pack all 4 NuGet packages (.nupkg & .snupkg)
+        shell: pwsh
+        run: |
+          $projects = @(
+            "src/MacUI.Sharp/MacUI.Sharp.csproj",
+            "src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj",
+            "src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj",
+            "src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj"
+          )
+          foreach ($proj in $projects) {
+            dotnet pack $proj -c Release --no-build -p:Version=${{ steps.meta.outputs.version }} -o ./nupkgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-ChildItem ./nupkgs
+
+      - name: Upload release NuGet artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-nupkgs-${{ steps.meta.outputs.tag }}
+          path: ./nupkgs/*
+          retention-days: 30
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: MacUI.Sharp ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            nupkgs/*.nupkg
+            nupkgs/*.snupkg
+
+      - name: Push NuGet packages to NuGet.org
+        if: ${{ env.HAS_NUGET_API_KEY == 'true' }}
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $packages = @(
+            "nupkgs/MacUI.Sharp.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Skia.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Win32.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Linux.$version.nupkg"
+          )
+          foreach ($pkg in $packages) {
+            Write-Host "Publishing $pkg to NuGet.org..."
+            dotnet nuget push $pkg `
+              --source https://api.nuget.org/v3/index.json `
+              --api-key $env:NUGET_API_KEY `
+              --skip-duplicate
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

@@ -1,0 +1,224 @@
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Theme;
+
+namespace MacUI.Sharp.Controls;
+
+/// <summary>
+/// Authentic Apple macOS stateful toggle button that remains illuminated in the active macOS
+/// accent or Liquid Glass tint when <see cref="IsChecked"/> is <see langword="true"/>.
+/// </summary>
+public class MacToggleButton : MacElement
+{
+    private string _text;
+    private MacIconGlyph _icon;
+    private bool _isChecked;
+    private Theme.ControlSize _controlSize = Theme.ControlSize.Regular;
+    private bool _pressedInside;
+
+    public event Action<bool>? CheckedChanged;
+
+    public MacToggleButton(
+        string text = "",
+        MacIconGlyph icon = MacIconGlyph.None,
+        bool isChecked = false,
+        Theme.ControlSize controlSize = Theme.ControlSize.Regular)
+    {
+        _text = text ?? string.Empty;
+        _icon = icon;
+        _isChecked = isChecked;
+        _controlSize = controlSize;
+        IsFocusable = true;
+        Cursor = MacCursorType.Hand;
+    }
+
+    public string Text
+    {
+        get => _text;
+        set
+        {
+            string next = value ?? string.Empty;
+            if (string.Equals(_text, next, StringComparison.Ordinal)) return;
+            _text = next;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    public MacIconGlyph Icon
+    {
+        get => _icon;
+        set
+        {
+            if (_icon == value) return;
+            _icon = value;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    public bool IsChecked
+    {
+        get => _isChecked;
+        set
+        {
+            if (_isChecked == value) return;
+            _isChecked = value;
+            InvalidateVisual();
+            CheckedChanged?.Invoke(_isChecked);
+        }
+    }
+
+    public Theme.ControlSize ControlSize
+    {
+        get => _controlSize;
+        set
+        {
+            if (_controlSize == value) return;
+            _controlSize = value;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Flips <see cref="IsChecked"/> and raises <see cref="CheckedChanged"/> when enabled.
+    /// </summary>
+    public void Toggle()
+    {
+        if (!IsEnabled)
+            return;
+        IsChecked = !_isChecked;
+    }
+
+    public override void OnPointerPressed(MacPointerEventArgs e)
+    {
+        if (e.Button != MacPointerButton.Left || !IsEnabled)
+            return;
+
+        _pressedInside = true;
+        e.Handled = true;
+        InvalidateVisual();
+    }
+
+    public override void OnPointerReleased(MacPointerEventArgs e)
+    {
+        if (!_pressedInside)
+            return;
+
+        _pressedInside = false;
+        e.Handled = true;
+        InvalidateVisual();
+
+        if (IsEnabled && Bounds.Contains(e.Position))
+            Toggle();
+    }
+
+    public override void OnKeyDown(MacKeyEventArgs e)
+    {
+        if (!IsEnabled)
+            return;
+
+        if (e.Key == MacKey.Space || e.Key == MacKey.Enter)
+        {
+            e.Handled = true;
+            Toggle();
+        }
+    }
+
+    protected override MacSize MeasureOverride(MacSize availableSize)
+    {
+        MacTheme theme = EffectiveTheme;
+        float height = MacButtonChrome.GetButtonHeight(_controlSize);
+        MacThickness pad = ControlSizeMetrics.GetPadding(_controlSize);
+        float fontSize = ControlSizeMetrics.GetFontSize(_controlSize);
+        float iconSize = ControlSizeMetrics.GetIconSize(_controlSize);
+
+        MacTextStyle style = theme.Typography.Body with
+        {
+            FontSize = fontSize,
+            Weight = _isChecked ? MacFontWeight.SemiBold : MacFontWeight.Medium
+        };
+
+        bool hasIcon = _icon != MacIconGlyph.None;
+        bool hasText = !string.IsNullOrEmpty(_text);
+
+        float contentW = 0f;
+        if (hasIcon) contentW += iconSize;
+        if (hasText) contentW += MacTextMetrics.MeasureSingleLineWidth(_text, style);
+        if (hasIcon && hasText) contentW += 6f;
+
+        float totalW = hasText
+            ? Math.Max(height + 16f, contentW + pad.Horizontal + 6f)
+            : Math.Max(height, contentW + 12f);
+
+        return new MacSize(totalW + Padding.Horizontal, height + Padding.Vertical);
+    }
+
+    protected override void OnRender(IMacCanvas canvas)
+    {
+        if (Bounds.IsEmpty)
+            return;
+
+        MacTheme theme = EffectiveTheme;
+        bool pressed = IsPressed || _pressedInside;
+        float radius = MacButtonChrome.GetButtonCornerRadius(Bounds, _controlSize, theme.IsLiquidGlass);
+        MacCornerRadius corner = new(radius);
+
+        if (IsFocused && IsEnabled)
+        {
+            MacButtonChrome.DrawFocusRing(
+                canvas,
+                Bounds,
+                radius,
+                ApplyElementOpacity(theme.FocusRingColor),
+                squircle: true);
+        }
+
+        MacColor foreground = _isChecked
+            ? MacButtonChrome.DrawIlluminatedAccentSurface(
+                canvas,
+                Bounds,
+                corner,
+                theme,
+                IsHovered,
+                pressed,
+                ApplyElementOpacity,
+                squircle: true)
+            : MacButtonChrome.DrawButtonSurface(
+                canvas,
+                Bounds,
+                corner,
+                theme,
+                MacButtonVariant.Secondary,
+                IsHovered,
+                pressed,
+                ApplyElementOpacity,
+                squircle: true);
+
+        float fontSize = ControlSizeMetrics.GetFontSize(_controlSize);
+        float iconSize = ControlSizeMetrics.GetIconSize(_controlSize);
+        MacColor effectiveFg = ApplyElementOpacity(foreground);
+
+        MacTextStyle textStyle = theme.Typography.Body with
+        {
+            FontSize = fontSize,
+            Weight = _isChecked ? MacFontWeight.SemiBold : MacFontWeight.Medium,
+            Color = effectiveFg,
+            Alignment = MacTextAlignment.Center,
+            VerticalAlignment = MacVerticalAlignment.Center
+        };
+
+        MacButtonChrome.DrawCenteredIconAndText(
+            canvas,
+            Bounds,
+            _icon,
+            _text,
+            iconSize,
+            gap: 6f,
+            textStyle,
+            effectiveFg,
+            iconStrokeWidth: _isChecked ? 1.75f : 1.6f);
+    }
+}

@@ -1,0 +1,66 @@
+name: "❓ Question / 使用咨询与排查"
+description: "Ask a usage, integration, or troubleshooting question / 询问用法、集成方式或疑难排查"
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!TIP]
+        > **提问前建议先查阅 / Check these resources first**
+        >
+        > - 📖 [FAQ & Troubleshooting / 常见问题与故障排查](https://xiaobai-Lethe.github.io/MacUI.Sharp/help/faq-and-troubleshooting)
+        > - 📚 [Online Wiki & Documentation / 在线文档首页](https://xiaobai-Lethe.github.io/MacUI.Sharp/)
+        > - 🧩 [125+ Controls Reference / 全套控件百科](https://xiaobai-Lethe.github.io/MacUI.Sharp/usage/controls-guide)
+        >
+        > 如果您确认遇到的是框架缺陷，请改用 **Bug Report** 模板；如果是新功能/新控件建议，请改用 **Feature Request** 模板。
+
+  - type: input
+    id: version
+    attributes:
+      label: "MacUI.Sharp Version / 版本号"
+      description: "Which version of MacUI.Sharp are you using? / 您当前使用的版本号是什么？"
+      placeholder: "e.g. 1.0.0-rc.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tfm
+    attributes:
+      label: "Target Framework (TFM) / 目标框架"
+      multiple: true
+      options:
+        - "net48 (.NET Framework 4.8)"
+        - "net8.0"
+        - "net9.0"
+        - "net10.0"
+        - "net11.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: "Operating System / 操作系统"
+      multiple: true
+      options:
+        - "Windows 11"
+        - "Windows 10"
+        - "Linux (Ubuntu/Debian X11)"
+        - "Linux (Fedora/Arch/Other X11)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: question-details
+    attributes:
+      label: "Your Question / 问题描述"
+      description: |
+        Describe what you are trying to achieve, share key code snippets, and explain what you have already tried.
+        请清晰描述您的目标、当前核心代码、预期与实际差异，以及已经尝试过的排查步骤。
+      placeholder: |
+        - Goal / 目标:
+        - Current code / 当前代码:
+        - What I tried / 已尝试的方案:
+    validations:
+      required: true
