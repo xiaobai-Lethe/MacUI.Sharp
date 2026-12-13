@@ -115,7 +115,7 @@ public sealed class Win32Window : IPlatformWindow
             style |= Win32Native.WS_THICKFRAME | Win32Native.WS_MAXIMIZEBOX;
 
         // Estimate initial DPI before creation so initial window size matches physical screen DPI.
-        _dpiScale = Win32Native.QueryDpiScaleForWindow(IntPtr.Zero);
+        _dpiScale = _platformOptions.EnablePerMonitorDpi ? Win32Native.QueryDpiScaleForWindow(IntPtr.Zero) : 1f;
         int initialW = Math.Max(1, (int)Math.Round(_windowOptions.Width * _dpiScale));
         int initialH = Math.Max(1, (int)Math.Round(_windowOptions.Height * _dpiScale));
 
@@ -152,7 +152,7 @@ public sealed class Win32Window : IPlatformWindow
 
         Clipboard = new Win32Clipboard(_hwnd);
 
-        _dpiScale = Win32Native.QueryDpiScaleForWindow(_hwnd);
+        _dpiScale = _platformOptions.EnablePerMonitorDpi ? Win32Native.QueryDpiScaleForWindow(_hwnd) : 1f;
         if (_windowOptions.BorderlessCustomChrome)
         {
             Win32Native.ApplyDwmWindowChrome(_hwnd, darkMode: false, roundedCorners: true);
@@ -184,6 +184,8 @@ public sealed class Win32Window : IPlatformWindow
     public MacSize ClientSize => new(_pixelWidth / _dpiScale, _pixelHeight / _dpiScale);
 
     public float DpiScale => _dpiScale;
+
+    public bool SupportsPerPixelTransparency => false;
 
     public MacWindowState WindowState => _windowState;
 
@@ -450,6 +452,14 @@ public sealed class Win32Window : IPlatformWindow
 
             try
             {
+                if (_windowOptions.BorderlessCustomChrome && _windowState == MacWindowState.Normal)
+                {
+                    canvas.ClipRoundRect(
+                        new MacRect(0f, 0f, ClientSize.Width, ClientSize.Height),
+                        new MacCornerRadius(8f),
+                        squircle: true);
+                }
+
                 RenderFrame?.Invoke(canvas, ClientSize, _dpiScale);
             }
             finally
@@ -615,6 +625,9 @@ public sealed class Win32Window : IPlatformWindow
 
             case Win32Native.WM_DPICHANGED:
             {
+                if (!_platformOptions.EnablePerMonitorDpi)
+                    return IntPtr.Zero;
+
                 int newDpi = Win32Native.LowWord(wParam) & 0xFFFF;
                 if (newDpi >= 72 && newDpi <= 960)
                 {

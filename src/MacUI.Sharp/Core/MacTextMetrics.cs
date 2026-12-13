@@ -16,6 +16,11 @@ public static class MacTextMetrics
     /// </summary>
     public static IMacTextMeasurer? CustomMeasurer { get; set; }
 
+    /// <summary>
+    /// Controls text anti-aliasing and grid-fitting sharpness across Skia font creation and rendering.
+    /// </summary>
+    public static MacTextRenderingMode TextRenderingMode { get; set; } = MacTextRenderingMode.Auto;
+
     public static float EstimateCharWidth(char c, float fontSize, MacFontWeight weight)
     {
         float weightFactor = weight >= MacFontWeight.SemiBold ? 1.045f : 1f;

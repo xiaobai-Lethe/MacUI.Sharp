@@ -1,7 +1,9 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Localization;
+using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
 namespace MacUI.Sharp.Facades;
@@ -382,6 +384,37 @@ public static class MacConfig
     }
 
     /// <summary>
+    /// Gets or sets the global text anti-aliasing and HiDPI sharpness mode (e.g. ClearTypeGridFit).
+    /// Updating this property invalidates all attached windows immediately.
+    /// </summary>
+    public static MacTextRenderingMode TextRenderingMode
+    {
+        get => MacTextMetrics.TextRenderingMode;
+        set => SetTextRenderingMode(value);
+    }
+
+    /// <summary>
+    /// Updates the global text rendering mode and repaints all attached windows.
+    /// </summary>
+    public static void SetTextRenderingMode(MacTextRenderingMode mode)
+    {
+        if (MacTextMetrics.TextRenderingMode == mode)
+            return;
+
+        MacTextMetrics.TextRenderingMode = mode;
+
+        List<WindowBindingSnapshot> targets;
+        lock (Sync)
+            targets = SnapshotLiveWindowsLocked();
+
+        for (int i = 0; i < targets.Count; i++)
+        {
+            targets[i].Root.InvalidateMeasure();
+            targets[i].Root.InvalidateVisual();
+        }
+    }
+
+    /// <summary>
     /// Resets global configuration properties back to framework defaults
     /// (Light Classic Blue, English <c>en-US</c>, animations &amp; on-demand rendering enabled, no minimize warp effect)
     /// and synchronizes any attached windows.
@@ -396,6 +429,7 @@ public static class MacConfig
 
         SetTheme(MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue));
         SetMinimizeEffect(MacWindowMinimizeEffect.None, DefaultMinimizeDurationMs);
+        SetTextRenderingMode(MacTextRenderingMode.Auto);
         MacLocalization.Current.CurrentLanguage = MacLocalization.English;
     }
 

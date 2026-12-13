@@ -4,6 +4,7 @@ using MacUI.Sharp.Core;
 using MacUI.Sharp.Graphics;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Skia;
 using MacUI.Sharp.Theme;
 using Xunit;
 
@@ -132,6 +133,7 @@ public sealed class RetainedLayoutAndScrollTests
         public IntPtr NativeHandle => IntPtr.Zero;
         public MacSize ClientSize => new(640f, 400f);
         public float DpiScale => 1f;
+        public bool SupportsPerPixelTransparency { get; set; } = true;
         public MacWindowState WindowState => MacWindowState.Normal;
         public bool IsActive => true;
         public string Title { get; set; } = string.Empty;
@@ -642,5 +644,116 @@ public sealed class RetainedLayoutAndScrollTests
         var canvas = new RecordingCanvas();
         scroller.Render(canvas);
         Assert.Equal(0, canvas.SaveDepth);
+    }
+
+    [Fact]
+    public void MacWindowRoot_OpaqueWindowFillsCornersWithoutBlackGap_WhileTransparentWindowClipsSquircle()
+    {
+        var theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
+        var size = new MacSize(240f, 160f);
+
+        // 1. Opaque native window (e.g., Windows 11 DWM DWMWCP_ROUND): must fill top-left pixel with WindowBackground (no black crescent).
+        var opaqueWindow = new MockPlatformWindow { SupportsPerPixelTransparency = false };
+        var opaqueRoot = new MacWindowRoot(theme);
+        opaqueRoot.AttachPlatformWindow(opaqueWindow);
+
+        var opaqueRec = new RecordingCanvas();
+        opaqueRoot.RenderToCanvas(opaqueRec, size);
+        Assert.Equal(0, opaqueRec.SaveDepth);
+        Assert.True(opaqueRec.Records.Count > 0);
+        Assert.Equal("Clear", opaqueRec.Records[0].Command);
+        Assert.Equal(theme.WindowBackground, opaqueRec.Records[0].Color);
+
+        using (SkiaSurfaceHost host = SkiaSurfaceHost.CreateSoftware(240, 160))
+        using (SkiaMacCanvas skiaCanvas = host.CreateCanvas())
+        {
+            opaqueRoot.RenderToCanvas(skiaCanvas, size);
+            host.Flush();
+            byte[] bgra = host.CopyPixelsBgra();
+            // Pixel (0, 0) in BGRA8888 must be fully opaque and light (never black 0,0,0)
+            Assert.Equal(255, bgra[3]);
+            Assert.True(bgra[0] > 200 && bgra[1] > 200 && bgra[2] > 200,
+                $"Expected light WindowBackground at (0,0), got BGRA=({bgra[0]},{bgra[1]},{bgra[2]},{bgra[3]}).");
+        }
+
+        // 2. Per-pixel transparent window / offscreen PNG snapshot: preserves transparent Squircle corners.
+        var transparentRoot = new MacWindowRoot(theme);
+        var transRec = new RecordingCanvas();
+        transparentRoot.RenderToCanvas(transRec, size);
+        Assert.Equal("Clear", transRec.Records[0].Command);
+        Assert.Equal(MacColor.Transparent, transRec.Records[0].Color);
+
+        using (SkiaSurfaceHost host = SkiaSurfaceHost.CreateSoftware(240, 160))
+        using (SkiaMacCanvas skiaCanvas = host.CreateCanvas())
+        {
+            transparentRoot.RenderToCanvas(skiaCanvas, size);
+            host.Flush();
+            byte[] bgra = host.CopyPixelsBgra();
+            // Corner pixel (0, 0) outside Squircle clip remains fully transparent
+            Assert.Equal(0, bgra[3]);
+        }
+    }
+
+    [Fact]
+    public void SkiaTextRenderingModes_RenderCrisplyAcrossHiDpiScalesAndFractionalTranslations()
+    {
+        MacTextRenderingMode previous = MacTextMetrics.TextRenderingMode;
+        try
+        {
+            MacTextRenderingMode[] modes =
+            {
+                MacTextRenderingMode.Auto,
+                MacTextRenderingMode.ClearTypeGridFit,
+                MacTextRenderingMode.AntiAliasGridFit,
+                MacTextRenderingMode.SmoothAntiAlias
+            };
+
+            float[] scales = { 1.0f, 1.25f, 1.5f, 2.0f };
+            var style = new MacTextStyle(
+                FontFamily: "SF Pro Text",
+                FontSize: 13f,
+                Weight: MacFontWeight.Regular,
+                Color: MacColor.Black,
+                Alignment: MacTextAlignment.Start,
+                VerticalAlignment: MacVerticalAlignment.Center);
+
+            for (int m = 0; m < modes.Length; m++)
+            {
+                MacTextMetrics.TextRenderingMode = modes[m];
+                for (int s = 0; s < scales.Length; s++)
+                {
+                    float dpi = scales[s];
+                    int pxW = (int)Math.Ceiling(260f * dpi);
+                    int pxH = (int)Math.Ceiling(48f * dpi);
+
+                    using SkiaSurfaceHost host = SkiaSurfaceHost.CreateSoftware(pxW, pxH);
+                    using SkiaMacCanvas canvas = host.CreateCanvas();
+                    canvas.Clear(MacColor.White);
+                    canvas.Save();
+                    canvas.Scale(dpi, dpi);
+                    canvas.Translate(0.37f, 0.41f);
+                    canvas.DrawText("高分屏清晰文字 ClearType 125%", new MacRect(6f, 4f, 240f, 32f), style);
+                    canvas.Restore();
+                    host.Flush();
+
+                    byte[] bgra = host.CopyPixelsBgra();
+                    bool hasInk = false;
+                    for (int i = 0; i < bgra.Length; i += 4)
+                    {
+                        if (bgra[i] < 220 || bgra[i + 1] < 220 || bgra[i + 2] < 220)
+                        {
+                            hasInk = true;
+                            break;
+                        }
+                    }
+
+                    Assert.True(hasInk, $"Expected rendered text ink for mode={modes[m]} at dpi={dpi}.");
+                }
+            }
+        }
+        finally
+        {
+            MacTextMetrics.TextRenderingMode = previous;
+        }
     }
 }

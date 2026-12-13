@@ -944,8 +944,14 @@ public static class Win32Native
     [DllImport(Shell32)]
     public static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
 
+    [DllImport("shcore.dll")]
+    private static extern int SetProcessDpiAwareness(int awareness);
+
     public static void TryEnablePerMonitorDpiAwareness()
     {
+        if (!PlatformInfo.IsWindows)
+            return;
+
         try
         {
             if (SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
@@ -954,6 +960,18 @@ public static class Win32Native
         catch
         {
             // Older Windows build without SetProcessDpiAwarenessContext.
+        }
+
+        try
+        {
+            // PROCESS_PER_MONITOR_DPI_AWARE = 2 (Windows 8.1+)
+            int hr = SetProcessDpiAwareness(2);
+            if (hr == 0)
+                return;
+        }
+        catch
+        {
+            // shcore.dll unavailable.
         }
 
         try

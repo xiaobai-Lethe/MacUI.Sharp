@@ -4,6 +4,7 @@ using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Platform;
+using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
 namespace MacUI.Sharp.Facades;
@@ -210,6 +211,8 @@ public sealed class MacAppBuilder
     private bool? _renderOnDemand;
     private int? _targetFps;
     private bool _forceSoftwareRenderer;
+    private MacTextRenderingMode? _textRenderingMode;
+    private bool _enableHighDpi = true;
 
     private Func<MacWindowRoot, MacSidebar>? _sidebarFactory;
     private MacElement? _staticContent;
@@ -323,6 +326,18 @@ public sealed class MacAppBuilder
     public MacAppBuilder UseSoftwareRenderer(bool forceSoftware = true)
     {
         _forceSoftwareRenderer = forceSoftware;
+        return this;
+    }
+
+    public MacAppBuilder UseTextRendering(MacTextRenderingMode mode)
+    {
+        _textRenderingMode = mode;
+        return this;
+    }
+
+    public MacAppBuilder UseHighDpi(bool enabled = true)
+    {
+        _enableHighDpi = enabled;
         return this;
     }
 
@@ -445,7 +460,7 @@ public sealed class MacAppBuilder
                     ? new[] { RenderBackendType.Software }
                     : Array.Empty<RenderBackendType>(),
                 EnableDriverBlacklist = true,
-                EnablePerMonitorDpi = true
+                EnablePerMonitorDpi = _enableHighDpi
             };
 
             window = host.CreateWindow(windowOptions, platformOptions);
@@ -486,6 +501,9 @@ public sealed class MacAppBuilder
 
         if (_renderOnDemand.HasValue)
             MacConfig.RenderOnDemand = _renderOnDemand.Value;
+
+        if (_textRenderingMode.HasValue)
+            MacConfig.SetTextRenderingMode(_textRenderingMode.Value);
     }
 
     private MacWindowRoot BuildRootInternal(

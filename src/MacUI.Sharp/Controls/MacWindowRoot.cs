@@ -406,7 +406,8 @@ public class MacWindowRoot : MacElement
             _layoutDirty = false;
         }
 
-        canvas.Clear(MacColor.Transparent);
+        bool transparentCorners = _attachedWindow == null || _attachedWindow.SupportsPerPixelTransparency;
+        canvas.Clear(transparentCorners ? MacColor.Transparent : _theme.WindowBackground);
         Render(canvas);
 
         _layoutDirty = false;
@@ -420,7 +421,8 @@ public class MacWindowRoot : MacElement
         MacRect windowRect = Bounds;
         bool maximized = _attachedWindow?.WindowState == MacWindowState.Maximized ||
                          _attachedWindow?.WindowState == MacWindowState.Fullscreen;
-        float radius = maximized ? 0f : theme.WindowCornerRadius;
+        bool transparentCorners = _attachedWindow == null || _attachedWindow.SupportsPerPixelTransparency;
+        float radius = (maximized || !transparentCorners) ? 0f : theme.WindowCornerRadius;
         MacCornerRadius windowCorner = new(radius);
 
         canvas.Save();
@@ -503,7 +505,24 @@ public class MacWindowRoot : MacElement
         }
         else
         {
-            canvas.DrawRect(windowRect.Deflate(0.5f), fill: null, stroke: outerBorder, strokeWidth: 1f);
+            if (transparentCorners)
+            {
+                canvas.DrawRect(windowRect.Deflate(0.5f), fill: null, stroke: outerBorder, strokeWidth: 1f);
+            }
+            else if (theme.IsLiquidGlass && !maximized)
+            {
+                // On opaque DWM-rounded windows (e.g. Windows 11 DWMWCP_ROUND), DWM renders the outer rounded border;
+                // draw only a subtle top specular glint inset cleanly past the native 8px corner radius.
+                MacColor glint = theme.IsDark
+                    ? MacColor.FromRgba(255, 255, 255, 0.22)
+                    : MacColor.FromRgba(255, 255, 255, 0.80);
+                canvas.DrawLine(
+                    new MacPoint(windowRect.Left + 10f, windowRect.Top + 0.5f),
+                    new MacPoint(windowRect.Right - 10f, windowRect.Top + 0.5f),
+                    glint,
+                    1f,
+                    roundCap: true);
+            }
         }
 
         canvas.Restore();

@@ -328,9 +328,50 @@ MacUI.Sharp Linux 后端当前直连原生 X11 协议。在 GNOME / KDE Plasma /
 
 ## 9. 高分屏（HiDPI / 4K / 多屏混搭）清晰度排查
 
+Windows 在 125% / 150% / 200% 缩放下，如果应用进程没有在最早阶段声明 **Per-Monitor V2 DPI 感知**，系统会先按 100% 绘制再把画面直接拉大，导致文字发虚。
+
+### 推荐配置（与 AntdUI / WinForms 高分屏方案一致）
+
+1. **在 Windows 可执行项目中添加 `app.manifest`**（仓库示例 `samples/MacUI.Sharp.Demo/app.manifest` 已内置），声明 `PerMonitorV2` 与 Windows 10/11 兼容项：
+   ```xml
+   <application xmlns="urn:schemas-microsoft-com:asm.v3">
+     <windowsSettings>
+       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+     </windowsSettings>
+   </application>
+   ```
+   并在 `.csproj` 中引用：
+   ```xml
+   <ApplicationManifest Condition="'$(OS)' == 'Windows_NT'">app.manifest</ApplicationManifest>
+   ```
+2. **`.NET Framework 4.8` 项目同时补充 `App.config`**（示例已内置）：
+   ```xml
+   <configuration>
+     <System.Windows.Forms.ApplicationConfigurationSection>
+       <add key="DpiAwareness" value="PerMonitorV2" />
+       <add key="EnableWindowsFormsHighDpiAutoResizing" value="true" />
+     </System.Windows.Forms.ApplicationConfigurationSection>
+   </configuration>
+   ```
+3. **调整文字清晰度模式（ClearType 亚像素 + 物理像素对齐）**：
+   框架默认启用 `MacTextRenderingMode.Auto`（ClearType 亚像素 + 网格微调 + 物理像素基线对齐），也可通过 `MacConfig` 或 `MacApp` 按需切换：
+   ```csharp
+   // 方式 A：通过 MacApp 链式启动
+   MacApp.Create()
+       .UseHighDpi(true)
+       .UseTextRendering(MacTextRenderingMode.ClearTypeGridFit)
+       .UseContent(...)
+       .Run();
+
+   // 方式 B：运行时随时切换并立即重绘所有窗口
+   MacConfig.SetTextRenderingMode(MacTextRenderingMode.AntiAliasGridFit);
+   ```
+
 | 症状 | 可能原因 | 解决方法 |
 | :--- | :--- | :--- |
-| Windows 150%/200% 缩放下界面发虚 | `MacPlatformOptions.EnablePerMonitorDpi` 被关闭，或被 Windows 兼容性设置强制覆盖 | 保持 `EnablePerMonitorDpi = true`，并确认可执行文件右键“属性 → 兼容性 → 更改高 DPI 设置”未勾选旧版系统缩放覆盖 |
+| Windows 125%/150%/200% 缩放下文字发虚 | 缺少 `app.manifest` 的 `PerMonitorV2` 声明，或 Windows 兼容性设置强制覆盖了系统缩放 | 添加 `app.manifest`（`net48` 同时添加 `App.config`），保持 `EnablePerMonitorDpi = true`，并确认可执行文件“属性 → 兼容性 → 更改高 DPI 设置”未勾选旧版系统缩放覆盖 |
+| 窗口四角出现黑色缺口或双层锯齿圆角 | 不透明 Win32 窗口在 Windows 11 DWM 原生圆角内叠加了二次透明裁切 | 已在框架内自动处理：不透明 Win32 窗口由 Windows 11 DWM 原生圆角平滑裁切，Linux 32 位 ARGB 窗口与离线 PNG 截图继续保留透明超椭圆圆角 |
 | 拖动窗口到副屏后尺寸比例未更新 | 外部自定义宿主未订阅 `DpiChanged` 重建布局 | 使用默认 `Win32PlatformHost` / `LinuxPlatformHost`；它们在 `WM_DPICHANGED` 后会自动刷新 `DpiScale` 并触发重绘 |
 | Linux 高分屏文字偏小 | X11 未设置 `Xft.dpi` 或缩放环境变量 | 在 `~/.Xresources` 中配置 `Xft.dpi: 192`（2x 缩放）并执行 `xrdb -merge ~/.Xresources`，或启动前导出 `GDK_SCALE=2` |
 | 1px 分割线在 125% / 150% 缩放下粗细不一 | 自定义绘制未对齐物理像素 | 绘制 1px 细描边时可使用逻辑线宽 `1f` 或 `0.5f` 并配合柔和透明度（如 `MacColor.FromRgba(0, 0, 0, 0.12)`），使抗锯齿呈现苹果原生 hairline 质感 |

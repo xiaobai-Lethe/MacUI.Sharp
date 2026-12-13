@@ -96,6 +96,10 @@ public sealed class UnifiedFacadesTests : IDisposable
             Assert.Equal(420, winB.MinimizeEffectDurationMs);
             Assert.Single(observedEffects);
 
+            MacConfig.SetTextRenderingMode(MacTextRenderingMode.AntiAliasGridFit);
+            Assert.Equal(MacTextRenderingMode.AntiAliasGridFit, MacConfig.TextRenderingMode);
+            Assert.Equal(MacTextRenderingMode.AntiAliasGridFit, MacTextMetrics.TextRenderingMode);
+
             MacConfig.ToggleLanguage();
             Assert.Equal(MacLocalization.ChineseSimplified, MacConfig.Language);
             Assert.Equal(MacLocalization.ChineseSimplified, MacLocalization.Current.CurrentLanguage);
@@ -119,6 +123,8 @@ public sealed class UnifiedFacadesTests : IDisposable
             Assert.Equal(360, MacConfig.MinimizeDurationMs);
             Assert.True(MacConfig.AnimationEnabled);
             Assert.True(MacConfig.RenderOnDemand);
+            Assert.Equal(MacTextRenderingMode.Auto, MacConfig.TextRenderingMode);
+            Assert.Equal(MacTextRenderingMode.Auto, MacTextMetrics.TextRenderingMode);
             Assert.Equal(MacWindowMinimizeEffect.None, winA.MinimizeEffect);
             Assert.Equal(MacWindowMinimizeEffect.Genie, winB.MinimizeEffect);
         }
@@ -516,6 +522,8 @@ public sealed class UnifiedFacadesTests : IDisposable
             .UseRenderOnDemand(false)
             .UseTargetFps(120)
             .UseSoftwareRenderer(true)
+            .UseTextRendering(MacTextRenderingMode.ClearTypeGridFit)
+            .UseHighDpi(false)
             .UseSidebar(_ =>
             {
                 var sidebar = new MacSidebar();
@@ -551,6 +559,8 @@ public sealed class UnifiedFacadesTests : IDisposable
         Assert.NotNull(fakeHost.LastPlatformOptions);
         Assert.False(fakeHost.LastPlatformOptions!.RenderOnDemand);
         Assert.Equal(120, fakeHost.LastPlatformOptions.TargetFps);
+        Assert.False(fakeHost.LastPlatformOptions.EnablePerMonitorDpi);
+        Assert.Equal(MacTextRenderingMode.ClearTypeGridFit, MacConfig.TextRenderingMode);
         Assert.Single(fakeHost.LastPlatformOptions.PreferredBackends);
         Assert.Equal(RenderBackendType.Software, fakeHost.LastPlatformOptions.PreferredBackends[0]);
 
@@ -631,6 +641,7 @@ public sealed class UnifiedFacadesTests : IDisposable
         public IntPtr NativeHandle => IntPtr.Zero;
         public MacSize ClientSize { get; set; } = new(960f, 640f);
         public float DpiScale => 1f;
+        public bool SupportsPerPixelTransparency { get; set; } = true;
         public MacWindowState WindowState => MacWindowState.Normal;
         public bool IsActive => true;
         public string Title { get; set; } = string.Empty;

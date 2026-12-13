@@ -231,11 +231,38 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             ? fontSize
             : 13f;
 
+        MacTextRenderingMode mode = MacTextMetrics.TextRenderingMode;
+        SKFontEdging edging;
+        SKFontHinting hinting;
+        bool baselineSnap;
+
+        switch (mode)
+        {
+            case MacTextRenderingMode.AntiAliasGridFit:
+                edging = SKFontEdging.Antialias;
+                hinting = SKFontHinting.Normal;
+                baselineSnap = true;
+                break;
+            case MacTextRenderingMode.SmoothAntiAlias:
+                edging = SKFontEdging.Antialias;
+                hinting = SKFontHinting.Slight;
+                baselineSnap = false;
+                break;
+            case MacTextRenderingMode.ClearTypeGridFit:
+            case MacTextRenderingMode.Auto:
+            default:
+                edging = SKFontEdging.SubpixelAntialias;
+                hinting = SKFontHinting.Normal;
+                baselineSnap = true;
+                break;
+        }
+
         return new SKFont(typeface, safeSize)
         {
-            Edging = SKFontEdging.SubpixelAntialias,
+            Edging = edging,
             Subpixel = true,
-            Hinting = SKFontHinting.Slight
+            Hinting = hinting,
+            BaselineSnap = baselineSnap
         };
     }
 

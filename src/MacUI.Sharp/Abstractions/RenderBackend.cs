@@ -207,6 +207,12 @@ public interface IPlatformWindow : IDisposable
     float DpiScale { get; }
     MacWindowState WindowState { get; }
     bool IsActive { get; }
+    /// <summary>
+    /// Indicates whether the native window surface supports per-pixel alpha transparency against
+    /// the desktop (e.g. Linux X11 32-bit ARGB). Opaque surfaces (such as standard Win32 DWM windows)
+    /// return <see langword="false"/> so <c>MacWindowRoot</c> fills its full frame without black corner gaps.
+    /// </summary>
+    bool SupportsPerPixelTransparency { get; }
     string Title { get; set; }
     RenderBackendType ActiveBackend { get; }
     string RendererDescription { get; }

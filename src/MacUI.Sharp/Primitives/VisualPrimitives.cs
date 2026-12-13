@@ -286,3 +286,29 @@ public sealed class MacVectorPath
         return this;
     }
 }
+
+/// <summary>
+/// Controls Skia text anti-aliasing and grid-fitting behavior for HiDPI / ClearType sharpness.
+/// </summary>
+public enum MacTextRenderingMode
+{
+    /// <summary>
+    /// Recommended default: ClearType LCD subpixel anti-aliasing with normal hinting and physical pixel snapping.
+    /// </summary>
+    Auto = 0,
+
+    /// <summary>
+    /// Crisp Windows ClearType subpixel rendering with full grid-fitting (similar to AntdUI ClearTypeGridFit).
+    /// </summary>
+    ClearTypeGridFit = 1,
+
+    /// <summary>
+    /// Grayscale anti-aliasing with normal grid-fitting (avoids LCD color fringing on translucent surfaces).
+    /// </summary>
+    AntiAliasGridFit = 2,
+
+    /// <summary>
+    /// Smooth grayscale anti-aliasing with slight hinting for soft Apple-style glyph outlines.
+    /// </summary>
+    SmoothAntiAlias = 3
+}

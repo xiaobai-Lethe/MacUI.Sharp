@@ -609,6 +609,14 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
             _ => SKTextAlign.Left
         };
 
+        bool snapPixels = Core.MacTextMetrics.TextRenderingMode != MacTextRenderingMode.SmoothAntiAlias;
+        SKMatrix currentMatrix = _canvas.TotalMatrix;
+        bool canSnapGrid = snapPixels &&
+                           Math.Abs(currentMatrix.SkewX) < 0.001f &&
+                           Math.Abs(currentMatrix.SkewY) < 0.001f &&
+                           currentMatrix.ScaleX > 0.5f &&
+                           currentMatrix.ScaleY > 0.5f;
+
         for (int i = 0; i < lines.Count; i++)
         {
             string line = lines[i];
@@ -617,29 +625,31 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
                 continue;
             }
 
-            float baselineY = blockTop + (i * lineHeight) + baselineOffset;
+            float rawBaselineY = blockTop + (i * lineHeight) + baselineOffset;
+            float baselineY = canSnapGrid ? SnapToPhysicalPixel(rawBaselineY, currentMatrix.ScaleY, currentMatrix.TransY) : rawBaselineY;
 
             if (_textMeasurer.TryGetFallbackRuns(line, font, style, out List<SkiaTextMeasurer.TextRun>? runs) &&
                 runs is not null)
             {
-                DrawMultiRunLine(line, runs, bounds, baselineY, style, font, hasLetterSpacing);
+                DrawMultiRunLine(line, runs, bounds, baselineY, style, font, hasLetterSpacing, canSnapGrid, currentMatrix.ScaleX, currentMatrix.TransX);
                 continue;
             }
 
             if (!hasLetterSpacing)
             {
-                float anchorX = style.Alignment switch
+                float rawAnchorX = style.Alignment switch
                 {
                     MacTextAlignment.Center => bounds.CenterX,
                     MacTextAlignment.End => bounds.Right,
                     _ => bounds.Left
                 };
+                float anchorX = canSnapGrid ? SnapToPhysicalPixel(rawAnchorX, currentMatrix.ScaleX, currentMatrix.TransX) : rawAnchorX;
 
                 _canvas.DrawText(line, anchorX, baselineY, skAlign, font, _textPaint);
             }
             else
             {
-                DrawLetterSpacedLine(line, bounds, baselineY, style.Alignment, style.LetterSpacing, font);
+                DrawLetterSpacedLine(line, bounds, baselineY, style.Alignment, style.LetterSpacing, font, canSnapGrid, currentMatrix.ScaleX, currentMatrix.TransX);
             }
         }
     }
@@ -1152,6 +1162,17 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
         _strokePaint.StrokeJoin = roundCap ? SKStrokeJoin.Round : SKStrokeJoin.Miter;
     }
 
+    private static float SnapToPhysicalPixel(float dipValue, float dpiScale, float translationPx)
+    {
+        if (dpiScale <= 0f || float.IsNaN(dpiScale) || float.IsInfinity(dpiScale))
+        {
+            return dipValue;
+        }
+
+        double physical = (dipValue * (double)dpiScale) + translationPx;
+        return (float)((Math.Round(physical) - translationPx) / dpiScale);
+    }
+
     private void DrawMultiRunLine(
         string line,
         List<SkiaTextMeasurer.TextRun> runs,
@@ -1159,15 +1180,19 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
         float baselineY,
         MacTextStyle style,
         SKFont primaryFont,
-        bool hasLetterSpacing)
+        bool hasLetterSpacing,
+        bool canSnapGrid,
+        float scaleX,
+        float transX)
     {
         float totalWidth = _textMeasurer.MeasureLineWidth(line, primaryFont, style);
-        float cursorX = style.Alignment switch
+        float rawCursorX = style.Alignment switch
         {
             MacTextAlignment.Center => bounds.CenterX - (totalWidth * 0.5f),
             MacTextAlignment.End => bounds.Right - totalWidth,
             _ => bounds.Left
         };
+        float cursorX = canSnapGrid ? SnapToPhysicalPixel(rawCursorX, scaleX, transX) : rawCursorX;
 
         SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
         for (int r = 0; r < runs.Count; r++)
@@ -1207,7 +1232,10 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
         float baselineY,
         MacTextAlignment alignment,
         float letterSpacing,
-        SKFont font)
+        SKFont font,
+        bool canSnapGrid,
+        float scaleX,
+        float transX)
     {
         float[] widths = font.GetGlyphWidths(line);
         if (widths.Length == 0)
@@ -1216,12 +1244,13 @@ public sealed class SkiaMacCanvas : IMacCanvas, IDisposable
         }
 
         float totalWidth = SkiaTextMeasurer.ComputeGlyphTotalWidth(widths, letterSpacing);
-        float startX = alignment switch
+        float rawStartX = alignment switch
         {
             MacTextAlignment.Center => bounds.CenterX - (totalWidth * 0.5f),
             MacTextAlignment.End => bounds.Right - totalWidth,
             _ => bounds.Left
         };
+        float startX = canSnapGrid ? SnapToPhysicalPixel(rawStartX, scaleX, transX) : rawStartX;
 
         var xPositions = new float[widths.Length];
         float cursor = startX;

@@ -26,6 +26,7 @@ public sealed class X11Window : IPlatformWindow
     private readonly MacPlatformOptions _platformOptions;
     private readonly IntPtr _colormap;
     private readonly IntPtr _visualInfoPtr;
+    private readonly bool _has32BitArgb;
     private readonly ISurfacePresenter _presenter;
     private readonly X11Clipboard _clipboard;
 
@@ -89,8 +90,8 @@ public sealed class X11Window : IPlatformWindow
         _pixelHeight = Math.Max(1, (int)Math.Round(_windowOptions.Height * _dpiScale));
 
         X11Native.XVisualInfo visualInfo;
-        bool has32BitArgb = X11Native.XMatchVisualInfo(_display, _screen, 32, X11Native.TrueColor, out visualInfo) != 0;
-        if (!has32BitArgb)
+        _has32BitArgb = X11Native.XMatchVisualInfo(_display, _screen, 32, X11Native.TrueColor, out visualInfo) != 0;
+        if (!_has32BitArgb)
         {
             int defaultDepth = X11Native.XDefaultDepth(_display, _screen);
             if (X11Native.XMatchVisualInfo(_display, _screen, defaultDepth, X11Native.TrueColor, out visualInfo) == 0)
@@ -201,6 +202,8 @@ public sealed class X11Window : IPlatformWindow
     public MacSize ClientSize => new(_pixelWidth / _dpiScale, _pixelHeight / _dpiScale);
 
     public float DpiScale => _dpiScale;
+
+    public bool SupportsPerPixelTransparency => _has32BitArgb;
 
     public MacWindowState WindowState => _windowState;
 

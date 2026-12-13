@@ -6,6 +6,7 @@
     <RootNamespace>MacUI.Sharp.Demo</RootNamespace>
     <AssemblyName>MacUI.Sharp.Demo</AssemblyName>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <ApplicationManifest Condition="'$(OS)' == 'Windows_NT'">app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <ItemGroup>

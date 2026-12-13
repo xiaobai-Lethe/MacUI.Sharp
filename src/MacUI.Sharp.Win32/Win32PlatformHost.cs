@@ -22,6 +22,9 @@ public sealed class Win32PlatformHost : IPlatformHost
 
     static Win32PlatformHost()
     {
+        // Enable Per-Monitor V2 DPI awareness before ANY user32.dll call (such as EnumDisplaySettingsW)
+        // so Windows never falls back to blurry DWM bitmap scaling even without an app.manifest.
+        Win32Native.TryEnablePerMonitorDpiAwareness();
         RegisterTrayBackend();
         MacApp.RegisterWindowsHostFactory(
             () => new Win32PlatformHost(),
@@ -34,6 +37,7 @@ public sealed class Win32PlatformHost : IPlatformHost
 
     public Win32PlatformHost()
     {
+        Win32Native.TryEnablePerMonitorDpiAwareness();
         RegisterTrayBackend();
         DetectedRefreshRateHz = Win32Native.QueryPrimaryMonitorRefreshRate();
     }

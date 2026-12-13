@@ -3,6 +3,7 @@ using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Demo.Pages;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Localization;
 using MacUI.Sharp.Primitives;
@@ -528,9 +529,38 @@ public static class ShowcaseWindowFactory
                 ctx.Root.Theme = ctx.Root.Theme.WithAccent(parsed);
         };
 
+        var textRenderingSegment = new MacSegmentedControl(
+            new[]
+            {
+                DemoStrings.T("清晰 (ClearType)", "ClearType"),
+                DemoStrings.T("网格抗锯齿", "Grid-Fit"),
+                DemoStrings.T("柔和抗锯齿", "Smooth")
+            })
+        {
+            SelectedIndex = MacTextMetrics.TextRenderingMode switch
+            {
+                MacTextRenderingMode.AntiAliasGridFit => 1,
+                MacTextRenderingMode.SmoothAntiAlias => 2,
+                _ => 0
+            }
+        };
+        textRenderingSegment.SnapAnimation();
+        textRenderingSegment.SelectedIndexChanged += idx =>
+        {
+            MacTextRenderingMode mode = idx switch
+            {
+                1 => MacTextRenderingMode.AntiAliasGridFit,
+                2 => MacTextRenderingMode.SmoothAntiAlias,
+                _ => MacTextRenderingMode.ClearTypeGridFit
+            };
+            MacConfig.SetTextRenderingMode(mode);
+            ctx.Root.InvalidateVisual();
+        };
+
         var specs = new MacDescriptions(DemoStrings.T("当前环境", "Environment"), columns: 1, bordered: true)
             .AddItem(DemoStrings.T("运行版本", "Runtime"), ctx.RuntimeLabel)
             .AddItem(DemoStrings.T("图形渲染", "Graphics"), DemoChrome.ShortenBackend(ctx.BackendLabel))
+            .AddItem(DemoStrings.T("高分屏模式", "HiDPI Mode"), DemoStrings.T("Per-Monitor V2 + 像素对齐", "Per-Monitor V2 + Pixel Snap"))
             .AddItem(DemoStrings.T("包含内容", "Included"), DemoStrings.T("14 个页面 · 125 个控件", "14 Pages · 125 Controls"))
             .AddItem(DemoStrings.T("界面语言", "Language"), DemoStrings.Get("app.langName"));
 
@@ -551,6 +581,8 @@ public static class ShowcaseWindowFactory
             drawerDarkSwitch,
             new MacLabel(DemoStrings.T("强调色", "Accent Color"), MacTypographyRole.Caption1) { IsSecondary = true },
             accentPicker,
+            new MacLabel(DemoStrings.T("文字清晰度（HiDPI）", "Text Sharpness (HiDPI)"), MacTypographyRole.Caption1) { IsSecondary = true },
+            textRenderingSegment,
             new MacDivider(),
             specs);
 
@@ -560,8 +592,11 @@ public static class ShowcaseWindowFactory
         resetBtn.Clicked += () =>
         {
             ctx.Root.Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
+            MacConfig.SetTextRenderingMode(MacTextRenderingMode.Auto);
+            textRenderingSegment.SelectedIndex = 0;
+            ctx.Root.InvalidateVisual();
             ctx.ToastManager.Show(
-                DemoStrings.T("已恢复默认外观（浅色 · 液态玻璃 · 蓝色）。", "Restored defaults (Light · Liquid Glass · Blue)."),
+                DemoStrings.T("已恢复默认外观（浅色 · 液态玻璃 · 蓝色 · 清晰文字）。", "Restored defaults (Light · Liquid Glass · Blue · ClearType)."),
                 MacAlertSeverity.Info,
                 2.4);
         };

@@ -64,6 +64,7 @@ MacApp.Create()
 - `UseBorderlessChrome(bool)` / `UseResizable(bool)`：控制无边框自定义标题栏和窗口缩放。
 - `UseTheme(...)` / `UseLanguage(...)`：初始化全局主题与语言（会自动同步到 `MacConfig`）。
 - `UseMinimizeEffect(effect, durationMs)`：配置最小化/还原过渡效果（`None`、`Genie`、`Scale`）。
+- `UseHighDpi(bool)` / `UseTextRendering(MacTextRenderingMode)`：控制每显示器高分屏缩放（默认开启）与文字清晰度模式（默认 `Auto` / ClearType 像素对齐）。
 - `UseRenderOnDemand(bool)` / `UseTargetFps(int)` / `UseSoftwareRenderer(bool)`：按需渲染、帧率上限与强制软件渲染。
 - `UseSidebar(root => sidebar)`：挂载左侧 `MacSidebar` 导航栏。
 - `ConfigureWindow((root, window) => ...)`：在进入消息循环前拿到 `MacWindowRoot` 与底层 `IPlatformWindow` 做补充设置（例如挂托盘图标或全局快捷键）。
@@ -116,6 +117,9 @@ MacConfig.ToggleLanguage();
 
 // 调整窗口最小化动画
 MacConfig.SetMinimizeEffect(MacWindowMinimizeEffect.Genie, durationMs: 360);
+
+// 调整高分屏文字渲染模式（Auto / ClearTypeGridFit / AntiAliasGridFit / SmoothAntiAlias）
+MacConfig.SetTextRenderingMode(MacTextRenderingMode.ClearTypeGridFit);
 
 // 监听全局变化
 MacConfig.ThemeChanged += theme => Console.WriteLine($"当前主题：{theme.Mode} / {theme.Style}");
