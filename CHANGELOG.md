@@ -6,15 +6,18 @@
 
 ## [V0.2-RC3] - 2026-12-14
 
-**MacUI.Sharp** 热修复候选版本（对应 NuGet 包版本 `0.2.0-rc.3`），彻底修复 GPU 多缓冲交换链闪烁与窗口启动白屏闪动问题。
+**MacUI.Sharp** 热修复候选版本（对应 NuGet 包版本 `0.2.0-rc.3`），彻底修复 GPU 多缓冲交换链闪烁与窗口启动白屏闪动问题，并补齐 WGL 垂直同步。
 
-### 问题修复与渲染稳定性提升
-- **彻底修复 GPU 渲染时的画面交替闪烁（有时正常、有时来回闪动）**：`WGL`（双缓冲）、`ANGLE D3D11`（DXGI Flip-Discard）、`EGL`、`GLX`、`Vulkan`、`Wayland` 等 GPU 交换链在每次 `SwapBuffers` 后会轮换或丢弃后缓冲内容，不会保留上一帧像素；此前 `MacWindowRoot` 无条件开启脏矩形局部裁剪重绘，导致悬停控件、切换 Sequoia/液态玻璃或聚焦输入框时仅重绘局部矩形，进而将未更新的旧后缓冲直接交换到屏幕上形成 A/B 帧剧烈闪烁。现新增 `MacWindowRoot.SupportsPreservedBackBuffer` / `SupportsPartialRepaint` 能力判断：
-  1. 仅单缓冲持久像素表面（`RenderBackendType.Software` 与无头画布）启用局部裁剪重绘，并在液态玻璃模式下自动扩展模糊采样边距（`24 DIP`）；
-  2. 所有 GPU 多缓冲交换链自动执行零闪烁全帧 `Clear + Render`。
-- **消除 Win32 窗口启动瞬间的白屏闪动**：`Win32Window.Show()` 在调用 `ShowWindow(SW_SHOW)` 显示窗口前先将首帧预渲染进交换链，避免 DWM 展示未初始化的空白窗口帧。
-- **为 Windows OpenGL（`WGL`）启用垂直同步（VSync）**：通过 `wglSwapIntervalEXT(1)` 消除高刷屏幕上的画面撕裂。
-- 新增 `MacWindowRoot_PartialRepaint_AutomaticallyUsesFullFrameOnMultiBufferedGpuBackends` 回归测试，5 个目标框架共 **2,235 项**测试全部通过；并新增仓库开发规范文件 `AGENTS.md` 固化「每次修复必发布新 Release 版本」流程。
+### 问题修复
+- **彻底修复 GPU 渲染画面交替闪烁（有时正常、有时来回闪动）**：`WGL`（双缓冲）、`ANGLE D3D11`（DXGI Flip-Discard）、`EGL`、`GLX`、`Vulkan` 与 `Wayland` 等 GPU 多缓冲交换链在每次 `SwapBuffers` 后会轮换或丢弃后缓冲内容，不会保留上一帧像素；此前 `MacWindowRoot` 无条件启用脏矩形局部裁剪重绘，导致悬停控件、点击输入框或切换「经典 Sequoia / 液态玻璃」时仅重绘局部矩形，进而把未更新的旧后缓冲交换上屏造成前后两帧剧烈闪烁。现新增 `MacWindowRoot.SupportsPreservedBackBuffer` 与 `SupportsPartialRepaint` 能力判定：
+  1. 所有 GPU 多缓冲交换链自动执行零闪烁全帧 `Clear + Render`；
+  2. 仅单缓冲持久表面（`RenderBackendType.Software` 与无头测试画布）启用局部脏矩形裁剪，并在液态玻璃模式下自动扩展模糊采样边距至 `24 DIP`，避免毛玻璃边界接缝。
+- **消除 Win32 窗口启动首帧白屏闪动**：`Win32Window.Show()` 调整为先将首帧预渲染进交换链再调用 `ShowWindow(SW_SHOW)`，避免 DWM 在首次绘制完成前展示未初始化的纯白空白帧。
+
+### 优化与更新
+- **为 Windows OpenGL（`WGL`）启用垂直同步（VSync）**：通过 `wglSwapIntervalEXT(1)` 锁定显示器刷新同步，消除高刷屏幕上的画面撕裂。
+- **Demo 引擎读数同步说明**：`ProStudioPage` 在 GPU 多缓冲后端下自动显示「GPU 多缓冲自动全帧防闪烁」状态提示。
+- **测试与项目规范完善**：新增 `MacWindowRoot_PartialRepaint_AutomaticallyUsesFullFrameOnMultiBufferedGpuBackends` 回归测试（5 个目标框架共 **2,235 项**测试 100% 通过）；新增 `AGENTS.md` 固化「每次修复必递增发布新 Release 版本并在 Release 正文写明本次修复与更新」的开发规范。
 
 ---
 

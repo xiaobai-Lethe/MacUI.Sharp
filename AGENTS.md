@@ -13,6 +13,7 @@
   3. `templates/MacUI.Sharp.Templates/content/macui-app/MacUIApp.csproj` 与 `content/macui-mvvm/MacUIMvvmApp.csproj`
   4. `NUGET_README.md`、`README.md`、`README.en.md`
   5. `docs/.vitepress/config.mts`、`docs/index.md`、`docs/usage/v02-platform-and-dx.md`、`docs/development/architecture.md`
+- **Release 正文必须详细列明本次修复与更新**：每次发版必须在 `CHANGELOG.md` 顶部写入对应版本标题（如 `## [V0.2-RC3] - YYYY-MM-DD`），并分条清晰写出 **问题修复（Fixes）**、**新增/优化（Updates）** 与验证结果；GitHub Actions `Release & Publish NuGet` 会自动将该章节提取为 GitHub Release 正文并附上 NuGet 升级命令，禁止发布空白或仅含版本号的 Release。
 - **完整验证后触发发布流水线**：必须先在本地通过全 5 个目标框架 `Release` 零警告编译（`-p:TreatWarningsAsErrors=true`）和全部单元测试，再提交推送 `main` 并推送新 Tag，等待 GitHub Actions 的 `CI`、`Release & Publish NuGet` 与 `Deploy VitePress Docs` 全部成功。
 
 ## 2. 平台与目标框架约束
