@@ -44,6 +44,26 @@ public sealed class MacDragDropManager
 
     private static readonly char[] PathSeparators = { '/', '\\' };
     private PendingDragState? _pendingDrag;
+    private MacRect _lastViewportBounds = MacRect.Empty;
+    private MacElement? _outboundOsDragSource;
+    private string? _outboundOsDragPreviewLabel;
+    private bool _isOutboundOsDragActive;
+
+    internal PointerRouter? AttachedPointerRouter { get; set; }
+
+    internal void BeginOutboundOsDragContext(MacElement source, string? previewLabel)
+    {
+        _outboundOsDragSource = source;
+        _outboundOsDragPreviewLabel = previewLabel;
+        _isOutboundOsDragActive = true;
+    }
+
+    internal void EndOutboundOsDragContext()
+    {
+        _outboundOsDragSource = null;
+        _outboundOsDragPreviewLabel = null;
+        _isOutboundOsDragActive = false;
+    }
 
     /// <summary>
     /// Raised when an active drag session begins.
@@ -163,6 +183,9 @@ public sealed class MacDragDropManager
         if (root == null)
             throw new ArgumentNullException(nameof(root));
 
+        if (!root.Bounds.IsEmpty)
+            _lastViewportBounds = root.Bounds;
+
         PendingDragState? pending = _pendingDrag;
         if (pending == null || IsDragging)
             return false;
@@ -212,8 +235,45 @@ public sealed class MacDragDropManager
         if (data == null)
             throw new ArgumentNullException(nameof(data));
 
+        // Same-window OLE / Xdnd re-entry guard:
+        // If an outbound OS drag started from this window re-enters while an in-app drag context is active,
+        // preserve the originating source element and preview label instead of cancelling and wiping them out.
+        if (isExternalOsDrag && source == null && IsDragging && !IsExternalOsDrag)
+        {
+            _pendingDrag = null;
+            IsExternalOsDrag = true;
+            ActiveData = data;
+            ActiveAllowedEffects = allowedEffects;
+            if (startPosition.HasValue)
+                DragPosition = startPosition.Value;
+            if (!string.IsNullOrWhiteSpace(previewLabel))
+                DragPreviewText = ResolvePreviewLabel(previewLabel, data);
+            else if (string.IsNullOrWhiteSpace(DragPreviewText))
+                DragPreviewText = ResolvePreviewLabel(null, data);
+            return;
+        }
+
+        MacElement? effectiveSource = source;
+        string? effectivePreviewLabel = previewLabel;
+        if (isExternalOsDrag && source == null && _isOutboundOsDragActive)
+        {
+            effectiveSource = _outboundOsDragSource;
+            if (string.IsNullOrWhiteSpace(effectivePreviewLabel))
+                effectivePreviewLabel = _outboundOsDragPreviewLabel;
+        }
+
         if (IsDragging)
             CancelDrag();
+
+        if (!isExternalOsDrag)
+        {
+            AttachedPointerRouter?.CancelCaptureInternal(cancelDrag: false);
+            if (effectiveSource != null && effectiveSource.IsPressed)
+            {
+                effectiveSource.IsPressed = false;
+                effectiveSource.InvalidateVisual();
+            }
+        }
 
         _pendingDrag = null;
         IsDragging = true;
@@ -223,16 +283,17 @@ public sealed class MacDragDropManager
         CurrentEffects = MacDragDropEffects.None;
         DragPosition = startPosition ?? MacPoint.Zero;
         CurrentTarget = null;
-        DragSourceElement = source;
-        DragPreviewText = ResolvePreviewLabel(previewLabel, data);
+        DragSourceElement = effectiveSource;
+        DragPreviewText = ResolvePreviewLabel(effectivePreviewLabel, data);
 
         DragStarted?.Invoke();
     }
 
     /// <summary>
     /// Advances the active drag session to <paramref name="position"/>, discovering the topmost
-    /// <see cref="MacElement.AllowDrop"/> target and dispatching <see cref="MacElement.OnDragLeave"/>,
-    /// <see cref="MacElement.OnDragEnter"/>, and <see cref="MacElement.OnDragOver"/>.
+    /// accepting <see cref="MacElement.AllowDrop"/> target (bubbling up when inner targets reject the payload)
+    /// and dispatching <see cref="MacElement.OnDragLeave"/>, <see cref="MacElement.OnDragEnter"/>, and
+    /// <see cref="MacElement.OnDragOver"/> with transform-aware target-local coordinates.
     /// </summary>
     public MacDragDropEffects UpdateDrag(
         MacElement root,
@@ -242,55 +303,124 @@ public sealed class MacDragDropManager
         if (root == null)
             throw new ArgumentNullException(nameof(root));
 
+        if (!root.Bounds.IsEmpty)
+            _lastViewportBounds = root.Bounds;
+
         if (!IsDragging || ActiveData == null)
             return MacDragDropEffects.None;
 
         DragPosition = position;
 
-        MacElement? newTarget = FindDropTarget(root, position);
+        MacElement? hit = root.HitTest(position);
         MacElement? oldTarget = CurrentTarget;
 
-        MacDragDropEffects enteredEffect = MacDragDropEffects.None;
-
-        if (!ReferenceEquals(oldTarget, newTarget))
+        // If the previous target is no longer in the current hit ancestor chain, notify OnDragLeave
+        // immediately so sibling target transitions preserve Leave -> Enter ordering.
+        if (oldTarget != null && !IsAncestorOrSelf(hit, oldTarget))
         {
-            CurrentTarget = newTarget;
+            CurrentTarget = null;
+            oldTarget.OnDragLeave();
+            oldTarget.InvalidateVisual();
+            oldTarget = null;
 
-            if (oldTarget != null)
-            {
-                oldTarget.OnDragLeave();
-                oldTarget.InvalidateVisual();
-            }
+            if (!IsDragging || ActiveData == null)
+                return MacDragDropEffects.None;
+        }
 
-            if (newTarget != null)
+        MacElement? resolvedTarget = null;
+        MacDragDropEffects resolvedEffects = MacDragDropEffects.None;
+
+        MacElement? candidate = FindNextDropTarget(hit);
+        while (candidate != null)
+        {
+            if (!IsDragging || ActiveData == null)
+                return MacDragDropEffects.None;
+
+            MacPoint localPos = candidate.PointFromWindow(position);
+            bool isExistingTarget = ReferenceEquals(candidate, oldTarget);
+            MacDragDropEffects enteredEffect = MacDragDropEffects.None;
+            bool enteredHandled = false;
+
+            if (!isExistingTarget)
             {
                 var enterArgs = new MacDragEventArgs(
-                    position,
+                    localPos,
                     ActiveData,
                     ActiveAllowedEffects,
                     modifiers,
                     DragSourceElement,
                     IsExternalOsDrag);
-                newTarget.OnDragEnter(enterArgs);
+                candidate.OnDragEnter(enterArgs);
                 enteredEffect = enterArgs.Effects;
-                newTarget.InvalidateVisual();
-            }
-        }
+                enteredHandled = enterArgs.Handled;
 
-        if (newTarget != null && IsDragging && ActiveData != null)
-        {
+                if (!IsDragging || ActiveData == null)
+                    return MacDragDropEffects.None;
+            }
+
             var overArgs = new MacDragEventArgs(
-                position,
+                localPos,
                 ActiveData,
                 ActiveAllowedEffects,
                 modifiers,
                 DragSourceElement,
                 IsExternalOsDrag)
             {
-                Effects = enteredEffect
+                Effects = enteredEffect,
+                Handled = enteredHandled
             };
-            newTarget.OnDragOver(overArgs);
-            CurrentEffects = overArgs.Effects & ActiveAllowedEffects;
+            candidate.OnDragOver(overArgs);
+
+            if (!IsDragging || ActiveData == null)
+                return MacDragDropEffects.None;
+
+            MacDragDropEffects maskedEffects = overArgs.Effects & ActiveAllowedEffects;
+            bool rejected = maskedEffects == MacDragDropEffects.None && !overArgs.Handled;
+            if (!rejected)
+            {
+                resolvedTarget = candidate;
+                resolvedEffects = maskedEffects;
+                break;
+            }
+
+            // Inner target rejected the payload: leave it cleanly and continue bubbling to outer AllowDrop ancestors.
+            if (isExistingTarget)
+            {
+                CurrentTarget = null;
+                oldTarget = null;
+            }
+
+            candidate.OnDragLeave();
+            candidate.InvalidateVisual();
+
+            if (!IsDragging || ActiveData == null)
+                return MacDragDropEffects.None;
+
+            candidate = FindNextDropTarget(candidate.Parent);
+        }
+
+        if (!ReferenceEquals(oldTarget, resolvedTarget))
+        {
+            CurrentTarget = resolvedTarget;
+
+            if (oldTarget != null)
+            {
+                oldTarget.OnDragLeave();
+                oldTarget.InvalidateVisual();
+
+                if (!IsDragging || ActiveData == null)
+                    return MacDragDropEffects.None;
+            }
+
+            if (resolvedTarget != null)
+            {
+                resolvedTarget.InvalidateVisual();
+            }
+        }
+
+        if (resolvedTarget != null)
+        {
+            CurrentEffects = resolvedEffects;
         }
         else if (IsExternalOsDrag && ActiveData != null && ActiveData.Files != null && ActiveData.Files.Count > 0)
         {
@@ -321,6 +451,9 @@ public sealed class MacDragDropManager
         if (root == null)
             throw new ArgumentNullException(nameof(root));
 
+        if (!root.Bounds.IsEmpty)
+            _lastViewportBounds = root.Bounds;
+
         if (!IsDragging || ActiveData == null)
         {
             _pendingDrag = null;
@@ -349,7 +482,7 @@ public sealed class MacDragDropManager
         if (target != null && target.AllowDrop && target.IsEffectivelyEnabled && IsAttachedToRoot(target, root))
         {
             var dropArgs = new MacDragEventArgs(
-                position,
+                target.PointFromWindow(position),
                 data,
                 allowed,
                 modifiers,
@@ -378,7 +511,14 @@ public sealed class MacDragDropManager
                 while (cursor != null && !fileArgs.Handled)
                 {
                     if (cursor.IsEffectivelyEnabled)
-                        cursor.OnFilesDropped(fileArgs);
+                    {
+                        MacFileDropEventArgs localFileArgs = cursor.HasTransformInAncestorChain
+                            ? new MacFileDropEventArgs(cursor.PointFromWindow(position), data.Files, modifiers)
+                            : fileArgs;
+                        cursor.OnFilesDropped(localFileArgs);
+                        if (!ReferenceEquals(localFileArgs, fileArgs))
+                            fileArgs.Handled = localFileArgs.Handled;
+                    }
                     cursor = cursor.Parent;
                 }
             }
@@ -397,8 +537,8 @@ public sealed class MacDragDropManager
     }
 
     /// <summary>
-    /// Cancels any active or pending drag session and notifies <see cref="CurrentTarget"/> via
-    /// <see cref="MacElement.OnDragLeave"/>.
+    /// Cancels any active or pending drag session, releases any active pointer capture cleanly,
+    /// and notifies <see cref="CurrentTarget"/> via <see cref="MacElement.OnDragLeave"/>.
     /// </summary>
     public void CancelDrag()
     {
@@ -408,6 +548,7 @@ public sealed class MacDragDropManager
             return;
 
         MacElement? oldTarget = CurrentTarget;
+        MacElement? oldSource = DragSourceElement;
         ClearState();
 
         if (oldTarget != null)
@@ -416,14 +557,33 @@ public sealed class MacDragDropManager
             oldTarget.InvalidateVisual();
         }
 
+        AttachedPointerRouter?.CancelCaptureInternal(cancelDrag: false);
+
+        if (oldSource != null && oldSource.IsPressed)
+        {
+            oldSource.IsPressed = false;
+            oldSource.InvalidateVisual();
+        }
+
         DragCancelled?.Invoke();
     }
 
     /// <summary>
     /// Renders a translucent macOS Liquid-Glass floating drag preview pill with a Copy/Move/Link
-    /// effect badge near <see cref="DragPosition"/> when a drag session is active.
+    /// effect badge near <see cref="DragPosition"/>, clamped inside the active window viewport,
+    /// when a drag session is active.
     /// </summary>
     public void RenderOverlay(IMacCanvas canvas, MacTheme theme)
+    {
+        RenderOverlay(canvas, theme, MacRect.Empty);
+    }
+
+    /// <summary>
+    /// Renders a translucent macOS Liquid-Glass floating drag preview pill with a Copy/Move/Link
+    /// effect badge near <see cref="DragPosition"/>, clamped inside <paramref name="viewportBounds"/>
+    /// (or the active window viewport when empty), when a drag session is active.
+    /// </summary>
+    public void RenderOverlay(IMacCanvas canvas, MacTheme theme, MacRect viewportBounds)
     {
         if (!IsDragging || canvas == null || theme == null)
             return;
@@ -456,7 +616,46 @@ public sealed class MacDragDropManager
         const float pillHeight = 28f;
 
         float pillW = padLeft + badgeDiameter + badgeGap + textW + padRight;
-        MacRect pillRect = new(DragPosition.X + 14f, DragPosition.Y + 14f, pillW, pillHeight);
+        float pillX = DragPosition.X + 14f;
+        float pillY = DragPosition.Y + 14f;
+
+        MacRect viewport = ResolveOverlayViewport(viewportBounds);
+        if (!viewport.IsEmpty)
+        {
+            const float edgeMargin = 6f;
+            float minX = viewport.Left + edgeMargin;
+            float maxX = viewport.Right - edgeMargin - pillW;
+            if (maxX < minX)
+            {
+                minX = viewport.Left;
+                maxX = Math.Max(viewport.Left, viewport.Right - pillW);
+            }
+
+            float minY = viewport.Top + edgeMargin;
+            float maxY = viewport.Bottom - edgeMargin - pillHeight;
+            if (maxY < minY)
+            {
+                minY = viewport.Top;
+                maxY = Math.Max(viewport.Top, viewport.Bottom - pillHeight);
+            }
+
+            if (pillX > maxX)
+            {
+                float flippedX = DragPosition.X - 14f - pillW;
+                pillX = flippedX >= minX ? flippedX : maxX;
+            }
+
+            if (pillY > maxY)
+            {
+                float flippedY = DragPosition.Y - 14f - pillHeight;
+                pillY = flippedY >= minY ? flippedY : maxY;
+            }
+
+            pillX = MathHelper.Clamp(pillX, minX, maxX);
+            pillY = MathHelper.Clamp(pillY, minY, maxY);
+        }
+
+        MacRect pillRect = new(pillX, pillY, pillW, pillHeight);
         MacCornerRadius corner = new(pillHeight * 0.5f);
 
         canvas.Save();
@@ -576,10 +775,34 @@ public sealed class MacDragDropManager
         }
     }
 
-    private static MacElement? FindDropTarget(MacElement root, MacPoint position)
+    private MacRect ResolveOverlayViewport(MacRect explicitViewport)
     {
-        MacElement? hit = root.HitTest(position);
-        MacElement? current = hit;
+        if (!explicitViewport.IsEmpty)
+            return explicitViewport;
+
+        MacRect? activeClip = MacRenderCullContext.ActiveClipRect;
+        if (activeClip.HasValue && !activeClip.Value.IsEmpty && !MacRenderCullContext.IsPartialDirtyClip)
+            return activeClip.Value;
+
+        if (!_lastViewportBounds.IsEmpty)
+            return _lastViewportBounds;
+
+        MacElement? anchor = CurrentTarget ?? DragSourceElement;
+        if (anchor != null)
+        {
+            MacElement root = anchor;
+            while (root.Parent != null)
+                root = root.Parent;
+            if (!root.Bounds.IsEmpty)
+                return root.Bounds;
+        }
+
+        return MacRect.Empty;
+    }
+
+    private static MacElement? FindNextDropTarget(MacElement? start)
+    {
+        MacElement? current = start;
         while (current != null)
         {
             if (current.AllowDrop && current.IsEffectivelyEnabled)
@@ -588,6 +811,19 @@ public sealed class MacDragDropManager
         }
 
         return null;
+    }
+
+    private static bool IsAncestorOrSelf(MacElement? descendant, MacElement ancestor)
+    {
+        MacElement? current = descendant;
+        while (current != null)
+        {
+            if (ReferenceEquals(current, ancestor))
+                return true;
+            current = current.Parent;
+        }
+
+        return false;
     }
 
     private static string? ResolvePreviewLabel(string? explicitLabel, MacDataObject data)
@@ -672,10 +908,19 @@ public static class MacDragDrop
         if (useOsDrag && root.AttachedWindow is IOsDragDropCapability osDrag)
         {
             root.PointerRouter.CancelCapture();
-            return osDrag.StartOsDrag(data, allowedEffects);
+            root.DragDropManager.BeginOutboundOsDragContext(source, previewLabel);
+            try
+            {
+                return osDrag.StartOsDrag(data, allowedEffects);
+            }
+            finally
+            {
+                root.DragDropManager.EndOutboundOsDragContext();
+            }
         }
 
         MacPoint startPos = root.PointerRouter.LastPointerPosition;
+        root.PointerRouter.CancelCapture();
         root.DragDropManager.BeginDrag(
             source,
             data,

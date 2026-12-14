@@ -6,6 +6,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Binding;
@@ -293,6 +294,9 @@ public static class MacBindableExtensions
     /// <summary>
     /// Subscribes <paramref name="handler"/> to <see cref="INotifyPropertyChanged.PropertyChanged"/>
     /// for <paramref name="propertyName"/> and returns a deterministic <see cref="IDisposable"/> handle.
+    /// Automatically marshals notifications raised on background threads onto the UI thread via
+    /// <see cref="MacDispatcher.Post(Action)"/> when bound, while executing synchronously on the UI thread
+    /// or in headless mode.
     /// </summary>
     public static IDisposable SubscribeProperty(
         this INotifyPropertyChanged source,
@@ -304,19 +308,7 @@ public static class MacBindableExtensions
         if (handler == null)
             throw new ArgumentNullException(nameof(handler));
 
-        string target = propertyName ?? string.Empty;
-        PropertyChangedEventHandler listener = (_, e) =>
-        {
-            if (target.Length == 0 ||
-                string.IsNullOrEmpty(e.PropertyName) ||
-                string.Equals(e.PropertyName, target, StringComparison.Ordinal))
-            {
-                handler();
-            }
-        };
-
-        source.PropertyChanged += listener;
-        return new PropertySubscription(source, listener);
+        return new PropertySubscription(source, propertyName ?? string.Empty, handler);
     }
 
     /// <summary>
@@ -1227,7 +1219,7 @@ public static class MacBindableExtensions
         if (control == null) throw new ArgumentNullException(nameof(control));
         if (source == null) throw new ArgumentNullException(nameof(source));
 
-        return MacDataErrorInfoBinder.Bind(source, propertyName, control);
+        return BindValidationMarshaled(source, propertyName, result => control.ValidationState = result);
     }
 
     /// <summary>
@@ -1242,7 +1234,7 @@ public static class MacBindableExtensions
         if (field == null) throw new ArgumentNullException(nameof(field));
         if (source == null) throw new ArgumentNullException(nameof(source));
 
-        return MacDataErrorInfoBinder.Bind(source, propertyName, result => field.Validation = result);
+        return BindValidationMarshaled(source, propertyName, result => field.Validation = result);
     }
 
     /// <summary>
@@ -1257,7 +1249,7 @@ public static class MacBindableExtensions
         if (textArea == null) throw new ArgumentNullException(nameof(textArea));
         if (source == null) throw new ArgumentNullException(nameof(source));
 
-        return MacDataErrorInfoBinder.Bind(source, propertyName, result => textArea.Validation = result);
+        return BindValidationMarshaled(source, propertyName, result => textArea.Validation = result);
     }
 
     /// <summary>
@@ -1272,7 +1264,7 @@ public static class MacBindableExtensions
         if (numericUpDown == null) throw new ArgumentNullException(nameof(numericUpDown));
         if (source == null) throw new ArgumentNullException(nameof(source));
 
-        return MacDataErrorInfoBinder.Bind(source, propertyName, result => numericUpDown.Validation = result);
+        return BindValidationMarshaled(source, propertyName, result => numericUpDown.Validation = result);
     }
 
     /// <summary>
@@ -1287,25 +1279,97 @@ public static class MacBindableExtensions
         if (otpInput == null) throw new ArgumentNullException(nameof(otpInput));
         if (source == null) throw new ArgumentNullException(nameof(source));
 
-        return MacDataErrorInfoBinder.Bind(source, propertyName, result => otpInput.Validation = result);
+        return BindValidationMarshaled(source, propertyName, result => otpInput.Validation = result);
+    }
+
+    private static IDisposable BindValidationMarshaled(
+        INotifyDataErrorInfo source,
+        string propertyName,
+        Action<MacValidationResult> applyResult)
+    {
+        int disposed = 0;
+        IDisposable inner = MacDataErrorInfoBinder.Bind(
+            source,
+            propertyName,
+            result =>
+            {
+                if (Volatile.Read(ref disposed) != 0)
+                    return;
+
+                if (MacDispatcher.IsBound && !MacDispatcher.CheckAccess())
+                {
+                    MacDispatcher.Post(() =>
+                    {
+                        if (Volatile.Read(ref disposed) == 0)
+                            applyResult(result);
+                    });
+                    return;
+                }
+
+                applyResult(result);
+            });
+
+        return new ActionDisposable(() =>
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+                inner.Dispose();
+        });
     }
 
     private sealed class PropertySubscription : IDisposable
     {
         private INotifyPropertyChanged? _source;
-        private readonly PropertyChangedEventHandler _handler;
+        private readonly string _targetProperty;
+        private readonly Action _handler;
+        private readonly PropertyChangedEventHandler _listener;
+        private readonly Action _invokeIfNotDisposed;
+        private int _disposed;
 
-        public PropertySubscription(INotifyPropertyChanged source, PropertyChangedEventHandler handler)
+        public PropertySubscription(INotifyPropertyChanged source, string targetProperty, Action handler)
         {
             _source = source;
+            _targetProperty = targetProperty;
             _handler = handler;
+            _listener = OnPropertyChanged;
+            _invokeIfNotDisposed = InvokeIfNotDisposed;
+            source.PropertyChanged += _listener;
+        }
+
+        private void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            if (_targetProperty.Length != 0 &&
+                !string.IsNullOrEmpty(e.PropertyName) &&
+                !string.Equals(e.PropertyName, _targetProperty, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (MacDispatcher.IsBound && !MacDispatcher.CheckAccess())
+            {
+                MacDispatcher.Post(_invokeIfNotDisposed);
+                return;
+            }
+
+            _handler();
+        }
+
+        private void InvokeIfNotDisposed()
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+                _handler();
         }
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
             INotifyPropertyChanged? source = Interlocked.Exchange(ref _source, null);
             if (source != null)
-                source.PropertyChanged -= _handler;
+                source.PropertyChanged -= _listener;
         }
     }
 

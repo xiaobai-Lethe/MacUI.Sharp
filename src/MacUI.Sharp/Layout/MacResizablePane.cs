@@ -63,11 +63,6 @@ public class MacResizablePane : MacElement
                 return;
 
             _paneWidth = clamped;
-            if (!Bounds.IsEmpty)
-            {
-                Measure(Bounds.Size);
-                ArrangeOverride(Bounds);
-            }
             InvalidateMeasure();
             InvalidateVisual();
             PaneWidthChanged?.Invoke(_paneWidth);
@@ -122,19 +117,15 @@ public class MacResizablePane : MacElement
                point.Y <= Bounds.Bottom;
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!Bounds.Contains(localPoint))
             return null;
 
-        if (_isDragging || IsPointInSplitter(point))
-        {
-            Cursor = MacCursorType.ResizeHorizontal;
+        if (_isDragging || IsPointInSplitter(localPoint))
             return this;
-        }
 
-        Cursor = MacCursorType.Arrow;
-        return base.HitTest(point);
+        return base.HitTestCore(localPoint);
     }
 
     public override void OnPointerEntered(MacPointerEventArgs e)
@@ -144,11 +135,13 @@ public class MacResizablePane : MacElement
 
     public override void OnPointerExited(MacPointerEventArgs e)
     {
-        if (!_isDragging && _isSplitterHovered)
+        if (!_isDragging)
         {
+            bool wasHovered = _isSplitterHovered;
             _isSplitterHovered = false;
             Cursor = MacCursorType.Arrow;
-            InvalidateVisual();
+            if (wasHovered)
+                InvalidateVisual();
         }
     }
 

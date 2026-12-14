@@ -38,6 +38,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
     private readonly SKRoundRect _scratchRoundRect;
     private readonly SKRoundRect _clipScratchRoundRect;
     private readonly SKPoint[] _scratchRadii = new SKPoint[4];
+    private Stack<TransparentLayerLcdEntry>? _transparentLayerLcdScopes;
     private MacPerformanceMode _performanceMode = MacPerformanceMode.Balanced;
     private bool _disposed;
 
@@ -196,6 +197,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             throw new ArgumentNullException(nameof(canvas));
         }
 
+        ReleaseAllTransparentLayerScopes();
         _canvas = canvas;
         _grContext = grContext;
     }
@@ -207,6 +209,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
     public void ResetFrameState(MacPerformanceMode? performanceMode = null)
     {
         ThrowIfDisposed();
+        ReleaseAllTransparentLayerScopes();
         if (performanceMode.HasValue)
         {
             _performanceMode = performanceMode.Value;
@@ -240,19 +243,27 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         float scaleY = (float)Math.Sqrt(m.ScaleY * m.ScaleY + m.SkewX * m.SkewX);
         if (float.IsNaN(scaleX) || float.IsInfinity(scaleX) || scaleX < 0.25f) scaleX = 1f;
         if (float.IsNaN(scaleY) || float.IsInfinity(scaleY) || scaleY < 0.25f) scaleY = 1f;
-        // Keep full crisp HiDPI resolution up to 2.0x on CPU software (and 4.0x on GPU) so small CJK text
-        // never downscales or breaks strokes during page transitions.
-        float maxSnapshotScale = _grContext is not null ? 4f : 2f;
+        // Keep full crisp HiDPI resolution up to 3.0x on CPU software (for 250-300% Windows HiDPI
+        // displays) and 4.0x on GPU while strictly guarding max pixel dimensions (<= 4096px) so small
+        // CJK text never downscales or breaks strokes during page transitions.
+        bool hasLiveGpuContext = _grContext is not null && !IsGrContextAbandonedOrDisposed(_grContext);
+        float maxSnapshotScale = hasLiveGpuContext ? 4f : 3f;
         scaleX = MathHelper.Clamp(scaleX, 0.5f, maxSnapshotScale);
         scaleY = MathHelper.Clamp(scaleY, 0.5f, maxSnapshotScale);
 
-        int pixelW = MathHelper.Clamp((int)Math.Ceiling(logicalBounds.Width * scaleX), 1, MaxSnapshotDimension);
-        int pixelH = MathHelper.Clamp((int)Math.Ceiling(logicalBounds.Height * scaleY), 1, MaxSnapshotDimension);
+        int pixelW = MathHelper.Clamp(
+            (int)Math.Min(Math.Ceiling((double)logicalBounds.Width * scaleX), MaxSnapshotDimension),
+            1,
+            MaxSnapshotDimension);
+        int pixelH = MathHelper.Clamp(
+            (int)Math.Min(Math.Ceiling((double)logicalBounds.Height * scaleY), MaxSnapshotDimension),
+            1,
+            MaxSnapshotDimension);
 
         float effectiveScaleX = pixelW / logicalBounds.Width;
         float effectiveScaleY = pixelH / logicalBounds.Height;
 
-        var colorType = _grContext is not null ? SKColorType.Rgba8888 : SKColorType.Bgra8888;
+        var colorType = hasLiveGpuContext ? SKColorType.Rgba8888 : SKColorType.Bgra8888;
         var info = new SKImageInfo(pixelW, pixelH, colorType, SKAlphaType.Premul);
         // Transparent offscreen snapshots MUST use SKPixelGeometry.Unknown (matching Avalonia's
         // DisableTextLcdRendering = true) so LCD ClearType never corrupts alpha=0 premultiplied RGB pixels.
@@ -263,7 +274,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
 
         try
         {
-            if (_grContext is not null)
+            if (hasLiveGpuContext && _grContext is not null)
             {
                 offscreen = SKSurface.Create(
                     (GRRecordingContext)_grContext,
@@ -295,7 +306,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             using (SkiaFontCache.SuppressLcdSubpixel())
             using (var subMacCanvas = new SkiaMacCanvas(subSkCanvas, _typefaceCache, _imageCache, _squircleCache, snapshotGrContext)
             {
-                PerformanceMode = _performanceMode
+                PerformanceMode = _performanceMode,
+                ForceSoftwareBackdropBlur = ForceSoftwareBackdropBlur
             })
             {
                 renderAction(subMacCanvas);
@@ -327,8 +339,16 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         if (snapshot is not SkiaCanvasSnapshot skSnap || skSnap.IsDisposed || destinationRect.IsEmpty)
             return false;
 
-        // Protect against drawing a GPU texture belonging to a different GRContext (e.g. after device reset).
-        if (skSnap.GrContext is not null && !ReferenceEquals(skSnap.GrContext, _grContext))
+        // Protect against drawing a GPU texture belonging to a different or abandoned/disposed
+        // GRContext (e.g. after device reset or display driver recovery).
+        GRContext? snapGrContext = skSnap.GrContext;
+        if (snapGrContext is not null &&
+            (!ReferenceEquals(snapGrContext, _grContext) || IsGrContextAbandonedOrDisposed(snapGrContext)))
+        {
+            return false;
+        }
+
+        if (IsGrContextAbandonedOrDisposed(_grContext))
             return false;
 
         float clampedOpacity = float.IsNaN(opacity) || float.IsInfinity(opacity)
@@ -351,18 +371,19 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
     private sealed class SkiaCanvasSnapshot : IMacCanvasSnapshot
     {
         private SKImage? _image;
+        private GRContext? _grContext;
 
         public SkiaCanvasSnapshot(SKImage image, MacSize logicalSize, GRContext? grContext)
         {
             _image = image;
+            _grContext = grContext;
             LogicalSize = logicalSize;
-            GrContext = grContext;
             PixelWidth = image.Width;
             PixelHeight = image.Height;
         }
 
         public SKImage Image => _image ?? throw new ObjectDisposedException(nameof(SkiaCanvasSnapshot));
-        public GRContext? GrContext { get; }
+        public GRContext? GrContext => Volatile.Read(ref _grContext);
         public int PixelWidth { get; }
         public int PixelHeight { get; }
         public MacSize LogicalSize { get; }
@@ -370,8 +391,57 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
 
         public void Dispose()
         {
-            SKImage? img = System.Threading.Interlocked.Exchange(ref _image, null);
-            img?.Dispose();
+            SKImage? img = Interlocked.Exchange(ref _image, null);
+            GRContext? grContext = Interlocked.Exchange(ref _grContext, null);
+            if (img is null)
+                return;
+
+            // Safely guard GPU texture teardown when the owning GRContext was abandoned or already disposed.
+            if (grContext is not null)
+            {
+                bool contextDisposed = grContext.Handle == IntPtr.Zero;
+                bool contextAbandoned = contextDisposed;
+                if (!contextDisposed)
+                {
+                    try
+                    {
+                        contextAbandoned = grContext.IsAbandoned;
+                    }
+                    catch
+                    {
+                        contextAbandoned = true;
+                    }
+                }
+
+                if (contextDisposed)
+                {
+                    GC.SuppressFinalize(img);
+                    return;
+                }
+
+                if (contextAbandoned)
+                {
+                    try
+                    {
+                        img.Dispose();
+                    }
+                    catch
+                    {
+                        GC.SuppressFinalize(img);
+                    }
+
+                    return;
+                }
+            }
+
+            try
+            {
+                img.Dispose();
+            }
+            catch
+            {
+                // Best-effort cleanup; never throw during native image teardown.
+            }
         }
     }
 
@@ -400,12 +470,21 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             _canvas.SaveLayer(ToSKRect(bounds.Value), _layerPaint);
         else
             _canvas.SaveLayer(_layerPaint);
+
+        // Transparent offscreen layers initialize with alpha=0 pixels; automatically suppress LCD
+        // ClearType subpixel rendering while this SaveLayer is active to prevent RGB rainbow fringing.
+        int saveCountAfterLayer = _canvas.SaveCount;
+        _transparentLayerLcdScopes ??= new Stack<TransparentLayerLcdEntry>(4);
+        _transparentLayerLcdScopes.Push(new TransparentLayerLcdEntry(
+            saveCountAfterLayer,
+            SkiaFontCache.SuppressLcdSubpixel()));
     }
 
     public void Restore()
     {
         ThrowIfDisposed();
         _canvas.Restore();
+        PopExitedTransparentLayerScopes();
     }
 
     public void Translate(float dx, float dy)
@@ -686,6 +765,22 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         }
 
         SKRect skRect = ToSKRect(rect);
+        if (!_canvas.GetDeviceClipBounds(out SKRectI devClip) || devClip.IsEmpty)
+        {
+            return;
+        }
+
+        bool hasExactClip = TryMapDeviceRectToLocal(devClip, out SKRect exactLocalClip);
+        if (hasExactClip)
+        {
+            SKRect paddedLocalClip = exactLocalClip;
+            paddedLocalClip.Inflate(1f, 1f);
+            if (!paddedLocalClip.IntersectsWith(skRect))
+            {
+                return;
+            }
+        }
+
         float sigma = MathHelper.Clamp(BlurRadiusToSigma(blurStyle.BlurRadius), 0f, 80f);
         bool hasRoundedCorners = radius.MaxRadius > GeometryEpsilon;
         float blurScale = MacPerformancePolicy.GetBackdropBlurScale(_performanceMode);
@@ -697,6 +792,53 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             _performanceMode == MacPerformanceMode.Balanced;
         bool skipGaussianBackdropLayer = isPowerSaver || isSoftwareBalancedFastGlass;
         bool useDownsampledBlur = !skipGaussianBackdropLayer && blurScale < 0.99f;
+
+        // Detect partial dirty-region repaints whose clip does not cover the full glass blur halo
+        // and cuts strictly inside the glass rect. Clamp the Gaussian blur crop rect with
+        // SKShaderTileMode.Clamp along every interior clipped edge and clamp SaveLayer.Bounds so
+        // Skia never reads stale already-blurred/already-tinted glass pixels from outside the
+        // partial clip (preventing double-blur rectangular halo seams).
+        bool isPartialClipInsideGlass = false;
+        SKRect partialSafeCrop = SKRect.Empty;
+        SKRect layerBounds = skRect;
+        if (!skipGaussianBackdropLayer && sigma > 0.01f && hasExactClip)
+        {
+            float blurHalo = Math.Min(sigma * 2.5f, 48f);
+            SKRect requiredBackdrop = skRect;
+            requiredBackdrop.Inflate(blurHalo, blurHalo);
+            bool clipCoversRequiredBackdrop =
+                exactLocalClip.Left <= requiredBackdrop.Left &&
+                exactLocalClip.Top <= requiredBackdrop.Top &&
+                exactLocalClip.Right >= requiredBackdrop.Right &&
+                exactLocalClip.Bottom >= requiredBackdrop.Bottom;
+
+            if (!clipCoversRequiredBackdrop)
+            {
+                bool clipsInsideLeft = exactLocalClip.Left > skRect.Left + 0.5f;
+                bool clipsInsideTop = exactLocalClip.Top > skRect.Top + 0.5f;
+                bool clipsInsideRight = exactLocalClip.Right < skRect.Right - 0.5f;
+                bool clipsInsideBottom = exactLocalClip.Bottom < skRect.Bottom - 0.5f;
+
+                if (clipsInsideLeft || clipsInsideTop || clipsInsideRight || clipsInsideBottom)
+                {
+                    float cropLeft = clipsInsideLeft ? exactLocalClip.Left : requiredBackdrop.Left;
+                    float cropTop = clipsInsideTop ? exactLocalClip.Top : requiredBackdrop.Top;
+                    float cropRight = clipsInsideRight ? exactLocalClip.Right : requiredBackdrop.Right;
+                    float cropBottom = clipsInsideBottom ? exactLocalClip.Bottom : requiredBackdrop.Bottom;
+
+                    if (cropRight > cropLeft && cropBottom > cropTop)
+                    {
+                        isPartialClipInsideGlass = true;
+                        partialSafeCrop = new SKRect(cropLeft, cropTop, cropRight, cropBottom);
+                        SKRect intersected = SKRect.Intersect(skRect, exactLocalClip);
+                        if (!intersected.IsEmpty && intersected.Width > 0f && intersected.Height > 0f)
+                        {
+                            layerBounds = intersected;
+                        }
+                    }
+                }
+            }
+        }
 
         _canvas.Save();
         try
@@ -719,24 +861,73 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             // 1. Backdrop Gaussian blur layer capturing pixels behind the frosted glass surface.
             //    - GPU HighQuality: cached full-resolution Gaussian SKImageFilter.
             //    - GPU Balanced: cached 0.5x downsampled Gaussian SKImageFilter (~4x fewer fragment samples).
+            //    - Partial dirty-rect inside glass: clamped-crop Gaussian SKImageFilter bounded to the
+            //      freshly repainted clip edges so no already-blurred pixels leak across the seam.
             //    - CPU Software HighQuality: real CPU Gaussian blur (when explicitly requested).
             //    - CPU Software Balanced: fast optical frosted vibrancy (avoids 20x per-frame single-threaded
             //      CPU SaveLayer(Backdrop) convolutions, boosting software FPS from ~30 FPS to 120+ FPS while
-            //      retaining translucent glass sheen, pre-baked micro-grain, specular rim, and hairline border).
+            //      retaining smooth gradient glass sheen, HiDPI micro-grain, specular rim, and hairline border).
             //    - PowerSaver: lightweight frosted vibrancy tint without blur or grain.
             bool openedBackdropLayer = false;
             SkiaBlurFilterCache.ImageFilterLease blurLease = default;
+            SKImageFilter? transientPartialBlurFilter = null;
             try
             {
-                if (!skipGaussianBackdropLayer && sigma > 0.01f && skRect.Width >= 1f && skRect.Height >= 1f)
+                if (!skipGaussianBackdropLayer &&
+                    sigma > 0.01f &&
+                    skRect.Width >= 1f &&
+                    skRect.Height >= 1f &&
+                    layerBounds.Width > 0f &&
+                    layerBounds.Height > 0f)
                 {
-                    blurLease = SkiaBlurFilterCache.Shared.AcquireBlurImageFilter(sigma, useDownsampledBlur);
-                    SKImageFilter? backdropFilter = blurLease.Filter;
+                    SKImageFilter? backdropFilter;
+                    if (isPartialClipInsideGlass)
+                    {
+                        if (useDownsampledBlur)
+                        {
+                            float halfSigma = Math.Max(0.5f, sigma * 0.5f);
+                            var halfCrop = new SKRect(
+                                partialSafeCrop.Left * 0.5f,
+                                partialSafeCrop.Top * 0.5f,
+                                partialSafeCrop.Right * 0.5f,
+                                partialSafeCrop.Bottom * 0.5f);
+                            using SKImageFilter? down = SKImageFilter.CreateMatrix(
+                                SKMatrix.CreateScale(0.5f, 0.5f),
+                                new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
+                            using SKImageFilter? halfBlur = SKImageFilter.CreateBlur(
+                                halfSigma,
+                                halfSigma,
+                                SKShaderTileMode.Clamp,
+                                down,
+                                halfCrop);
+                            transientPartialBlurFilter = SKImageFilter.CreateMatrix(
+                                SKMatrix.CreateScale(2f, 2f),
+                                new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None),
+                                halfBlur);
+                        }
+                        else
+                        {
+                            transientPartialBlurFilter = SKImageFilter.CreateBlur(
+                                sigma,
+                                sigma,
+                                SKShaderTileMode.Clamp,
+                                input: null,
+                                cropRect: partialSafeCrop);
+                        }
+
+                        backdropFilter = transientPartialBlurFilter;
+                    }
+                    else
+                    {
+                        blurLease = SkiaBlurFilterCache.Shared.AcquireBlurImageFilter(sigma, useDownsampledBlur);
+                        backdropFilter = blurLease.Filter;
+                    }
+
                     if (backdropFilter is not null)
                     {
                         var saveLayerRec = new SKCanvasSaveLayerRec
                         {
-                            Bounds = skRect,
+                            Bounds = layerBounds,
                             Backdrop = backdropFilter
                         };
                         _canvas.SaveLayer(in saveLayerRec);
@@ -784,6 +975,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                     _canvas.Restore();
                 }
 
+                transientPartialBlurFilter?.Dispose();
                 blurLease.Dispose();
             }
         }
@@ -1132,6 +1324,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         }
 
         _disposed = true;
+        ReleaseAllTransparentLayerScopes();
         _grainPaint.Shader = null;
         _shadowPaint.Shader = null;
         _shadowPaint.ImageFilter = null;
@@ -1324,14 +1517,16 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         }
     }
 
-    private float ExtractCanvasRasterScale()
+    private float ExtractRawCanvasScale()
     {
         SKMatrix m = _canvas.TotalMatrix;
         float scaleX = (float)Math.Sqrt((m.ScaleX * m.ScaleX) + (m.SkewY * m.SkewY));
         float scaleY = (float)Math.Sqrt((m.ScaleY * m.ScaleY) + (m.SkewX * m.SkewX));
-        float rawScale = Math.Max(scaleX, scaleY);
-        return SkiaShadowBitmapCache.QuantizeRasterScale(rawScale, out _);
+        return Math.Max(scaleX, scaleY);
     }
+
+    private float ExtractCanvasRasterScale() =>
+        SkiaShadowBitmapCache.QuantizeRasterScale(ExtractRawCanvasScale(), out _);
 
     private void DrawInsetShadow(
         SKRect skRect,
@@ -1413,8 +1608,10 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             return;
         }
 
-        // Borrow the process-wide cached Perlin noise shader; NEVER dispose it here.
-        SKShader? noiseShader = SkiaResourceCaches.GetFrostedGrainShader();
+        // Borrow the process-wide cached Perlin noise shader inversely scaled for the active HiDPI
+        // display scale so micro-grain renders at 1 physical pixel; NEVER dispose it here.
+        float dpiScale = ExtractRawCanvasScale();
+        SKShader? noiseShader = SkiaResourceCaches.GetFrostedGrainShader(dpiScale);
         if (noiseShader is null)
         {
             return;
@@ -2035,18 +2232,122 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
     private void DrawSoftwareGlassSheen(SKRect skRect, MacColor tintColor)
     {
         bool isLight = (tintColor.R + tintColor.G + tintColor.B) > 384;
-        float bandHeight = Math.Min(skRect.Height * 0.42f, 44f);
-        if (bandHeight < 2f)
+        float sheenHeight = Math.Min(skRect.Height * 0.42f, 44f);
+        if (sheenHeight < 2f)
             return;
 
-        // Zero-allocation subtle top-edge inner glass luminance veil matching macOS frosted surfaces.
-        _fillPaint.Shader = null;
+        // Smooth vertical luminance sheen fading to zero at sheenHeight so software Balanced glass
+        // panels preserve top-bevel depth without a visible hard horizontal step line.
+        byte topAlpha = isLight ? (byte)34 : (byte)22;
+        using SKShader? sheenShader = SKShader.CreateLinearGradient(
+            new SKPoint(skRect.Left, skRect.Top),
+            new SKPoint(skRect.Left, skRect.Top + sheenHeight),
+            new[]
+            {
+                new SKColor(255, 255, 255, topAlpha),
+                new SKColor(255, 255, 255, 0)
+            },
+            SKShaderTileMode.Clamp);
+        if (sheenShader is null)
+            return;
+
+        _fillPaint.Color = SKColors.White;
         _fillPaint.ImageFilter = null;
         _fillPaint.MaskFilter = null;
-        _fillPaint.Color = isLight
-            ? new SKColor(255, 255, 255, 26)
-            : new SKColor(255, 255, 255, 11);
-        _canvas.DrawRect(SKRect.Create(skRect.Left, skRect.Top, skRect.Width, bandHeight), _fillPaint);
+        _fillPaint.Shader = sheenShader;
+        try
+        {
+            _canvas.DrawRect(SKRect.Create(skRect.Left, skRect.Top, skRect.Width, sheenHeight), _fillPaint);
+        }
+        finally
+        {
+            _fillPaint.Shader = null;
+        }
+    }
+
+    private bool TryMapDeviceRectToLocal(SKRectI devClip, out SKRect localClip)
+    {
+        SKMatrix matrix = _canvas.TotalMatrix;
+        if (matrix.TryInvert(out SKMatrix inverse))
+        {
+            localClip = inverse.MapRect(new SKRect(devClip.Left, devClip.Top, devClip.Right, devClip.Bottom));
+            return !localClip.IsEmpty;
+        }
+
+        if (_canvas.GetLocalClipBounds(out localClip) && !localClip.IsEmpty)
+        {
+            return true;
+        }
+
+        localClip = SKRect.Empty;
+        return false;
+    }
+
+    private void PopExitedTransparentLayerScopes()
+    {
+        if (_transparentLayerLcdScopes is null || _transparentLayerLcdScopes.Count == 0)
+        {
+            return;
+        }
+
+        int currentSaveCount = _canvas.SaveCount;
+        while (_transparentLayerLcdScopes.Count > 0 &&
+               _transparentLayerLcdScopes.Peek().SaveCountAfterLayer > currentSaveCount)
+        {
+            TransparentLayerLcdEntry entry = _transparentLayerLcdScopes.Pop();
+            entry.Dispose();
+        }
+    }
+
+    private void ReleaseAllTransparentLayerScopes()
+    {
+        if (_transparentLayerLcdScopes is null || _transparentLayerLcdScopes.Count == 0)
+        {
+            return;
+        }
+
+        while (_transparentLayerLcdScopes.Count > 0)
+        {
+            TransparentLayerLcdEntry entry = _transparentLayerLcdScopes.Pop();
+            entry.Dispose();
+        }
+    }
+
+    private static bool IsGrContextAbandonedOrDisposed(GRContext? grContext)
+    {
+        if (grContext is null)
+        {
+            return false;
+        }
+
+        if (grContext.Handle == IntPtr.Zero)
+        {
+            return true;
+        }
+
+        try
+        {
+            return grContext.IsAbandoned;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+    private struct TransparentLayerLcdEntry
+    {
+        private SkiaFontCache.LcdSuppressionScope _scope;
+
+        public TransparentLayerLcdEntry(int saveCountAfterLayer, SkiaFontCache.LcdSuppressionScope scope)
+        {
+            SaveCountAfterLayer = saveCountAfterLayer;
+            _scope = scope;
+        }
+
+        public int SaveCountAfterLayer { get; }
+
+        public void Dispose() => _scope.Dispose();
     }
 
     private static SKRect InsetForStroke(SKRect rect, float strokeWidth)

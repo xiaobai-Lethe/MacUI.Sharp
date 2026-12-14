@@ -38,6 +38,8 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
     private bool? _showHorizontalScrollBar;
     private float _contentExtentWidth;
     private float _contentExtentHeight;
+    private MacSize _lastMeasuredViewportSize;
+    private bool _hasMeasuredContent;
     private bool _syncingScrollBars;
     private bool _suppressChildLayoutInvalidation;
 
@@ -47,6 +49,8 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
     public MacScrollViewer()
     {
         ClipToBounds = true;
+        IsFocusable = true;
+        IsTabStop = false;
 
         _scrollBar = new MacScrollBar();
         _scrollBar.OffsetChanged += OnScrollBarOffsetChanged;
@@ -70,6 +74,8 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
             if (_content != null) RemoveChild(_content);
             _content = value;
             if (_content != null) InsertChild(0, _content);
+            _hasMeasuredContent = false;
+            _lastMeasuredViewportSize = MacSize.Zero;
             _scrollOffsetX = 0f;
             _scrollOffsetY = 0f;
             _targetScrollOffsetX = 0f;
@@ -86,6 +92,7 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
         {
             if (_horizontalScrollEnabled == value) return;
             _horizontalScrollEnabled = value;
+            _hasMeasuredContent = false;
             if (!_horizontalScrollEnabled)
             {
                 _scrollOffsetX = 0f;
@@ -105,6 +112,7 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
         {
             if (_verticalScrollEnabled == value) return;
             _verticalScrollEnabled = value;
+            _hasMeasuredContent = false;
             if (!_verticalScrollEnabled)
             {
                 _scrollOffsetY = 0f;
@@ -269,7 +277,7 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
         if (viewport.IsEmpty)
             return;
 
-        MacRect elemBounds = element.Bounds;
+        MacRect elemInContent = GetElementRectInContentSpace(element);
         bool useSmooth = ShouldUseSmoothScrolling;
         float baseX = (useSmooth && IsSmoothScrollActive) ? _targetScrollOffsetX : _scrollOffsetX;
         float baseY = (useSmooth && IsSmoothScrollActive) ? _targetScrollOffsetY : _scrollOffsetY;
@@ -278,8 +286,8 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
 
         if (_horizontalScrollEnabled && _maxScrollOffsetX > 0.5f)
         {
-            float elemContentLeft = (elemBounds.Left - viewport.Left) + _scrollOffsetX;
-            float elemContentRight = elemContentLeft + elemBounds.Width;
+            float elemContentLeft = elemInContent.Left - viewport.Left;
+            float elemContentRight = elemContentLeft + elemInContent.Width;
 
             if (elemContentLeft < baseX && elemContentRight <= baseX + viewport.Width)
             {
@@ -287,7 +295,7 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
             }
             else if (elemContentRight > baseX + viewport.Width && elemContentLeft >= baseX)
             {
-                nextX = elemBounds.Width >= viewport.Width
+                nextX = elemInContent.Width >= viewport.Width
                     ? elemContentLeft
                     : elemContentRight - viewport.Width;
             }
@@ -297,8 +305,8 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
 
         if (_verticalScrollEnabled && _maxScrollOffsetY > 0.5f)
         {
-            float elemContentTop = (elemBounds.Top - viewport.Top) + _scrollOffsetY;
-            float elemContentBottom = elemContentTop + elemBounds.Height;
+            float elemContentTop = elemInContent.Top - viewport.Top;
+            float elemContentBottom = elemContentTop + elemInContent.Height;
 
             if (elemContentTop < baseY && elemContentBottom <= baseY + viewport.Height)
             {
@@ -306,7 +314,7 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
             }
             else if (elemContentBottom > baseY + viewport.Height && elemContentTop >= baseY)
             {
-                nextY = elemBounds.Height >= viewport.Height
+                nextY = elemInContent.Height >= viewport.Height
                     ? elemContentTop
                     : elemContentBottom - viewport.Height;
             }
@@ -327,6 +335,77 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
 
     /// <inheritdoc />
     public void ScrollElementIntoView(MacElement element) => ScrollIntoView(element);
+
+    private MacRect GetElementRectInContentSpace(MacElement element)
+    {
+        MacRect rect = element.Bounds;
+        MacElement? current = element;
+
+        while (current != null && !ReferenceEquals(current, _content))
+        {
+            if (!current.RenderTransform.IsIdentity)
+            {
+                rect = TransformRectByRenderTransform(current, rect);
+            }
+
+            MacElement? parent = current.Parent;
+            if (parent == null)
+                break;
+
+            if (parent is MacScrollViewer nestedScroller && ReferenceEquals(current, nestedScroller._content))
+            {
+                float nestedX = nestedScroller.IsSmoothScrollActive
+                    ? nestedScroller._targetScrollOffsetX
+                    : nestedScroller._scrollOffsetX;
+                float nestedY = nestedScroller.IsSmoothScrollActive
+                    ? nestedScroller._targetScrollOffsetY
+                    : nestedScroller._scrollOffsetY;
+                rect = rect.Offset(-nestedX, -nestedY);
+            }
+            else if (parent.HasChildCoordinateTransform)
+            {
+                rect = TransformRectFromChildSpace(parent, current, rect);
+            }
+
+            current = parent;
+        }
+
+        return rect;
+    }
+
+    private static MacRect TransformRectByRenderTransform(MacElement element, MacRect rect)
+    {
+        MacPoint origin = new(
+            element.Bounds.X + element.Bounds.Width * element.RenderTransformOrigin.X,
+            element.Bounds.Y + element.Bounds.Height * element.RenderTransformOrigin.Y);
+        MacTransform2D transform = element.RenderTransform;
+
+        MacPoint p0 = transform.TransformPoint(new MacPoint(rect.Left, rect.Top), origin);
+        MacPoint p1 = transform.TransformPoint(new MacPoint(rect.Right, rect.Top), origin);
+        MacPoint p2 = transform.TransformPoint(new MacPoint(rect.Left, rect.Bottom), origin);
+        MacPoint p3 = transform.TransformPoint(new MacPoint(rect.Right, rect.Bottom), origin);
+
+        return BoundingRectFromPoints(p0, p1, p2, p3);
+    }
+
+    private static MacRect TransformRectFromChildSpace(MacElement parent, MacElement child, MacRect rect)
+    {
+        MacPoint p0 = parent.TransformPointFromChild(child, new MacPoint(rect.Left, rect.Top));
+        MacPoint p1 = parent.TransformPointFromChild(child, new MacPoint(rect.Right, rect.Top));
+        MacPoint p2 = parent.TransformPointFromChild(child, new MacPoint(rect.Left, rect.Bottom));
+        MacPoint p3 = parent.TransformPointFromChild(child, new MacPoint(rect.Right, rect.Bottom));
+
+        return BoundingRectFromPoints(p0, p1, p2, p3);
+    }
+
+    private static MacRect BoundingRectFromPoints(MacPoint p0, MacPoint p1, MacPoint p2, MacPoint p3)
+    {
+        float minX = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
+        float minY = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));
+        float maxX = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
+        float maxY = Math.Max(Math.Max(p0.Y, p1.Y), Math.Max(p2.Y, p3.Y));
+        return new MacRect(minX, minY, Math.Max(0f, maxX - minX), Math.Max(0f, maxY - minY));
+    }
 
     private bool IsContentDescendant(MacElement element)
     {
@@ -434,6 +513,150 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
         }
     }
 
+    public override void OnKeyDown(MacKeyEventArgs e)
+    {
+        if (e == null || e.Handled || !IsEnabled || !IsVisible)
+            return;
+
+        if ((e.Modifiers & (MacKeyModifiers.Control | MacKeyModifiers.Alt | MacKeyModifiers.Meta)) != 0)
+            return;
+
+        bool canScrollX = _horizontalScrollEnabled && _maxScrollOffsetX > 0.5f;
+        bool canScrollY = _verticalScrollEnabled && _maxScrollOffsetY > 0.5f;
+        if (!canScrollX && !canScrollY)
+            return;
+
+        MacRect viewport = Bounds.Deflate(Padding);
+        float lineStep = WheelStep;
+        float pageStepY = Math.Max(lineStep, viewport.Height * 0.9f);
+        float pageStepX = Math.Max(lineStep, viewport.Width * 0.9f);
+
+        bool useSmooth = ShouldUseSmoothScrolling;
+        float baseX = (useSmooth && IsSmoothScrollActive) ? _targetScrollOffsetX : _scrollOffsetX;
+        float baseY = (useSmooth && IsSmoothScrollActive) ? _targetScrollOffsetY : _scrollOffsetY;
+        float nextX = baseX;
+        float nextY = baseY;
+        bool matchedKey = false;
+        bool activeAxisMomentum = false;
+
+        switch (e.Key)
+        {
+            case MacKey.Up:
+                if (canScrollY)
+                {
+                    nextY = MathHelper.Clamp(baseY - lineStep, 0f, _maxScrollOffsetY);
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetY - _scrollOffsetY) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                break;
+
+            case MacKey.Down:
+                if (canScrollY)
+                {
+                    nextY = MathHelper.Clamp(baseY + lineStep, 0f, _maxScrollOffsetY);
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetY - _scrollOffsetY) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                break;
+
+            case MacKey.Left:
+                if (canScrollX)
+                {
+                    nextX = MathHelper.Clamp(baseX - lineStep, 0f, _maxScrollOffsetX);
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetX - _scrollOffsetX) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                break;
+
+            case MacKey.Right:
+                if (canScrollX)
+                {
+                    nextX = MathHelper.Clamp(baseX + lineStep, 0f, _maxScrollOffsetX);
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetX - _scrollOffsetX) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                break;
+
+            case MacKey.PageUp:
+                if (canScrollY)
+                {
+                    nextY = MathHelper.Clamp(baseY - pageStepY, 0f, _maxScrollOffsetY);
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetY - _scrollOffsetY) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                else if (canScrollX)
+                {
+                    nextX = MathHelper.Clamp(baseX - pageStepX, 0f, _maxScrollOffsetX);
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetX - _scrollOffsetX) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                break;
+
+            case MacKey.PageDown:
+                if (canScrollY)
+                {
+                    nextY = MathHelper.Clamp(baseY + pageStepY, 0f, _maxScrollOffsetY);
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetY - _scrollOffsetY) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                else if (canScrollX)
+                {
+                    nextX = MathHelper.Clamp(baseX + pageStepX, 0f, _maxScrollOffsetX);
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetX - _scrollOffsetX) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                break;
+
+            case MacKey.Home:
+                if (canScrollY)
+                {
+                    nextY = 0f;
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetY - _scrollOffsetY) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                else if (canScrollX)
+                {
+                    nextX = 0f;
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetX - _scrollOffsetX) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                break;
+
+            case MacKey.End:
+                if (canScrollY)
+                {
+                    nextY = _maxScrollOffsetY;
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetY - _scrollOffsetY) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                else if (canScrollX)
+                {
+                    nextX = _maxScrollOffsetX;
+                    activeAxisMomentum = Math.Abs(_targetScrollOffsetX - _scrollOffsetX) > SmoothSnapEpsilon;
+                    matchedKey = true;
+                }
+                break;
+        }
+
+        if (!matchedKey)
+            return;
+
+        bool changed = !MathHelper.Approximately(nextX, baseX) || !MathHelper.Approximately(nextY, baseY);
+        if (!changed)
+        {
+            if (useSmooth && activeAxisMomentum)
+                e.Handled = true;
+            return;
+        }
+
+        if (useSmooth)
+            SmoothScrollTo(nextX, nextY);
+        else
+            ScrollTo(nextX, nextY);
+
+        e.Handled = true;
+    }
+
     public override void OnAnimationTick(double deltaTime)
     {
         _hasReceivedAnimationTick = true;
@@ -468,34 +691,72 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
         ApplyScrollOffsets(nextX, nextY, wakeX: false, wakeY: false);
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected internal override bool HasChildCoordinateTransform => true;
+
+    protected internal override MacPoint TransformPointToChild(MacElement child, MacPoint parentLocalPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (ReferenceEquals(child, _content))
+            return new MacPoint(parentLocalPoint.X + _scrollOffsetX, parentLocalPoint.Y + _scrollOffsetY);
+
+        return parentLocalPoint;
+    }
+
+    protected internal override MacPoint TransformPointFromChild(MacElement child, MacPoint childLocalPoint)
+    {
+        if (ReferenceEquals(child, _content))
+            return new MacPoint(childLocalPoint.X - _scrollOffsetX, childLocalPoint.Y - _scrollOffsetY);
+
+        return childLocalPoint;
+    }
+
+    protected internal override bool TransformChildDirtyRect(MacElement child, ref MacRect dirtyRect)
+    {
+        if (!ReferenceEquals(child, _content))
+            return true;
+
+        MacRect viewportRect = Bounds.Deflate(Padding);
+        if (viewportRect.IsEmpty)
+            return false;
+
+        MacRect translated = dirtyRect.Offset(-_scrollOffsetX, -_scrollOffsetY);
+        MacRect clipped = translated.Intersect(viewportRect);
+        if (clipped.Width <= 0f || clipped.Height <= 0f)
+            return false;
+
+        dirtyRect = clipped;
+        return true;
+    }
+
+    protected override MacElement? HitTestCore(MacPoint localPoint)
+    {
+        if (!Bounds.Contains(localPoint))
             return null;
 
-        // Overlay scrollbars get hit priority over scrolled content
+        // Overlay scrollbars sit in their own track rects inside Bounds and get hit priority over scrolled content
         if (_verticalScrollEnabled && _showScrollBar && _scrollBar.IsVisible && _scrollBar.CanScroll)
         {
-            MacElement? barHit = _scrollBar.HitTest(point);
+            MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null)
                 return barHit;
         }
 
         if (_horizontalScrollEnabled && ShowHorizontalScrollBar && _horizontalScrollBar.IsVisible && _horizontalScrollBar.CanScroll)
         {
-            MacElement? hBarHit = _horizontalScrollBar.HitTest(point);
+            MacElement? hBarHit = _horizontalScrollBar.HitTest(localPoint);
             if (hBarHit != null)
                 return hBarHit;
         }
 
-        if (_content != null && _content.IsVisible)
+        MacRect viewportRect = Bounds.Deflate(Padding);
+        if (_content != null && _content.IsVisible && !viewportRect.IsEmpty && viewportRect.Contains(localPoint))
         {
-            MacElement? contentHit = _content.HitTest(point);
+            MacPoint contentPoint = TransformPointToChild(_content, localPoint);
+            MacElement? contentHit = _content.HitTest(contentPoint);
             if (contentHit != null)
                 return contentHit;
         }
 
-        return this;
+        return HitTestSelf(localPoint) ? this : null;
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)
@@ -508,9 +769,17 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
         {
             float measureW = _horizontalScrollEnabled ? float.PositiveInfinity : inner.Width;
             float measureH = _verticalScrollEnabled ? float.PositiveInfinity : inner.Height;
-            MacSize measured = _content.Measure(new MacSize(measureW, measureH));
+            var measureConstraint = new MacSize(measureW, measureH);
+            MacSize measured = _content.Measure(measureConstraint);
             contentW = measured.Width;
             contentH = measured.Height;
+            _lastMeasuredViewportSize = measureConstraint;
+            _hasMeasuredContent = true;
+        }
+        else
+        {
+            _hasMeasuredContent = false;
+            _lastMeasuredViewportSize = MacSize.Zero;
         }
 
         _contentExtentWidth = contentW;
@@ -546,14 +815,28 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
         {
             float measureW = _horizontalScrollEnabled ? float.PositiveInfinity : inner.Width;
             float measureH = _verticalScrollEnabled ? float.PositiveInfinity : inner.Height;
-            MacSize measured = _content.Measure(new MacSize(measureW, measureH));
-            _contentExtentWidth = measured.Width;
-            _contentExtentHeight = measured.Height;
+            var measureConstraint = new MacSize(measureW, measureH);
+
+            if (!_hasMeasuredContent || _content.IsMeasureDirty || !ApproximatelySize(_lastMeasuredViewportSize, measureConstraint))
+            {
+                MacSize measured = _content.Measure(measureConstraint);
+                _contentExtentWidth = measured.Width;
+                _contentExtentHeight = measured.Height;
+                _lastMeasuredViewportSize = measureConstraint;
+                _hasMeasuredContent = true;
+            }
+            else
+            {
+                _contentExtentWidth = _content.DesiredSize.Width;
+                _contentExtentHeight = _content.DesiredSize.Height;
+            }
         }
         else
         {
             _contentExtentWidth = 0f;
             _contentExtentHeight = 0f;
+            _hasMeasuredContent = false;
+            _lastMeasuredViewportSize = MacSize.Zero;
         }
 
         _maxScrollOffsetX = _horizontalScrollEnabled ? Math.Max(0f, _contentExtentWidth - inner.Width) : 0f;
@@ -615,30 +898,66 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
         if (_content == null || !_content.IsVisible)
             return;
 
-        MacRect inner = bounds.Deflate(Padding);
-        float w = _horizontalScrollEnabled ? Math.Max(inner.Width, _contentExtentWidth) : inner.Width;
-        float h = _verticalScrollEnabled ? Math.Max(inner.Height, _contentExtentHeight) : inner.Height;
-        _content.Arrange(new MacRect(inner.X - _scrollOffsetX, inner.Y - _scrollOffsetY, w, h));
+        MacRect viewportRect = bounds.Deflate(Padding);
+        float w = _horizontalScrollEnabled ? Math.Max(viewportRect.Width, _contentExtentWidth) : viewportRect.Width;
+        float h = _verticalScrollEnabled ? Math.Max(viewportRect.Height, _contentExtentHeight) : viewportRect.Height;
+        _content.Arrange(new MacRect(viewportRect.X, viewportRect.Y, w, h));
     }
 
     protected override void RenderChildren(IMacCanvas canvas)
     {
-        MacRect inner = Bounds.Deflate(Padding);
+        MacRect viewportRect = Bounds.Deflate(Padding);
 
-        if (_content != null && _content.IsVisible && !inner.IsEmpty)
+        if (_content != null && _content.IsVisible && !viewportRect.IsEmpty)
         {
-            canvas.Save();
-            try
+            bool scrollTranslated =
+                !MathHelper.Approximately(_scrollOffsetX, 0f) ||
+                !MathHelper.Approximately(_scrollOffsetY, 0f);
+
+            MacRect? activeCullClip = MacRenderCullContext.ActiveClipRect;
+            bool cullSuspended = MacRenderCullContext.IsSuspended;
+            MacRect visibleViewport = (!cullSuspended && activeCullClip.HasValue)
+                ? activeCullClip.Value.Intersect(viewportRect)
+                : viewportRect;
+
+            if (cullSuspended || !visibleViewport.IsEmpty)
             {
-                canvas.ClipRect(inner);
-                using (MacRenderCullContext.PushClipRect(inner))
+                canvas.Save();
+                try
                 {
-                    _content.Render(canvas);
+                    canvas.ClipRect(viewportRect);
+                    if (scrollTranslated)
+                    {
+                        canvas.Translate(-_scrollOffsetX, -_scrollOffsetY);
+                    }
+
+                    using (MacRenderCullContext.PushClipRect(viewportRect))
+                    {
+                        if (!cullSuspended && scrollTranslated)
+                        {
+                            var translatedViewport = new MacRect(
+                                visibleViewport.X + _scrollOffsetX,
+                                visibleViewport.Y + _scrollOffsetY,
+                                visibleViewport.Width,
+                                visibleViewport.Height);
+
+                            MacRenderCullContext.Restore(
+                                hasPreviousClip: true,
+                                previousClip: translatedViewport,
+                                wasSuspended: false,
+                                wasFrameActive: true,
+                                wasPartialDirtyClip: MacRenderCullContext.IsPartialDirtyClip,
+                                restoreCulledCount: false,
+                                previousCulledCount: 0);
+                        }
+
+                        _content.Render(canvas);
+                    }
                 }
-            }
-            finally
-            {
-                canvas.Restore();
+                finally
+                {
+                    canvas.Restore();
+                }
             }
         }
 
@@ -687,11 +1006,6 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
             _syncingScrollBars = false;
         }
 
-        if (!Bounds.IsEmpty)
-        {
-            ArrangeContent(Bounds);
-        }
-
         InvalidateVisual();
         if (changedY)
             Scrolled?.Invoke(_scrollOffsetY);
@@ -716,8 +1030,6 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
             return;
 
         _scrollOffsetY = clamped;
-        if (!Bounds.IsEmpty)
-            ArrangeContent(Bounds);
 
         InvalidateVisual();
         Scrolled?.Invoke(_scrollOffsetY);
@@ -735,8 +1047,6 @@ public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
             return;
 
         _scrollOffsetX = clamped;
-        if (!Bounds.IsEmpty)
-            ArrangeContent(Bounds);
 
         InvalidateVisual();
         ScrollOffsetChanged?.Invoke(_scrollOffsetX, _scrollOffsetY);

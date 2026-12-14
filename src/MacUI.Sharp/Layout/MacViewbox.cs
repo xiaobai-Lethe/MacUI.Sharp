@@ -92,7 +92,7 @@ public class MacViewbox : MacElement
         }
 
         MacSize natural = _content.DesiredSize;
-        if (natural.IsEmpty)
+        if (natural.IsEmpty || _content.IsMeasureDirty)
         {
             natural = _content.Measure(MacSize.Infinity);
         }
@@ -142,27 +142,97 @@ public class MacViewbox : MacElement
         }
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected internal override bool HasChildCoordinateTransform => true;
+
+    protected internal override MacPoint TransformPointToChild(MacElement child, MacPoint parentLocalPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (ReferenceEquals(child, _content) && _scaleX > 0.0001f && _scaleY > 0.0001f)
+        {
+            return new MacPoint(
+                (parentLocalPoint.X - _offsetX) / _scaleX,
+                (parentLocalPoint.Y - _offsetY) / _scaleY);
+        }
+
+        return parentLocalPoint;
+    }
+
+    protected internal override MacPoint TransformPointFromChild(MacElement child, MacPoint childLocalPoint)
+    {
+        if (ReferenceEquals(child, _content))
+        {
+            return new MacPoint(
+                (childLocalPoint.X * _scaleX) + _offsetX,
+                (childLocalPoint.Y * _scaleY) + _offsetY);
+        }
+
+        return childLocalPoint;
+    }
+
+    protected internal override bool TransformChildDirtyRect(MacElement child, ref MacRect dirtyRect)
+    {
+        if (!ReferenceEquals(child, _content))
+        {
+            return true;
+        }
+
+        if (_scaleX <= 0.0001f || _scaleY <= 0.0001f)
+        {
+            return false;
+        }
+
+        MacRect inner = Bounds.Deflate(Padding);
+        if (inner.IsEmpty)
+        {
+            return false;
+        }
+
+        var transformed = new MacRect(
+            (dirtyRect.Left * _scaleX) + _offsetX,
+            (dirtyRect.Top * _scaleY) + _offsetY,
+            dirtyRect.Width * _scaleX,
+            dirtyRect.Height * _scaleY);
+
+        MacRect clipBounds = (_stretch == MacImageStretch.UniformToFill || _stretch == MacImageStretch.None)
+            ? inner
+            : Bounds;
+
+        MacRect clipped = transformed.Intersect(clipBounds);
+        if (clipped.Width <= 0f || clipped.Height <= 0f)
+        {
+            return false;
+        }
+
+        dirtyRect = clipped;
+        return true;
+    }
+
+    protected override MacElement? HitTestCore(MacPoint localPoint)
+    {
+        if (!Bounds.Contains(localPoint))
         {
             return null;
         }
 
-        if (_content != null && _content.IsVisible && _scaleX > 0.0001f && _scaleY > 0.0001f)
+        MacRect inner = Bounds.Deflate(Padding);
+        if (_content != null &&
+            _content.IsVisible &&
+            _scaleX > 0.0001f &&
+            _scaleY > 0.0001f &&
+            !inner.IsEmpty)
         {
-            MacPoint localChildPoint = new(
-                (point.X - _offsetX) / _scaleX,
-                (point.Y - _offsetY) / _scaleY);
-
-            MacElement? hit = _content.HitTest(localChildPoint);
-            if (hit != null)
+            bool clipsOverflow = _stretch == MacImageStretch.UniformToFill || _stretch == MacImageStretch.None;
+            if (!clipsOverflow || inner.Contains(localPoint))
             {
-                return hit;
+                MacPoint localChildPoint = TransformPointToChild(_content, localPoint);
+                MacElement? hit = _content.HitTest(localChildPoint);
+                if (hit != null)
+                {
+                    return hit;
+                }
             }
         }
 
-        return HitTestSelf(point) ? this : null;
+        return HitTestSelf(localPoint) ? this : null;
     }
 
     private static void ComputeScaleFactors(

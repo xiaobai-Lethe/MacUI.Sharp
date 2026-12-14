@@ -13,6 +13,9 @@ namespace MacUI.Sharp.Controls;
 /// </summary>
 public class MacHyperlinkButton : MacElement
 {
+    private static readonly Action<MacElement, MacWeakCommandSubscription> s_onCommandCanExecuteChanged =
+        static (element, subscription) => ((MacHyperlinkButton)element).OnCommandCanExecuteChanged(subscription);
+
     private static readonly MacColor VisitedLightColor = MacColor.FromHex("#6E32C9");
     private static readonly MacColor VisitedDarkColor = MacColor.FromHex("#B580FF");
 
@@ -25,7 +28,7 @@ public class MacHyperlinkButton : MacElement
     private bool _pressedInside;
     private ICommand? _command;
     private object? _commandParameter;
-    private bool _isCommandSubscribed;
+    private MacWeakCommandSubscription? _commandSubscription;
 
     public event Action<string?>? Navigated;
 
@@ -118,7 +121,8 @@ public class MacHyperlinkButton : MacElement
     /// <summary>
     /// Optional <see cref="ICommand"/> invoked when the hyperlink is clicked or activated via keyboard.
     /// Automatically synchronizes <see cref="MacElement.IsEnabled"/> with <see cref="ICommand.CanExecute"/>
-    /// and detaches <see cref="ICommand.CanExecuteChanged"/> when removed from the visual tree.
+    /// via a leak-free weak <see cref="ICommand.CanExecuteChanged"/> listener and detaches immediately when
+    /// removed from the visual tree.
     /// </summary>
     public ICommand? Command
     {
@@ -185,31 +189,35 @@ public class MacHyperlinkButton : MacElement
 
     private void AttachCommandSubscription()
     {
-        if (_command == null || _isCommandSubscribed)
+        if (_command == null || _commandSubscription != null)
             return;
 
-        _command.CanExecuteChanged += OnCommandCanExecuteChanged;
-        _isCommandSubscribed = true;
+        _commandSubscription = new MacWeakCommandSubscription(this, _command, s_onCommandCanExecuteChanged);
     }
 
     private void DetachCommandSubscription()
     {
-        if (_command == null || !_isCommandSubscribed)
+        MacWeakCommandSubscription? subscription = _commandSubscription;
+        if (subscription == null)
             return;
 
-        _command.CanExecuteChanged -= OnCommandCanExecuteChanged;
-        _isCommandSubscribed = false;
+        _commandSubscription = null;
+        subscription.Detach();
     }
 
-    private void OnCommandCanExecuteChanged(object? sender, EventArgs e)
+    private void OnCommandCanExecuteChanged(MacWeakCommandSubscription subscription)
     {
+        if (!ReferenceEquals(_commandSubscription, subscription))
+            return;
+
         SyncCommandCanExecute();
     }
 
     private void SyncCommandCanExecute()
     {
-        if (_command != null)
-            IsEnabled = _command.CanExecute(_commandParameter);
+        ICommand? command = _command;
+        if (command != null)
+            IsEnabled = command.CanExecute(_commandParameter);
     }
 
     private void ExecuteCommand()

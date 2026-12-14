@@ -1325,24 +1325,24 @@ public sealed class MacFileDialogView : MacElement
         return SortColumn.Modified;
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         // Interactive child controls take hit-test priority
         if (_scrollBar.IsVisible && _scrollBar.CanScroll)
         {
-            MacElement? barHit = _scrollBar.HitTest(point);
+            MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null) return barHit;
         }
 
-        MacElement? childHit = _backButton.HitTest(point)
-                               ?? _breadcrumb.HitTest(point)
-                               ?? _searchField.HitTest(point)
-                               ?? (_fileNameField.IsVisible ? _fileNameField.HitTest(point) : null)
-                               ?? _cancelButton.HitTest(point)
-                               ?? _confirmButton.HitTest(point);
+        MacElement? childHit = _backButton.HitTest(localPoint)
+                               ?? _breadcrumb.HitTest(localPoint)
+                               ?? _searchField.HitTest(localPoint)
+                               ?? (_fileNameField.IsVisible ? _fileNameField.HitTest(localPoint) : null)
+                               ?? _cancelButton.HitTest(localPoint)
+                               ?? _confirmButton.HitTest(localPoint);
         if (childHit != null)
             return childHit;
 
@@ -1523,6 +1523,26 @@ public sealed class MacFileDialogView : MacElement
                 NavigateTo(_favoriteRects[pressed].Path);
             }
         }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _isUpPressed ||
+                       _isUpHovered ||
+                       _pressedFavoriteIndex != -1 ||
+                       _hoveredFavoriteIndex != -1 ||
+                       _hoveredRowIndex != -1;
+
+        _isUpPressed = false;
+        _isUpHovered = false;
+        _pressedFavoriteIndex = -1;
+        _hoveredFavoriteIndex = -1;
+        _hoveredRowIndex = -1;
+        Cursor = MacCursorType.Arrow;
+
+        if (changed)
+            InvalidateVisual();
     }
 
     public override void OnScrollWheel(MacScrollEventArgs e)

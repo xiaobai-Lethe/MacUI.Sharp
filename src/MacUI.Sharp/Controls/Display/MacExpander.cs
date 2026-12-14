@@ -129,13 +129,13 @@ public class MacExpander : MacElement
     private MacRect GetHeaderRect() =>
         new(Bounds.X, Bounds.Y, Bounds.Width, Math.Min(Bounds.Height, ComputeHeaderHeight()));
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         MacRect headerRect = GetHeaderRect();
-        if (headerRect.Contains(point))
+        if (headerRect.Contains(localPoint))
             return this;
 
         if (_content != null && _content.IsVisible && ExpandProgress > 0.02)
@@ -146,9 +146,9 @@ public class MacExpander : MacElement
                 Bounds.Width,
                 Math.Max(0f, Bounds.Height - headerRect.Height));
 
-            if (bodyClip.Contains(point))
+            if (bodyClip.Contains(localPoint))
             {
-                MacElement? hit = _content.HitTest(point);
+                MacElement? hit = _content.HitTest(localPoint);
                 if (hit != null)
                     return hit;
             }

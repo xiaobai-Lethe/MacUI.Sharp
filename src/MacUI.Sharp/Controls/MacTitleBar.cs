@@ -128,7 +128,7 @@ public class MacTitleBar : MacElement
 
     /// <summary>
     /// Determines whether <paramref name="point"/> lies on empty draggable titlebar chrome
-    /// rather than traffic lights or interactive toolbar buttons.
+    /// rather than traffic lights or interactive toolbar controls.
     /// </summary>
     public bool IsPointInDraggableCaption(MacPoint point)
     {
@@ -139,7 +139,60 @@ public class MacTitleBar : MacElement
             return false;
 
         MacElement? hit = HitTest(point);
-        return ReferenceEquals(hit, this) || hit is MacLabel || hit is MacStackPanel;
+        if (hit == null)
+            return false;
+
+        if (ReferenceEquals(hit, this))
+            return true;
+
+        if (!IsDraggableCaptionSurface(hit))
+            return false;
+
+        // Walk up to this titlebar so a non-interactive child inside an interactive control never starts a window drag.
+        MacElement? cursor = hit;
+        while (cursor != null && !ReferenceEquals(cursor, this))
+        {
+            if (IsInteractiveTitleBarControl(cursor))
+                return false;
+
+            cursor = cursor.Parent;
+        }
+
+        return true;
+    }
+
+    private static bool IsDraggableCaptionSurface(MacElement element) =>
+        element is MacToolbar
+            or MacGrid
+            or MacDockPanel
+            or MacBorder
+            or MacWrapPanel
+            or MacStackPanel
+            or MacUniformGrid
+            or MacViewbox
+            or MacLabel
+            or MacGlassPanel;
+
+    private static bool IsInteractiveTitleBarControl(MacElement element)
+    {
+        if (element is MacToolbar)
+            return false;
+
+        if (element.IsFocusable || element.IsAcceptingTextInput)
+            return true;
+
+        return element is MacTrafficLights
+            or MacPushButton
+            or MacTextField
+            or MacTabView
+            or MacSlider
+            or MacSwitch
+            or MacCheckBox
+            or MacRadioButton
+            or MacSegmentedControl
+            or MacMenuBar
+            or MacScrollBar
+            or MacScrollViewer;
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)

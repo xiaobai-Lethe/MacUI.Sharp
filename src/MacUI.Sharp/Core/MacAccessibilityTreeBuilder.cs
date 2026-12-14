@@ -3,6 +3,8 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
+using MacUI.Sharp.Facades;
+using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Core;
@@ -40,40 +42,121 @@ public sealed class MacAccessibilityTreeBuilder : IMacAccessibilityProvider, IMa
     /// <inheritdoc />
     public MacAccessibilityNode BuildAccessibilityTree()
     {
-        var lookup = new Dictionary<int, WeakReference<MacElement>>();
-        MacAccessibilityNode rootNode = BuildNode(_root, parentEnabled: true, lookup);
+        return BuildAccessibilityTreeCore(out _);
+    }
+
+    private MacAccessibilityNode BuildAccessibilityTreeCore(
+        out Dictionary<int, WeakReference<MacElement>> lookup)
+    {
+        var nextLookup = new Dictionary<int, WeakReference<MacElement>>();
+        MacAccessibilityNode rootNode = BuildNode(_root, parentEnabled: true, nextLookup);
         lock (_lookupSync)
         {
-            _elementLookup = lookup;
+            _elementLookup = nextLookup;
         }
 
+        lookup = nextLookup;
         return rootNode;
     }
 
     /// <inheritdoc />
     public MacAccessibilityNode? HitTestAccessibilityNode(MacPoint dipPoint)
     {
-        MacAccessibilityNode rootNode = BuildAccessibilityTree();
-        if (!rootNode.Bounds.IsEmpty && !rootNode.Bounds.Contains(dipPoint))
+        if (!_root.IsVisible)
             return null;
 
-        // Honor modal isolation when an active overlay is open (unless a floating popup is hit first)
+        if (!TryMapPointToLocal(_root, dipPoint, out MacPoint rootPoint))
+            return null;
+
+        if (!_root.Bounds.IsEmpty && !_root.Bounds.Contains(rootPoint))
+            return null;
+
+        // Build the accessibility snapshot ONCE per call and reuse its direct child subtrees
+        MacAccessibilityNode rootNode = BuildAccessibilityTreeCore(
+            out Dictionary<int, WeakReference<MacElement>> lookup);
+
+        bool rootTransformsChildren = _root.HasChildCoordinateTransform;
+
+        // 1. Floating popup layer sits topmost (menus, popovers, dropdowns, tooltips)
+        int popupRuntimeId = 0;
         if (_root.PopupLayer.HasOpenPopups && _root.PopupLayer.IsVisible)
         {
-            MacAccessibilityNode popupNode = BuildNode(_root.PopupLayer, _root.IsEnabled, lookup: null);
-            MacAccessibilityNode? popupHit = FindDeepestNodeAt(popupNode, dipPoint);
-            if (popupHit != null && popupHit.RuntimeId != popupNode.RuntimeId)
-                return popupHit;
+            popupRuntimeId = GetRuntimeId(_root.PopupLayer);
+            MacAccessibilityNode? popupNode = FindChildNodeByRuntimeId(rootNode.Children, popupRuntimeId);
+            if (popupNode != null)
+            {
+                MacPoint popupPoint = rootTransformsChildren
+                    ? _root.TransformPointToChild(_root.PopupLayer, rootPoint)
+                    : rootPoint;
+                MacAccessibilityNode? popupHit = FindDeepestNodeAt(popupNode, popupPoint, lookup);
+                if (popupHit != null && popupHit.RuntimeId != popupNode.RuntimeId)
+                    return popupHit;
+            }
+
+            if (_root.PopupLayer.ActiveModalPopupContent != null)
+                return rootNode;
         }
 
-        if (_root.ActiveOverlay != null && _root.ActiveOverlay.IsVisible)
+        // 2. Top-level FeedbackOverlay renders and hit-tests above modal overlays and below PopupLayer
+        int feedbackRuntimeId = 0;
+        MacElement? feedbackOverlay = _root.FeedbackOverlay;
+        if (feedbackOverlay != null && feedbackOverlay.IsVisible)
         {
-            MacAccessibilityNode overlayNode = BuildNode(_root.ActiveOverlay, _root.IsEnabled, lookup: null);
-            MacAccessibilityNode? overlayHit = FindDeepestNodeAt(overlayNode, dipPoint);
-            return overlayHit ?? rootNode;
+            feedbackRuntimeId = GetRuntimeId(feedbackOverlay);
+            MacAccessibilityNode? feedbackNode = FindChildNodeByRuntimeId(rootNode.Children, feedbackRuntimeId);
+            if (feedbackNode != null)
+            {
+                MacPoint feedbackPoint = rootTransformsChildren
+                    ? _root.TransformPointToChild(feedbackOverlay, rootPoint)
+                    : rootPoint;
+                MacAccessibilityNode? feedbackHit = FindDeepestNodeAt(feedbackNode, feedbackPoint, lookup);
+                if (feedbackHit != null)
+                    return feedbackHit;
+            }
         }
 
-        return FindDeepestNodeAt(rootNode, dipPoint) ?? rootNode;
+        // 3. Honor modal isolation when an active overlay is open (unless a popup or feedback item was hit first)
+        MacElement? activeOverlay = _root.ActiveOverlay;
+        if (activeOverlay != null && activeOverlay.IsVisible)
+        {
+            int overlayRuntimeId = GetRuntimeId(activeOverlay);
+            MacAccessibilityNode? overlayNode = FindChildNodeByRuntimeId(rootNode.Children, overlayRuntimeId);
+            if (overlayNode != null)
+            {
+                MacPoint overlayPoint = rootTransformsChildren
+                    ? _root.TransformPointToChild(activeOverlay, rootPoint)
+                    : rootPoint;
+                MacAccessibilityNode? overlayHit = FindDeepestNodeAt(overlayNode, overlayPoint, lookup);
+                return overlayHit ?? rootNode;
+            }
+
+            return rootNode;
+        }
+
+        // 4. Search remaining root children front-to-back using the transformed root-local point
+        for (int i = rootNode.Children.Count - 1; i >= 0; i--)
+        {
+            MacAccessibilityNode childNode = rootNode.Children[i];
+            if ((popupRuntimeId != 0 && childNode.RuntimeId == popupRuntimeId) ||
+                (feedbackRuntimeId != 0 && childNode.RuntimeId == feedbackRuntimeId))
+            {
+                continue;
+            }
+
+            MacPoint childPoint = rootPoint;
+            if (rootTransformsChildren)
+            {
+                MacElement? childElement = TryGetElement(lookup, childNode.RuntimeId);
+                if (childElement != null)
+                    childPoint = _root.TransformPointToChild(childElement, rootPoint);
+            }
+
+            MacAccessibilityNode? hit = FindDeepestNodeAt(childNode, childPoint, lookup);
+            if (hit != null)
+                return hit;
+        }
+
+        return rootNode;
     }
 
     /// <inheritdoc />
@@ -219,6 +302,8 @@ public sealed class MacAccessibilityTreeBuilder : IMacAccessibilityProvider, IMa
         switch (element)
         {
             case MacTextField tf:
+                if (tf.IsReadOnly)
+                    return false;
                 tf.Text = next;
                 return true;
             case MacTextArea ta:
@@ -305,9 +390,9 @@ public sealed class MacAccessibilityTreeBuilder : IMacAccessibilityProvider, IMa
             case MacNumericUpDown nud:
                 nud.Value = value;
                 return true;
-            case MacProgressBar pb:
-                pb.Value = value;
-                return true;
+            case MacProgressBar:
+                // Progress indicators are read-only for assistive technologies (UIA RangeValue.IsReadOnly = true).
+                return false;
             default:
                 return false;
         }
@@ -408,7 +493,7 @@ public sealed class MacAccessibilityTreeBuilder : IMacAccessibilityProvider, IMa
             runtimeId: runtimeId,
             name: name,
             role: role,
-            bounds: element.Bounds,
+            bounds: element.GetTransformedBounds(),
             value: value,
             helpText: helpText,
             isEnabled: effectiveEnabled,
@@ -423,34 +508,191 @@ public sealed class MacAccessibilityTreeBuilder : IMacAccessibilityProvider, IMa
         if (element is MacWindowRoot root)
         {
             // Match visual z-order (back-to-front) so hit-testing and screen-reader order match painting
-            var list = new List<MacElement>(5);
-            if (root.Sidebar != null && root.Sidebar.IsVisible)
-                list.Add(root.Sidebar);
-            if (root.Content != null && root.Content.IsVisible)
-                list.Add(root.Content);
+            var list = new List<MacElement>(6);
+            MacSidebar? sidebar = root.Sidebar;
+            MacElement? content = root.Content;
+            MacElement? activeOverlay = root.ActiveOverlay;
+            MacElement? feedbackOverlay = root.FeedbackOverlay;
+
+            if (sidebar != null && sidebar.IsVisible)
+                list.Add(sidebar);
+            if (content != null && content.IsVisible)
+                list.Add(content);
             if (root.TitleBar.IsVisible)
                 list.Add(root.TitleBar);
-            if (root.ActiveOverlay != null && root.ActiveOverlay.IsVisible)
-                list.Add(root.ActiveOverlay);
+
+            // Include any extra custom root.Children not assigned to the named window slots
+            IReadOnlyList<MacElement> allRootChildren = root.Children;
+            for (int i = 0; i < allRootChildren.Count; i++)
+            {
+                MacElement child = allRootChildren[i];
+                if (!child.IsVisible ||
+                    ReferenceEquals(child, sidebar) ||
+                    ReferenceEquals(child, content) ||
+                    ReferenceEquals(child, root.TitleBar) ||
+                    ReferenceEquals(child, activeOverlay) ||
+                    ReferenceEquals(child, feedbackOverlay) ||
+                    ReferenceEquals(child, root.PopupLayer))
+                {
+                    continue;
+                }
+
+                list.Add(child);
+            }
+
+            if (activeOverlay != null && activeOverlay.IsVisible)
+                list.Add(activeOverlay);
+            if (feedbackOverlay != null && feedbackOverlay.IsVisible)
+                list.Add(feedbackOverlay);
             if (root.PopupLayer.HasOpenPopups && root.PopupLayer.IsVisible)
                 list.Add(root.PopupLayer);
             return list;
         }
 
-        return element.Children;
+        IReadOnlyList<MacElement> children = element.Children;
+        if (children.Count <= 1 || !HasNonZeroZIndex(children))
+            return children;
+
+        return GetZOrderedChildren(children);
     }
 
-    private static MacAccessibilityNode? FindDeepestNodeAt(MacAccessibilityNode node, MacPoint point)
+    private static bool HasNonZeroZIndex(IReadOnlyList<MacElement> children)
     {
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (children[i].ZIndex != 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static MacElement[] GetZOrderedChildren(IReadOnlyList<MacElement> children)
+    {
+        int count = children.Count;
+        var ordered = new MacElement[count];
+        for (int i = 0; i < count; i++)
+            ordered[i] = children[i];
+
+        // Stable insertion sort ascending by ZIndex (ties preserve visual-tree insertion order)
+        for (int i = 1; i < count; i++)
+        {
+            MacElement key = ordered[i];
+            int keyZ = key.ZIndex;
+            int j = i - 1;
+            while (j >= 0 && ordered[j].ZIndex > keyZ)
+            {
+                ordered[j + 1] = ordered[j];
+                j--;
+            }
+            ordered[j + 1] = key;
+        }
+
+        return ordered;
+    }
+
+    private static MacAccessibilityNode? FindChildNodeByRuntimeId(
+        IReadOnlyList<MacAccessibilityNode> children,
+        int runtimeId)
+    {
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (children[i].RuntimeId == runtimeId)
+                return children[i];
+        }
+
+        return null;
+    }
+
+    private static MacElement? TryGetElement(
+        Dictionary<int, WeakReference<MacElement>> lookup,
+        int runtimeId)
+    {
+        if (lookup.TryGetValue(runtimeId, out WeakReference<MacElement>? weakRef) &&
+            weakRef != null &&
+            weakRef.TryGetTarget(out MacElement? element))
+        {
+            return element;
+        }
+
+        return null;
+    }
+
+    private static bool TryMapPointToLocal(MacElement element, MacPoint point, out MacPoint localPoint)
+    {
+        MacTransform2D transform = element.RenderTransform;
+        if (transform.IsIdentity)
+        {
+            localPoint = point;
+            return true;
+        }
+
+        MacRect bounds = element.Bounds;
+        MacPoint origin = new(
+            bounds.X + bounds.Width * element.RenderTransformOrigin.X,
+            bounds.Y + bounds.Height * element.RenderTransformOrigin.Y);
+        return transform.TryInverseTransformPoint(point, origin, out localPoint);
+    }
+
+    private static MacAccessibilityNode? FindDeepestNodeAt(
+        MacAccessibilityNode node,
+        MacPoint point,
+        Dictionary<int, WeakReference<MacElement>> lookup)
+    {
+        MacElement? element = TryGetElement(lookup, node.RuntimeId);
+        MacRect localBounds = element != null ? element.Bounds : node.Bounds;
+        MacPoint localPoint = point;
+
+        if (element != null)
+        {
+            if (!TryMapPointToLocal(element, point, out localPoint))
+                return null;
+
+            // Skip full-viewport feedback layers when nothing interactive occupies the point
+            if (element is MacDrawer drawer && !drawer.IsOpen && drawer.SlideProgress.Value <= 0.005)
+                return null;
+
+            if (element is MacToastManager toastManager && toastManager.HitTest(point) == null)
+                return null;
+
+            if (element is MacNotificationCenter notificationCenter && notificationCenter.HitTest(point) == null)
+                return null;
+
+            if ((element.ClipToBounds || element is MacScrollViewer) &&
+                !localBounds.IsEmpty &&
+                !localBounds.Contains(localPoint))
+            {
+                return null;
+            }
+        }
+
+        bool hasChildTransform = element != null && element.HasChildCoordinateTransform;
+
         // Search front-to-back (last child rendered on top)
         for (int i = node.Children.Count - 1; i >= 0; i--)
         {
-            MacAccessibilityNode? hit = FindDeepestNodeAt(node.Children[i], point);
+            MacAccessibilityNode childNode = node.Children[i];
+            MacPoint childPoint = localPoint;
+            if (hasChildTransform)
+            {
+                MacElement? childElement = TryGetElement(lookup, childNode.RuntimeId);
+                if (childElement != null)
+                    childPoint = element!.TransformPointToChild(childElement, localPoint);
+            }
+
+            MacAccessibilityNode? hit = FindDeepestNodeAt(childNode, childPoint, lookup);
             if (hit != null)
                 return hit;
         }
 
-        if (!node.Bounds.IsEmpty && node.Bounds.Contains(point))
+        // Transparent full-viewport overlay containers should never swallow hits over underlying controls
+        if (element is MacFeedbackHost)
+            return null;
+
+        if (element is MacDrawer openDrawer && openDrawer.HitTest(point) == null)
+            return null;
+
+        if (!localBounds.IsEmpty && localBounds.Contains(localPoint))
             return node;
 
         return null;
@@ -523,6 +765,7 @@ public sealed class MacAccessibilityTreeBuilder : IMacAccessibilityProvider, IMa
         {
             MacWindowRoot root => !string.IsNullOrEmpty(root.TitleBar.Title) ? root.TitleBar.Title : "Window",
             MacPushButton btn => btn.Text,
+            MacToggleButton toggleBtn => !string.IsNullOrEmpty(toggleBtn.Text) ? toggleBtn.Text : (toggleBtn.Name ?? string.Empty),
             MacHyperlinkButton link => !string.IsNullOrEmpty(link.Text) ? link.Text : (link.Uri ?? string.Empty),
             MacCheckBox cb => cb.Label,
             MacSwitch sw => sw.Label,
@@ -588,6 +831,8 @@ public sealed class MacAccessibilityTreeBuilder : IMacAccessibilityProvider, IMa
             MacCheckBox cb => cb.IsIndeterminate ? (bool?)null : cb.IsChecked,
             MacSwitch sw => sw.IsOn,
             MacRadioButton rb => rb.IsSelected,
+            MacToggleButton toggleBtn => toggleBtn.IsChecked,
+            MacDisclosureButton disclosureBtn => disclosureBtn.IsExpanded,
             _ => null
         };
     }

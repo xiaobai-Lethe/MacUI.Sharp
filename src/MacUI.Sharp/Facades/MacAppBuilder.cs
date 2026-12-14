@@ -868,6 +868,7 @@ public sealed class MacAppBuilder
         }
 
         feedbackHost = new MacFeedbackHost();
+        root.FeedbackOverlay = feedbackHost;
 
         IDisposable? localConfigBinding = null;
         IDisposable? localUiContextBinding = null;
@@ -913,8 +914,7 @@ public sealed class MacAppBuilder
                 ? _contentFactory(root)
                 : _staticContent;
 
-            feedbackHost.Content = userContent;
-            root.Content = feedbackHost;
+            root.Content = userContent;
         }
         catch
         {

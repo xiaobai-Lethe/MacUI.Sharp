@@ -278,28 +278,28 @@ public class MacDrawer : MacElement
         }
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || !IsVisuallyPresent || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || !IsVisuallyPresent || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         EnsureDrawerPanelLayout();
 
-        if (_panelRect.Contains(point))
+        if (_panelRect.Contains(localPoint))
         {
-            if (!_closeButtonRect.IsEmpty && _closeButtonRect.Inflate(2f, 2f).Contains(point))
+            if (!_closeButtonRect.IsEmpty && _closeButtonRect.Inflate(2f, 2f).Contains(localPoint))
                 return this;
 
             if (_footer != null && _footer.IsVisible)
             {
-                MacElement? footerHit = _footer.HitTest(point);
+                MacElement? footerHit = _footer.HitTest(localPoint);
                 if (footerHit != null)
                     return footerHit;
             }
 
             if (_scrollViewer.IsVisible)
             {
-                MacElement? bodyHit = _scrollViewer.HitTest(point);
+                MacElement? bodyHit = _scrollViewer.HitTest(localPoint);
                 if (bodyHit != null)
                     return bodyHit;
             }

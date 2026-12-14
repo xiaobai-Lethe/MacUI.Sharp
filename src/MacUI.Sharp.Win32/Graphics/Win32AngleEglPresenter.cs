@@ -87,6 +87,9 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate IntPtr GlGetStringDelegate(uint name);
 
+    private static readonly object s_displayRefLock = new();
+    private static readonly Dictionary<IntPtr, int> s_displayRefCounts = new();
+
     private readonly int _ownerThreadId;
     private readonly IntPtr _hwnd;
     private readonly IntPtr _hdc;
@@ -111,8 +114,9 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     private volatile int _desiredPerformanceMode;
     private MacPerformanceMode _appliedPerformanceMode;
     private SkiaMacCanvas? _activeCanvas;
-    private bool _needsSurfaceReset;
-    private bool _disposed;
+    private volatile bool _needsSurfaceReset;
+    private int _disposedFlag;
+    private volatile bool _disposed;
 
     private Win32AngleEglPresenter(
         IntPtr hwnd,
@@ -196,6 +200,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
         IntPtr hdc = IntPtr.Zero;
         IntPtr display = IntPtr.Zero;
+        bool displayRefAcquired = false;
         IntPtr surface = IntPtr.Zero;
         IntPtr context = IntPtr.Zero;
         bool contextMadeCurrent = false;
@@ -290,7 +295,21 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             if (display == IntPtr.Zero)
                 return Cleanup("Failed to acquire ANGLE EGLDisplay.");
 
-            if (eglInitialize(display, out int major, out int minor) == 0)
+            int major;
+            int minor;
+            bool displayInitialized;
+            lock (s_displayRefLock)
+            {
+                displayInitialized = eglInitialize(display, out major, out minor) != 0;
+                if (displayInitialized)
+                {
+                    s_displayRefCounts.TryGetValue(display, out int existingRefs);
+                    s_displayRefCounts[display] = existingRefs + 1;
+                    displayRefAcquired = true;
+                }
+            }
+
+            if (!displayInitialized)
             {
                 int err = eglGetError != null ? eglGetError() : 0;
                 return Cleanup($"eglInitialize failed (0x{err:X}).");
@@ -472,7 +491,11 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                     eglDestroyContext?.Invoke(display, context);
                 if (surface != IntPtr.Zero)
                     eglDestroySurface?.Invoke(display, surface);
-                eglTerminate?.Invoke(display);
+                if (displayRefAcquired)
+                {
+                    displayRefAcquired = false;
+                    ReleaseDisplayAndTerminateIfLast(display, eglTerminate);
+                }
             }
 
             if (hdc != IntPtr.Zero && windowAlive)
@@ -760,11 +783,27 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
             return;
 
         _disposed = true;
         _activeCanvas = null;
+
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        {
+            // Never issue cross-thread EGL/GL driver calls from off the owning thread.
+            // Mark abandoned, dispose managed Skia wrappers without GL deletes, and release
+            // our shared EGLDisplay reference count without invoking eglTerminate off-thread.
+            _needsSurfaceReset = true;
+            _surfaceHost.AbandonGpuContext();
+            _surfaceHost.Dispose();
+            _glInterface.Dispose();
+
+            if (_display != IntPtr.Zero)
+                ReleaseDisplayRef(_display);
+
+            return;
+        }
 
         bool windowAlive = _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd);
         bool madeCurrent = windowAlive &&
@@ -792,13 +831,51 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                 _eglDestroyContext(_display, _context);
             if (_surface != IntPtr.Zero)
                 _eglDestroySurface(_display, _surface);
-            _eglTerminate(_display);
+            ReleaseDisplayAndTerminateIfLast(_display, _eglTerminate);
         }
 
         if (_hdc != IntPtr.Zero && windowAlive)
             Win32Native.ReleaseDC(_hwnd, _hdc);
         if (_angleModule != IntPtr.Zero)
             Win32Native.FreeLibrary(_angleModule);
+    }
+
+    private static void ReleaseDisplayAndTerminateIfLast(IntPtr display, EglTerminateDelegate? eglTerminate)
+    {
+        if (display == IntPtr.Zero)
+            return;
+
+        lock (s_displayRefLock)
+        {
+            if (!s_displayRefCounts.TryGetValue(display, out int count))
+                return;
+
+            if (count > 1)
+            {
+                s_displayRefCounts[display] = count - 1;
+                return;
+            }
+
+            s_displayRefCounts.Remove(display);
+            eglTerminate?.Invoke(display);
+        }
+    }
+
+    private static void ReleaseDisplayRef(IntPtr display)
+    {
+        if (display == IntPtr.Zero)
+            return;
+
+        lock (s_displayRefLock)
+        {
+            if (!s_displayRefCounts.TryGetValue(display, out int count))
+                return;
+
+            if (count > 1)
+                s_displayRefCounts[display] = count - 1;
+            else
+                s_displayRefCounts.Remove(display);
+        }
     }
 
     /// <summary>

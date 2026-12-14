@@ -946,9 +946,9 @@ public sealed class MacDockWorkspace : MacElement
         (splitter == SplitterKind.Right && zone == MacDockZone.Right) ||
         (splitter == SplitterKind.Bottom && zone == MacDockZone.Bottom);
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_draggingSplitter != SplitterKind.None)
@@ -957,33 +957,33 @@ public sealed class MacDockWorkspace : MacElement
             return this;
         }
 
-        SplitterKind splitter = HitTestSplitter(point);
+        SplitterKind splitter = HitTestSplitter(localPoint);
         if (splitter != SplitterKind.None)
         {
             Cursor = GetCursorForSplitter(splitter);
             return this;
         }
 
-        if (TryHitTestTab(point, out _, out _))
+        if (TryHitTestTab(localPoint, out _, out _))
         {
             Cursor = MacCursorType.Hand;
             return this;
         }
 
-        if ((_hasLeftRendered && _leftHeaderRect.Contains(point)) ||
-            (_hasRightRendered && _rightHeaderRect.Contains(point)) ||
-            (_hasBottomRendered && _bottomHeaderRect.Contains(point)) ||
-            (_hasCenterRendered && _centerHeaderRect.Contains(point)))
+        if ((_hasLeftRendered && _leftHeaderRect.Contains(localPoint)) ||
+            (_hasRightRendered && _rightHeaderRect.Contains(localPoint)) ||
+            (_hasBottomRendered && _bottomHeaderRect.Contains(localPoint)) ||
+            (_hasCenterRendered && _centerHeaderRect.Contains(localPoint)))
         {
             Cursor = MacCursorType.Arrow;
             return this;
         }
 
         // Hit-test visible active pane content clipped to its own pane rect
-        MacElement? contentHit = HitTestZoneContent(MacDockZone.Center, _centerContentRect, _hasCenterRendered, point)
-                                 ?? HitTestZoneContent(MacDockZone.Left, _leftContentRect, _hasLeftRendered, point)
-                                 ?? HitTestZoneContent(MacDockZone.Right, _rightContentRect, _hasRightRendered, point)
-                                 ?? HitTestZoneContent(MacDockZone.Bottom, _bottomContentRect, _hasBottomRendered, point);
+        MacElement? contentHit = HitTestZoneContent(MacDockZone.Center, _centerContentRect, _hasCenterRendered, localPoint)
+                                 ?? HitTestZoneContent(MacDockZone.Left, _leftContentRect, _hasLeftRendered, localPoint)
+                                 ?? HitTestZoneContent(MacDockZone.Right, _rightContentRect, _hasRightRendered, localPoint)
+                                 ?? HitTestZoneContent(MacDockZone.Bottom, _bottomContentRect, _hasBottomRendered, localPoint);
 
         if (contentHit != null)
             return contentHit;
@@ -1154,6 +1154,30 @@ public sealed class MacDockWorkspace : MacElement
             e.Handled = true;
             InvalidateVisual();
         }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _draggingSplitter != SplitterKind.None ||
+                       _hoveredSplitter != SplitterKind.None ||
+                       _pressedTabPaneId != null ||
+                       _pressedClosePaneId != null ||
+                       _hoveredTabPaneId != null ||
+                       _hoveredClosePaneId != null;
+
+        _draggingSplitter = SplitterKind.None;
+        _hoveredSplitter = SplitterKind.None;
+        _dragStartCoord = 0f;
+        _dragStartSize = 0f;
+        _pressedTabPaneId = null;
+        _pressedClosePaneId = null;
+        _hoveredTabPaneId = null;
+        _hoveredClosePaneId = null;
+        Cursor = MacCursorType.Arrow;
+
+        if (changed)
+            InvalidateVisual();
     }
 
     private void HandleSplitterDrag(MacPoint position)

@@ -30,8 +30,9 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
     private volatile int _desiredPerformanceMode;
     private MacPerformanceMode _appliedPerformanceMode;
     private SkiaMacCanvas? _activeCanvas;
-    private bool _needsSurfaceReset;
-    private bool _disposed;
+    private volatile bool _needsSurfaceReset;
+    private int _disposedFlag;
+    private volatile bool _disposed;
 
     private Win32WglPresenter(
         IntPtr hwnd,
@@ -458,11 +459,22 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
             return;
 
         _disposed = true;
         _activeCanvas = null;
+
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        {
+            // Never issue cross-thread WGL/GL calls from off the owning thread.
+            // Mark abandoned and dispose Skia wrappers cleanly without touching native GL driver state.
+            _needsSurfaceReset = true;
+            _surfaceHost.AbandonGpuContext();
+            _surfaceHost.Dispose();
+            _glInterface.Dispose();
+            return;
+        }
 
         bool windowAlive = _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd);
         bool madeCurrent = windowAlive &&

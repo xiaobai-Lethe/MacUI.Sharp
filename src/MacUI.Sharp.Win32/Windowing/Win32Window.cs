@@ -80,6 +80,7 @@ public sealed class Win32Window :
 {
     private const float DefaultResizeBorderDip = 6f;
     private const int ScMaximize = 0xF030;
+    private const uint WmNcRButtonDown = 0x00A4;
     private const int CoENotInitialized = unchecked((int)0x800401F0);
     private const int MaxConsecutiveGpuContextLosses = 3;
     private const string SharedWindowClassName = "MacUISharpWin32Window";
@@ -708,7 +709,8 @@ public sealed class Win32Window :
             {
                 lock (_activePopupsLock)
                     _activePopups.Remove(p);
-            });
+            },
+            enablePerMonitorDpi: _platformOptions.EnablePerMonitorDpi);
 
         if (popup.NativeHandle == IntPtr.Zero)
         {
@@ -1000,6 +1002,8 @@ public sealed class Win32Window :
                 0,
                 0,
                 Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_NOACTIVATE);
+
+            SyncActivePopupsTopMost();
         }
     }
 
@@ -2281,6 +2285,11 @@ public sealed class Win32Window :
                 }
                 break;
 
+            case Win32Native.WM_NCLBUTTONDOWN:
+            case WmNcRButtonDown:
+                DismissActivePopups();
+                break;
+
             case Win32Native.WM_GETMINMAXINFO:
                 HandleGetMinMaxInfo(hWnd, lParam);
                 return IntPtr.Zero;
@@ -2838,9 +2847,15 @@ public sealed class Win32Window :
 
     private void HandleGetMinMaxInfo(IntPtr hWnd, IntPtr lParam)
     {
+        if (lParam == IntPtr.Zero)
+            return;
+
         var mmi = Marshal.PtrToStructure<Win32Native.MINMAXINFO>(lParam);
-        mmi.ptMinTrackSize.X = Math.Max(160, (int)Math.Round(_windowOptions.MinWidth * _dpiScale));
-        mmi.ptMinTrackSize.Y = Math.Max(120, (int)Math.Round(_windowOptions.MinHeight * _dpiScale));
+        float scale = _dpiScale > 0f && !float.IsNaN(_dpiScale) && !float.IsInfinity(_dpiScale)
+            ? _dpiScale
+            : 1f;
+        mmi.ptMinTrackSize.X = ScaleMinTrackDimension(_windowOptions.MinWidth, scale);
+        mmi.ptMinTrackSize.Y = ScaleMinTrackDimension(_windowOptions.MinHeight, scale);
 
         if (_windowOptions.BorderlessCustomChrome && hWnd != IntPtr.Zero)
         {
@@ -2860,11 +2875,31 @@ public sealed class Win32Window :
                     mmi.ptMaxPosition.Y = work.Top - monitorInfo.rcMonitor.Top;
                     mmi.ptMaxSize.X = Math.Max(1, work.Width);
                     mmi.ptMaxSize.Y = Math.Max(1, work.Height);
+                    mmi.ptMaxTrackSize.X = Math.Max(mmi.ptMaxTrackSize.X, Math.Max(mmi.ptMaxSize.X, monitorInfo.rcMonitor.Width));
+                    mmi.ptMaxTrackSize.Y = Math.Max(mmi.ptMaxTrackSize.Y, Math.Max(mmi.ptMaxSize.Y, monitorInfo.rcMonitor.Height));
                 }
             }
         }
 
+        // Ensure maximizing on a larger secondary monitor (e.g. 4K secondary with 1080p primary)
+        // is never clamped to the primary monitor's default max tracking dimensions.
+        mmi.ptMaxTrackSize.X = Math.Max(mmi.ptMaxTrackSize.X, mmi.ptMaxSize.X);
+        mmi.ptMaxTrackSize.Y = Math.Max(mmi.ptMaxTrackSize.Y, mmi.ptMaxSize.Y);
+
         Marshal.StructureToPtr<Win32Native.MINMAXINFO>(mmi, lParam, false);
+    }
+
+    private static int ScaleMinTrackDimension(int dipValue, float dpiScale)
+    {
+        if (dipValue <= 0)
+            return 1;
+
+        double scaled = Math.Round(dipValue * (double)dpiScale);
+        if (scaled <= 1.0)
+            return 1;
+        if (scaled >= int.MaxValue)
+            return int.MaxValue;
+        return (int)scaled;
     }
 
     private static bool TryGetInitialCenterWorkArea(IntPtr ownerHandle, out Win32Native.RECT workArea)
@@ -4140,6 +4175,20 @@ public sealed class Win32Window :
 
         for (int i = 0; i < snapshot.Length; i++)
             snapshot[i].RequestDismissFromOwner();
+    }
+
+    private void SyncActivePopupsTopMost()
+    {
+        Win32OsPopupWindow[] snapshot;
+        lock (_activePopupsLock)
+        {
+            if (_activePopups.Count == 0)
+                return;
+            snapshot = _activePopups.ToArray();
+        }
+
+        for (int i = 0; i < snapshot.Length; i++)
+            snapshot[i].SyncTopMostWithOwner(forceRaiseIfTopMost: true);
     }
 
     private void DisposeActivePopups()

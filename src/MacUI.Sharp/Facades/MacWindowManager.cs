@@ -468,6 +468,7 @@ public static class MacWindowManager
                 root.SetBackdrop(effectiveOptions.Backdrop);
 
             var feedbackHost = new MacFeedbackHost();
+            root.FeedbackOverlay = feedbackHost;
             root.AttachPlatformWindow(window);
             configBinding = MacConfig.AttachWindow(root, window);
 
@@ -484,8 +485,7 @@ public static class MacWindowManager
             }
 
             MacElement content = contentFactory(root);
-            feedbackHost.Content = content;
-            root.Content = feedbackHost;
+            root.Content = content;
 
             // Register BEFORE invoking configure so any window.Closed handler subscribed by configure
             // executes AFTER MacWindowManager removes the closed window from Windows.

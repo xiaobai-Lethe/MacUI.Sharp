@@ -1,6 +1,7 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Layout;
+using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -23,6 +24,9 @@ public class MacNativeControlHost : MacElement, IDisposable
     private IntPtr _attachedHandle;
     private bool _isAttached;
     private bool _isDisposed;
+    private bool _hasSyncedBounds;
+    private MacRect _lastSyncedPhysicalBounds = MacRect.Empty;
+    private bool _lastSyncedVisible;
 
     public MacNativeControlHost(IntPtr childHandle = default, string? placeholderText = null)
     {
@@ -120,6 +124,9 @@ public class MacNativeControlHost : MacElement, IDisposable
         _attachedHost = null;
         _attachedHandle = IntPtr.Zero;
         _isAttached = false;
+        _hasSyncedBounds = false;
+        _lastSyncedPhysicalBounds = MacRect.Empty;
+        _lastSyncedVisible = false;
         LastPhysicalBounds = MacRect.Empty;
 
         if (host != null && handle != IntPtr.Zero)
@@ -171,6 +178,7 @@ public class MacNativeControlHost : MacElement, IDisposable
             _attachedHost = host;
             _attachedHandle = _childHandle;
             _isAttached = true;
+            _hasSyncedBounds = false;
         }
 
         float dpiScale = window!.DpiScale;
@@ -178,18 +186,33 @@ public class MacNativeControlHost : MacElement, IDisposable
             dpiScale = 1f;
 
         MacRect inner = Bounds.Deflate(Padding);
-        MacRect physical = inner.IsEmpty
+        bool withinViewport = IsVisibleWithinClipAncestors(inner, root, out MacRect clippedDip);
+        bool obscured = withinViewport && IsObscuredByOverlayOrPopup(clippedDip, root);
+
+        MacRect physical = (!withinViewport || clippedDip.IsEmpty)
             ? MacRect.Empty
             : new MacRect(
-                (float)Math.Round(inner.X * dpiScale),
-                (float)Math.Round(inner.Y * dpiScale),
-                (float)Math.Round(inner.Width * dpiScale),
-                (float)Math.Round(inner.Height * dpiScale));
+                (float)Math.Round(clippedDip.X * dpiScale),
+                (float)Math.Round(clippedDip.Y * dpiScale),
+                (float)Math.Round(clippedDip.Width * dpiScale),
+                (float)Math.Round(clippedDip.Height * dpiScale));
 
-        bool withinViewport = IsVisibleWithinClipAncestors(inner, root);
-        bool visible = IsAttachedToVisualTree && IsEffectivelyVisible && !physical.IsEmpty && withinViewport;
-        host.UpdateChildBounds(_attachedHandle, physical, visible);
-        LastPhysicalBounds = physical;
+        bool visible = IsAttachedToVisualTree &&
+                       IsEffectivelyVisible &&
+                       withinViewport &&
+                       !obscured &&
+                       !physical.IsEmpty;
+
+        if (!_hasSyncedBounds ||
+            _lastSyncedVisible != visible ||
+            !ApproximatelyRect(_lastSyncedPhysicalBounds, physical))
+        {
+            host.UpdateChildBounds(_attachedHandle, physical, visible);
+            _hasSyncedBounds = true;
+            _lastSyncedPhysicalBounds = physical;
+            _lastSyncedVisible = visible;
+            LastPhysicalBounds = physical;
+        }
     }
 
     public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
@@ -223,7 +246,13 @@ public class MacNativeControlHost : MacElement, IDisposable
 
         if (!isEffectivelyVisible)
         {
-            _attachedHost.UpdateChildBounds(_attachedHandle, LastPhysicalBounds, visible: false);
+            if (!_hasSyncedBounds || _lastSyncedVisible)
+            {
+                _attachedHost.UpdateChildBounds(_attachedHandle, LastPhysicalBounds, visible: false);
+                _hasSyncedBounds = true;
+                _lastSyncedPhysicalBounds = LastPhysicalBounds;
+                _lastSyncedVisible = false;
+            }
         }
         else
         {
@@ -364,32 +393,82 @@ public class MacNativeControlHost : MacElement, IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private bool IsVisibleWithinClipAncestors(MacRect innerBounds, MacWindowRoot? root)
+    private bool IsVisibleWithinClipAncestors(MacRect innerBounds, MacWindowRoot? root, out MacRect clippedBounds)
     {
         if (innerBounds.IsEmpty)
+        {
+            clippedBounds = MacRect.Empty;
             return false;
+        }
 
         MacRect clipped = innerBounds;
-
+        MacElement child = this;
         MacElement? ancestor = Parent;
+
         while (ancestor != null)
         {
-            if (ancestor.ClipToBounds && !ancestor.Bounds.IsEmpty)
+            if (ancestor is MacSplitView splitView)
             {
-                MacRect ancestorClip = ancestor is MacScrollViewer
-                    ? ancestor.Bounds.Deflate(ancestor.Padding)
-                    : ancestor.Bounds;
-                clipped = clipped.Intersect(ancestorClip);
+                if (!splitView.Bounds.IsEmpty)
+                {
+                    MacRect splitClip = splitView.Bounds.Deflate(splitView.Padding);
+                    clipped = clipped.Intersect(splitClip);
+                    if (clipped.IsEmpty)
+                    {
+                        clippedBounds = MacRect.Empty;
+                        return false;
+                    }
+                }
+
+                if (!ReferenceEquals(child, this))
+                {
+                    if (child.Bounds.IsEmpty)
+                    {
+                        clippedBounds = MacRect.Empty;
+                        return false;
+                    }
+
+                    clipped = clipped.Intersect(child.Bounds);
+                    if (clipped.IsEmpty)
+                    {
+                        clippedBounds = MacRect.Empty;
+                        return false;
+                    }
+                }
+            }
+            else if (ancestor is MacScrollViewer scrollViewer)
+            {
+                if (!scrollViewer.Bounds.IsEmpty)
+                {
+                    MacRect ancestorClip = scrollViewer.Bounds.Deflate(scrollViewer.Padding);
+                    clipped = clipped.Intersect(ancestorClip);
+                    if (clipped.IsEmpty)
+                    {
+                        clippedBounds = MacRect.Empty;
+                        return false;
+                    }
+                }
+            }
+            else if (ancestor.ClipToBounds && !ancestor.Bounds.IsEmpty)
+            {
+                clipped = clipped.Intersect(ancestor.Bounds);
                 if (clipped.IsEmpty)
+                {
+                    clippedBounds = MacRect.Empty;
                     return false;
+                }
             }
             else if (ReferenceEquals(ancestor, root) && !ancestor.Bounds.IsEmpty)
             {
                 clipped = clipped.Intersect(ancestor.Bounds);
                 if (clipped.IsEmpty)
+                {
+                    clippedBounds = MacRect.Empty;
                     return false;
+                }
             }
 
+            child = ancestor;
             ancestor = ancestor.Parent;
         }
 
@@ -398,9 +477,68 @@ public class MacNativeControlHost : MacElement, IDisposable
         {
             clipped = clipped.Intersect(activeClip.Value);
             if (clipped.IsEmpty)
+            {
+                clippedBounds = MacRect.Empty;
                 return false;
+            }
         }
 
+        clippedBounds = clipped;
         return !clipped.IsEmpty;
+    }
+
+    private bool IsObscuredByOverlayOrPopup(MacRect hostDipBounds, MacWindowRoot? root)
+    {
+        if (root == null || hostDipBounds.IsEmpty)
+            return false;
+
+        MacElement? activeOverlay = root.ActiveOverlay;
+        if (activeOverlay != null && activeOverlay.IsVisible && !IsDescendantOrSelf(this, activeOverlay))
+            return true;
+
+        MacPopupLayer popupLayer = root.PopupLayer;
+        if (popupLayer.IsVisible && popupLayer.HasOpenPopups)
+        {
+            IReadOnlyList<MacPopupEntry> entries = popupLayer.Entries;
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                MacPopupEntry entry = entries[i];
+                MacElement content = entry.Content;
+                if (!content.IsVisible)
+                    continue;
+
+                if (IsDescendantOrSelf(this, content))
+                    break;
+
+                MacRect popupBounds = !content.Bounds.IsEmpty
+                    ? content.Bounds
+                    : entry.ComputedBounds;
+
+                if (!popupBounds.IsEmpty)
+                {
+                    if (popupBounds.IntersectsWith(hostDipBounds))
+                        return true;
+                }
+                else if (entry.IsModal || (!entry.Anchor.IsEmpty && entry.Anchor.IntersectsWith(hostDipBounds)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsDescendantOrSelf(MacElement? element, MacElement ancestor)
+    {
+        MacElement? current = element;
+        while (current != null)
+        {
+            if (ReferenceEquals(current, ancestor))
+                return true;
+            current = current.Parent;
+        }
+
+        return false;
     }
 }

@@ -124,10 +124,20 @@ public sealed class MacPopupEntry
     /// </summary>
     public bool IsHostedInOsPopup => OsPopupWindow != null && OsPopupWindow.IsVisible;
 
+    /// <summary>
+    /// Origin (<c>(X, Y)</c>) of this popup's surface in owner-window logical DIP coordinates.
+    /// For OS top-level popups whose content is arranged at <c>(0, 0)</c> on a separate surface,
+    /// this equals <c>(ComputedBounds.X, ComputedBounds.Y)</c>; for in-window popups it is <see cref="MacPoint.Zero"/>.
+    /// </summary>
+    public MacPoint PopupOriginInOwner { get; internal set; } = MacPoint.Zero;
+
     internal bool IsEntering { get; set; }
     internal double EnterElapsed { get; set; }
     internal IOsPopupWindow? OsPopupWindow { get; set; }
     internal Action? DetachOsPopup { get; set; }
+    internal MacSize LastOsRenderSize { get; set; } = MacSize.Zero;
+    internal MacPopupEntry? ParentOsEntry { get; set; }
+    internal MacPoint AppliedParentOrigin { get; set; } = MacPoint.Zero;
 }
 
 /// <summary>
@@ -140,6 +150,7 @@ public sealed class MacPopupLayer : MacElement
 
     private readonly List<MacPopupEntry> _entries = new();
     private IOsPopupHostCapability? _osPopupHost;
+    private MacPopupEntry? _activeOsPopupDispatchEntry;
 
     /// <summary>
     /// Raised immediately after a popup entry is opened.
@@ -318,6 +329,123 @@ public sealed class MacPopupLayer : MacElement
             options.UseNativeTopLevelWindow);
     }
 
+    /// <summary>
+    /// Opens a popup displaying <paramref name="content"/> anchored to <paramref name="anchorElement"/>,
+    /// translating <paramref name="anchorElement"/>'s bounds through ancestor transforms
+    /// (<see cref="MacElement.PointToWindow(MacPoint)"/>) and any hosting OS popup offset
+    /// (<see cref="MacPopupEntry.PopupOriginInOwner"/>).
+    /// </summary>
+    public MacPopupEntry Open(
+        MacElement content,
+        MacElement anchorElement,
+        MacPopupPlacement placement = MacPopupPlacement.BottomStart,
+        float offset = 6f,
+        bool lightDismiss = true,
+        bool closeOnEscape = true,
+        Action? onClosed = null,
+        bool isModal = false,
+        bool useNativeTopLevelWindow = false)
+    {
+        if (anchorElement == null)
+            throw new ArgumentNullException(nameof(anchorElement));
+
+        MacPopupEntry? parentOsEntry = FindHostingOsPopupEntry(anchorElement);
+        MacRect resolvedAnchor = ResolveAnchorBounds(anchorElement);
+        bool effectiveUseOs = useNativeTopLevelWindow || (!isModal && parentOsEntry != null);
+
+        return OpenCore(
+            content,
+            resolvedAnchor,
+            placement,
+            offset,
+            ViewportMargin,
+            lightDismiss,
+            closeOnEscape,
+            onClosed,
+            isModal,
+            effectiveUseOs,
+            anchorAlreadyInOwnerCoords: true,
+            explicitParentOsEntry: parentOsEntry);
+    }
+
+    /// <summary>
+    /// Opens a popup displaying <paramref name="content"/> anchored to <paramref name="anchorElement"/>
+    /// and configured via <paramref name="options"/>.
+    /// </summary>
+    public MacPopupEntry Open(MacElement content, MacElement anchorElement, MacPopupOptions options)
+    {
+        if (anchorElement == null)
+            throw new ArgumentNullException(nameof(anchorElement));
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+
+        float effectiveViewportMargin = options.ViewportMargin.HasValue
+            ? Math.Max(0f, options.ViewportMargin.Value)
+            : ViewportMargin;
+
+        MacPopupEntry? parentOsEntry = FindHostingOsPopupEntry(anchorElement);
+        MacRect resolvedAnchor = ResolveAnchorBounds(anchorElement);
+        bool effectiveUseOs = options.UseNativeTopLevelWindow || (!options.IsModal && parentOsEntry != null);
+
+        return OpenCore(
+            content,
+            resolvedAnchor,
+            options.Placement,
+            options.Offset,
+            effectiveViewportMargin,
+            options.LightDismiss,
+            options.CloseOnEscape,
+            options.OnClosed,
+            options.IsModal,
+            effectiveUseOs,
+            anchorAlreadyInOwnerCoords: true,
+            explicitParentOsEntry: parentOsEntry);
+    }
+
+    /// <summary>
+    /// Computes <paramref name="anchorElement"/>'s bounding rectangle in owner-window logical DIP coordinates,
+    /// applying any ancestor transforms (<see cref="MacElement.PointToWindow(MacPoint)"/>) and offsetting by
+    /// <see cref="MacPopupEntry.PopupOriginInOwner"/> when <paramref name="anchorElement"/> resides inside an
+    /// OS top-level popup window.
+    /// </summary>
+    public MacRect ResolveAnchorBounds(MacElement anchorElement)
+    {
+        if (anchorElement == null)
+            throw new ArgumentNullException(nameof(anchorElement));
+
+        MacRect bounds = anchorElement.Bounds;
+        if (bounds.IsEmpty)
+            return MacRect.Empty;
+
+        MacRect resolved;
+        if (!anchorElement.HasTransformInAncestorChain)
+        {
+            resolved = bounds;
+        }
+        else
+        {
+            MacPoint p0 = anchorElement.PointToWindow(new MacPoint(bounds.Left, bounds.Top));
+            MacPoint p1 = anchorElement.PointToWindow(new MacPoint(bounds.Right, bounds.Top));
+            MacPoint p2 = anchorElement.PointToWindow(new MacPoint(bounds.Right, bounds.Bottom));
+            MacPoint p3 = anchorElement.PointToWindow(new MacPoint(bounds.Left, bounds.Bottom));
+
+            float minX = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
+            float minY = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));
+            float maxX = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
+            float maxY = Math.Max(Math.Max(p0.Y, p1.Y), Math.Max(p2.Y, p3.Y));
+            resolved = new MacRect(minX, minY, Math.Max(0f, maxX - minX), Math.Max(0f, maxY - minY));
+        }
+
+        MacPopupEntry? hostingOsEntry = FindHostingOsPopupEntry(anchorElement);
+        if (hostingOsEntry != null && hostingOsEntry.IsHostedInOsPopup)
+        {
+            MacPoint origin = hostingOsEntry.PopupOriginInOwner;
+            resolved = resolved.Offset(origin.X, origin.Y);
+        }
+
+        return resolved;
+    }
+
     private MacPopupEntry OpenCore(
         MacElement content,
         MacRect anchor,
@@ -328,7 +456,9 @@ public sealed class MacPopupLayer : MacElement
         bool closeOnEscape,
         Action? onClosed,
         bool isModal,
-        bool useNativeTopLevelWindow)
+        bool useNativeTopLevelWindow,
+        bool anchorAlreadyInOwnerCoords = false,
+        MacPopupEntry? explicitParentOsEntry = null)
     {
         if (content == null)
             throw new ArgumentNullException(nameof(content));
@@ -336,10 +466,30 @@ public sealed class MacPopupLayer : MacElement
         // Avoid duplicate hosting of the same element.
         Close(content);
 
+        MacPopupEntry? parentOsEntry = explicitParentOsEntry;
+        MacRect resolvedAnchor = anchor;
+        MacPoint appliedParentOrigin = MacPoint.Zero;
+
+        if (!anchorAlreadyInOwnerCoords)
+        {
+            parentOsEntry = ResolveParentOsPopupEntry(content, anchor);
+            if (parentOsEntry != null && parentOsEntry.IsHostedInOsPopup)
+            {
+                appliedParentOrigin = parentOsEntry.PopupOriginInOwner;
+                resolvedAnchor = anchor.Offset(appliedParentOrigin.X, appliedParentOrigin.Y);
+                if (!isModal)
+                    useNativeTopLevelWindow = true;
+            }
+        }
+        else if (parentOsEntry != null && parentOsEntry.IsHostedInOsPopup)
+        {
+            appliedParentOrigin = parentOsEntry.PopupOriginInOwner;
+        }
+
         bool shouldAnimate = !MacConfig.ReduceMotion && MacConfig.AnimationEnabled;
         var entry = new MacPopupEntry(
             content,
-            anchor,
+            resolvedAnchor,
             placement,
             offset,
             lightDismiss,
@@ -351,7 +501,9 @@ public sealed class MacPopupLayer : MacElement
             ViewportMargin = viewportMargin,
             IsOpen = true,
             IsEntering = shouldAnimate,
-            EnterElapsed = shouldAnimate ? 0.0 : PopupEnterDurationSeconds
+            EnterElapsed = shouldAnimate ? 0.0 : PopupEnterDurationSeconds,
+            ParentOsEntry = parentOsEntry,
+            AppliedParentOrigin = appliedParentOrigin
         };
 
         _entries.Add(entry);
@@ -570,9 +722,9 @@ public sealed class MacPopupLayer : MacElement
     }
 
     /// <inheritdoc />
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || _entries.Count == 0 || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || _entries.Count == 0 || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         // Z-order hit test: topmost popup first.
@@ -585,7 +737,7 @@ public sealed class MacPopupLayer : MacElement
 
             if (!entry.IsHostedInOsPopup)
             {
-                MacElement? hit = content.HitTest(point);
+                MacElement? hit = content.HitTest(localPoint);
                 if (hit != null)
                     return hit;
             }
@@ -625,7 +777,11 @@ public sealed class MacPopupLayer : MacElement
         var popupAvailable = new MacSize(availW, availH);
         for (int i = 0; i < _entries.Count; i++)
         {
-            MacElement content = _entries[i].Content;
+            MacPopupEntry entry = _entries[i];
+            if (entry.IsHostedInOsPopup)
+                continue;
+
+            MacElement content = entry.Content;
             if (content.IsVisible)
             {
                 content.Measure(popupAvailable);
@@ -772,7 +928,23 @@ public sealed class MacPopupLayer : MacElement
         {
             DetachOsPopupWindow(entry);
             entry.ComputedBounds = MacRect.Empty;
+            entry.PopupOriginInOwner = MacPoint.Zero;
             return;
+        }
+
+        // Keep nested sub-popups anchored cleanly if their parent OS popup moved during repositioning.
+        if (entry.ParentOsEntry != null &&
+            entry.ParentOsEntry.IsOpen &&
+            entry.ParentOsEntry.IsHostedInOsPopup)
+        {
+            MacPoint currentParentOrigin = entry.ParentOsEntry.PopupOriginInOwner;
+            if (currentParentOrigin != entry.AppliedParentOrigin)
+            {
+                float dx = currentParentOrigin.X - entry.AppliedParentOrigin.X;
+                float dy = currentParentOrigin.Y - entry.AppliedParentOrigin.Y;
+                entry.Anchor = entry.Anchor.Offset(dx, dy);
+                entry.AppliedParentOrigin = currentParentOrigin;
+            }
         }
 
         float margin = Math.Max(0f, entry.ViewportMargin);
@@ -780,26 +952,41 @@ public sealed class MacPopupLayer : MacElement
 
         if (canUseOsHost)
         {
-            MacSize naturalDesired = content.Measure(new MacSize(float.PositiveInfinity, float.PositiveInfinity));
-            MacRect unclamped = PopupPositioner.CalculateBounds(
+            MacRect screenViewport = ComputeOsPopupViewportInOwnerCoords();
+            MacSize osMeasureAvailable;
+            if (!screenViewport.IsEmpty)
+            {
+                float availW = screenViewport.Width - margin * 2f;
+                float availH = screenViewport.Height - margin * 2f;
+                osMeasureAvailable = new MacSize(
+                    availW > 0f ? availW : screenViewport.Width,
+                    availH > 0f ? availH : screenViewport.Height);
+            }
+            else
+            {
+                osMeasureAvailable = new MacSize(float.PositiveInfinity, float.PositiveInfinity);
+            }
+
+            MacSize naturalDesired = content.Measure(osMeasureAvailable);
+            MacRect osBounds = PopupPositioner.CalculateBounds(
                 entry.Anchor,
                 naturalDesired,
-                MacRect.Empty,
+                screenViewport,
                 entry.Placement,
                 entry.Offset,
                 margin,
-                out MacPopupPlacement naturalResolved);
+                out MacPopupPlacement osResolved);
 
             bool overflowsOwner =
                 !viewport.IsEmpty &&
-                (unclamped.Left < viewport.Left ||
-                 unclamped.Top < viewport.Top ||
-                 unclamped.Right > viewport.Right ||
-                 unclamped.Bottom > viewport.Bottom);
+                (osBounds.Left < viewport.Left ||
+                 osBounds.Top < viewport.Top ||
+                 osBounds.Right > viewport.Right ||
+                 osBounds.Bottom > viewport.Bottom);
 
             if (entry.UseNativeTopLevelWindow || (!entry.IsModal && overflowsOwner))
             {
-                if (TryHostInOsPopup(entry, unclamped, naturalResolved))
+                if (TryHostInOsPopup(entry, osBounds, osResolved))
                     return;
             }
             else if (entry.OsPopupWindow != null)
@@ -822,8 +1009,128 @@ public sealed class MacPopupLayer : MacElement
             out MacPopupPlacement resolved);
 
         entry.ComputedBounds = computed;
+        entry.PopupOriginInOwner = MacPoint.Zero;
         entry.ResolvedPlacement = resolved;
         content.Arrange(computed);
+    }
+
+    private IPlatformWindow? ResolveOwnerWindow()
+    {
+        IPlatformWindow? attached = MacWindowRoot.FindFor(this)?.AttachedWindow;
+        if (attached != null)
+            return attached;
+
+        return _osPopupHost as IPlatformWindow;
+    }
+
+    private MacRect ComputeOsPopupViewportInOwnerCoords()
+    {
+        IPlatformWindow? ownerWindow = ResolveOwnerWindow();
+        if (ownerWindow == null)
+            return MacRect.Empty;
+
+        MacScreenInfo screen = MacScreen.FromWindow(ownerWindow);
+        MacRect workAreaPx = !screen.WorkingArea.IsEmpty ? screen.WorkingArea : screen.Bounds;
+        if (workAreaPx.IsEmpty)
+            return MacRect.Empty;
+
+        float scale = ownerWindow.DpiScale;
+        if (float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f)
+            scale = screen.DpiScale;
+        if (float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f)
+            scale = 1f;
+
+        float workLeftDip = workAreaPx.Left / scale;
+        float workTopDip = workAreaPx.Top / scale;
+        float workWidthDip = workAreaPx.Width / scale;
+        float workHeightDip = workAreaPx.Height / scale;
+
+        MacPoint ownerOriginDip = ownerWindow is IAdvancedWindowCapability advWin
+            ? advWin.Position
+            : MacPoint.Zero;
+        if (float.IsNaN(ownerOriginDip.X) || float.IsInfinity(ownerOriginDip.X) ||
+            float.IsNaN(ownerOriginDip.Y) || float.IsInfinity(ownerOriginDip.Y))
+        {
+            ownerOriginDip = MacPoint.Zero;
+        }
+
+        return new MacRect(
+            workLeftDip - ownerOriginDip.X,
+            workTopDip - ownerOriginDip.Y,
+            workWidthDip,
+            workHeightDip);
+    }
+
+    private MacPopupEntry? FindHostingOsPopupEntry(MacElement? element)
+    {
+        if (element == null || _entries.Count == 0)
+            return null;
+
+        MacElement? current = element;
+        while (current != null)
+        {
+            if (ReferenceEquals(current, this))
+                return null;
+
+            for (int i = _entries.Count - 1; i >= 0; i--)
+            {
+                MacPopupEntry entry = _entries[i];
+                if (ReferenceEquals(entry.Content, current))
+                    return entry.IsHostedInOsPopup ? entry : null;
+            }
+
+            current = current.Parent;
+        }
+
+        return null;
+    }
+
+    private MacPopupEntry? ResolveParentOsPopupEntry(MacElement content, MacRect rawAnchor)
+    {
+        if (_entries.Count == 0)
+            return null;
+
+        // 1. Direct parent submenu match (handles pointer hover, click, keyboard Right Arrow, and programmatic submenus).
+        if (content is MacContextMenu)
+        {
+            for (int i = _entries.Count - 1; i >= 0; i--)
+            {
+                MacPopupEntry existing = _entries[i];
+                if (existing.IsOpen &&
+                    existing.IsHostedInOsPopup &&
+                    existing.Content is MacContextMenu parentMenu &&
+                    ReferenceEquals(parentMenu.OpenSubmenu, content))
+                {
+                    return existing;
+                }
+            }
+        }
+
+        // 2. Active pointer/scroll dispatch currently executing inside an OS top-level popup surface.
+        if (_activeOsPopupDispatchEntry != null &&
+            _activeOsPopupDispatchEntry.IsOpen &&
+            _activeOsPopupDispatchEntry.IsHostedInOsPopup)
+        {
+            return _activeOsPopupDispatchEntry;
+        }
+
+        // 3. Keyboard-triggered nested popup opened by a focused element inside an OS top-level popup.
+        MacElement? focused = MacWindowRoot.FindFor(this)?.FocusManager.FocusedElement;
+        if (focused != null)
+        {
+            MacPopupEntry? focusedEntry = FindHostingOsPopupEntry(focused);
+            if (focusedEntry != null &&
+                focusedEntry.IsOpen &&
+                focusedEntry.IsHostedInOsPopup &&
+                !rawAnchor.IsEmpty &&
+                !focusedEntry.Content.Bounds.IsEmpty &&
+                focusedEntry.Content.Bounds.Inflate(16f, 16f).IntersectsWith(rawAnchor))
+            {
+                return focusedEntry;
+            }
+        }
+
+        return null;
     }
 
     private bool TryHostInOsPopup(MacPopupEntry entry, MacRect ownerRelativeBounds, MacPopupPlacement resolvedPlacement)
@@ -854,46 +1161,98 @@ public sealed class MacPopupLayer : MacElement
                 if (!entry.IsOpen || !entry.Content.IsVisible || size.IsEmpty)
                     return;
 
-                entry.Content.Measure(size);
-                entry.Content.Arrange(new MacRect(0f, 0f, size.Width, size.Height));
+                MacElement content = entry.Content;
+                bool sizeChanged = !ApproximatelySize(entry.LastOsRenderSize, size);
+                if (content.IsMeasureDirty || content.IsArrangeDirty || sizeChanged)
+                {
+                    content.Measure(size);
+                    content.Arrange(new MacRect(0f, 0f, size.Width, size.Height));
+                    entry.LastOsRenderSize = size;
+                }
+
                 canvas.Clear(MacColor.Transparent);
-                entry.Content.Render(canvas);
+                content.Render(canvas);
             };
 
             Action<MacPointerEventArgs> onMove = e =>
             {
                 if (!entry.IsOpen) return;
-                popupPointerRouter.RouteMove(entry.Content, e);
-                osPopup.Invalidate();
+                MacPopupEntry? previousDispatch = _activeOsPopupDispatchEntry;
+                _activeOsPopupDispatchEntry = entry;
+                try
+                {
+                    popupPointerRouter.RouteMove(entry.Content, e);
+                }
+                finally
+                {
+                    _activeOsPopupDispatchEntry = previousDispatch;
+                }
+
+                if (entry.IsOpen)
+                    osPopup.Invalidate();
             };
 
             Action<MacPointerEventArgs> onPress = e =>
             {
                 if (!entry.IsOpen) return;
                 FocusManager? ownerFocus = MacWindowRoot.FindFor(this)?.FocusManager;
-                popupPointerRouter.RoutePress(entry.Content, e, ownerFocus);
-                osPopup.Invalidate();
+                MacPopupEntry? previousDispatch = _activeOsPopupDispatchEntry;
+                _activeOsPopupDispatchEntry = entry;
+                try
+                {
+                    popupPointerRouter.RoutePress(entry.Content, e, ownerFocus);
+                }
+                finally
+                {
+                    _activeOsPopupDispatchEntry = previousDispatch;
+                }
+
+                if (entry.IsOpen)
+                    osPopup.Invalidate();
             };
 
             Action<MacPointerEventArgs> onRelease = e =>
             {
                 if (!entry.IsOpen) return;
-                popupPointerRouter.RouteRelease(entry.Content, e);
-                osPopup.Invalidate();
+                MacPopupEntry? previousDispatch = _activeOsPopupDispatchEntry;
+                _activeOsPopupDispatchEntry = entry;
+                try
+                {
+                    popupPointerRouter.RouteRelease(entry.Content, e);
+                }
+                finally
+                {
+                    _activeOsPopupDispatchEntry = previousDispatch;
+                }
+
+                if (entry.IsOpen)
+                    osPopup.Invalidate();
             };
 
             Action<MacScrollEventArgs> onScroll = e =>
             {
                 if (!entry.IsOpen) return;
-                popupPointerRouter.RouteScroll(entry.Content, e);
-                osPopup.Invalidate();
+                MacPopupEntry? previousDispatch = _activeOsPopupDispatchEntry;
+                _activeOsPopupDispatchEntry = entry;
+                try
+                {
+                    popupPointerRouter.RouteScroll(entry.Content, e);
+                }
+                finally
+                {
+                    _activeOsPopupDispatchEntry = previousDispatch;
+                }
+
+                if (entry.IsOpen)
+                    osPopup.Invalidate();
             };
 
             Action onExit = () =>
             {
                 if (!entry.IsOpen) return;
                 popupPointerRouter.RouteExit(entry.Content);
-                osPopup.Invalidate();
+                if (entry.IsOpen)
+                    osPopup.Invalidate();
             };
 
             Action onDismiss = () =>
@@ -925,8 +1284,23 @@ public sealed class MacPopupLayer : MacElement
         }
 
         entry.ComputedBounds = ownerRelativeBounds;
+        entry.PopupOriginInOwner = new MacPoint(ownerRelativeBounds.X, ownerRelativeBounds.Y);
         entry.ResolvedPlacement = resolvedPlacement;
-        entry.Content.Arrange(new MacRect(0f, 0f, ownerRelativeBounds.Width, ownerRelativeBounds.Height));
+
+        MacSize targetSize = ownerRelativeBounds.Size;
+        bool targetSizeChanged = !ApproximatelySize(entry.LastOsRenderSize, targetSize);
+        if (entry.Content.IsMeasureDirty || entry.Content.IsArrangeDirty || targetSizeChanged)
+        {
+            if (entry.Content.IsMeasureDirty ||
+                targetSize.Width < entry.Content.DesiredSize.Width - 0.01f ||
+                targetSize.Height < entry.Content.DesiredSize.Height - 0.01f)
+            {
+                entry.Content.Measure(targetSize);
+            }
+
+            entry.Content.Arrange(new MacRect(0f, 0f, targetSize.Width, targetSize.Height));
+            entry.LastOsRenderSize = targetSize;
+        }
 
         osPopup.UpdateBounds(ownerRelativeBounds);
         if (!osPopup.IsVisible)
@@ -941,6 +1315,8 @@ public sealed class MacPopupLayer : MacElement
         IOsPopupWindow? osPopup = entry.OsPopupWindow;
         entry.DetachOsPopup = null;
         entry.OsPopupWindow = null;
+        entry.PopupOriginInOwner = MacPoint.Zero;
+        entry.LastOsRenderSize = MacSize.Zero;
 
         detach?.Invoke();
         if (osPopup != null)

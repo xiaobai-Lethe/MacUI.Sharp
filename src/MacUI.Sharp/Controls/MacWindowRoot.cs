@@ -24,10 +24,12 @@ public class MacWindowRoot : MacElement
     private const double ThemeTransitionDurationSeconds = 0.22;
 
     private MacTheme _theme;
+    private bool _syncingTheme;
     private MacSidebar? _sidebar;
     private MacElement? _content;
     private MacElement? _activeOverlay;
     private MacElement? _exitingOverlay;
+    private MacElement? _feedbackOverlay;
     private bool _isWindowActive = true;
     private string _activeBackendLabel = "Software";
 
@@ -62,6 +64,7 @@ public class MacWindowRoot : MacElement
     private bool _canMinimizeSet;
     private bool _canMaximize = true;
     private bool _canMaximizeSet;
+    private bool _resizable = true;
 
     private int _totalRenderedFrames;
     private long _lastRenderCompletedTimestamp;
@@ -89,7 +92,15 @@ public class MacWindowRoot : MacElement
     public MacWindowRoot(MacTheme? theme = null)
     {
         _theme = theme ?? MacTheme.Light();
-        LocalTheme = _theme;
+        _syncingTheme = true;
+        try
+        {
+            base.LocalTheme = _theme;
+        }
+        finally
+        {
+            _syncingTheme = false;
+        }
 
         SetVisualTreeAttached(true);
 
@@ -104,6 +115,7 @@ public class MacWindowRoot : MacElement
         DragDropManager = new MacDragDropManager();
         PointerRouter.DragDropManager = DragDropManager;
         AnimationClock = new AnimationClock();
+        AnimationClock.AnimationRegistered += OnAnimationClockRegistered;
         Hotkeys = new MacHotkeyManager();
 
         PopupLayer.PopupOpened += entry =>
@@ -128,20 +140,88 @@ public class MacWindowRoot : MacElement
 
     public MacTheme Theme
     {
-        get => _theme;
+        get
+        {
+            SyncThemeFromLocalTheme();
+            return _theme;
+        }
         set
         {
             if (value == null) throw new ArgumentNullException(nameof(value));
-            if (ReferenceEquals(_theme, value)) return;
+            if (ReferenceEquals(_theme, value) && ReferenceEquals(base.LocalTheme, value)) return;
 
-            MacTheme oldTheme = _theme;
-            bool themeChanged =
-                oldTheme.Mode != value.Mode ||
-                oldTheme.Style != value.Style ||
-                oldTheme.Accent != value.Accent;
+            ApplyThemeCore(value, syncBaseLocalTheme: true);
+        }
+    }
 
+    /// <summary>
+    /// Gets or sets the theme scoped to this window root and its subtree, staying synchronized with <see cref="Theme"/>.
+    /// </summary>
+    public new MacTheme? LocalTheme
+    {
+        get => base.LocalTheme;
+        set
+        {
+            if (value != null)
+            {
+                Theme = value;
+                return;
+            }
+
+            MacTheme fallback = MacTheme.Light();
+            bool hadLocal = base.LocalTheme != null;
+            bool themeRefChanged = !ReferenceEquals(_theme, fallback);
+            if (!hadLocal && !themeRefChanged)
+                return;
+
+            _syncingTheme = true;
+            try
+            {
+                base.LocalTheme = null;
+                _theme = fallback;
+            }
+            finally
+            {
+                _syncingTheme = false;
+            }
+
+            if (!hadLocal)
+                InvalidateVisual();
+            if (themeRefChanged)
+                ThemeChanged?.Invoke(_theme);
+        }
+    }
+
+    private void SyncThemeFromLocalTheme()
+    {
+        if (_syncingTheme)
+            return;
+
+        MacTheme? local = base.LocalTheme;
+        if (local != null)
+        {
+            if (!ReferenceEquals(local, _theme))
+                ApplyThemeCore(local, syncBaseLocalTheme: false);
+        }
+        else if (!ReferenceEquals(_theme, MacTheme.Light()))
+        {
+            ApplyThemeCore(MacTheme.Light(), syncBaseLocalTheme: false);
+        }
+    }
+
+    private void ApplyThemeCore(MacTheme value, bool syncBaseLocalTheme)
+    {
+        MacTheme oldTheme = _theme;
+        bool themeChanged =
+            oldTheme.Mode != value.Mode ||
+            oldTheme.Style != value.Style ||
+            oldTheme.Accent != value.Accent;
+        bool baseLocalChanged = syncBaseLocalTheme && !ReferenceEquals(base.LocalTheme, value);
+
+        _syncingTheme = true;
+        try
+        {
             _theme = value;
-            LocalTheme = _theme;
 
             if (themeChanged &&
                 _hasRenderedFirstFrame &&
@@ -155,9 +235,23 @@ public class MacWindowRoot : MacElement
                 _themeTransitionProgress = 0f;
             }
 
-            InvalidateVisual();
-            ThemeChanged?.Invoke(_theme);
+            if (syncBaseLocalTheme)
+                base.LocalTheme = _theme;
         }
+        finally
+        {
+            _syncingTheme = false;
+        }
+
+        if (!baseLocalChanged)
+            InvalidateVisual();
+
+        ThemeChanged?.Invoke(_theme);
+    }
+
+    private void OnAnimationClockRegistered()
+    {
+        _attachedWindow?.Invalidate();
     }
 
     public MacTitleBar TitleBar { get; }
@@ -168,7 +262,11 @@ public class MacWindowRoot : MacElement
         set
         {
             if (ReferenceEquals(_sidebar, value)) return;
-            if (_sidebar != null) RemoveChild(_sidebar);
+            MacSidebar? previous = _sidebar;
+            _sidebar = null;
+            if (previous != null) RemoveChild(previous);
+            if (value != null && ReferenceEquals(value.Parent, this))
+                RemoveChild(value);
             _sidebar = value;
             if (_sidebar != null) InsertChild(0, _sidebar);
             TitleBar.SidebarInset = _sidebar != null && _sidebar.IsVisible ? (_sidebar.Width ?? 228f) : 0f;
@@ -183,7 +281,11 @@ public class MacWindowRoot : MacElement
         set
         {
             if (ReferenceEquals(_content, value)) return;
-            if (_content != null) RemoveChild(_content);
+            MacElement? previous = _content;
+            _content = null;
+            if (previous != null) RemoveChild(previous);
+            if (value != null && ReferenceEquals(value.Parent, this))
+                RemoveChild(value);
             _content = value;
             if (_content != null)
             {
@@ -196,6 +298,30 @@ public class MacWindowRoot : MacElement
     }
 
     public MacElement? ActiveOverlay => _activeOverlay;
+
+    /// <summary>
+    /// Optional top-level feedback overlay layer (such as <see cref="MacFeedbackHost"/>,
+    /// <see cref="MacToastManager"/>, <see cref="MacNotificationCenter"/>, or <see cref="MacDrawer"/>)
+    /// laid out over full window bounds and rendered and hit-tested above <see cref="TitleBar"/>,
+    /// <see cref="Sidebar"/>, <see cref="Content"/>, and modal overlays, and below <see cref="PopupLayer"/>.
+    /// </summary>
+    public MacElement? FeedbackOverlay
+    {
+        get => _feedbackOverlay;
+        set
+        {
+            if (ReferenceEquals(_feedbackOverlay, value)) return;
+            MacElement? previous = _feedbackOverlay;
+            _feedbackOverlay = null;
+            if (previous != null) RemoveChild(previous);
+            if (value != null && ReferenceEquals(value.Parent, this))
+                RemoveChild(value);
+            _feedbackOverlay = value;
+            if (_feedbackOverlay != null) AddChild(_feedbackOverlay);
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
 
     public bool IsWindowActive
     {
@@ -358,6 +484,17 @@ public class MacWindowRoot : MacElement
                 adv.CanMaximize = value;
             TitleBar.TrafficLights.InvalidateVisual();
         }
+    }
+
+    /// <summary>
+    /// Gets or sets whether interactive border resizing is permitted on this window
+    /// (default <see langword="true"/>). When <see langword="false"/>, window edge hit-testing
+    /// never returns resize border results.
+    /// </summary>
+    public bool Resizable
+    {
+        get => _resizable;
+        set => _resizable = value;
     }
 
     /// <summary>
@@ -931,14 +1068,33 @@ public class MacWindowRoot : MacElement
             _exitingOverlay = null;
             _exitingOverlayElapsed = 0.0;
         }
+        if (ReferenceEquals(_feedbackOverlay, child))
+        {
+            _feedbackOverlay = null;
+        }
+        if (ReferenceEquals(_sidebar, child))
+        {
+            _sidebar = null;
+            TitleBar.SidebarInset = 0f;
+        }
+        if (ReferenceEquals(_content, child))
+        {
+            _content = null;
+        }
     }
 
     /// <summary>
     /// Detaches this window root from its currently attached <see cref="IPlatformWindow"/> (if any),
-    /// unsubscribing all event and capability handlers and clearing window callbacks.
+    /// unsubscribing all event and capability handlers, clearing window callbacks, and detaching
+    /// the visual tree so child controls release bindings, command listeners, and native child handles.
     /// Safe to call multiple times.
     /// </summary>
     public void DetachPlatformWindow()
+    {
+        DetachPlatformWindowCore(detachVisualTree: true);
+    }
+
+    private void DetachPlatformWindowCore(bool detachVisualTree)
     {
         Action? detach = _detachWindowHandlers;
         _detachWindowHandlers = null;
@@ -949,6 +1105,11 @@ public class MacWindowRoot : MacElement
         _attachedWindow = null;
         _lastReportedImeRect = null;
         PointerRouter.CancelCapture();
+
+        if (detachVisualTree)
+        {
+            SetVisualTreeAttached(false);
+        }
     }
 
     /// <summary>
@@ -959,13 +1120,19 @@ public class MacWindowRoot : MacElement
     {
         if (window == null) throw new ArgumentNullException(nameof(window));
 
-        DetachPlatformWindow();
+        DetachPlatformWindowCore(detachVisualTree: false);
 
         _attachedWindow = window;
         _lastReportedImeRect = null;
         _hasRenderedFirstFrame = false;
         _dirtyTracker.MarkFullDirty();
         Clipboard = window.Clipboard;
+
+        if (!IsAttachedToVisualTree)
+        {
+            SetVisualTreeAttached(true);
+        }
+
         IsWindowActive = window.IsActive;
         ActiveBackendLabel = string.IsNullOrWhiteSpace(window.RendererDescription)
             ? window.ActiveBackend.ToString()
@@ -992,8 +1159,9 @@ public class MacWindowRoot : MacElement
             {
                 MacThemeMode systemMode = advWin.QueryCurrentSystemThemeMode();
                 MacConfig.SetDarkMode(systemMode == MacThemeMode.Dark);
-                if (_theme.Mode != systemMode)
-                    Theme = _theme.WithMode(systemMode);
+                MacTheme currentTheme = Theme;
+                if (currentTheme.Mode != systemMode)
+                    Theme = currentTheme.WithMode(systemMode);
             }
 
             TitleBar.TrafficLights.InvalidateVisual();
@@ -1140,18 +1308,19 @@ public class MacWindowRoot : MacElement
             bool hadContinuous = _hadContinuousAnimationLastFrame;
             if (wasAnimating && rawDt > 0.0)
             {
+                double timedDt = Math.Min(rawDt, 60.0);
                 if (hadContinuous)
                 {
-                    // Clamp single-frame step to 1/30s so snapshot capture or transient spikes never teleport transitions.
-                    double clampedDt = Math.Min(rawDt, 1.0 / 30.0);
-                    StepAnimationsInternal(timedDt: clampedDt, continuousDt: clampedDt);
+                    // Clamp single-frame continuous step to 1/30s so snapshot capture or transient spikes never
+                    // teleport transitions, while keeping timed wakeups (toasts, carets, timers) real-time.
+                    double continuousDt = Math.Min(rawDt, 1.0 / 30.0);
+                    StepAnimationsInternal(timedDt: timedDt, continuousDt: continuousDt);
                 }
                 else
                 {
                     // Only event-driven timed wakeups (caret blink, progress ring, toast countdown) were pending;
                     // preserve real elapsed sleep duration for timed controls while keeping newly triggered
                     // continuous transitions on frame 0 so they never teleport.
-                    double timedDt = Math.Min(rawDt, 60.0);
                     StepAnimationsInternal(timedDt: timedDt, continuousDt: 0.0);
                 }
             }
@@ -1176,6 +1345,14 @@ public class MacWindowRoot : MacElement
         {
             InvalidateMeasure();
             InvalidateVisual();
+        };
+
+        Action<float> onDpiChanged = _ =>
+        {
+            _lastReportedImeRect = null;
+            _dirtyTracker.MarkFullDirty();
+            InvalidateMeasure();
+            InvalidateVisual(null);
         };
 
         Action<MacPointerEventArgs> onMove = e => PointerRouter.RouteMove(this, e);
@@ -1213,7 +1390,11 @@ public class MacWindowRoot : MacElement
                 }
             }
 
-            if (!clickedPopupContent && _activeOverlay != null && !_activeOverlay.Bounds.Contains(e.Position))
+            bool clickedFeedbackOverlay = _feedbackOverlay != null &&
+                                          _feedbackOverlay.IsVisible &&
+                                          _feedbackOverlay.HitTest(e.Position) != null;
+
+            if (!clickedPopupContent && !clickedFeedbackOverlay && _activeOverlay != null && !_activeOverlay.Bounds.Contains(e.Position))
             {
                 if (DismissOverlayOnBackdropClick && _activeOverlay is not MacAlertDialog)
                     RequestDismissActiveOverlay(fromEscape: false);
@@ -1254,7 +1435,13 @@ public class MacWindowRoot : MacElement
         {
             IsWindowActive = active;
             if (!active)
+            {
+                PopupLayer.DismissAllLightDismiss();
+                if (!DragDropManager.IsExternalOsDrag)
+                    DragDropManager.CancelDrag();
                 PointerRouter.CancelCapture();
+                InvalidateVisual();
+            }
         };
         Action<MacWindowClosingEventArgs> onClosing = e => Closing?.Invoke(e);
         Action<MacFileDropEventArgs> onFilesDropped = HandleFilesDropped;
@@ -1267,6 +1454,7 @@ public class MacWindowRoot : MacElement
 
         window.RenderFrame += onRenderFrame;
         window.Resized += onResized;
+        window.DpiChanged += onDpiChanged;
         window.PointerMoved += onMove;
         window.PointerPressed += onPress;
         window.PointerReleased += onRelease;
@@ -1310,6 +1498,7 @@ public class MacWindowRoot : MacElement
             window.AccessibilityProvider = null;
             window.RenderFrame -= onRenderFrame;
             window.Resized -= onResized;
+            window.DpiChanged -= onDpiChanged;
             window.PointerMoved -= onMove;
             window.PointerPressed -= onPress;
             window.PointerReleased -= onRelease;
@@ -1363,23 +1552,43 @@ public class MacWindowRoot : MacElement
             snapshot.Clear();
             CollectVisibleElements(this, snapshot);
 
-            if (continuousDt > 0.0)
+            bool hasContinuousDt = continuousDt > 0.0;
+            bool hasTimedDt = timedDt > 0.0;
+            bool distinctTimedDt = hasContinuousDt && hasTimedDt && Math.Abs(timedDt - continuousDt) > 1e-6;
+
+            for (int i = 0; i < snapshot.Count; i++)
             {
-                for (int i = 0; i < snapshot.Count; i++)
+                MacElement element = snapshot[i];
+                if (!element.IsVisible || !element.IsAttachedToVisualTree || !element.IsEffectivelyVisible)
+                    continue;
+
+                if (hasContinuousDt)
                 {
-                    snapshot[i].OnAnimationTick(continuousDt);
+                    if (distinctTimedDt && !ReferenceEquals(element, this))
+                    {
+                        double? wakeDelay = element.GetNextAnimationWakeDelaySeconds();
+                        if (wakeDelay.HasValue &&
+                            !double.IsNaN(wakeDelay.Value) &&
+                            !double.IsInfinity(wakeDelay.Value) &&
+                            wakeDelay.Value > 0.0001)
+                        {
+                            element.OnAnimationTick(timedDt);
+                            continue;
+                        }
+                    }
+
+                    element.OnAnimationTick(continuousDt);
                 }
-            }
-            else if (timedDt > 0.0)
-            {
-                for (int i = 0; i < snapshot.Count; i++)
+                else if (hasTimedDt)
                 {
-                    MacElement element = snapshot[i];
                     if (ReferenceEquals(element, this))
                         continue;
 
                     double? wakeDelay = element.GetNextAnimationWakeDelaySeconds();
-                    if (wakeDelay.HasValue && wakeDelay.Value > 0.0001)
+                    if (wakeDelay.HasValue &&
+                        !double.IsNaN(wakeDelay.Value) &&
+                        !double.IsInfinity(wakeDelay.Value) &&
+                        wakeDelay.Value > 0.0001)
                     {
                         element.OnAnimationTick(timedDt);
                     }
@@ -1441,6 +1650,7 @@ public class MacWindowRoot : MacElement
 
         FocusManager.ValidateFocus(this);
 
+        MacTheme theme = Theme;
         MacRect viewportRect = new(0f, 0f, viewportSize.Width, viewportSize.Height);
         MacRect? rawDirty = _dirtyTracker.ConsumeDirtyRect(viewportSize);
 
@@ -1452,7 +1662,12 @@ public class MacWindowRoot : MacElement
             (PopupLayer.HasOpenPopups && PopupLayer.IsVisible);
         bool hasTranslucentWindowBackdrop =
             _backdrop != MacWindowBackdropType.None ||
-            _theme.WindowBackground.A < 255;
+            theme.WindowBackground.A < 255;
+
+        bool transparentCorners = _attachedWindow == null || _attachedWindow.SupportsPerPixelTransparency;
+        bool maximized = _attachedWindow?.WindowState == MacWindowState.Maximized ||
+                         _attachedWindow?.WindowState == MacWindowState.Fullscreen;
+        float activeCornerRadius = (maximized || !transparentCorners) ? 0f : theme.WindowCornerRadius;
 
         MacRect? paddedClip = null;
         if (EnablePartialRepaint &&
@@ -1463,7 +1678,9 @@ public class MacWindowRoot : MacElement
             !resized &&
             !hasOpenOverlayOrPopup)
         {
-            float clipPad = _theme.IsLiquidGlass ? 32f : 6f;
+            float clipPad = theme.IsLiquidGlass
+                ? Math.Max(32f, theme.CardGlass.BlurRadius + 6f)
+                : 20f;
             MacRect inflated = rawDirty.Value.Inflate(clipPad, clipPad).Intersect(viewportRect);
             float viewportArea = viewportSize.Width * viewportSize.Height;
             if (!inflated.IsEmpty && viewportArea > 0f && (inflated.Width * inflated.Height) < (viewportArea * 0.90f))
@@ -1472,7 +1689,6 @@ public class MacWindowRoot : MacElement
             }
         }
 
-        bool transparentCorners = _attachedWindow == null || _attachedWindow.SupportsPerPixelTransparency;
         int culledCount;
 
         using (MacRenderCullContext.BeginFrame(paddedClip ?? viewportRect, isPartialDirtyClip: paddedClip.HasValue))
@@ -1483,11 +1699,24 @@ public class MacWindowRoot : MacElement
                 LastFrameWasPartialRepaint = true;
                 PartialRepaintFrameCount++;
 
+                bool touchesRoundedCorner = false;
+                if (activeCornerRadius > 0.5f)
+                {
+                    // Apple continuous squircle curve extends ~1.52x corner radius along both edges.
+                    float cornerSpan = (activeCornerRadius * 1.55f) + 2f;
+                    MacRect clip = paddedClip.Value;
+                    bool nearLeft = clip.Left < cornerSpan;
+                    bool nearRight = clip.Right > viewportRect.Right - cornerSpan;
+                    bool nearTop = clip.Top < cornerSpan;
+                    bool nearBottom = clip.Bottom > viewportRect.Bottom - cornerSpan;
+                    touchesRoundedCorner = (nearLeft || nearRight) && (nearTop || nearBottom);
+                }
+
                 canvas.Save();
                 try
                 {
                     canvas.ClipRect(paddedClip.Value);
-                    if (hasTranslucentWindowBackdrop)
+                    if (hasTranslucentWindowBackdrop || touchesRoundedCorner)
                         canvas.Clear(MacColor.Transparent);
                     Render(canvas);
                 }
@@ -1501,14 +1730,14 @@ public class MacWindowRoot : MacElement
                 LastFrameDirtyRect = viewportRect;
                 LastFrameWasPartialRepaint = false;
                 bool clearTransparent = transparentCorners || _backdrop != MacWindowBackdropType.None;
-                canvas.Clear(clearTransparent ? MacColor.Transparent : _theme.WindowBackground);
+                canvas.Clear(clearTransparent ? MacColor.Transparent : theme.WindowBackground);
                 Render(canvas);
             }
 
             // Render active drag-and-drop ghost pill above all window content, overlays, and popups.
             if (DragDropManager.IsDragging)
             {
-                DragDropManager.RenderOverlay(canvas, _theme);
+                DragDropManager.RenderOverlay(canvas, theme);
             }
 
             culledCount = MacRenderCullContext.CulledCount;
@@ -1582,7 +1811,7 @@ public class MacWindowRoot : MacElement
 
     protected override void RenderChildren(IMacCanvas canvas)
     {
-        MacTheme theme = _theme;
+        MacTheme theme = Theme;
         MacRect windowRect = Bounds;
         bool maximized = _attachedWindow?.WindowState == MacWindowState.Maximized ||
                          _attachedWindow?.WindowState == MacWindowState.Fullscreen;
@@ -1591,119 +1820,140 @@ public class MacWindowRoot : MacElement
         MacCornerRadius windowCorner = new(radius);
 
         canvas.Save();
-
-        if (radius > 0.5f)
-            canvas.ClipRoundRect(windowRect, windowCorner, squircle: true);
-
-        // 1. Window base surface
-        MacColor baseSurfaceColor = ResolveBackdropSurfaceColor(theme.WindowBackground, _backdrop, theme.Mode);
-        canvas.DrawRect(windowRect, new MacSolidBrush(baseSurfaceColor));
-
-        // 2. Sidebar + crisp vertical divider
-        if (_sidebar != null && _sidebar.IsVisible)
+        try
         {
-            _sidebar.Render(canvas);
+            if (radius > 0.5f)
+                canvas.ClipRoundRect(windowRect, windowCorner, squircle: true);
 
-            float sepX = _sidebar.Bounds.Right + 0.5f;
-            canvas.DrawLine(
-                new MacPoint(sepX, _sidebar.Bounds.Top),
-                new MacPoint(sepX, _sidebar.Bounds.Bottom),
-                theme.SeparatorColor,
-                1f,
-                roundCap: false);
-        }
+            // 1. Window base surface
+            MacColor baseSurfaceColor = ResolveBackdropSurfaceColor(theme.WindowBackground, _backdrop, theme.Mode);
+            canvas.DrawRect(windowRect, new MacSolidBrush(baseSurfaceColor));
 
-        // 3. Main Content surface
-        if (_content != null && _content.IsVisible)
-        {
-            _content.Render(canvas);
-        }
-
-        // 4. Unified macOS TitleBar across top
-        if (TitleBar.IsVisible)
-        {
-            TitleBar.Render(canvas);
-        }
-
-        // 5. Modal overlay scrim + dialog/sheet (with smooth enter & exit animations)
-        if (_activeOverlay != null && _activeOverlay.IsVisible)
-        {
-            RenderActiveOverlay(canvas, windowRect, theme, _activeOverlay);
-        }
-        else if (_exitingOverlay != null && _exitingOverlay.IsVisible)
-        {
-            RenderExitingOverlay(canvas, windowRect, theme, _exitingOverlay);
-        }
-
-        // 5b. Floating popup layer (menus, popovers, dropdowns, tooltips, toasts)
-        if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
-        {
-            PopupLayer.Render(canvas);
-        }
-
-        // 5c. Smooth theme switch veil (softens Light<->Dark and Classic<->LiquidGlass transitions)
-        if (_themeTransitionActive)
-        {
-            float easeOut = (float)EasingCurves.Evaluate(_themeTransitionProgress, MacEasingType.EaseOutCubic);
-            float veilOpacity = MathHelper.Clamp((1f - easeOut) * 0.45f, 0f, 1f);
-            if (veilOpacity > 0.001f)
+            // 2. Sidebar + crisp vertical divider
+            if (_sidebar != null && _sidebar.IsVisible)
             {
-                MacColor veilColor = _themeTransitionFromBg.MultiplyOpacity(veilOpacity);
-                canvas.DrawRect(windowRect, new MacSolidBrush(veilColor));
-            }
-        }
+                _sidebar.Render(canvas);
 
-        // 6. Outer subtle macOS specular window rim border
-        MacColor outerBorder = theme.IsDark
-            ? MacColor.FromRgba(255, 255, 255, theme.IsLiquidGlass ? 0.22 : 0.14)
-            : MacColor.FromRgba(0, 0, 0, theme.IsLiquidGlass ? 0.12 : 0.14);
-
-        if (radius > 0.5f)
-        {
-            canvas.DrawRoundRect(
-                windowRect.Deflate(0.5f),
-                new MacCornerRadius(Math.Max(0f, radius - 0.5f)),
-                fill: null,
-                stroke: outerBorder,
-                strokeWidth: 1f,
-                squircle: true);
-
-            if (theme.IsLiquidGlass)
-            {
-                MacColor glint = theme.IsDark
-                    ? MacColor.FromRgba(255, 255, 255, 0.26)
-                    : MacColor.FromRgba(255, 255, 255, 0.85);
+                float sepX = _sidebar.Bounds.Right + 0.5f;
                 canvas.DrawLine(
-                    new MacPoint(windowRect.Left + radius, windowRect.Top + 1f),
-                    new MacPoint(windowRect.Right - radius, windowRect.Top + 1f),
-                    glint,
+                    new MacPoint(sepX, _sidebar.Bounds.Top),
+                    new MacPoint(sepX, _sidebar.Bounds.Bottom),
+                    theme.SeparatorColor,
                     1f,
-                    roundCap: true);
+                    roundCap: false);
             }
-        }
-        else
-        {
-            if (transparentCorners)
-            {
-                canvas.DrawRect(windowRect.Deflate(0.5f), fill: null, stroke: outerBorder, strokeWidth: 1f);
-            }
-            else if (theme.IsLiquidGlass && !maximized)
-            {
-                // On opaque DWM-rounded windows (e.g. Windows 11 DWMWCP_ROUND), DWM renders the outer rounded border;
-                // draw only a subtle top specular glint inset cleanly past the native 8px corner radius.
-                MacColor glint = theme.IsDark
-                    ? MacColor.FromRgba(255, 255, 255, 0.22)
-                    : MacColor.FromRgba(255, 255, 255, 0.80);
-                canvas.DrawLine(
-                    new MacPoint(windowRect.Left + 10f, windowRect.Top + 0.5f),
-                    new MacPoint(windowRect.Right - 10f, windowRect.Top + 0.5f),
-                    glint,
-                    1f,
-                    roundCap: true);
-            }
-        }
 
-        canvas.Restore();
+            // 3. Main Content surface
+            if (_content != null && _content.IsVisible)
+            {
+                _content.Render(canvas);
+            }
+
+            // 3b. Any extra custom children added directly via AddChild(...)
+            IReadOnlyList<MacElement> children = Children;
+            for (int i = 0; i < children.Count; i++)
+            {
+                MacElement child = children[i];
+                if (child.IsVisible && !IsManagedSlotChild(child))
+                {
+                    child.Render(canvas);
+                }
+            }
+
+            // 4. Unified macOS TitleBar across top
+            if (TitleBar.IsVisible)
+            {
+                TitleBar.Render(canvas);
+            }
+
+            // 5. Modal overlay scrim + dialog/sheet (with smooth enter & exit animations)
+            if (_activeOverlay != null && _activeOverlay.IsVisible)
+            {
+                RenderActiveOverlay(canvas, windowRect, theme, _activeOverlay);
+            }
+            else if (_exitingOverlay != null && _exitingOverlay.IsVisible)
+            {
+                RenderExitingOverlay(canvas, windowRect, theme, _exitingOverlay);
+            }
+
+            // 5a. Top-level feedback overlay layer (above TitleBar/Sidebar/Content/Overlays, below PopupLayer)
+            if (_feedbackOverlay != null && _feedbackOverlay.IsVisible)
+            {
+                _feedbackOverlay.Render(canvas);
+            }
+
+            // 5b. Floating popup layer (menus, popovers, dropdowns, tooltips)
+            if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
+            {
+                PopupLayer.Render(canvas);
+            }
+
+            // 5c. Smooth theme switch veil (softens Light<->Dark and Classic<->LiquidGlass transitions)
+            if (_themeTransitionActive)
+            {
+                float easeOut = (float)EasingCurves.Evaluate(_themeTransitionProgress, MacEasingType.EaseOutCubic);
+                float veilOpacity = MathHelper.Clamp((1f - easeOut) * 0.45f, 0f, 1f);
+                if (veilOpacity > 0.001f)
+                {
+                    MacColor veilColor = _themeTransitionFromBg.MultiplyOpacity(veilOpacity);
+                    canvas.DrawRect(windowRect, new MacSolidBrush(veilColor));
+                }
+            }
+
+            // 6. Outer subtle macOS specular window rim border
+            MacColor outerBorder = theme.IsDark
+                ? MacColor.FromRgba(255, 255, 255, theme.IsLiquidGlass ? 0.22 : 0.14)
+                : MacColor.FromRgba(0, 0, 0, theme.IsLiquidGlass ? 0.12 : 0.14);
+
+            if (radius > 0.5f)
+            {
+                canvas.DrawRoundRect(
+                    windowRect.Deflate(0.5f),
+                    new MacCornerRadius(Math.Max(0f, radius - 0.5f)),
+                    fill: null,
+                    stroke: outerBorder,
+                    strokeWidth: 1f,
+                    squircle: true);
+
+                if (theme.IsLiquidGlass)
+                {
+                    MacColor glint = theme.IsDark
+                        ? MacColor.FromRgba(255, 255, 255, 0.26)
+                        : MacColor.FromRgba(255, 255, 255, 0.85);
+                    canvas.DrawLine(
+                        new MacPoint(windowRect.Left + radius, windowRect.Top + 1f),
+                        new MacPoint(windowRect.Right - radius, windowRect.Top + 1f),
+                        glint,
+                        1f,
+                        roundCap: true);
+                }
+            }
+            else
+            {
+                if (transparentCorners)
+                {
+                    canvas.DrawRect(windowRect.Deflate(0.5f), fill: null, stroke: outerBorder, strokeWidth: 1f);
+                }
+                else if (theme.IsLiquidGlass && !maximized)
+                {
+                    // On opaque DWM-rounded windows (e.g. Windows 11 DWMWCP_ROUND), DWM renders the outer rounded border;
+                    // draw only a subtle top specular glint inset cleanly past the native 8px corner radius.
+                    MacColor glint = theme.IsDark
+                        ? MacColor.FromRgba(255, 255, 255, 0.22)
+                        : MacColor.FromRgba(255, 255, 255, 0.80);
+                    canvas.DrawLine(
+                        new MacPoint(windowRect.Left + 10f, windowRect.Top + 0.5f),
+                        new MacPoint(windowRect.Right - 10f, windowRect.Top + 0.5f),
+                        glint,
+                        1f,
+                        roundCap: true);
+                }
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
     }
 
     private void RenderActiveOverlay(IMacCanvas canvas, MacRect windowRect, MacTheme theme, MacElement overlay)
@@ -1806,6 +2056,21 @@ public class MacWindowRoot : MacElement
 
     public override void InvalidateVisual(MacRect? dirtyBounds)
     {
+        if (!_syncingTheme)
+        {
+            MacTheme? local = base.LocalTheme;
+            if (local != null && !ReferenceEquals(local, _theme))
+            {
+                ApplyThemeCore(local, syncBaseLocalTheme: false);
+                return;
+            }
+            if (local == null && !ReferenceEquals(_theme, MacTheme.Light()))
+            {
+                ApplyThemeCore(MacTheme.Light(), syncBaseLocalTheme: false);
+                return;
+            }
+        }
+
         _visualInvalidated = true;
         if (dirtyBounds.HasValue && !dirtyBounds.Value.IsEmpty)
             _dirtyTracker.MarkDirty(dirtyBounds.Value);
@@ -1886,46 +2151,71 @@ public class MacWindowRoot : MacElement
         window.SetImeCaretRect(rect);
     }
 
-    public override MacElement? HitTest(MacPoint point)
-    {
-        if (!IsVisible || Bounds.IsEmpty || !Bounds.Contains(point))
-            return null;
+    private bool IsManagedSlotChild(MacElement child) =>
+        ReferenceEquals(child, TitleBar) ||
+        ReferenceEquals(child, _sidebar) ||
+        ReferenceEquals(child, _content) ||
+        ReferenceEquals(child, _activeOverlay) ||
+        ReferenceEquals(child, _exitingOverlay) ||
+        ReferenceEquals(child, _feedbackOverlay) ||
+        ReferenceEquals(child, PopupLayer);
 
+    protected override MacElement? HitTestCore(MacPoint localPoint)
+    {
         if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
         {
-            MacElement? popupHit = PopupLayer.HitTest(point);
+            MacElement? popupHit = PopupLayer.HitTest(localPoint);
             if (popupHit != null)
                 return popupHit;
+        }
+
+        if (_feedbackOverlay != null && _feedbackOverlay.IsVisible)
+        {
+            MacElement? feedbackHit = _feedbackOverlay.HitTest(localPoint);
+            if (feedbackHit != null)
+                return feedbackHit;
         }
 
         // Modal isolation: when an overlay is open, underlying controls are shielded from pointer input
         if (_activeOverlay != null && _activeOverlay.IsVisible)
         {
-            return _activeOverlay.HitTest(point) ?? this;
+            return _activeOverlay.HitTest(localPoint) ?? this;
         }
 
         if (TitleBar.IsVisible)
         {
-            MacElement? titleHit = TitleBar.HitTest(point);
+            MacElement? titleHit = TitleBar.HitTest(localPoint);
             if (titleHit != null)
                 return titleHit;
         }
 
+        IReadOnlyList<MacElement> children = Children;
+        for (int i = children.Count - 1; i >= 0; i--)
+        {
+            MacElement child = children[i];
+            if (child.IsVisible && !IsManagedSlotChild(child))
+            {
+                MacElement? extraHit = child.HitTest(localPoint);
+                if (extraHit != null)
+                    return extraHit;
+            }
+        }
+
         if (_content != null && _content.IsVisible)
         {
-            MacElement? contentHit = _content.HitTest(point);
+            MacElement? contentHit = _content.HitTest(localPoint);
             if (contentHit != null)
                 return contentHit;
         }
 
         if (_sidebar != null && _sidebar.IsVisible)
         {
-            MacElement? sideHit = _sidebar.HitTest(point);
+            MacElement? sideHit = _sidebar.HitTest(localPoint);
             if (sideHit != null)
                 return sideHit;
         }
 
-        return this;
+        return HitTestSelf(localPoint) ? this : null;
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)
@@ -1933,24 +2223,52 @@ public class MacWindowRoot : MacElement
         float w = float.IsInfinity(availableSize.Width) ? 1120f : availableSize.Width;
         float h = float.IsInfinity(availableSize.Height) ? 740f : availableSize.Height;
 
-        float titleH = TitleBar.IsVisible ? TitleBar.Measure(new MacSize(w, MacTitleBar.DefaultHeight)).Height : 0f;
-        float bodyH = Math.Max(0f, h - titleH);
+        float estimatedTitleH = TitleBar.IsVisible
+            ? MathHelper.Clamp(TitleBar.Height ?? MacTitleBar.DefaultHeight, TitleBar.MinHeight, TitleBar.MaxHeight) + TitleBar.Margin.Vertical
+            : 0f;
+        float titleMeasureH = Math.Max(MacTitleBar.DefaultHeight, estimatedTitleH);
+        float bodyH = Math.Max(0f, h - estimatedTitleH);
 
         float sideW = 0f;
         if (_sidebar != null && _sidebar.IsVisible)
         {
             sideW = _sidebar.Measure(new MacSize(Math.Min(320f, w * 0.4f), bodyH)).Width;
-            TitleBar.SidebarInset = sideW;
         }
-        else
+
+        // Compute SidebarInset BEFORE measuring TitleBar so TitleBar measures with accurate inset and stays clean.
+        TitleBar.SidebarInset = sideW;
+
+        float titleH = TitleBar.IsVisible
+            ? TitleBar.Measure(new MacSize(w, titleMeasureH)).Height
+            : TitleBar.Measure(MacSize.Zero).Height;
+        float actualBodyH = Math.Max(0f, h - titleH);
+
+        if (_sidebar != null && _sidebar.IsVisible && Math.Abs(actualBodyH - bodyH) > 0.01f)
         {
-            TitleBar.SidebarInset = 0f;
+            sideW = _sidebar.Measure(new MacSize(Math.Min(320f, w * 0.4f), actualBodyH)).Width;
+            if (Math.Abs(TitleBar.SidebarInset - sideW) > 0.01f)
+            {
+                TitleBar.SidebarInset = sideW;
+                if (TitleBar.IsVisible)
+                    titleH = TitleBar.Measure(new MacSize(w, titleMeasureH)).Height;
+            }
         }
+        bodyH = actualBodyH;
 
         if (_content != null && _content.IsVisible)
         {
             float contentW = Math.Max(0f, w - sideW - (sideW > 0f ? 1f : 0f));
             _content.Measure(new MacSize(contentW, bodyH));
+        }
+
+        IReadOnlyList<MacElement> children = Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            MacElement child = children[i];
+            if (child.IsVisible && !IsManagedSlotChild(child))
+            {
+                child.Measure(new MacSize(w, bodyH));
+            }
         }
 
         if (_activeOverlay != null && _activeOverlay.IsVisible)
@@ -1961,6 +2279,11 @@ public class MacWindowRoot : MacElement
         if (_exitingOverlay != null && _exitingOverlay.IsVisible)
         {
             _exitingOverlay.Measure(new MacSize(Math.Max(0f, w - 48f), Math.Max(0f, h - 48f)));
+        }
+
+        if (_feedbackOverlay != null && _feedbackOverlay.IsVisible)
+        {
+            _feedbackOverlay.Measure(new MacSize(w, h));
         }
 
         PopupLayer.Measure(new MacSize(w, h));
@@ -1993,6 +2316,17 @@ public class MacWindowRoot : MacElement
             _content.Arrange(new MacRect(contentX, bodyY, contentW, bodyH));
         }
 
+        MacRect bodyRect = new(bounds.X, bodyY, bounds.Width, bodyH);
+        IReadOnlyList<MacElement> children = Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            MacElement child = children[i];
+            if (child.IsVisible && !IsManagedSlotChild(child))
+            {
+                child.Arrange(bodyRect);
+            }
+        }
+
         if (_activeOverlay != null && _activeOverlay.IsVisible)
         {
             ArrangeOverlayElement(_activeOverlay, bounds, titleH);
@@ -2001,6 +2335,11 @@ public class MacWindowRoot : MacElement
         if (_exitingOverlay != null && _exitingOverlay.IsVisible)
         {
             ArrangeOverlayElement(_exitingOverlay, bounds, titleH);
+        }
+
+        if (_feedbackOverlay != null && _feedbackOverlay.IsVisible)
+        {
+            _feedbackOverlay.Arrange(bounds);
         }
 
         PopupLayer.Arrange(bounds);
@@ -2048,7 +2387,7 @@ public class MacWindowRoot : MacElement
 
         FocusManager.ValidateFocus(this);
 
-        MacElement? modalPopup = PopupLayer.ActiveModalPopupContent;
+        MacElement? modalPopup = PopupLayer.IsVisible ? PopupLayer.ActiveModalPopupContent : null;
         MacElement? activeModalScope = modalPopup ?? _activeOverlay;
         MacElement? focused = FocusManager.FocusedElement;
         bool focusedInScope = focused != null && IsFocusedElementInActiveInputScope(focused);
@@ -2113,10 +2452,11 @@ public class MacWindowRoot : MacElement
                 modalPopup.OnKeyDown(e);
         }
 
+        MacElement? currentModalPopup = PopupLayer.IsVisible ? PopupLayer.ActiveModalPopupContent : null;
         bool hasCommandModifier = (e.Modifiers & (MacKeyModifiers.Control | MacKeyModifiers.Alt | MacKeyModifiers.Meta)) != 0;
         if (!e.Handled && e.Key == MacKey.Tab && !hasCommandModifier)
         {
-            MacElement focusScope = PopupLayer.ActiveModalPopupContent ?? _activeOverlay ?? (MacElement)this;
+            MacElement focusScope = currentModalPopup ?? _activeOverlay ?? (MacElement)this;
             bool shift = (e.Modifiers & MacKeyModifiers.Shift) != 0;
             if (shift)
                 FocusManager.FocusPrevious(focusScope);
@@ -2126,19 +2466,22 @@ public class MacWindowRoot : MacElement
             return;
         }
 
-        if (!e.Handled && _activeOverlay != null)
+        // Stacked modal guard: when a visible modal popup sits above _activeOverlay, do not leak
+        // unhandled keys or Escape down to _activeOverlay behind it.
+        if (!e.Handled && currentModalPopup == null && _activeOverlay != null && _activeOverlay.IsVisible && _activeOverlay.IsEffectivelyEnabled)
         {
             if (!overlayVisitedInBubble && !ReferenceEquals(focused, _activeOverlay))
                 _activeOverlay.OnKeyDown(e);
 
-            if (!e.Handled && e.Key == MacKey.Escape)
+            if (!e.Handled && e.Key == MacKey.Escape && _activeOverlay != null && _activeOverlay.IsEffectivelyEnabled)
             {
                 RequestDismissActiveOverlay(fromEscape: true);
                 e.Handled = true;
             }
         }
 
-        if (!e.Handled)
+        bool hasActiveModal = _activeOverlay != null || HasModalPopupEntry();
+        if (!e.Handled && !hasActiveModal)
         {
             bool textInputActive = IsTextInputFocused(FocusManager.FocusedElement);
             bool isGlobalTrigger = hasCommandModifier || (e.Key >= MacKey.F1 && e.Key <= MacKey.F12);
@@ -2149,12 +2492,30 @@ public class MacWindowRoot : MacElement
         }
     }
 
+    private bool HasModalPopupEntry()
+    {
+        if (!PopupLayer.IsVisible || !PopupLayer.HasOpenPopups)
+            return false;
+
+        if (PopupLayer.ActiveModalPopupContent != null)
+            return true;
+
+        IReadOnlyList<MacPopupEntry> entries = PopupLayer.Entries;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].IsModal)
+                return true;
+        }
+
+        return false;
+    }
+
     private bool IsFocusedElementInActiveInputScope(MacElement? element)
     {
         if (element == null)
             return false;
 
-        MacElement? modalPopup = PopupLayer.ActiveModalPopupContent;
+        MacElement? modalPopup = PopupLayer.IsVisible ? PopupLayer.ActiveModalPopupContent : null;
         if (modalPopup != null)
             return IsDescendantOrSelf(element, modalPopup) || IsDescendantOrSelf(element, PopupLayer);
 
@@ -2200,7 +2561,10 @@ public class MacWindowRoot : MacElement
 
     private MacHitTestResult EvaluateWindowHitTest(IPlatformWindow window, MacPoint point)
     {
-        if (window.WindowState == MacWindowState.Normal && !Bounds.IsEmpty)
+        bool isFullscreen = (window as IAdvancedWindowCapability)?.IsFullscreen
+            ?? (window.WindowState == MacWindowState.Fullscreen);
+
+        if (_resizable && !isFullscreen && window.WindowState == MacWindowState.Normal && !Bounds.IsEmpty)
         {
             bool left = point.X <= Bounds.Left + ResizeBorderThickness;
             bool right = point.X >= Bounds.Right - ResizeBorderThickness;
@@ -2217,8 +2581,13 @@ public class MacWindowRoot : MacElement
             if (bottom) return MacHitTestResult.ResizeBottom;
         }
 
-        if (_activeOverlay == null && !PopupLayer.HasOpenPopups && TitleBar.IsPointInDraggableCaption(point))
+        if (_activeOverlay == null &&
+            !PopupLayer.HasOpenPopups &&
+            (_feedbackOverlay == null || !_feedbackOverlay.IsVisible || _feedbackOverlay.HitTest(point) == null) &&
+            TitleBar.IsPointInDraggableCaption(point))
+        {
             return MacHitTestResult.Caption;
+        }
 
         return MacHitTestResult.Client;
     }

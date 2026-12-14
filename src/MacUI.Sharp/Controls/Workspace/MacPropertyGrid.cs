@@ -635,21 +635,21 @@ public class MacPropertyGrid : MacElement
         return false;
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_showSearchBox && _searchField.IsVisible)
         {
-            MacElement? searchHit = _searchField.HitTest(point);
+            MacElement? searchHit = _searchField.HitTest(localPoint);
             if (searchHit != null)
                 return searchHit;
         }
 
         if (_scrollBar.IsVisible && _scrollBar.CanScroll)
         {
-            MacElement? barHit = _scrollBar.HitTest(point);
+            MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null)
                 return barHit;
         }

@@ -5,7 +5,7 @@ namespace MacUI.Sharp.Facades;
 
 /// <summary>
 /// Unified cross-platform facade for native OS open-file, save-file, and folder-picker dialogs
-/// (Win32 COM/comdlg32, Linux XDG Portal/zenity/kdialog, macOS NSOpenPanel/NSSavePanel).
+/// (Win32 COM/comdlg32, Linux XDG Portal/zenity/kdialog).
 /// Platform backends auto-register their provider on startup; unit tests may register a mock provider.
 /// </summary>
 public static class MacFileDialog
@@ -77,10 +77,16 @@ public static class MacFileDialog
         if (provider == null)
             return MacFileDialogResult.Cancelled;
 
-        if (options.OwnerHandle == IntPtr.Zero)
-            options.OwnerHandle = ResolveOwnerHandle(IntPtr.Zero);
+        var effectiveOptions = new MacOpenFileOptions
+        {
+            Title = options.Title,
+            InitialDirectory = options.InitialDirectory,
+            AllowMultiple = options.AllowMultiple,
+            Filters = options.Filters ?? Array.Empty<MacFileDialogFilter>(),
+            OwnerHandle = ResolveOwnerHandle(options.OwnerHandle)
+        };
 
-        return provider.ShowOpenFileDialog(options);
+        return provider.ShowOpenFileDialog(effectiveOptions);
     }
 
     /// <summary>
@@ -117,10 +123,17 @@ public static class MacFileDialog
         if (provider == null)
             return MacFileDialogResult.Cancelled;
 
-        if (options.OwnerHandle == IntPtr.Zero)
-            options.OwnerHandle = ResolveOwnerHandle(IntPtr.Zero);
+        var effectiveOptions = new MacSaveFileOptions
+        {
+            Title = options.Title,
+            InitialDirectory = options.InitialDirectory,
+            SuggestedFileName = options.SuggestedFileName,
+            DefaultExtension = options.DefaultExtension,
+            Filters = options.Filters ?? Array.Empty<MacFileDialogFilter>(),
+            OwnerHandle = ResolveOwnerHandle(options.OwnerHandle)
+        };
 
-        return provider.ShowSaveFileDialog(options);
+        return provider.ShowSaveFileDialog(effectiveOptions);
     }
 
     /// <summary>
@@ -151,10 +164,14 @@ public static class MacFileDialog
         if (provider == null)
             return MacFileDialogResult.Cancelled;
 
-        if (options.OwnerHandle == IntPtr.Zero)
-            options.OwnerHandle = ResolveOwnerHandle(IntPtr.Zero);
+        var effectiveOptions = new MacFolderPickerOptions
+        {
+            Title = options.Title,
+            InitialDirectory = options.InitialDirectory,
+            OwnerHandle = ResolveOwnerHandle(options.OwnerHandle)
+        };
 
-        return provider.ShowFolderPickerDialog(options);
+        return provider.ShowFolderPickerDialog(effectiveOptions);
     }
 
     public static Task<MacFileDialogResult> OpenFileAsync(

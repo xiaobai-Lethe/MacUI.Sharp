@@ -439,13 +439,13 @@ public sealed class PerformanceBenchmarkTests
 
             // Verify syncButton region actually changed from baseline and matches full repaint output.
             double buttonChangeMae = ComputeMeanAbsRgbDiffInRect(baselinePixels, partialPixels, width, height, syncButton.Bounds);
-            int maxChannelDiff = ComputeMaxAbsChannelDiff(fullPixels, partialPixels);
+            int maxChannelDiff = ComputeMaxAbsChannelDiff(fullPixels, partialPixels, width, out int diffX, out int diffY, out int diffCh);
             Assert.True(
                 buttonChangeMae > 1.0,
                 $"Expected partial repaint to update syncButton pixels (MAE vs baseline > 1.0), got {buttonChangeMae:F2}.");
             Assert.True(
                 maxChannelDiff <= 2,
-                $"Expected partial repaint pixel output to match full repaint (max channel diff <= 2), actual max diff={maxChannelDiff}.");
+                $"Expected partial repaint pixel output to match full repaint (max channel diff <= 2), actual max diff={maxChannelDiff} at ({diffX},{diffY}) ch={diffCh} dirty={root.LastFrameDirtyRect} btn={syncButton.Bounds}.");
 
             // Interleaved median-of-15 timing measurement to avoid thermal/VM burst skew.
             const int iterations = 15;
@@ -602,15 +602,24 @@ public sealed class PerformanceBenchmarkTests
         return count == 0 ? 0.0 : sum / (double)(count * 3);
     }
 
-    private static int ComputeMaxAbsChannelDiff(byte[] a, byte[] b)
+    private static int ComputeMaxAbsChannelDiff(byte[] a, byte[] b, int width, out int maxX, out int maxY, out int maxCh)
     {
         int len = Math.Min(a.Length, b.Length);
         int maxDiff = 0;
+        maxX = 0;
+        maxY = 0;
+        maxCh = 0;
         for (int i = 0; i < len; i++)
         {
             int d = Math.Abs(a[i] - b[i]);
             if (d > maxDiff)
+            {
                 maxDiff = d;
+                int px = i / 4;
+                maxX = px % width;
+                maxY = px / width;
+                maxCh = i % 4;
+            }
         }
 
         return maxDiff;

@@ -2,6 +2,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -78,10 +79,12 @@ public class MacSplitView : MacElement
         {
             if (ReferenceEquals(_leadingPane, value))
                 return;
+            DetachIfAssignedToOtherSlot(value, ref _middlePane, ref _trailingPane);
             if (_leadingPane != null)
                 RemoveChild(_leadingPane);
             _leadingPane = value;
-            RebuildChildOrder();
+            if (_leadingPane != null)
+                InsertChild(0, _leadingPane);
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -94,10 +97,15 @@ public class MacSplitView : MacElement
         {
             if (ReferenceEquals(_middlePane, value))
                 return;
+            DetachIfAssignedToOtherSlot(value, ref _leadingPane, ref _trailingPane);
             if (_middlePane != null)
                 RemoveChild(_middlePane);
             _middlePane = value;
-            RebuildChildOrder();
+            if (_middlePane != null)
+            {
+                int insertIndex = _leadingPane != null ? 1 : 0;
+                InsertChild(insertIndex, _middlePane);
+            }
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -110,10 +118,15 @@ public class MacSplitView : MacElement
         {
             if (ReferenceEquals(_trailingPane, value))
                 return;
+            DetachIfAssignedToOtherSlot(value, ref _leadingPane, ref _middlePane);
             if (_trailingPane != null)
                 RemoveChild(_trailingPane);
             _trailingPane = value;
-            RebuildChildOrder();
+            if (_trailingPane != null)
+            {
+                int insertIndex = (_leadingPane != null ? 1 : 0) + (_middlePane != null ? 1 : 0);
+                InsertChild(insertIndex, _trailingPane);
+            }
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -127,6 +140,8 @@ public class MacSplitView : MacElement
             if (_orientation == value)
                 return;
             _orientation = value;
+            if (_hoveredDivider >= 0 || _draggingDivider >= 0)
+                Cursor = GetSplitterCursor();
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -141,7 +156,7 @@ public class MacSplitView : MacElement
             if (MathHelper.Approximately(_leadingWidth, clamped))
                 return;
             _leadingWidth = clamped;
-            ReapplyLayoutIfArranged();
+            RefreshPaneMetricsIfArranged();
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -178,7 +193,7 @@ public class MacSplitView : MacElement
             if (MathHelper.Approximately(_middleWidth, clamped))
                 return;
             _middleWidth = clamped;
-            ReapplyLayoutIfArranged();
+            RefreshPaneMetricsIfArranged();
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -215,7 +230,7 @@ public class MacSplitView : MacElement
             if (MathHelper.Approximately(_minTrailingWidth, clamped))
                 return;
             _minTrailingWidth = clamped;
-            ReapplyLayoutIfArranged();
+            RefreshPaneMetricsIfArranged();
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -280,12 +295,13 @@ public class MacSplitView : MacElement
         _isLeadingCollapsed = collapsed;
         double target = collapsed ? 0.0 : 1.0;
 
-        if (animate)
+        bool shouldAnimate = animate && !MacConfig.ReduceMotion && MacConfig.AnimationEnabled;
+        if (shouldAnimate)
             _leadingOpenSpring.SetTarget(target);
         else
             _leadingOpenSpring.SnapTo(target);
 
-        ReapplyLayoutIfArranged();
+        RefreshPaneMetricsIfArranged();
         InvalidateMeasure();
         InvalidateVisual();
 
@@ -299,12 +315,13 @@ public class MacSplitView : MacElement
         _isMiddleCollapsed = collapsed;
         double target = collapsed ? 0.0 : 1.0;
 
-        if (animate)
+        bool shouldAnimate = animate && !MacConfig.ReduceMotion && MacConfig.AnimationEnabled;
+        if (shouldAnimate)
             _middleOpenSpring.SetTarget(target);
         else
             _middleOpenSpring.SnapTo(target);
 
-        ReapplyLayoutIfArranged();
+        RefreshPaneMetricsIfArranged();
         InvalidateMeasure();
         InvalidateVisual();
 
@@ -312,19 +329,28 @@ public class MacSplitView : MacElement
             CollapsedStateChanged?.Invoke(_isLeadingCollapsed, _isMiddleCollapsed);
     }
 
-    private void RebuildChildOrder()
+    private void DetachIfAssignedToOtherSlot(MacElement? incoming, ref MacElement? otherA, ref MacElement? otherB)
     {
-        ClearChildren();
-        if (_leadingPane != null) AddChild(_leadingPane);
-        if (_middlePane != null) AddChild(_middlePane);
-        if (_trailingPane != null) AddChild(_trailingPane);
+        if (incoming == null)
+            return;
+
+        if (ReferenceEquals(otherA, incoming))
+        {
+            otherA = null;
+            RemoveChild(incoming);
+        }
+        else if (ReferenceEquals(otherB, incoming))
+        {
+            otherB = null;
+            RemoveChild(incoming);
+        }
     }
 
-    private void ReapplyLayoutIfArranged()
+    private void RefreshPaneMetricsIfArranged()
     {
         if (!Bounds.IsEmpty)
         {
-            ArrangeOverride(Bounds);
+            UpdatePaneMetrics(Bounds, out _, out _, out _);
         }
     }
 
@@ -353,38 +379,33 @@ public class MacSplitView : MacElement
         return -1;
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!Bounds.Contains(localPoint))
             return null;
 
-        if (_draggingDivider >= 0 || HitTestDivider(point) >= 0)
-        {
-            Cursor = GetSplitterCursor();
+        if (_draggingDivider >= 0 || HitTestDivider(localPoint) >= 0)
             return this;
-        }
 
-        Cursor = MacCursorType.Arrow;
-
-        if (_trailingPane != null && _trailingPane.IsVisible && !_trailingRect.IsEmpty && _trailingRect.Contains(point))
+        if (_trailingPane != null && _trailingPane.IsVisible && !_trailingRect.IsEmpty && _trailingRect.Contains(localPoint))
         {
-            MacElement? hit = _trailingPane.HitTest(point);
+            MacElement? hit = _trailingPane.HitTest(localPoint);
             if (hit != null) return hit;
         }
 
-        if (_middlePane != null && _middlePane.IsVisible && !_middleRect.IsEmpty && _middleRect.Contains(point))
+        if (_middlePane != null && _middlePane.IsVisible && !_middleRect.IsEmpty && _middleRect.Contains(localPoint))
         {
-            MacElement? hit = _middlePane.HitTest(point);
+            MacElement? hit = _middlePane.HitTest(localPoint);
             if (hit != null) return hit;
         }
 
-        if (_leadingPane != null && _leadingPane.IsVisible && !_leadingRect.IsEmpty && _leadingRect.Contains(point))
+        if (_leadingPane != null && _leadingPane.IsVisible && !_leadingRect.IsEmpty && _leadingRect.Contains(localPoint))
         {
-            MacElement? hit = _leadingPane.HitTest(point);
+            MacElement? hit = _leadingPane.HitTest(localPoint);
             if (hit != null) return hit;
         }
 
-        return this;
+        return HitTestSelf(localPoint) ? this : null;
     }
 
     public override void OnPointerEntered(MacPointerEventArgs e)
@@ -394,11 +415,13 @@ public class MacSplitView : MacElement
 
     public override void OnPointerExited(MacPointerEventArgs e)
     {
-        if (_draggingDivider < 0 && _hoveredDivider >= 0)
+        if (_draggingDivider < 0)
         {
+            bool hadHover = _hoveredDivider >= 0;
             _hoveredDivider = -1;
             Cursor = MacCursorType.Arrow;
-            InvalidateVisual();
+            if (hadHover)
+                InvalidateVisual();
         }
     }
 
@@ -480,6 +503,19 @@ public class MacSplitView : MacElement
 
     public override void OnAnimationTick(double deltaTime)
     {
+        if (MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
+        {
+            if (!_leadingOpenSpring.IsSettled || !_middleOpenSpring.IsSettled)
+            {
+                _leadingOpenSpring.SnapTo(_isLeadingCollapsed ? 0.0 : 1.0);
+                _middleOpenSpring.SnapTo(_isMiddleCollapsed ? 0.0 : 1.0);
+                RefreshPaneMetricsIfArranged();
+                InvalidateMeasure();
+                InvalidateVisual();
+            }
+            return;
+        }
+
         double prevLeading = _leadingOpenSpring.Value;
         double prevMiddle = _middleOpenSpring.Value;
 
@@ -493,7 +529,7 @@ public class MacSplitView : MacElement
 
         if (changed)
         {
-            ReapplyLayoutIfArranged();
+            RefreshPaneMetricsIfArranged();
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -619,7 +655,7 @@ public class MacSplitView : MacElement
         return new MacSize(finalW + Padding.Horizontal, finalH + Padding.Vertical);
     }
 
-    protected override void ArrangeOverride(MacRect bounds)
+    private void UpdatePaneMetrics(MacRect bounds, out float leadSize, out float midSize, out float trailSize)
     {
         MacRect inner = bounds.Deflate(Padding);
         bool horizontal = _orientation == MacOrientation.Horizontal;
@@ -627,9 +663,9 @@ public class MacSplitView : MacElement
 
         ComputePaneSizes(
             totalPrimary,
-            out float leadSize,
-            out float midSize,
-            out float trailSize,
+            out leadSize,
+            out midSize,
+            out trailSize,
             out _hasDivider0,
             out _hasDivider1);
 
@@ -640,13 +676,11 @@ public class MacSplitView : MacElement
             _leadingRect = horizontal
                 ? new MacRect(cursor, inner.Y, leadSize, inner.Height)
                 : new MacRect(inner.X, cursor, inner.Width, leadSize);
-            _leadingPane.Arrange(_leadingRect);
             cursor += leadSize;
         }
         else
         {
             _leadingRect = MacRect.Empty;
-            _leadingPane?.Arrange(MacRect.Empty);
         }
 
         if (_hasDivider0)
@@ -660,13 +694,11 @@ public class MacSplitView : MacElement
             _middleRect = horizontal
                 ? new MacRect(cursor, inner.Y, midSize, inner.Height)
                 : new MacRect(inner.X, cursor, inner.Width, midSize);
-            _middlePane.Arrange(_middleRect);
             cursor += midSize;
         }
         else
         {
             _middleRect = MacRect.Empty;
-            _middlePane?.Arrange(MacRect.Empty);
         }
 
         if (_hasDivider1)
@@ -680,12 +712,10 @@ public class MacSplitView : MacElement
             _trailingRect = horizontal
                 ? new MacRect(cursor, inner.Y, Math.Max(0f, inner.Right - cursor), inner.Height)
                 : new MacRect(inner.X, cursor, inner.Width, Math.Max(0f, inner.Bottom - cursor));
-            _trailingPane.Arrange(_trailingRect);
         }
         else
         {
             _trailingRect = MacRect.Empty;
-            _trailingPane?.Arrange(MacRect.Empty);
         }
 
         float repLead = CurrentLeadingSize;
@@ -700,6 +730,26 @@ public class MacSplitView : MacElement
             _lastReportedTrailing = repTrail;
             PaneSizesChanged?.Invoke(repLead, repMid, repTrail);
         }
+    }
+
+    protected override void ArrangeOverride(MacRect bounds)
+    {
+        UpdatePaneMetrics(bounds, out float leadSize, out float midSize, out float trailSize);
+
+        if (_leadingPane != null && _leadingPane.IsVisible && leadSize > 0.5f)
+            _leadingPane.Arrange(_leadingRect);
+        else
+            _leadingPane?.Arrange(MacRect.Empty);
+
+        if (_middlePane != null && _middlePane.IsVisible && midSize > 0.5f)
+            _middlePane.Arrange(_middleRect);
+        else
+            _middlePane?.Arrange(MacRect.Empty);
+
+        if (_trailingPane != null && _trailingPane.IsVisible && trailSize > 0.5f)
+            _trailingPane.Arrange(_trailingRect);
+        else
+            _trailingPane?.Arrange(MacRect.Empty);
     }
 
     protected override void RenderChildren(IMacCanvas canvas)
@@ -723,9 +773,18 @@ public class MacSplitView : MacElement
             return;
 
         canvas.Save();
-        canvas.ClipRect(slot);
-        pane.Render(canvas);
-        canvas.Restore();
+        try
+        {
+            canvas.ClipRect(slot);
+            using (MacRenderCullContext.PushClipRect(slot))
+            {
+                pane.Render(canvas);
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
     }
 
     private void DrawDivider(IMacCanvas canvas, MacRect inner, float center, int dividerIndex, MacTheme theme)

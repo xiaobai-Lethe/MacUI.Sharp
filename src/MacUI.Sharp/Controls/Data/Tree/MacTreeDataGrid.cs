@@ -39,6 +39,7 @@ public sealed class MacTreeDataGrid : MacElement
     private readonly List<float> _columnWidths = new();
     private readonly List<MacTreeNode> _roots = new();
     private readonly List<MacFlattenedTreeRow> _visibleRows = new();
+    private readonly List<ResolvedColumn> _resolvedColumnsScratch = new();
     private readonly Dictionary<MacTreeNode, SpringAnimation> _chevronSprings = new();
     private readonly MacScrollBar _scrollBar;
 
@@ -742,7 +743,9 @@ public sealed class MacTreeDataGrid : MacElement
 
     private List<ResolvedColumn> ResolveColumns(float left, float totalWidth)
     {
-        var result = new List<ResolvedColumn>(Math.Max(1, _columns.Count));
+        List<ResolvedColumn> result = _resolvedColumnsScratch;
+        result.Clear();
+
         if (_columns.Count == 0)
         {
             result.Add(new ResolvedColumn(
@@ -751,6 +754,9 @@ public sealed class MacTreeDataGrid : MacElement
                 Math.Max(0f, totalWidth)));
             return result;
         }
+
+        if (result.Capacity < _columns.Count)
+            result.Capacity = _columns.Count;
 
         float sumConfigured = 0f;
         for (int i = 0; i < _columnWidths.Count; i++)
@@ -818,14 +824,14 @@ public sealed class MacTreeDataGrid : MacElement
         return new MacRect(x, y, DisclosureSlotWidth, DisclosureSlotWidth);
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_scrollBar.IsVisible && _scrollBar.CanScroll)
         {
-            MacElement? barHit = _scrollBar.HitTest(point);
+            MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null)
                 return barHit;
         }
@@ -1256,7 +1262,7 @@ public sealed class MacTreeDataGrid : MacElement
         float radiusVal = theme.IsLiquidGlass ? 12f : 8f;
         MacCornerRadius containerRadius = new(radiusVal);
 
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
             MacButtonChrome.DrawFocusRing(
                 canvas,

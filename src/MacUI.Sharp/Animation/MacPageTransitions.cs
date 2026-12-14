@@ -370,8 +370,8 @@ public static class MacPageTransitionEvaluator
         MacRect? layerBounds = null;
         if (needsOpacityLayer && !bounds.IsEmpty)
         {
-            float padX = Math.Abs(safeOx) + Math.Max(0f, safeSx - 1f) * bounds.Width * 0.5f + 24f;
-            float padY = Math.Abs(safeOy) + Math.Max(0f, safeSy - 1f) * bounds.Height * 0.5f + 24f;
+            float padX = Math.Abs(safeOx) + Math.Max(0f, safeSx - 1f) * bounds.Width * 0.5f + 64f;
+            float padY = Math.Abs(safeOy) + Math.Max(0f, safeSy - 1f) * bounds.Height * 0.5f + 64f;
             layerBounds = bounds.Inflate(padX, padY);
         }
 

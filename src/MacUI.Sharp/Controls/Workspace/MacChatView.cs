@@ -558,20 +558,20 @@ public sealed class MacChatView : MacElement
         return -1;
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_scrollBar.IsVisible && _scrollBar.CanScroll)
         {
-            MacElement? barHit = _scrollBar.HitTest(point);
+            MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null) return barHit;
         }
 
         if (_showInputBar && _inputField.IsVisible)
         {
-            MacElement? fieldHit = _inputField.HitTest(point);
+            MacElement? fieldHit = _inputField.HitTest(localPoint);
             if (fieldHit != null) return fieldHit;
         }
 

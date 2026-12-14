@@ -620,14 +620,14 @@ public class MacContextMenu : MacElement
         return -1;
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        MacElement? hit = base.HitTest(point);
+        MacElement? hit = base.HitTestCore(localPoint);
         if (hit != null)
             return hit;
 
         // Forward pointer hits inside an owning MacMenuBar so hover-while-open and toggle-close work seamlessly.
-        if (OwnerMenuBar != null && OwnerMenuBar.IsVisible && !OwnerMenuBar.Bounds.IsEmpty && OwnerMenuBar.Bounds.Contains(point))
+        if (OwnerMenuBar != null && OwnerMenuBar.IsVisible && !OwnerMenuBar.Bounds.IsEmpty && OwnerMenuBar.Bounds.Contains(localPoint))
             return OwnerMenuBar;
 
         return null;

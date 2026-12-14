@@ -1,5 +1,7 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Input;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -284,6 +286,8 @@ public abstract class MacElement
                 return;
             bool ancestorsVisible = Parent == null || Parent.IsEffectivelyVisible;
             _isVisible = value;
+            if (!_isVisible)
+                ClearInputStateForSubtree();
             OnVisibilityChanged(_isVisible);
             if (ancestorsVisible)
                 NotifyEffectiveVisibilityChanged(_isVisible);
@@ -322,7 +326,7 @@ public abstract class MacElement
             _isEnabled = value;
             if (!_isEnabled)
             {
-                IsPressed = false;
+                ClearInputStateForSubtree();
             }
             InvalidateVisual();
         }
@@ -482,8 +486,11 @@ public abstract class MacElement
     {
         if (child == null)
             throw new ArgumentNullException(nameof(child));
-        if (ReferenceEquals(child, this))
-            throw new InvalidOperationException("Cannot add an element as a child of itself.");
+        for (MacElement? p = this; p != null; p = p.Parent)
+        {
+            if (ReferenceEquals(p, child))
+                throw new InvalidOperationException("Cannot add an ancestor or self as a child element (visual tree cycle detected).");
+        }
 
         child.Parent?.RemoveChild(child);
         child.Parent = this;
@@ -503,8 +510,11 @@ public abstract class MacElement
     {
         if (child == null)
             throw new ArgumentNullException(nameof(child));
-        if (ReferenceEquals(child, this))
-            throw new InvalidOperationException("Cannot add an element as a child of itself.");
+        for (MacElement? p = this; p != null; p = p.Parent)
+        {
+            if (ReferenceEquals(p, child))
+                throw new InvalidOperationException("Cannot add an ancestor or self as a child element (visual tree cycle detected).");
+        }
 
         child.Parent?.RemoveChild(child);
         child.Parent = this;
@@ -530,9 +540,17 @@ public abstract class MacElement
             return false;
 
         bool wasAttached = child.IsAttachedToVisualTree;
-        child.Parent = null;
-        if (wasAttached)
-            child.SetVisualTreeAttached(false);
+        try
+        {
+            if (wasAttached)
+                child.SetVisualTreeAttached(false);
+        }
+        finally
+        {
+            if (ReferenceEquals(child.Parent, this))
+                child.Parent = null;
+        }
+
         OnChildRemoved(child);
         InvalidateMeasure();
         InvalidateVisual();
@@ -554,9 +572,16 @@ public abstract class MacElement
         {
             MacElement child = snapshot[i];
             bool wasAttached = child.IsAttachedToVisualTree;
-            child.Parent = null;
-            if (wasAttached)
-                child.SetVisualTreeAttached(false);
+            try
+            {
+                if (wasAttached)
+                    child.SetVisualTreeAttached(false);
+            }
+            finally
+            {
+                if (ReferenceEquals(child.Parent, this))
+                    child.Parent = null;
+            }
         }
 
         OnChildrenCleared();
@@ -641,6 +666,57 @@ public abstract class MacElement
             if (child._isVisible)
                 child.NotifyEffectiveVisibilityChanged(isEffectivelyVisible);
         }
+    }
+
+    private void ClearInputStateForSubtree()
+    {
+        MacWindowRoot? root = MacWindowRoot.FindFor(this);
+        if (root != null)
+        {
+            FocusManager? focusManager = root.FocusManager;
+            if (focusManager != null &&
+                focusManager.FocusedElement != null &&
+                IsDescendantOrSelf(focusManager.FocusedElement, this))
+            {
+                focusManager.ClearFocus();
+            }
+
+            PointerRouter? pointerRouter = root.PointerRouter;
+            if (pointerRouter != null &&
+                pointerRouter.CapturedElement != null &&
+                IsDescendantOrSelf(pointerRouter.CapturedElement, this))
+            {
+                pointerRouter.CancelCapture();
+            }
+        }
+
+        ClearSubtreeInputFlags(this);
+    }
+
+    private static void ClearSubtreeInputFlags(MacElement node)
+    {
+        node.IsHovered = false;
+        node.IsPressed = false;
+        node.IsFocusVisible = false;
+
+        List<MacElement> children = node._children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            ClearSubtreeInputFlags(children[i]);
+        }
+    }
+
+    private static bool IsDescendantOrSelf(MacElement element, MacElement ancestor)
+    {
+        MacElement? cursor = element;
+        while (cursor != null)
+        {
+            if (ReferenceEquals(cursor, ancestor))
+                return true;
+            cursor = cursor.Parent;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -836,6 +912,180 @@ public abstract class MacElement
     }
 
     /// <summary>
+    /// Gets whether this container establishes an additional coordinate transform between its own local space
+    /// and its children's local coordinate spaces (for example <c>MacViewbox</c> or a canvas-translated <c>MacScrollViewer</c>).
+    /// </summary>
+    protected internal virtual bool HasChildCoordinateTransform => false;
+
+    /// <summary>
+    /// Maps a point from this parent's local coordinate space into <paramref name="child"/>'s local coordinate space.
+    /// Override alongside <see cref="HasChildCoordinateTransform"/> and <see cref="TransformPointFromChild"/>.
+    /// </summary>
+    protected internal virtual MacPoint TransformPointToChild(MacElement child, MacPoint parentLocalPoint) => parentLocalPoint;
+
+    /// <summary>
+    /// Maps a point from <paramref name="child"/>'s local coordinate space into this parent's local coordinate space.
+    /// Override alongside <see cref="HasChildCoordinateTransform"/> and <see cref="TransformPointToChild"/>.
+    /// </summary>
+    protected internal virtual MacPoint TransformPointFromChild(MacElement child, MacPoint childLocalPoint) => childLocalPoint;
+
+    /// <summary>
+    /// Gets a value indicating whether this element has a non-identity <see cref="RenderTransform"/>
+    /// or any ancestor has a non-identity <see cref="RenderTransform"/> or a child coordinate transform
+    /// (<see cref="HasChildCoordinateTransform"/>).
+    /// </summary>
+    public bool HasTransformInAncestorChain
+    {
+        get
+        {
+            if (!_renderTransform.IsIdentity)
+                return true;
+
+            MacElement? ancestor = Parent;
+            while (ancestor != null)
+            {
+                if (!ancestor._renderTransform.IsIdentity || ancestor.HasChildCoordinateTransform)
+                    return true;
+                ancestor = ancestor.Parent;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Maps a point from window DIP coordinates into this element's local coordinate space,
+    /// traversing nested <see cref="RenderTransform"/> and <see cref="HasChildCoordinateTransform"/> ancestors.
+    /// Returns <paramref name="windowPoint"/> directly with zero allocations when <see cref="HasTransformInAncestorChain"/> is <see langword="false"/>.
+    /// </summary>
+    public MacPoint PointFromWindow(MacPoint windowPoint)
+    {
+        if (!HasTransformInAncestorChain)
+            return windowPoint;
+
+        return TryPointFromWindowRecursive(windowPoint, out MacPoint localPoint)
+            ? localPoint
+            : new MacPoint(float.NaN, float.NaN);
+    }
+
+    /// <summary>
+    /// Attempts to map a point from window DIP coordinates into this element's local coordinate space.
+    /// Returns <see langword="false"/> if any <see cref="RenderTransform"/> in the ancestor chain is singular (non-invertible).
+    /// </summary>
+    public bool TryPointFromWindow(MacPoint windowPoint, out MacPoint localPoint)
+    {
+        if (!HasTransformInAncestorChain)
+        {
+            localPoint = windowPoint;
+            return true;
+        }
+
+        return TryPointFromWindowRecursive(windowPoint, out localPoint);
+    }
+
+    private bool TryPointFromWindowRecursive(MacPoint windowPoint, out MacPoint localPoint)
+    {
+        MacPoint pt = windowPoint;
+        MacElement? parent = Parent;
+        if (parent != null)
+        {
+            if (!parent.TryPointFromWindowRecursive(windowPoint, out pt))
+            {
+                localPoint = new MacPoint(float.NaN, float.NaN);
+                return false;
+            }
+
+            if (parent.HasChildCoordinateTransform)
+            {
+                pt = parent.TransformPointToChild(this, pt);
+            }
+        }
+
+        if (!_renderTransform.IsIdentity)
+        {
+            if (!_renderTransform.TryInverseTransformPoint(pt, GetRenderTransformOriginPoint(), out pt))
+            {
+                localPoint = new MacPoint(float.NaN, float.NaN);
+                return false;
+            }
+        }
+
+        localPoint = pt;
+        return true;
+    }
+
+    /// <summary>
+    /// Maps a point from this element's local coordinate space into window DIP coordinates,
+    /// traversing nested <see cref="RenderTransform"/> and <see cref="HasChildCoordinateTransform"/> ancestors.
+    /// Returns <paramref name="localPoint"/> directly when <see cref="HasTransformInAncestorChain"/> is <see langword="false"/>.
+    /// </summary>
+    public MacPoint PointToWindow(MacPoint localPoint)
+    {
+        if (!HasTransformInAncestorChain)
+            return localPoint;
+
+        MacPoint pt = localPoint;
+        MacElement? current = this;
+        while (current != null)
+        {
+            if (!current._renderTransform.IsIdentity)
+            {
+                pt = current._renderTransform.TransformPoint(pt, current.GetRenderTransformOriginPoint());
+            }
+
+            MacElement? parent = current.Parent;
+            if (parent != null && parent.HasChildCoordinateTransform)
+            {
+                pt = parent.TransformPointFromChild(current, pt);
+            }
+
+            current = parent;
+        }
+
+        return pt;
+    }
+
+    /// <summary>
+    /// Transforms a local-space rectangle into the minimal enclosing axis-aligned rectangle in window DIP coordinates.
+    /// </summary>
+    public MacRect TransformRectToWindow(MacRect localRect)
+    {
+        if (localRect.IsEmpty || !HasTransformInAncestorChain)
+            return localRect;
+
+        MacPoint p0 = PointToWindow(new MacPoint(localRect.Left, localRect.Top));
+        MacPoint p1 = PointToWindow(new MacPoint(localRect.Right, localRect.Top));
+        MacPoint p2 = PointToWindow(new MacPoint(localRect.Right, localRect.Bottom));
+        MacPoint p3 = PointToWindow(new MacPoint(localRect.Left, localRect.Bottom));
+
+        float minX = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
+        float minY = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));
+        float maxX = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
+        float maxY = Math.Max(Math.Max(p0.Y, p1.Y), Math.Max(p2.Y, p3.Y));
+
+        return new MacRect(minX, minY, Math.Max(0f, maxX - minX), Math.Max(0f, maxY - minY));
+    }
+
+    /// <summary>
+    /// Returns the enclosing axis-aligned bounding rectangle of this element in window DIP coordinates,
+    /// accounting for all ancestor transforms.
+    /// </summary>
+    public MacRect GetTransformedBounds() => TransformRectToWindow(Bounds);
+
+    /// <summary>
+    /// Maps a point from this element's local coordinate space into <paramref name="target"/>'s local coordinate space.
+    /// </summary>
+    public MacPoint TransformToVisual(MacElement target, MacPoint localPoint)
+    {
+        if (target == null)
+            throw new ArgumentNullException(nameof(target));
+        if (ReferenceEquals(target, this))
+            return localPoint;
+
+        return target.PointFromWindow(PointToWindow(localPoint));
+    }
+
+    /// <summary>
     /// Gets whether this element and its entire visual subtree can be safely culled during rendering
     /// when its inflated <see cref="Bounds"/> do not intersect the active render clip rectangle.
     /// Override to return <see langword="false"/> for root shells or overlay hosts whose children may
@@ -852,16 +1102,35 @@ public abstract class MacElement
             return;
 
         bool hasTransform = !_renderTransform.IsIdentity;
-        if (!hasTransform && CanCullSubtreeByBounds && MacRenderCullContext.ShouldCull(Bounds, RenderCullSafetyMargin))
-            return;
+        bool hasChildTransform = HasChildCoordinateTransform;
+        if (CanCullSubtreeByBounds)
+        {
+            if (!hasTransform && !hasChildTransform)
+            {
+                if (MacRenderCullContext.ShouldCull(Bounds, RenderCullSafetyMargin))
+                    return;
+            }
+            else if (hasTransform && !hasChildTransform)
+            {
+                if (MacRenderCullContext.ShouldCull(GetTransformedBounds(), RenderCullSafetyMargin))
+                    return;
+            }
+            else if (ClipToBounds)
+            {
+                MacRect cullBounds = hasTransform ? GetTransformedBounds() : Bounds;
+                if (MacRenderCullContext.ShouldCull(cullBounds, RenderCullSafetyMargin))
+                    return;
+            }
+        }
 
         bool saved = false;
-        MacRenderCullScope cullScope = default;
+        MacRenderCullScope transformCullScope = default;
+        MacRenderCullScope clipCullScope = default;
         try
         {
             if (hasTransform)
             {
-                cullScope = MacRenderCullContext.SuspendCulling();
+                transformCullScope = MacRenderCullContext.SuspendCulling();
                 canvas.Save();
                 saved = true;
                 _renderTransform.ApplyToCanvas(canvas, GetRenderTransformOriginPoint());
@@ -875,16 +1144,19 @@ public abstract class MacElement
                     saved = true;
                 }
                 canvas.ClipRect(Bounds);
+                clipCullScope = MacRenderCullContext.PushClipRect(Bounds);
             }
 
             OnRender(canvas);
+
             RenderChildren(canvas);
         }
         finally
         {
+            clipCullScope.Dispose();
             if (saved)
                 canvas.Restore();
-            cullScope.Dispose();
+            transformCullScope.Dispose();
         }
     }
 
@@ -921,12 +1193,13 @@ public abstract class MacElement
     }
 
     /// <summary>
-    /// Performs top-down hit testing at the specified point in window coordinates,
-    /// inverting <see cref="RenderTransform"/> and respecting reverse <see cref="ZIndex"/> order.
+    /// Performs top-down hit testing at the specified point in this element's parent coordinate space,
+    /// checking visibility, hit-test visibility, and inverting <see cref="RenderTransform"/> before
+    /// delegating to <see cref="HitTestCore"/>.
     /// </summary>
-    public virtual MacElement? HitTest(MacPoint point)
+    public MacElement? HitTest(MacPoint point)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty)
+        if (!IsVisible || !IsHitTestVisible)
             return null;
 
         MacPoint localPoint = point;
@@ -936,30 +1209,53 @@ public abstract class MacElement
                 return null;
         }
 
-        if (!Bounds.Contains(localPoint))
+        return HitTestCore(localPoint);
+    }
+
+    /// <summary>
+    /// Performs local-space hit testing after <see cref="HitTest"/> has checked visibility and inverted
+    /// <see cref="RenderTransform"/>. Iterates children in reverse <see cref="ZIndex"/> order (applying
+    /// <see cref="TransformPointToChild"/> when <see cref="HasChildCoordinateTransform"/> is <see langword="true"/>)
+    /// before checking <see cref="Bounds"/> and <see cref="HitTestSelf"/>.
+    /// </summary>
+    protected virtual MacElement? HitTestCore(MacPoint localPoint)
+    {
+        if (ClipToBounds && (Bounds.IsEmpty || !Bounds.Contains(localPoint)))
             return null;
 
-        if (!HasNonZeroChildZIndex())
+        if (_children.Count > 0)
         {
-            for (int i = _children.Count - 1; i >= 0; i--)
+            bool hasChildTransform = HasChildCoordinateTransform;
+            if (!HasNonZeroChildZIndex())
             {
-                MacElement? hit = _children[i].HitTest(localPoint);
-                if (hit != null)
-                    return hit;
+                for (int i = _children.Count - 1; i >= 0; i--)
+                {
+                    MacElement child = _children[i];
+                    MacPoint childPoint = hasChildTransform
+                        ? TransformPointToChild(child, localPoint)
+                        : localPoint;
+                    MacElement? hit = child.HitTest(childPoint);
+                    if (hit != null)
+                        return hit;
+                }
             }
-        }
-        else
-        {
-            MacElement[] ordered = GetZOrderedChildrenSnapshot();
-            for (int i = ordered.Length - 1; i >= 0; i--)
+            else
             {
-                MacElement? hit = ordered[i].HitTest(localPoint);
-                if (hit != null)
-                    return hit;
+                MacElement[] ordered = GetZOrderedChildrenSnapshot();
+                for (int i = ordered.Length - 1; i >= 0; i--)
+                {
+                    MacElement child = ordered[i];
+                    MacPoint childPoint = hasChildTransform
+                        ? TransformPointToChild(child, localPoint)
+                        : localPoint;
+                    MacElement? hit = child.HitTest(childPoint);
+                    if (hit != null)
+                        return hit;
+                }
             }
         }
 
-        return HitTestSelf(localPoint) ? this : null;
+        return !Bounds.IsEmpty && Bounds.Contains(localPoint) && HitTestSelf(localPoint) ? this : null;
     }
 
     private MacPoint GetRenderTransformOriginPoint() =>
@@ -1017,12 +1313,90 @@ public abstract class MacElement
     }
 
     /// <summary>
+    /// Transforms and optionally clips a child's dirty rectangle into this parent's local coordinate space
+    /// during <see cref="InvalidateVisual(MacRect?)"/> propagation.
+    /// Returns <see langword="false"/> if the resulting dirty rectangle is completely clipped off-screen
+    /// so visual invalidation stops cleanly without forcing a full-window repaint.
+    /// </summary>
+    protected internal virtual bool TransformChildDirtyRect(MacElement child, ref MacRect dirtyRect)
+    {
+        if (HasChildCoordinateTransform)
+        {
+            dirtyRect = TransformRectFromChild(child, dirtyRect);
+            if (dirtyRect.IsEmpty)
+                return false;
+        }
+
+        if (ClipToBounds && !Bounds.IsEmpty)
+        {
+            dirtyRect = dirtyRect.Intersect(Bounds);
+            if (dirtyRect.IsEmpty)
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Requests a partial or full repaint and propagates <paramref name="dirtyBounds"/> up to the owning
-    /// window root. Passing <see langword="null"/> or an empty rectangle marks the entire viewport dirty.
+    /// window root, transforming non-empty rectangles through <see cref="RenderTransform"/> and each
+    /// parent's <see cref="TransformChildDirtyRect"/>. Passing <see langword="null"/> or an empty rectangle
+    /// marks the entire viewport dirty.
     /// </summary>
     public virtual void InvalidateVisual(MacRect? dirtyBounds)
     {
-        Parent?.InvalidateVisual(dirtyBounds);
+        MacElement? parent = Parent;
+        if (parent == null)
+            return;
+
+        if (!dirtyBounds.HasValue || dirtyBounds.Value.IsEmpty)
+        {
+            parent.InvalidateVisual(dirtyBounds);
+            return;
+        }
+
+        MacRect rect = dirtyBounds.Value;
+        if (!_renderTransform.IsIdentity)
+        {
+            rect = TransformRectByRenderTransform(rect, _renderTransform, GetRenderTransformOriginPoint());
+            if (rect.IsEmpty)
+                return;
+        }
+
+        if (!parent.TransformChildDirtyRect(this, ref rect) || rect.IsEmpty)
+            return;
+
+        parent.InvalidateVisual(rect);
+    }
+
+    private static MacRect TransformRectByRenderTransform(MacRect rect, MacTransform2D transform, MacPoint origin)
+    {
+        MacPoint p0 = transform.TransformPoint(new MacPoint(rect.Left, rect.Top), origin);
+        MacPoint p1 = transform.TransformPoint(new MacPoint(rect.Right, rect.Top), origin);
+        MacPoint p2 = transform.TransformPoint(new MacPoint(rect.Right, rect.Bottom), origin);
+        MacPoint p3 = transform.TransformPoint(new MacPoint(rect.Left, rect.Bottom), origin);
+
+        float minX = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
+        float minY = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));
+        float maxX = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
+        float maxY = Math.Max(Math.Max(p0.Y, p1.Y), Math.Max(p2.Y, p3.Y));
+
+        return new MacRect(minX, minY, Math.Max(0f, maxX - minX), Math.Max(0f, maxY - minY));
+    }
+
+    private MacRect TransformRectFromChild(MacElement child, MacRect rect)
+    {
+        MacPoint p0 = TransformPointFromChild(child, new MacPoint(rect.Left, rect.Top));
+        MacPoint p1 = TransformPointFromChild(child, new MacPoint(rect.Right, rect.Top));
+        MacPoint p2 = TransformPointFromChild(child, new MacPoint(rect.Right, rect.Bottom));
+        MacPoint p3 = TransformPointFromChild(child, new MacPoint(rect.Left, rect.Bottom));
+
+        float minX = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
+        float minY = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));
+        float maxX = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
+        float maxY = Math.Max(Math.Max(p0.Y, p1.Y), Math.Max(p2.Y, p3.Y));
+
+        return new MacRect(minX, minY, Math.Max(0f, maxX - minX), Math.Max(0f, maxY - minY));
     }
 
     /// <summary>
@@ -1337,216 +1711,5 @@ public abstract class MacElement
 
     public virtual void OnAnimationTick(double deltaTime)
     {
-    }
-}
-
-/// <summary>
-/// Zero-allocation stack-resident scope restoring thread-local render culling state on disposal.
-/// </summary>
-internal readonly struct MacRenderCullScope : IDisposable
-{
-    private readonly bool _isActive;
-    private readonly bool _hasPreviousClip;
-    private readonly MacRect _previousClip;
-    private readonly bool _wasSuspended;
-    private readonly bool _wasFrameActive;
-    private readonly bool _wasPartialDirtyClip;
-    private readonly bool _restoreCulledCount;
-    private readonly int _previousCulledCount;
-
-    internal MacRenderCullScope(
-        bool isActive,
-        bool hasPreviousClip,
-        MacRect previousClip,
-        bool wasSuspended,
-        bool wasFrameActive,
-        bool wasPartialDirtyClip = false,
-        bool restoreCulledCount = false,
-        int previousCulledCount = 0)
-    {
-        _isActive = isActive;
-        _hasPreviousClip = hasPreviousClip;
-        _previousClip = previousClip;
-        _wasSuspended = wasSuspended;
-        _wasFrameActive = wasFrameActive;
-        _wasPartialDirtyClip = wasPartialDirtyClip;
-        _restoreCulledCount = restoreCulledCount;
-        _previousCulledCount = previousCulledCount;
-    }
-
-    public void Dispose()
-    {
-        if (_isActive)
-        {
-            MacRenderCullContext.Restore(
-                _hasPreviousClip,
-                _previousClip,
-                _wasSuspended,
-                _wasFrameActive,
-                _wasPartialDirtyClip,
-                _restoreCulledCount,
-                _previousCulledCount);
-        }
-    }
-}
-
-/// <summary>
-/// Zero-allocation thread-local render culling context tracking the active window/viewport clip
-/// rectangle and skipping offscreen visual subtrees during <see cref="MacElement.Render"/>.
-/// </summary>
-internal static class MacRenderCullContext
-{
-    [ThreadStatic] private static bool _isFrameActive;
-    [ThreadStatic] private static bool _hasActiveClip;
-    [ThreadStatic] private static MacRect _activeClipRect;
-    [ThreadStatic] private static bool _isSuspended;
-    [ThreadStatic] private static bool _isPartialDirtyClip;
-    [ThreadStatic] private static int _culledCount;
-
-    internal static MacRect? ActiveClipRect => _hasActiveClip ? _activeClipRect : (MacRect?)null;
-
-    internal static bool IsSuspended => _isSuspended;
-
-    internal static bool IsPartialDirtyClip => _isPartialDirtyClip;
-
-    internal static int CulledCount => _culledCount;
-
-    internal static MacRenderCullScope BeginFrame(MacRect initialClip, bool isPartialDirtyClip = false)
-    {
-        var scope = new MacRenderCullScope(
-            isActive: true,
-            hasPreviousClip: _hasActiveClip,
-            previousClip: _activeClipRect,
-            wasSuspended: _isSuspended,
-            wasFrameActive: _isFrameActive,
-            wasPartialDirtyClip: _isPartialDirtyClip,
-            restoreCulledCount: true,
-            previousCulledCount: _culledCount);
-
-        _culledCount = 0;
-        _isSuspended = false;
-        _isPartialDirtyClip = isPartialDirtyClip;
-        if (!initialClip.IsEmpty)
-        {
-            _activeClipRect = initialClip;
-            _hasActiveClip = true;
-            _isFrameActive = true;
-        }
-        else
-        {
-            _activeClipRect = MacRect.Empty;
-            _hasActiveClip = false;
-            _isFrameActive = false;
-        }
-
-        return scope;
-    }
-
-    internal static int ResetAndBeginFrame(MacRect initialClip, bool isPartialDirtyClip = false)
-    {
-        _culledCount = 0;
-        _isSuspended = false;
-        _isPartialDirtyClip = isPartialDirtyClip;
-        if (!initialClip.IsEmpty)
-        {
-            _activeClipRect = initialClip;
-            _hasActiveClip = true;
-            _isFrameActive = true;
-        }
-        else
-        {
-            _activeClipRect = MacRect.Empty;
-            _hasActiveClip = false;
-            _isFrameActive = false;
-        }
-
-        return 0;
-    }
-
-    internal static int EndFrame()
-    {
-        int count = _culledCount;
-        _culledCount = 0;
-        _isFrameActive = false;
-        _hasActiveClip = false;
-        _activeClipRect = MacRect.Empty;
-        _isSuspended = false;
-        _isPartialDirtyClip = false;
-        return count;
-    }
-
-    internal static MacRenderCullScope PushClipRect(MacRect clipRect)
-    {
-        if (_isSuspended)
-            return default;
-
-        var scope = new MacRenderCullScope(
-            isActive: true,
-            hasPreviousClip: _hasActiveClip,
-            previousClip: _activeClipRect,
-            wasSuspended: _isSuspended,
-            wasFrameActive: _isFrameActive,
-            wasPartialDirtyClip: _isPartialDirtyClip);
-
-        _activeClipRect = _hasActiveClip ? _activeClipRect.Intersect(clipRect) : clipRect;
-        _hasActiveClip = true;
-        _isFrameActive = true;
-        return scope;
-    }
-
-    internal static MacRenderCullScope SuspendCulling()
-    {
-        if (_isSuspended)
-            return default;
-
-        var scope = new MacRenderCullScope(
-            isActive: true,
-            hasPreviousClip: _hasActiveClip,
-            previousClip: _activeClipRect,
-            wasSuspended: _isSuspended,
-            wasFrameActive: _isFrameActive,
-            wasPartialDirtyClip: _isPartialDirtyClip);
-
-        _isSuspended = true;
-        return scope;
-    }
-
-    internal static bool ShouldCull(MacRect bounds, float safetyMargin)
-    {
-        if (!_isFrameActive || _isSuspended || !_hasActiveClip)
-            return false;
-
-        if (_activeClipRect.IsEmpty)
-        {
-            _culledCount++;
-            return true;
-        }
-
-        MacRect padded = bounds.Inflate(safetyMargin, safetyMargin);
-        if (!padded.IntersectsWith(_activeClipRect))
-        {
-            _culledCount++;
-            return true;
-        }
-
-        return false;
-    }
-
-    internal static void Restore(
-        bool hasPreviousClip,
-        MacRect previousClip,
-        bool wasSuspended,
-        bool wasFrameActive,
-        bool wasPartialDirtyClip,
-        bool restoreCulledCount,
-        int previousCulledCount)
-    {
-        _hasActiveClip = hasPreviousClip;
-        _activeClipRect = previousClip;
-        _isSuspended = wasSuspended;
-        _isFrameActive = wasFrameActive;
-        _isPartialDirtyClip = wasPartialDirtyClip;
-        if (restoreCulledCount)
-            _culledCount = previousCulledCount;
     }
 }

@@ -376,9 +376,9 @@ public class MacTourOverlay : MacElement
         }
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || !_isActive || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || !_isActive || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_popoverRect.IsEmpty)
@@ -386,19 +386,19 @@ public class MacTourOverlay : MacElement
 
         if (_nextButton.IsVisible)
         {
-            MacElement? hit = _nextButton.HitTest(point);
+            MacElement? hit = _nextButton.HitTest(localPoint);
             if (hit != null) return hit;
         }
 
         if (_backButton.IsVisible)
         {
-            MacElement? hit = _backButton.HitTest(point);
+            MacElement? hit = _backButton.HitTest(localPoint);
             if (hit != null) return hit;
         }
 
         if (_skipButton.IsVisible)
         {
-            MacElement? hit = _skipButton.HitTest(point);
+            MacElement? hit = _skipButton.HitTest(localPoint);
             if (hit != null) return hit;
         }
 

@@ -301,15 +301,15 @@ public sealed class MacCarousel : MacElement
         InvalidateVisual();
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         // 1. Pips pager overlay gets top priority
         if (_showPips && _pipsPager.IsVisible && _slides.Count > 1)
         {
-            MacElement? pipsHit = _pipsPager.HitTest(point);
+            MacElement? pipsHit = _pipsPager.HitTest(localPoint);
             if (pipsHit != null)
                 return pipsHit;
         }
@@ -317,18 +317,18 @@ public sealed class MacCarousel : MacElement
         // 2. Frosted circular navigation arrows take priority over underlying slide content
         if (ShouldRenderArrows())
         {
-            if (IsPointInCircle(point, GetLeftArrowRect()) || IsPointInCircle(point, GetRightArrowRect()))
+            if (IsPointInCircle(localPoint, GetLeftArrowRect()) || IsPointInCircle(localPoint, GetRightArrowRect()))
                 return this;
         }
 
         // 3. Active slide child inside clipped viewport
         MacRect viewport = GetViewportRect();
-        if (viewport.Contains(point) && _selectedIndex >= 0 && _selectedIndex < _slides.Count)
+        if (viewport.Contains(localPoint) && _selectedIndex >= 0 && _selectedIndex < _slides.Count)
         {
             MacElement activeSlide = _slides[_selectedIndex];
             if (activeSlide.IsVisible)
             {
-                MacElement? slideHit = activeSlide.HitTest(point);
+                MacElement? slideHit = activeSlide.HitTest(localPoint);
                 if (slideHit != null)
                     return slideHit;
             }

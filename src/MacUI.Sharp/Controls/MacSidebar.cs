@@ -409,8 +409,6 @@ public class MacSidebar : MacElement
 
             if (isSelected)
             {
-                DrawFocusRing(canvas, rect, cornerRadius);
-
                 if (theme.IsLiquidGlass)
                 {
                     MacColor glassFill = theme.IsDark
@@ -438,6 +436,23 @@ public class MacSidebar : MacElement
                         new MacCornerRadius(cornerRadius),
                         new MacSolidBrush(ApplyElementOpacity(pillFill)),
                         squircle: true);
+                }
+
+                // Inset focus ring drawn inside the selected item rect (clamped to Bounds)
+                // so ClipToBounds never clips the halo at the sidebar edges.
+                if (IsFocused && IsEffectivelyEnabled && ShowFocusRing && IsFocusable && IsFocusVisible)
+                {
+                    MacRect focusRect = rect.Intersect(Bounds).Deflate(1.5f);
+                    if (!focusRect.IsEmpty)
+                    {
+                        canvas.DrawRoundRect(
+                            focusRect,
+                            new MacCornerRadius(Math.Max(0f, cornerRadius - 1.5f)),
+                            fill: null,
+                            stroke: ApplyElementOpacity(theme.FocusRingColor),
+                            strokeWidth: 3f,
+                            squircle: true);
+                    }
                 }
             }
             else if (isPressed || isHovered)

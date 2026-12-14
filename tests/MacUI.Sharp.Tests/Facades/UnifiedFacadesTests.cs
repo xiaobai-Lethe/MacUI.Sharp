@@ -203,8 +203,9 @@ public sealed class UnifiedFacadesTests : IDisposable
 
         Assert.True(MacUIContext.IsRegistered);
         Assert.Same(root, MacUIContext.Root);
-        Assert.IsType<MacFeedbackHost>(root.Content);
-        var host = (MacFeedbackHost)root.Content!;
+        Assert.IsType<MacCard>(root.Content);
+        Assert.IsType<MacFeedbackHost>(root.FeedbackOverlay);
+        var host = (MacFeedbackHost)root.FeedbackOverlay!;
         Assert.False(host.HasActiveAnimation);
 
         // 1. Toasts (MacMessage)

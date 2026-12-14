@@ -253,6 +253,9 @@ public class MacTabView : MacElement
 
         UpdateTabVisibility();
 
+        if (canAnimate && !Bounds.IsEmpty)
+            ArrangeOutgoingTab(ComputeContentRect(Bounds));
+
         if (syncHeader)
             _segmentedHeader.Select(newIndex);
 
@@ -333,6 +336,13 @@ public class MacTabView : MacElement
         base.InvalidateMeasure();
     }
 
+    public override void InvalidateArrange()
+    {
+        if (_renderingOutgoingTab)
+            return;
+        base.InvalidateArrange();
+    }
+
     public override void InvalidateVisual(MacRect? dirtyBounds)
     {
         if (_renderingOutgoingTab)
@@ -384,14 +394,14 @@ public class MacTabView : MacElement
         }
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_segmentedHeader.IsVisible)
         {
-            MacElement? headerHit = _segmentedHeader.HitTest(point);
+            MacElement? headerHit = _segmentedHeader.HitTest(localPoint);
             if (headerHit != null)
                 return headerHit;
         }
@@ -399,12 +409,12 @@ public class MacTabView : MacElement
         MacTabItem? active = SelectedTab;
         if (active != null && active.Content.IsVisible)
         {
-            MacElement? contentHit = active.Content.HitTest(point);
+            MacElement? contentHit = active.Content.HitTest(localPoint);
             if (contentHit != null)
                 return contentHit;
         }
 
-        return HitTestSelf(point) ? this : null;
+        return HitTestSelf(localPoint) ? this : null;
     }
 
     private void UpdateTabVisibility()
@@ -450,7 +460,7 @@ public class MacTabView : MacElement
     protected override void ArrangeOverride(MacRect bounds)
     {
         MacRect inner = bounds.Deflate(Padding);
-        float headerH = _segmentedHeader.DesiredSize.Height;
+        float headerH = _segmentedHeader.IsVisible ? _segmentedHeader.DesiredSize.Height : 0f;
         float headerW = _centerHeader
             ? Math.Min(inner.Width, _segmentedHeader.DesiredSize.Width)
             : inner.Width;
@@ -460,12 +470,60 @@ public class MacTabView : MacElement
 
         _segmentedHeader.Arrange(new MacRect(headerX, inner.Y, headerW, headerH));
 
+        MacRect contentRect = ComputeContentRect(bounds);
         MacTabItem? active = SelectedTab;
         if (active != null && active.Content.IsVisible)
         {
-            float contentY = inner.Y + headerH + _headerSpacing;
-            float contentH = Math.Max(0f, inner.Bottom - contentY);
-            active.Content.Arrange(new MacRect(inner.X, contentY, inner.Width, contentH));
+            active.Content.Arrange(contentRect);
+        }
+
+        ArrangeOutgoingTab(contentRect);
+    }
+
+    private MacRect ComputeContentRect(MacRect bounds)
+    {
+        MacRect inner = bounds.Deflate(Padding);
+        float headerH = _segmentedHeader.IsVisible
+            ? (!_segmentedHeader.Bounds.IsEmpty ? _segmentedHeader.Bounds.Height : _segmentedHeader.DesiredSize.Height)
+            : 0f;
+        float contentY = inner.Y + headerH + (headerH > 0f ? _headerSpacing : 0f);
+        float contentH = Math.Max(0f, inner.Bottom - contentY);
+        return new MacRect(inner.X, contentY, inner.Width, contentH);
+    }
+
+    private void ArrangeOutgoingTab(MacRect contentRect)
+    {
+        if (!_isContentTransitioning ||
+            _outgoingTabIndex < 0 ||
+            _outgoingTabIndex >= _tabs.Count ||
+            _outgoingTabIndex == _selectedIndex ||
+            contentRect.IsEmpty)
+        {
+            return;
+        }
+
+        MacElement outgoing = _tabs[_outgoingTabIndex].Content;
+        if (ContainsNativeHost(outgoing))
+            return;
+
+        if (!outgoing.Bounds.IsEmpty && ApproximatelyRect(outgoing.Bounds, contentRect))
+            return;
+
+        bool wasVisible = outgoing.IsVisible;
+        _renderingOutgoingTab = true;
+        try
+        {
+            if (!wasVisible)
+                outgoing.IsVisible = true;
+
+            outgoing.Measure(contentRect.Size);
+            outgoing.Arrange(contentRect);
+        }
+        finally
+        {
+            if (!wasVisible)
+                outgoing.IsVisible = false;
+            _renderingOutgoingTab = false;
         }
     }
 
@@ -478,13 +536,7 @@ public class MacTabView : MacElement
             _segmentedHeader.Render(canvas);
         }
 
-        MacRect inner = Bounds.Deflate(Padding);
-        float headerH = _segmentedHeader.IsVisible
-            ? (!_segmentedHeader.Bounds.IsEmpty ? _segmentedHeader.Bounds.Height : _segmentedHeader.DesiredSize.Height)
-            : 0f;
-        float contentY = inner.Y + headerH + (headerH > 0f ? _headerSpacing : 0f);
-        float contentH = Math.Max(0f, inner.Bottom - contentY);
-        MacRect contentRect = new(inner.X, contentY, inner.Width, contentH);
+        MacRect contentRect = ComputeContentRect(Bounds);
 
         if (contentRect.IsEmpty)
             return;
@@ -495,6 +547,7 @@ public class MacTabView : MacElement
         try
         {
             canvas.ClipRect(contentRect);
+            using MacRenderCullScope clipScope = MacRenderCullContext.PushClipRect(contentRect);
 
             if (!_isContentTransitioning)
             {
@@ -535,7 +588,7 @@ public class MacTabView : MacElement
                 transform.OutgoingOpacity > 0.001f)
             {
                 MacElement outgoing = _tabs[_outgoingTabIndex].Content;
-                if (!ContainsNativeHost(outgoing))
+                if (!ContainsNativeHost(outgoing) && !outgoing.Bounds.IsEmpty)
                 {
                     bool renderedFromSnapshot = false;
                     if (snapshotProvider != null)
@@ -547,14 +600,7 @@ public class MacTabView : MacElement
                             try
                             {
                                 if (!wasVisible)
-                                {
                                     outgoing.IsVisible = true;
-                                    if (outgoing.Bounds.IsEmpty || !ApproximatelyRect(outgoing.Bounds, contentRect))
-                                    {
-                                        outgoing.Measure(contentRect.Size);
-                                        outgoing.Arrange(contentRect);
-                                    }
-                                }
 
                                 _outgoingTabSnapshot = snapshotProvider.CaptureSnapshot(contentRect, c => outgoing.Render(c));
                                 if (_outgoingTabSnapshot != null)
@@ -596,14 +642,7 @@ public class MacTabView : MacElement
                         try
                         {
                             if (!wasVisible)
-                            {
                                 outgoing.IsVisible = true;
-                                if (outgoing.Bounds.IsEmpty || !ApproximatelyRect(outgoing.Bounds, contentRect))
-                                {
-                                    outgoing.Measure(contentRect.Size);
-                                    outgoing.Arrange(contentRect);
-                                }
-                            }
 
                             MacPageTransitionEvaluator.ApplyLayerTransform(
                                 canvas,

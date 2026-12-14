@@ -631,8 +631,8 @@ public sealed class RetainedLayoutAndScrollTests
         Assert.Equal(80f, scroller.ScrollOffsetX, precision: 1);
         Assert.Equal(120f, scroller.ScrollOffsetY, precision: 1);
         Assert.False(scroller.HasActiveAnimation);
-        Assert.Equal(-80f, bigContent.Bounds.X, precision: 1);
-        Assert.Equal(-120f, bigContent.Bounds.Y, precision: 1);
+        Assert.Equal(-80f, bigContent.GetTransformedBounds().X, precision: 1);
+        Assert.Equal(-120f, bigContent.GetTransformedBounds().Y, precision: 1);
 
         // Shift + vertical wheel routes to horizontal scroll when HorizontalScrollEnabled
         var shiftWheel = new MacScrollEventArgs(new MacPoint(120f, 100f), deltaX: 0f, deltaY: -2f, MacKeyModifiers.Shift);

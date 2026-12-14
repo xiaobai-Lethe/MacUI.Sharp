@@ -202,7 +202,7 @@ public static class MacConfig
             }
 
             if (changed)
-                ReduceMotionChanged?.Invoke(value);
+                InvokeOnUiOrDirect(() => ReduceMotionChanged?.Invoke(value));
         }
     }
 
@@ -281,16 +281,24 @@ public static class MacConfig
         }
         set
         {
-            List<WindowBindingSnapshot>? targets = null;
             lock (Sync)
-            {
                 _followSystemTheme = value;
-                if (value)
-                    targets = SnapshotLiveWindowsLocked();
-            }
 
-            if (value && targets != null)
-                SyncSystemThemeFromWindows(targets);
+            if (value)
+            {
+                InvokeOnUiOrDirect(() =>
+                {
+                    List<WindowBindingSnapshot> targets;
+                    lock (Sync)
+                    {
+                        if (!_followSystemTheme)
+                            return;
+                        targets = SnapshotLiveWindowsLocked();
+                    }
+
+                    SyncSystemThemeFromWindows(targets);
+                });
+            }
         }
     }
 
@@ -475,32 +483,36 @@ public static class MacConfig
         if (theme == null)
             throw new ArgumentNullException(nameof(theme));
 
-        List<WindowBindingSnapshot>? targets = null;
         bool changed;
-
         lock (Sync)
         {
             changed = !ThemesEquivalent(_theme, theme);
             _theme = theme;
-            if (changed)
-                targets = SnapshotLiveWindowsLocked();
         }
 
         if (!changed)
             return;
 
-        if (targets != null)
+        InvokeOnUiOrDirect(() =>
         {
+            List<WindowBindingSnapshot> targets;
+            MacTheme effectiveTheme;
+            lock (Sync)
+            {
+                effectiveTheme = _theme;
+                targets = SnapshotLiveWindowsLocked();
+            }
+
             for (int i = 0; i < targets.Count; i++)
             {
                 WindowBindingSnapshot target = targets[i];
-                target.Root.Theme = theme;
+                target.Root.Theme = effectiveTheme;
                 if (target.Window != null)
-                    MacApp.TrySyncDarkTitleBar(target.Window, theme.IsDark);
+                    MacApp.TrySyncDarkTitleBar(target.Window, effectiveTheme.IsDark);
             }
-        }
 
-        ThemeChanged?.Invoke(theme);
+            ThemeChanged?.Invoke(theme);
+        });
     }
 
     /// <summary>
@@ -576,7 +588,6 @@ public static class MacConfig
     /// </summary>
     public static void SetMinimizeEffect(MacWindowMinimizeEffect effect, int? durationMs = null)
     {
-        List<WindowBindingSnapshot>? targets = null;
         int resolvedDuration;
         bool changed;
 
@@ -589,28 +600,35 @@ public static class MacConfig
             changed = _minimizeEffect != effect || _minimizeDurationMs != resolvedDuration;
             _minimizeEffect = effect;
             _minimizeDurationMs = resolvedDuration;
-
-            if (changed)
-                targets = SnapshotLiveWindowsLocked();
         }
 
         if (!changed)
             return;
 
-        if (targets != null)
+        InvokeOnUiOrDirect(() =>
         {
+            List<WindowBindingSnapshot> targets;
+            MacWindowMinimizeEffect effectiveEffect;
+            int effectiveDuration;
+            lock (Sync)
+            {
+                effectiveEffect = _minimizeEffect;
+                effectiveDuration = _minimizeDurationMs;
+                targets = SnapshotLiveWindowsLocked();
+            }
+
             for (int i = 0; i < targets.Count; i++)
             {
                 IPlatformWindow? win = targets[i].Window;
                 if (win != null)
                 {
-                    win.MinimizeEffect = effect;
-                    win.MinimizeEffectDurationMs = resolvedDuration;
+                    win.MinimizeEffect = effectiveEffect;
+                    win.MinimizeEffectDurationMs = effectiveDuration;
                 }
             }
-        }
 
-        MinimizeEffectChanged?.Invoke(effect, resolvedDuration);
+            MinimizeEffectChanged?.Invoke(effect, resolvedDuration);
+        });
     }
 
     /// <summary>
@@ -619,7 +637,6 @@ public static class MacConfig
     /// </summary>
     public static void SetMaximizeEffect(MacWindowMaximizeEffect effect, int? durationMs = null)
     {
-        List<WindowBindingSnapshot>? targets = null;
         int resolvedDuration;
         bool changed;
 
@@ -632,28 +649,35 @@ public static class MacConfig
             changed = _maximizeEffect != effect || _maximizeDurationMs != resolvedDuration;
             _maximizeEffect = effect;
             _maximizeDurationMs = resolvedDuration;
-
-            if (changed)
-                targets = SnapshotLiveWindowsLocked();
         }
 
         if (!changed)
             return;
 
-        if (targets != null)
+        InvokeOnUiOrDirect(() =>
         {
+            List<WindowBindingSnapshot> targets;
+            MacWindowMaximizeEffect effectiveEffect;
+            int effectiveDuration;
+            lock (Sync)
+            {
+                effectiveEffect = _maximizeEffect;
+                effectiveDuration = _maximizeDurationMs;
+                targets = SnapshotLiveWindowsLocked();
+            }
+
             for (int i = 0; i < targets.Count; i++)
             {
                 IPlatformWindow? win = targets[i].Window;
                 if (win != null)
                 {
-                    win.MaximizeEffect = effect;
-                    win.MaximizeEffectDurationMs = resolvedDuration;
+                    win.MaximizeEffect = effectiveEffect;
+                    win.MaximizeEffectDurationMs = effectiveDuration;
                 }
             }
-        }
 
-        MaximizeEffectChanged?.Invoke(effect, resolvedDuration);
+            MaximizeEffectChanged?.Invoke(effect, resolvedDuration);
+        });
     }
 
     /// <summary>
@@ -681,7 +705,7 @@ public static class MacConfig
         if (!changed)
             return;
 
-        PageTransitionChanged?.Invoke(kind, resolvedDuration);
+        InvokeOnUiOrDirect(() => PageTransitionChanged?.Invoke(kind, resolvedDuration));
     }
 
     /// <summary>
@@ -689,32 +713,37 @@ public static class MacConfig
     /// </summary>
     public static void SetBackdrop(MacWindowBackdropType backdrop)
     {
-        List<WindowBindingSnapshot>? targets = null;
         bool changed;
 
         lock (Sync)
         {
             changed = _backdrop != backdrop;
             _backdrop = backdrop;
-            if (changed)
-                targets = SnapshotLiveWindowsLocked();
         }
 
         if (!changed)
             return;
 
-        if (targets != null)
+        InvokeOnUiOrDirect(() =>
         {
+            List<WindowBindingSnapshot> targets;
+            MacWindowBackdropType effectiveBackdrop;
+            lock (Sync)
+            {
+                effectiveBackdrop = _backdrop;
+                targets = SnapshotLiveWindowsLocked();
+            }
+
             for (int i = 0; i < targets.Count; i++)
             {
                 WindowBindingSnapshot target = targets[i];
-                target.Root.SetBackdrop(backdrop);
+                target.Root.SetBackdrop(effectiveBackdrop);
                 if (target.Window != null && !ReferenceEquals(target.Root.AttachedWindow, target.Window))
-                    target.Window.SetBackdrop(backdrop);
+                    target.Window.SetBackdrop(effectiveBackdrop);
             }
-        }
 
-        BackdropChanged?.Invoke(backdrop);
+            BackdropChanged?.Invoke(backdrop);
+        });
     }
 
     /// <summary>
@@ -723,38 +752,43 @@ public static class MacConfig
     /// </summary>
     public static void SetPerformanceMode(MacPerformanceMode mode)
     {
-        List<WindowBindingSnapshot>? targets = null;
         bool changed;
 
         lock (Sync)
         {
             changed = _performanceMode != mode;
             _performanceMode = mode;
-            if (changed)
-                targets = SnapshotLiveWindowsLocked();
         }
 
         if (!changed)
             return;
 
-        if (targets != null)
+        InvokeOnUiOrDirect(() =>
         {
+            List<WindowBindingSnapshot> targets;
+            MacPerformanceMode effectiveMode;
+            lock (Sync)
+            {
+                effectiveMode = _performanceMode;
+                targets = SnapshotLiveWindowsLocked();
+            }
+
             for (int i = 0; i < targets.Count; i++)
             {
                 WindowBindingSnapshot target = targets[i];
                 if (target.Window is IPerformanceWindowCapability perfWin)
-                    perfWin.ApplyPerformanceMode(mode);
+                    perfWin.ApplyPerformanceMode(effectiveMode);
                 if (target.Root.AttachedWindow is IPerformanceWindowCapability rootPerfWin &&
                     !ReferenceEquals(rootPerfWin, target.Window))
                 {
-                    rootPerfWin.ApplyPerformanceMode(mode);
+                    rootPerfWin.ApplyPerformanceMode(effectiveMode);
                 }
 
                 target.Root.InvalidateVisual(null);
             }
-        }
 
-        PerformanceModeChanged?.Invoke(mode);
+            PerformanceModeChanged?.Invoke(mode);
+        });
     }
 
     /// <summary>
@@ -765,7 +799,6 @@ public static class MacConfig
     public static void SetFrameRateLimit(MacFrameRateLimitMode mode, int targetFps = 0)
     {
         int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
-        List<WindowBindingSnapshot>? targets = null;
         bool changed;
 
         lock (Sync)
@@ -773,29 +806,37 @@ public static class MacConfig
             changed = _frameRateMode != mode || _targetFps != normalizedFps;
             _frameRateMode = mode;
             _targetFps = normalizedFps;
-            if (changed)
-                targets = SnapshotLiveWindowsLocked();
         }
 
         if (!changed)
             return;
 
-        if (targets != null)
+        InvokeOnUiOrDirect(() =>
         {
+            List<WindowBindingSnapshot> targets;
+            MacFrameRateLimitMode effectiveMode;
+            int effectiveFps;
+            lock (Sync)
+            {
+                effectiveMode = _frameRateMode;
+                effectiveFps = _targetFps;
+                targets = SnapshotLiveWindowsLocked();
+            }
+
             for (int i = 0; i < targets.Count; i++)
             {
                 WindowBindingSnapshot target = targets[i];
                 if (target.Window is IPerformanceWindowCapability perfWin)
-                    perfWin.ApplyFrameRatePolicy(mode, normalizedFps);
+                    perfWin.ApplyFrameRatePolicy(effectiveMode, effectiveFps);
                 if (target.Root.AttachedWindow is IPerformanceWindowCapability rootPerfWin &&
                     !ReferenceEquals(rootPerfWin, target.Window))
                 {
-                    rootPerfWin.ApplyFrameRatePolicy(mode, normalizedFps);
+                    rootPerfWin.ApplyFrameRatePolicy(effectiveMode, effectiveFps);
                 }
             }
-        }
 
-        FrameRatePolicyChanged?.Invoke(mode, normalizedFps);
+            FrameRatePolicyChanged?.Invoke(mode, normalizedFps);
+        });
     }
 
     /// <summary>
@@ -808,77 +849,86 @@ public static class MacConfig
         if (root == null)
             throw new ArgumentNullException(nameof(root));
 
-        MacTheme currentTheme;
-        MacWindowMinimizeEffect currentEffect;
-        MacWindowMaximizeEffect currentMaxEffect;
-        MacWindowBackdropType currentBackdrop;
-        MacPerformanceMode currentPerformanceMode;
-        MacFrameRateLimitMode currentFrameRateMode;
-        int currentTargetFps;
-        int currentDuration;
-        int currentMaxDuration;
-        bool followSystemTheme;
         int id;
-
         lock (Sync)
         {
             PruneDeadEntriesLocked();
             id = ++_nextAttachmentId;
             AttachedWindows.Add(new AttachedWindowEntry(id, root, platformWindow));
-
-            currentTheme = _theme;
-            currentEffect = _minimizeEffect;
-            currentMaxEffect = _maximizeEffect;
-            currentBackdrop = _backdrop;
-            currentPerformanceMode = _performanceMode;
-            currentFrameRateMode = _frameRateMode;
-            currentTargetFps = _targetFps;
-            currentDuration = _minimizeDurationMs;
-            currentMaxDuration = _maximizeDurationMs;
-            followSystemTheme = _followSystemTheme;
         }
 
-        if (followSystemTheme)
+        InvokeOnUiOrDirect(() =>
         {
-            IPlatformWindow? candidate = platformWindow ?? root.AttachedWindow;
-            if (candidate is IAdvancedWindowCapability adv)
+            MacTheme currentTheme;
+            MacWindowMinimizeEffect currentEffect;
+            MacWindowMaximizeEffect currentMaxEffect;
+            MacWindowBackdropType currentBackdrop;
+            MacPerformanceMode currentPerformanceMode;
+            MacFrameRateLimitMode currentFrameRateMode;
+            int currentTargetFps;
+            int currentDuration;
+            int currentMaxDuration;
+            bool followSystemTheme;
+
+            lock (Sync)
             {
-                try
+                if (!IsWindowAttachedLocked(id))
+                    return;
+
+                currentTheme = _theme;
+                currentEffect = _minimizeEffect;
+                currentMaxEffect = _maximizeEffect;
+                currentBackdrop = _backdrop;
+                currentPerformanceMode = _performanceMode;
+                currentFrameRateMode = _frameRateMode;
+                currentTargetFps = _targetFps;
+                currentDuration = _minimizeDurationMs;
+                currentMaxDuration = _maximizeDurationMs;
+                followSystemTheme = _followSystemTheme;
+            }
+
+            if (followSystemTheme)
+            {
+                IPlatformWindow? candidate = platformWindow ?? root.AttachedWindow;
+                if (candidate is IAdvancedWindowCapability adv)
                 {
-                    MacThemeMode systemMode = adv.QueryCurrentSystemThemeMode();
-                    SetDarkMode(systemMode == MacThemeMode.Dark);
-                    currentTheme = Theme;
-                }
-                catch
-                {
-                    // Best-effort startup system theme detection
+                    try
+                    {
+                        MacThemeMode systemMode = adv.QueryCurrentSystemThemeMode();
+                        SetDarkMode(systemMode == MacThemeMode.Dark);
+                        currentTheme = Theme;
+                    }
+                    catch
+                    {
+                        // Best-effort startup system theme detection
+                    }
                 }
             }
-        }
 
-        root.Theme = currentTheme;
-        if (currentBackdrop != MacWindowBackdropType.None)
-            root.SetBackdrop(currentBackdrop);
-        if (platformWindow != null)
-        {
-            platformWindow.MinimizeEffect = currentEffect;
-            platformWindow.MinimizeEffectDurationMs = currentDuration;
-            platformWindow.MaximizeEffect = currentMaxEffect;
-            platformWindow.MaximizeEffectDurationMs = currentMaxDuration;
-            if (currentBackdrop != MacWindowBackdropType.None && !ReferenceEquals(root.AttachedWindow, platformWindow))
-                platformWindow.SetBackdrop(currentBackdrop);
-            if (platformWindow is IPerformanceWindowCapability perfWin)
+            root.Theme = currentTheme;
+            if (currentBackdrop != MacWindowBackdropType.None)
+                root.SetBackdrop(currentBackdrop);
+            if (platformWindow != null)
             {
-                perfWin.ApplyPerformanceMode(currentPerformanceMode);
-                perfWin.ApplyFrameRatePolicy(currentFrameRateMode, currentTargetFps);
+                platformWindow.MinimizeEffect = currentEffect;
+                platformWindow.MinimizeEffectDurationMs = currentDuration;
+                platformWindow.MaximizeEffect = currentMaxEffect;
+                platformWindow.MaximizeEffectDurationMs = currentMaxDuration;
+                if (currentBackdrop != MacWindowBackdropType.None && !ReferenceEquals(root.AttachedWindow, platformWindow))
+                    platformWindow.SetBackdrop(currentBackdrop);
+                if (platformWindow is IPerformanceWindowCapability perfWin)
+                {
+                    perfWin.ApplyPerformanceMode(currentPerformanceMode);
+                    perfWin.ApplyFrameRatePolicy(currentFrameRateMode, currentTargetFps);
+                }
+                MacApp.TrySyncDarkTitleBar(platformWindow, currentTheme.IsDark);
             }
-            MacApp.TrySyncDarkTitleBar(platformWindow, currentTheme.IsDark);
-        }
-        else if (root.AttachedWindow is IPerformanceWindowCapability rootPerfWin)
-        {
-            rootPerfWin.ApplyPerformanceMode(currentPerformanceMode);
-            rootPerfWin.ApplyFrameRatePolicy(currentFrameRateMode, currentTargetFps);
-        }
+            else if (root.AttachedWindow is IPerformanceWindowCapability rootPerfWin)
+            {
+                rootPerfWin.ApplyPerformanceMode(currentPerformanceMode);
+                rootPerfWin.ApplyFrameRatePolicy(currentFrameRateMode, currentTargetFps);
+            }
+        });
 
         return new WindowAttachmentHandle(id);
     }
@@ -903,15 +953,18 @@ public static class MacConfig
 
         MacTextMetrics.TextRenderingMode = mode;
 
-        List<WindowBindingSnapshot> targets;
-        lock (Sync)
-            targets = SnapshotLiveWindowsLocked();
-
-        for (int i = 0; i < targets.Count; i++)
+        InvokeOnUiOrDirect(() =>
         {
-            targets[i].Root.InvalidateMeasure();
-            targets[i].Root.InvalidateVisual();
-        }
+            List<WindowBindingSnapshot> targets;
+            lock (Sync)
+                targets = SnapshotLiveWindowsLocked();
+
+            for (int i = 0; i < targets.Count; i++)
+            {
+                targets[i].Root.InvalidateMeasure();
+                targets[i].Root.InvalidateVisual();
+            }
+        });
     }
 
     /// <summary>
@@ -933,7 +986,7 @@ public static class MacConfig
         }
 
         if (reduceMotionChanged)
-            ReduceMotionChanged?.Invoke(false);
+            InvokeOnUiOrDirect(() => ReduceMotionChanged?.Invoke(false));
 
         SetPageTransition(MacPageTransitionKind.SlideVertical, DefaultPageTransitionDurationSeconds);
         SetTheme(MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue));
@@ -995,17 +1048,42 @@ public static class MacConfig
 
     private static void OnLocalizationLanguageChanged(string languageCode)
     {
-        List<WindowBindingSnapshot> targets;
-        lock (Sync)
-            targets = SnapshotLiveWindowsLocked();
-
-        for (int i = 0; i < targets.Count; i++)
+        InvokeOnUiOrDirect(() =>
         {
-            targets[i].Root.InvalidateMeasure();
-            targets[i].Root.InvalidateVisual();
+            List<WindowBindingSnapshot> targets;
+            lock (Sync)
+                targets = SnapshotLiveWindowsLocked();
+
+            for (int i = 0; i < targets.Count; i++)
+            {
+                targets[i].Root.InvalidateMeasure();
+                targets[i].Root.InvalidateVisual();
+            }
+
+            LanguageChanged?.Invoke(languageCode);
+        });
+    }
+
+    private static void InvokeOnUiOrDirect(Action action)
+    {
+        if (MacDispatcher.IsBound && !MacDispatcher.CheckAccess())
+        {
+            MacDispatcher.Post(action);
+            return;
         }
 
-        LanguageChanged?.Invoke(languageCode);
+        action();
+    }
+
+    private static bool IsWindowAttachedLocked(int id)
+    {
+        for (int i = 0; i < AttachedWindows.Count; i++)
+        {
+            if (AttachedWindows[i].Id == id)
+                return true;
+        }
+
+        return false;
     }
 
     private static List<WindowBindingSnapshot> SnapshotLiveWindowsLocked()

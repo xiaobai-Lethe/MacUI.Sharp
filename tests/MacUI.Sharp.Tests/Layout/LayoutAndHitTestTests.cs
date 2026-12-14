@@ -228,7 +228,8 @@ public sealed class LayoutAndHitTestTests
         Assert.True(wheelDown.Handled);
         Assert.Equal(120f, scroller.ScrollOffsetY, precision: 2);
         Assert.Equal(120f, observedOffset, precision: 2);
-        Assert.Equal(-120f, tallContent.Bounds.Y, precision: 2);
+        Assert.Equal(0f, tallContent.Bounds.Y, precision: 2);
+        Assert.Equal(-120f, tallContent.GetTransformedBounds().Y, precision: 2);
 
         // Overshoot bottom clamps to MaxScrollOffsetY
         scroller.ScrollTo(5000f);

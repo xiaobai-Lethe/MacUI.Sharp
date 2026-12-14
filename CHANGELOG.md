@@ -4,6 +4,44 @@
 
 ---
 
+## [V0.5-RC3] (0.5.0-rc.3) — 2026-12-15
+
+**MacUI.Sharp** V0.5 架构深度治理、渲染API 质量与多屏稳定性候选版（对应 NuGet 包版本 `0.5.0-rc.3` / Architecture, Rendering API, Layout, Lifecycle, Threading & Win32 Multi-Monitor Release）：全面统一全部 26 个容器的坐标变换与命中测试体系，将 `MacScrollViewer` 升级为零重排画布平移顺滑滚动与离屏脏矩形裁剪，根治 `MacWindowRoot` 视觉树卸载泄漏并提升 `FeedbackOverlay` 至顶层，修复 Skia 渲染API 背景模糊局部重绘/软件玻璃渐变/HiDPI 颗粒纹理/SaveLayer LCD 次像素缺陷，并强化 `MacConfig` 线程安全、MVVM 跨线程绑定调度、Win32 多显示器最大化与独立浮层 DPI/TopMost 表现以及无障碍与本地化细节。
+
+### 架构与布局引擎修复（Core Architecture, Coordinate Transforms & Scrolling）
+- **统一 26 个容器的坐标变换与命中测试（`RenderTransform` / `MacViewbox` / `MacScrollViewer` / `HitTestCore`）**：
+  - 统一 `MacElement` 视觉树中 `RenderTransform`、`MacViewbox` 缩放变换与 `MacScrollViewer` 滚动偏移的全局/局部坐标换算链路，并在全部 **26 个容器控件**中对齐 `HitTestCore` 与指针/脏区/焦点边界映射，彻底消除嵌套缩放、平移、旋转或滚动后点击偏移、悬停错位与浮层锚点漂移；
+- **零重排画布平移顺滑滚动与离屏脏矩形裁剪（`MacScrollViewer`）**：
+  - 重构 `MacScrollViewer` 滚动路径为基于画布平移（Canvas Translation）的零重排（Zero-Arrange）顺滑滚动，滚动过程中不再触发整棵子树重复布局测量与排列；
+  - 同步接入视口外离屏裁剪与局部脏矩形（Dirty-Rect）精确映射，滚动容器内的脏区自动按视口边界裁切并在完全滚出屏幕时跳过无效重绘，显著降低长列表与复杂表单的滚动 CPU/GPU 开销；
+- **视觉树生命周期防泄漏与顶层反馈浮层（`MacWindowRoot` / `FeedbackOverlay`）**：
+  - 修复 `MacWindowRoot` 在动态替换内容、关闭窗口或移除子树时可能遗留子元素未收到 `DetachedFromVisualTree` 通知及事件/焦点/动画回调引用泄漏的问题；
+  - 将 `FeedbackOverlay`（全局 Toast / 通知 / 反馈层）统一提升至 `MacWindowRoot` 顶层渲染与命中管理，确保在模态遮罩、滚动视图与页面切换过渡之上始终稳定可见且不破坏下层布局。
+
+### Skia 渲染API 修复与画质提升（Skia Rendering API）
+- **背景模糊局部重绘接缝修复（Backdrop Blur Partial Repaint）**：
+  - 修复开启局部脏矩形重绘时 `Backdrop` 实时毛玻璃采样未按模糊半径（Blur Radius）向外扩张脏区边界导致的边缘撕裂、暗边与残留接缝问题，确保局部重绘像素与全量重绘完全一致；
+- **软件渲染玻璃渐变与 HiDPI 颗粒纹理校准**：
+  - 修复 CPU 软件渲染模式下液态玻璃（Liquid Glass）表面的渐变压制与高光过渡断层问题，恢复平滑自然的半透明层次；
+  - 修复高 DPI（HiDPI / Retina）缩放下毛玻璃平铺颗粒纹理（Grain）随逻辑/物理像素比例失真或过粗的问题，确保 100%–250% 缩放均呈现细腻统一的磨砂质感；
+- **`SaveLayer` 离屏层 LCD 次像素抗锯齿修复**：
+  - 修复在透明离屏 `SaveLayer`（如半透明卡片、淡入淡出与毛玻璃层）中残留 LCD ClearType 次像素混合导致文字彩边或发虚的渲染API 缺陷，自动在离屏透明合成期间安全切换灰度抗锯齿。
+
+### 线程安全、MVVM、Win32 多屏与无障碍本地化（Threading, MVVM, Win32 & Accessibility）
+- **线程安全 `MacConfig` 与 MVVM 跨线程绑定调度**：
+  - 加固 `MacConfig` 全局配置项的并发读写与通知订阅线程安全性，消除后台任务与 UI 线程并发读取/修改主题、性能或缩放配置时的竞态风险；
+  - 完善 MVVM 数据绑定与 `INotifyPropertyChanged` / 命令状态刷新在非 UI 线程触发时的自动 UI 线程调度（Dispatch），防止后台异步结果回写引发视觉树跨线程访问异常；
+- **Windows（Win32）多显示器最大化与独立 OS 浮层弹窗修复**：
+  - 修复多显示器（含不同 DPI 与非原点副屏）环境下无边框及自定义标题栏窗口最大化时的工作区边界计算与任务栏避让缺陷，杜绝副屏溢出或留白；
+  - 修复独立 OS 顶层浮层弹窗（`Win32OsPopupWindow`）在跨屏/混合 DPI 显示器定位偏移以及 `TopMost` 置顶层级同步异常的问题；
+- **无障碍（Accessibility）与本地化（Localization）修复**：
+  - 修复无障碍语义树在控件状态变更、动态移除与弹窗聚焦期间的节点属性与朗读名称同步问题，并补齐控件默认文案与多语言切换时的本地化一致性。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容，同步更新官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）包引用至 `0.5.0-rc.3`。
+
+---
+
 ## [V0.5-RC2] (0.5.0-rc.2) — 2026-12-15
 
 **MacUI.Sharp** V0.5 稳定化与全链路 P0 缺陷清零候选版（对应 NuGet 包版本 `0.5.0-rc.2` / Post-V0.5-RC P0 Stability, Rendering API & Packaging Release）：聚焦核心布局/动画/控件健壮性、Skia 渲染API 资源安全、Windows（Win32）与 Linux（X11 / 原生 Wayland）平台后端加固、`MacUI.Sharp.Desktop` 传递性打包与 NativeAOT 静态裁剪、`.NET Framework 4.8` 约 **201.5 MB** 无效跨平台原生依赖精简、Demo 交互生命周期修复，以及 `release.yml` 预发布标签 SemVer 2.0 归一化。

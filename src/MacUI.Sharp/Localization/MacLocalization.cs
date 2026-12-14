@@ -17,6 +17,7 @@ public sealed class MacLocalization
         new(StringComparer.OrdinalIgnoreCase);
 
     private string _currentLanguage = ChineseSimplified;
+    private CultureInfo _currentCulture = ResolveCulture(ChineseSimplified);
 
     /// <summary>
     /// Shared global localization instance used by built-in controls and applications.
@@ -38,6 +39,7 @@ public sealed class MacLocalization
     public MacLocalization(string initialLanguage)
     {
         _currentLanguage = NormalizeLanguageCode(initialLanguage);
+        _currentCulture = ResolveCulture(_currentLanguage);
         RegisterBuiltInDefaults();
     }
 
@@ -59,7 +61,10 @@ public sealed class MacLocalization
             {
                 changed = !string.Equals(_currentLanguage, normalized, StringComparison.OrdinalIgnoreCase);
                 if (changed)
+                {
                     _currentLanguage = normalized;
+                    _currentCulture = ResolveCulture(normalized);
+                }
             }
 
             if (changed)
@@ -145,8 +150,8 @@ public sealed class MacLocalization
     }
 
     /// <summary>
-    /// Resolves a localized string by key with automatic fallback chain:
-    /// <c>CurrentLanguage -&gt; en-US -&gt; fallback -&gt; key</c>.
+    /// Resolves a localized string by key with automatic BCP-47 fallback chain:
+    /// <c>CurrentLanguage -&gt; parent/primary language -&gt; en-US -&gt; zh-CN -&gt; fallback -&gt; key</c>.
     /// </summary>
     public string Get(string key, string? fallback = null)
     {
@@ -155,17 +160,42 @@ public sealed class MacLocalization
 
         lock (_sync)
         {
-            if (_dictionaries.TryGetValue(_currentLanguage, out Dictionary<string, string>? active) &&
-                active.TryGetValue(key, out string? found))
+            if (TryGetFromDictionaryLocked(_currentLanguage, key, out string found))
+                return found;
+
+            // Progressive BCP-47 parent-tag fallback (e.g. "zh-Hant-TW" -> "zh-Hant" -> "zh" -> "zh-CN",
+            // "en-GB" -> "en" -> "en-US", "fr-CA" -> "fr").
+            int dash = _currentLanguage.LastIndexOf('-');
+            while (dash > 0)
+            {
+                string parent = _currentLanguage.Substring(0, dash);
+                if (TryGetFromDictionaryLocked(parent, key, out found))
+                    return found;
+
+                if (parent.IndexOf('-') < 0)
+                {
+                    string canonicalPrimary = NormalizeLanguageCode(parent);
+                    if (!string.Equals(canonicalPrimary, _currentLanguage, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(canonicalPrimary, parent, StringComparison.OrdinalIgnoreCase) &&
+                        TryGetFromDictionaryLocked(canonicalPrimary, key, out found))
+                    {
+                        return found;
+                    }
+                }
+
+                dash = parent.LastIndexOf('-');
+            }
+
+            if (!string.Equals(_currentLanguage, English, StringComparison.OrdinalIgnoreCase) &&
+                TryGetFromDictionaryLocked(English, key, out found))
             {
                 return found;
             }
 
-            if (!string.Equals(_currentLanguage, English, StringComparison.OrdinalIgnoreCase) &&
-                _dictionaries.TryGetValue(English, out Dictionary<string, string>? en) &&
-                en.TryGetValue(key, out string? enFound))
+            if (!string.Equals(_currentLanguage, ChineseSimplified, StringComparison.OrdinalIgnoreCase) &&
+                TryGetFromDictionaryLocked(ChineseSimplified, key, out found))
             {
-                return enFound;
+                return found;
             }
         }
 
@@ -173,7 +203,9 @@ public sealed class MacLocalization
     }
 
     /// <summary>
-    /// Resolves a localized format template by key and formats it with <paramref name="args"/>.
+    /// Resolves a localized format template by key and formats it with <paramref name="args"/>
+    /// using the active language's <see cref="CultureInfo"/> (falling back to <see cref="CultureInfo.InvariantCulture"/>).
+    /// Malformed format templates safely return the raw template without throwing.
     /// </summary>
     public string Format(string key, params object[] args)
     {
@@ -181,7 +213,18 @@ public sealed class MacLocalization
         if (args == null || args.Length == 0)
             return template;
 
-        return string.Format(CultureInfo.InvariantCulture, template, args);
+        CultureInfo culture;
+        lock (_sync)
+            culture = _currentCulture;
+
+        try
+        {
+            return string.Format(culture, template, args);
+        }
+        catch (FormatException)
+        {
+            return template;
+        }
     }
 
     /// <summary>
@@ -242,10 +285,102 @@ public sealed class MacLocalization
         if (lower == "zh" || lower == "zh-cn" || lower == "zh-hans" || lower == "cn" || lower == "chinese")
             return ChineseSimplified;
 
-        if (lower == "en" || lower == "en-us" || lower == "en-gb" || lower == "english")
+        if (lower == "en" || lower == "en-us" || lower == "english")
             return English;
 
-        return trimmed;
+        string[] subtags = trimmed.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+        if (subtags.Length == 0)
+            return English;
+
+        bool inExtension = false;
+        for (int i = 0; i < subtags.Length; i++)
+        {
+            string tag = subtags[i];
+            if (i == 0)
+            {
+                subtags[i] = tag.ToLowerInvariant();
+            }
+            else if (inExtension)
+            {
+                subtags[i] = tag.ToLowerInvariant();
+            }
+            else if (tag.Length == 1)
+            {
+                subtags[i] = tag.ToLowerInvariant();
+                inExtension = true;
+            }
+            else if (tag.Length == 2 && IsAsciiLetters(tag))
+            {
+                subtags[i] = tag.ToUpperInvariant();
+            }
+            else if (tag.Length == 4 && IsAsciiLetters(tag))
+            {
+                subtags[i] = char.ToUpperInvariant(tag[0]) + tag.Substring(1).ToLowerInvariant();
+            }
+            else
+            {
+                subtags[i] = tag.ToLowerInvariant();
+            }
+        }
+
+        return string.Join("-", subtags);
+    }
+
+    private bool TryGetFromDictionaryLocked(string languageCode, string key, out string value)
+    {
+        if (_dictionaries.TryGetValue(languageCode, out Dictionary<string, string>? table) &&
+            table != null &&
+            table.TryGetValue(key, out string? found) &&
+            found != null)
+        {
+            value = found;
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
+    }
+
+    private static CultureInfo ResolveCulture(string languageCode)
+    {
+        if (string.IsNullOrWhiteSpace(languageCode))
+            return CultureInfo.InvariantCulture;
+
+        string candidate = languageCode;
+        while (!string.IsNullOrEmpty(candidate))
+        {
+            try
+            {
+                CultureInfo culture = CultureInfo.GetCultureInfo(candidate);
+                if (!string.IsNullOrEmpty(culture.Name))
+                    return culture;
+            }
+            catch (CultureNotFoundException)
+            {
+                // Fall back to parent BCP-47 tag before InvariantCulture.
+            }
+            catch (ArgumentException)
+            {
+                break;
+            }
+
+            int dash = candidate.LastIndexOf('-');
+            candidate = dash > 0 ? candidate.Substring(0, dash) : string.Empty;
+        }
+
+        return CultureInfo.InvariantCulture;
+    }
+
+    private static bool IsAsciiLetters(string value)
+    {
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+                return false;
+        }
+
+        return value.Length > 0;
     }
 
     private void RegisterBuiltInDefaults()

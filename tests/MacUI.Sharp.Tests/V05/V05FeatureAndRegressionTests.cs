@@ -737,14 +737,16 @@ public sealed class V05FeatureAndRegressionTests
         scrollViewer.ScrollElementIntoView(last);
         float scrolledDown = scrollViewer.ScrollOffsetY;
         Assert.True(scrolledDown > 0f);
-        Assert.True(last.Bounds.Top >= scrollViewer.Bounds.Top - 0.5f);
-        Assert.True(last.Bounds.Bottom <= scrollViewer.Bounds.Bottom + 0.5f);
+        MacRect lastVisualBounds = last.GetTransformedBounds();
+        Assert.True(lastVisualBounds.Top >= scrollViewer.Bounds.Top - 0.5f);
+        Assert.True(lastVisualBounds.Bottom <= scrollViewer.Bounds.Bottom + 0.5f);
 
         // Focusing the top item through FocusManager invokes IMacScrollIntoViewHost automatically.
         Assert.True(root.FocusManager.SetFocus(first));
         Assert.True(scrollViewer.ScrollOffsetY < scrolledDown);
-        Assert.True(first.Bounds.Top >= scrollViewer.Bounds.Top - 0.5f);
-        Assert.True(first.Bounds.Bottom <= scrollViewer.Bounds.Bottom + 0.5f);
+        MacRect firstVisualBounds = first.GetTransformedBounds();
+        Assert.True(firstVisualBounds.Top >= scrollViewer.Bounds.Top - 0.5f);
+        Assert.True(firstVisualBounds.Bottom <= scrollViewer.Bounds.Bottom + 0.5f);
     }
 
     // -------------------------------------------------------------------------

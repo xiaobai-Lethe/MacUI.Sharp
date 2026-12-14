@@ -285,14 +285,14 @@ public sealed class MacVirtualListView : MacElement
             _itemHeight);
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_scrollBar.IsVisible && _scrollBar.CanScroll)
         {
-            MacElement? barHit = _scrollBar.HitTest(point);
+            MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null)
                 return barHit;
         }
@@ -534,7 +534,7 @@ public sealed class MacVirtualListView : MacElement
         float containerRadiusVal = theme.IsLiquidGlass ? 12f : 8f;
         MacCornerRadius containerRadius = new(containerRadiusVal);
 
-        if (IsFocused && IsEnabled)
+        if (IsFocused && IsEnabled && ShowFocusRing)
         {
             MacButtonChrome.DrawFocusRing(
                 canvas,
@@ -594,26 +594,32 @@ public sealed class MacVirtualListView : MacElement
         Action<IMacCanvas, MacRect, int, bool, bool, MacTheme>? customRenderer = CustomItemRenderer;
 
         canvas.Save();
-        canvas.ClipRect(viewport);
-
         int rendered = 0;
-        for (int i = range.StartIndex; i <= range.EndIndex; i++)
+        try
         {
-            MacRect rowRect = GetRowRect(viewport, i);
-            bool isSelected = Selection.IsSelected(i);
-            bool isHovered = i == _hoveredIndex;
-            rendered++;
+            canvas.ClipRect(viewport);
 
-            if (customRenderer != null)
+            for (int i = range.StartIndex; i <= range.EndIndex; i++)
             {
-                customRenderer(canvas, rowRect, i, isSelected, isHovered, theme);
-                continue;
-            }
+                MacRect rowRect = GetRowRect(viewport, i);
+                bool isSelected = Selection.IsSelected(i);
+                bool isHovered = i == _hoveredIndex;
+                rendered++;
 
-            RenderDefaultRow(canvas, rowRect, rowCorner, rowRadius, i, isSelected, isHovered, rightContentPad, theme);
+                if (customRenderer != null)
+                {
+                    customRenderer(canvas, rowRect, i, isSelected, isHovered, theme);
+                    continue;
+                }
+
+                RenderDefaultRow(canvas, rowRect, rowCorner, rowRadius, i, isSelected, isHovered, rightContentPad, theme);
+            }
+        }
+        finally
+        {
+            canvas.Restore();
         }
 
-        canvas.Restore();
         LastRenderedRowCount = rendered;
     }
 

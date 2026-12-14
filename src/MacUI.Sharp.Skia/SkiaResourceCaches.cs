@@ -39,14 +39,18 @@ public static class SkiaResourceCaches
 
     /// <summary>
     /// Gets the process-wide cached Perlin fractal noise <see cref="SKShader"/> used for
-    /// macOS frosted-glass micro-grain overlays. Callers MUST NOT dispose the returned shader.
+    /// macOS frosted-glass micro-grain overlays, inversely scaled to <paramref name="dpiScale"/>
+    /// (bucketed to 0.25x quarter-steps with a 1.0x minimum) so HiDPI displays render crisp
+    /// 1-physical-pixel micro-grain. Callers MUST NOT dispose the returned shader.
     /// </summary>
-    public static SKShader? GetFrostedGrainShader() => FrostedGrainShaderCache.GetOrCreate();
+    public static SKShader? GetFrostedGrainShader(float dpiScale = 1f) =>
+        FrostedGrainShaderCache.GetOrCreate(dpiScale);
 }
 
 /// <summary>
-/// Thread-safe singleton cache for the Perlin fractal noise <see cref="SKShader"/> used by
-/// frosted vibrancy and Liquid Glass backdrop blur surfaces.
+/// Thread-safe cache for the Perlin fractal noise <see cref="SKShader"/> used by
+/// frosted vibrancy and Liquid Glass backdrop blur surfaces, supporting HiDPI quarter-step
+/// inverse scaling so micro-grain stays crisp at 1 physical pixel across 1x-4x displays.
 /// </summary>
 public static class FrostedGrainShaderCache
 {
@@ -65,11 +69,32 @@ public static class FrostedGrainShaderCache
     /// <summary>Seamless tile dimension in pixels for the pre-baked frosted micro-grain texture.</summary>
     public const int TileSize = 128;
 
-    private static readonly Lazy<SKShader?> SharedShader = new(
-        CreatePrebakedGrainShader,
+    private const int MinScaleQuarter = 4;   // 1.00x
+    private const int MaxScaleQuarter = 16;  // 4.00x
+    private const float ScaleQuantizationStep = 0.25f;
+
+    private static readonly Lazy<SKImage?> SharedGrainTileImage = new(
+        CreatePrebakedGrainTileImage,
         LazyThreadSafetyMode.ExecutionAndPublication);
 
-    private static SKShader? CreatePrebakedGrainShader()
+    private static readonly Lazy<SKShader?>[] ScaleBucketShaders = CreateScaleBucketLazies();
+
+    private static Lazy<SKShader?>[] CreateScaleBucketLazies()
+    {
+        int count = MaxScaleQuarter - MinScaleQuarter + 1;
+        var buckets = new Lazy<SKShader?>[count];
+        for (int i = 0; i < count; i++)
+        {
+            float bucketScale = (MinScaleQuarter + i) * ScaleQuantizationStep;
+            buckets[i] = new Lazy<SKShader?>(
+                () => CreatePrebakedGrainShader(bucketScale),
+                LazyThreadSafetyMode.ExecutionAndPublication);
+        }
+
+        return buckets;
+    }
+
+    private static SKImage? CreatePrebakedGrainTileImage()
     {
         var tileSpec = new SKPointI(TileSize, TileSize);
         using SKShader? procedural = SKShader.CreatePerlinNoiseFractalNoise(
@@ -95,37 +120,91 @@ public static class FrostedGrainShaderCache
                     IsAntialias = false
                 };
                 surface.Canvas.DrawRect(SKRect.Create(0f, 0f, TileSize, TileSize), paint);
-                using SKImage? tileImage = surface.Snapshot();
-                if (tileImage is not null)
-                {
-                    SKShader? tiledShader = SKShader.CreateImage(
-                        tileImage,
-                        SKShaderTileMode.Repeat,
-                        SKShaderTileMode.Repeat);
-                    if (tiledShader is not null)
-                        return tiledShader;
-                }
+                return surface.Snapshot();
             }
         }
         catch
         {
-            // Fall through to procedural Perlin noise shader if offscreen tile baking fails.
+            // Fall through and let shader creation use procedural Perlin noise fallback.
         }
 
-        return SKShader.CreatePerlinNoiseFractalNoise(BaseFrequencyX, BaseFrequencyY, NumOctaves, Seed);
+        return null;
+    }
+
+    private static SKShader? CreatePrebakedGrainShader(float bucketScale)
+    {
+        float safeScale = Math.Max(1f, bucketScale);
+        SKImage? tileImage = SharedGrainTileImage.Value;
+        if (tileImage is not null)
+        {
+            try
+            {
+                SKShader? tiledShader = safeScale > 1.001f
+                    ? SKShader.CreateImage(
+                        tileImage,
+                        SKShaderTileMode.Repeat,
+                        SKShaderTileMode.Repeat,
+                        SKMatrix.CreateScale(1f / safeScale, 1f / safeScale))
+                    : SKShader.CreateImage(
+                        tileImage,
+                        SKShaderTileMode.Repeat,
+                        SKShaderTileMode.Repeat);
+                if (tiledShader is not null)
+                    return tiledShader;
+            }
+            catch
+            {
+                // Fall through to procedural Perlin noise shader if tiled shader creation fails.
+            }
+        }
+
+        SKShader? fallback = SKShader.CreatePerlinNoiseFractalNoise(BaseFrequencyX, BaseFrequencyY, NumOctaves, Seed);
+        if (fallback is null || safeScale <= 1.001f)
+            return fallback;
+
+        SKShader? scaledFallback = fallback.WithLocalMatrix(SKMatrix.CreateScale(1f / safeScale, 1f / safeScale));
+        if (scaledFallback is not null)
+        {
+            fallback.Dispose();
+            return scaledFallback;
+        }
+
+        return fallback;
+    }
+
+    internal static float QuantizeDpiScale(float dpiScale, out int scaleQuarter)
+    {
+        if (float.IsNaN(dpiScale) || float.IsInfinity(dpiScale) || dpiScale <= 1f)
+        {
+            scaleQuarter = MinScaleQuarter;
+            return 1f;
+        }
+
+        float maxScale = MaxScaleQuarter * ScaleQuantizationStep;
+        float clamped = MathHelper.Clamp(dpiScale, 1f, maxScale);
+        scaleQuarter = MathHelper.Clamp(
+            (int)Math.Round(clamped * 4.0, MidpointRounding.AwayFromZero),
+            MinScaleQuarter,
+            MaxScaleQuarter);
+        return scaleQuarter * ScaleQuantizationStep;
     }
 
     /// <summary>
-    /// Gets the cached Perlin noise <see cref="SKShader"/> instance.
+    /// Gets the cached 1.0x Perlin noise <see cref="SKShader"/> instance.
     /// Callers MUST NOT dispose the returned shader.
     /// </summary>
-    public static SKShader? Shared => SharedShader.Value;
+    public static SKShader? Shared => ScaleBucketShaders[0].Value;
 
     /// <summary>
-    /// Lazily creates and returns the cached Perlin noise <see cref="SKShader"/> instance.
-    /// Callers MUST NOT dispose the returned shader.
+    /// Lazily creates and returns the cached Perlin noise <see cref="SKShader"/> instance
+    /// inversely scaled for <paramref name="dpiScale"/> (bucketed to 0.25x quarter-steps,
+    /// minimum 1.0x). Callers MUST NOT dispose the returned shader.
     /// </summary>
-    public static SKShader? GetOrCreate() => SharedShader.Value;
+    public static SKShader? GetOrCreate(float dpiScale = 1f)
+    {
+        QuantizeDpiScale(dpiScale, out int scaleQuarter);
+        return ScaleBucketShaders[scaleQuarter - MinScaleQuarter].Value;
+    }
 }
 
 /// <summary>

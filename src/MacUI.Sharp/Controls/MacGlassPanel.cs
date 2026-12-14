@@ -139,6 +139,9 @@ public class MacGlassPanel : MacElement
 
     protected override void OnRender(IMacCanvas canvas)
     {
+        if (Bounds.IsEmpty)
+            return;
+
         MacTheme theme = EffectiveTheme;
         float radius = _cornerRadius ?? Math.Max(14f, theme.CardCornerRadius);
         MacCornerRadius corner = new(radius);
@@ -149,27 +152,22 @@ public class MacGlassPanel : MacElement
             canvas.DrawShadow(Bounds, corner, theme.CardShadow, squircle: true);
         }
 
-        canvas.DrawBackdropBlur(Bounds, corner, glass, squircle: true);
+        // DrawBackdropBlur renders the backdrop blur, vibrancy tint, frosted grain,
+        // curved Squircle top specular rim, and concentric specular hairline border in a single pass.
+        MacBackdropBlurStyle effectiveGlass = glass;
+        if (!glass.TopSpecularHighlight.HasValue || EffectiveOpacity < 0.999f)
+        {
+            MacColor topRim = glass.TopSpecularHighlight
+                ?? (theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.30) : MacColor.FromRgba(255, 255, 255, 0.92));
+            effectiveGlass = glass with
+            {
+                TintColor = ApplyElementOpacity(glass.TintColor),
+                SpecularBorderColor = ApplyElementOpacity(glass.SpecularBorderColor),
+                TopSpecularHighlight = ApplyElementOpacity(topRim)
+            };
+        }
 
-        // Specular outer glass perimeter
-        canvas.DrawRoundRect(
-            Bounds,
-            corner,
-            fill: null,
-            stroke: ApplyElementOpacity(glass.SpecularBorderColor),
-            strokeWidth: glass.BorderThickness,
-            squircle: true);
-
-        // Luminous refractive top rim highlight
-        MacColor topRim = glass.TopSpecularHighlight
-            ?? (theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.30) : MacColor.FromRgba(255, 255, 255, 0.92));
-        float rimInset = Math.Min(radius, Bounds.Width * 0.22f);
-        canvas.DrawLine(
-            new MacPoint(Bounds.Left + rimInset, Bounds.Top + 0.85f),
-            new MacPoint(Bounds.Right - rimInset, Bounds.Top + 0.85f),
-            ApplyElementOpacity(topRim),
-            1.15f,
-            roundCap: true);
+        canvas.DrawBackdropBlur(Bounds, corner, effectiveGlass, squircle: true);
 
         MacRect inner = Bounds.Deflate(Padding);
         float y = inner.Y;

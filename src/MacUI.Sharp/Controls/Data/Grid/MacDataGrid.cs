@@ -790,20 +790,20 @@ public class MacDataGrid : MacElement
         InvalidateVisual();
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         // Overlay scrollbar gets hit priority over rows
         if (_scrollBar.IsVisible && _scrollBar.CanScroll)
         {
-            MacElement? barHit = _scrollBar.HitTest(point);
+            MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null)
                 return barHit;
         }
 
-        return HitTestSelf(point) ? this : null;
+        return HitTestSelf(localPoint) ? this : null;
     }
 
     public override void OnPointerMoved(MacPointerEventArgs e)
@@ -1418,8 +1418,24 @@ public class MacDataGrid : MacElement
             canvas.Restore();
         }
 
-        // 6. Crisp outer macOS hairline border & Liquid Glass top specular rim
-        MacColor borderColor = IsFocused && IsEnabled
+        // 6. Crisp outer macOS hairline border, optional inset focus ring & Liquid Glass top specular rim
+        bool showFocus = IsFocused && IsEnabled && ShowFocusRing;
+        if (showFocus)
+        {
+            MacRect focusRect = Bounds.Deflate(1.5f);
+            if (!focusRect.IsEmpty)
+            {
+                canvas.DrawRoundRect(
+                    focusRect,
+                    new MacCornerRadius(Math.Max(0f, outerRadius - 1.5f)),
+                    fill: null,
+                    stroke: ApplyElementOpacity(theme.FocusRingColor),
+                    strokeWidth: 3f,
+                    squircle: true);
+            }
+        }
+
+        MacColor borderColor = showFocus
             ? theme.AccentColor.WithOpacity(theme.IsDark ? 0.65 : 0.55)
             : (theme.IsDark
                 ? MacColor.FromRgba(255, 255, 255, theme.IsLiquidGlass ? 0.16 : 0.12)
@@ -1454,18 +1470,29 @@ public class MacDataGrid : MacElement
         {
             canvas.ClipRect(headerRect);
 
-            // Frosted vibrancy backdrop material for sticky header
-            MacBackdropBlurStyle headerGlass = new(
-                BlurRadius: theme.IsLiquidGlass ? 26f : 18f,
-                TintColor: theme.IsDark
-                    ? MacColor.FromRgba(38, 40, 46, theme.IsLiquidGlass ? 0.76 : 0.90)
-                    : MacColor.FromRgba(246, 247, 250, theme.IsLiquidGlass ? 0.80 : 0.94),
-                SpecularBorderColor: MacColor.Transparent,
-                BorderThickness: 0f,
-                NoiseOpacity: theme.IsLiquidGlass ? 0.02f : 0.01f,
-                TopSpecularHighlight: null);
+            if (theme.IsLiquidGlass)
+            {
+                // Frosted vibrancy backdrop material for sticky header
+                MacBackdropBlurStyle headerGlass = new(
+                    BlurRadius: 26f,
+                    TintColor: ApplyElementOpacity(theme.IsDark
+                        ? MacColor.FromRgba(38, 40, 46, 0.76)
+                        : MacColor.FromRgba(246, 247, 250, 0.80)),
+                    SpecularBorderColor: MacColor.Transparent,
+                    BorderThickness: 0f,
+                    NoiseOpacity: 0.02f,
+                    TopSpecularHighlight: null);
 
-            canvas.DrawBackdropBlur(headerRect, MacCornerRadius.Zero, headerGlass, squircle: false);
+                canvas.DrawBackdropBlur(headerRect, MacCornerRadius.Zero, headerGlass, squircle: false);
+            }
+            else
+            {
+                // Opaque Classic mode: use a solid header fill directly (avoids per-frame backdrop blur readback)
+                MacColor solidHeaderBg = theme.IsDark
+                    ? MacColor.FromRgb(38, 40, 46)
+                    : MacColor.FromRgb(246, 247, 250);
+                canvas.DrawRect(headerRect, new MacSolidBrush(ApplyElementOpacity(solidHeaderBg)));
+            }
 
             // Subtle vertical Apple sheen gradient over frosted header
             MacColor topSheen = theme.IsDark
@@ -1797,13 +1824,16 @@ public class MacDataGrid : MacElement
         MacCornerRadius corner = new(radius);
 
         // Translucent macOS focus halo
-        canvas.DrawRoundRect(
-            editorBox.Inflate(1.5f, 1.5f),
-            new MacCornerRadius(radius + 1.5f),
-            fill: null,
-            stroke: ApplyElementOpacity(theme.FocusRingColor),
-            strokeWidth: 2.5f,
-            squircle: true);
+        if (ShowFocusRing)
+        {
+            canvas.DrawRoundRect(
+                editorBox.Inflate(1.5f, 1.5f),
+                new MacCornerRadius(radius + 1.5f),
+                fill: null,
+                stroke: ApplyElementOpacity(theme.FocusRingColor),
+                strokeWidth: 2.5f,
+                squircle: true);
+        }
 
         // Recessed input well
         canvas.DrawRoundRect(

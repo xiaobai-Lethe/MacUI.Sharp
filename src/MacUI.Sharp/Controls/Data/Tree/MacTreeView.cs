@@ -895,19 +895,19 @@ public class MacTreeView : MacElement
         return index >= 0 && index < _visibleRows.Count ? index : -1;
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_scrollBar.IsVisible && _scrollBar.CanScroll)
         {
-            MacElement? barHit = _scrollBar.HitTest(point);
+            MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null)
                 return barHit;
         }
 
-        return this;
+        return HitTestSelf(localPoint) ? this : null;
     }
 
     public override void OnPointerMoved(MacPointerEventArgs e)
@@ -1347,7 +1347,7 @@ public class MacTreeView : MacElement
 
         if (_showContainerChrome)
         {
-            if (IsFocused && IsEnabled)
+            if (IsFocused && IsEnabled && ShowFocusRing)
             {
                 MacButtonChrome.DrawFocusRing(
                     canvas,

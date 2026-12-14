@@ -33,6 +33,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
     private readonly Func<float> _dpiScaleProvider;
     private readonly Func<MacPerformanceMode> _performanceModeProvider;
     private readonly Action<Win32OsPopupWindow>? _onDisposed;
+    private readonly bool _enablePerMonitorDpi;
     private readonly IntPtr _hInstance;
     private readonly int _uiThreadId;
     private readonly object _pinSync = new();
@@ -66,6 +67,8 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
     private bool _hasPointerCapture;
     private bool _releasingCaptureInternally;
     private bool _isRendering;
+    private bool _inDpiChanged;
+    private int _dpiChangesInCurrentRender;
     private volatile bool _needsRender;
     private volatile bool _disposed;
 
@@ -74,12 +77,14 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         Func<float> dpiScaleProvider,
         Func<MacPerformanceMode> performanceModeProvider,
         MacRect dipBoundsRelativeToOwner,
-        Action<Win32OsPopupWindow>? onDisposed = null)
+        Action<Win32OsPopupWindow>? onDisposed = null,
+        bool enablePerMonitorDpi = true)
     {
         _ownerHwnd = ownerHwnd;
         _dpiScaleProvider = dpiScaleProvider ?? (() => 1f);
         _performanceModeProvider = performanceModeProvider ?? (() => MacPerformanceMode.Balanced);
         _onDisposed = onDisposed;
+        _enablePerMonitorDpi = enablePerMonitorDpi;
         _boundsRelativeToOwner = SanitizeBounds(dipBoundsRelativeToOwner);
         _hInstance = Win32Native.GetModuleHandleW(null);
         _uiThreadId = Environment.CurrentManagedThreadId;
@@ -121,6 +126,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
         if (_isVisible)
         {
+            SyncTopMostWithOwner(forceRaiseIfTopMost: false);
             if (_isRendering)
                 _needsRender = true;
             else
@@ -128,14 +134,16 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         }
         else
         {
+            IntPtr insertAfter = ResolveDesiredZOrderInsertAfter(forceRaiseIfTopMost: false, out bool changeZOrder);
+            uint flags = Win32Native.SWP_NOACTIVATE | (changeZOrder ? 0u : Win32Native.SWP_NOZORDER);
             Win32Native.SetWindowPos(
                 _hwnd,
-                IntPtr.Zero,
+                insertAfter,
                 _screenX,
                 _screenY,
                 _pixelWidth,
                 _pixelHeight,
-                Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+                flags);
         }
     }
 
@@ -147,6 +155,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         ComputePhysicalGeometry();
         _isVisible = true;
         _needsRender = false;
+        SyncTopMostWithOwner(forceRaiseIfTopMost: true);
 
         // Upload premultiplied alpha frame BEFORE showing the layered popup to guarantee zero flicker.
         RenderAndPresent();
@@ -200,6 +209,44 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
             return;
 
         DismissRequested?.Invoke();
+    }
+
+    internal void SyncTopMostWithOwner(bool forceRaiseIfTopMost = false)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        IntPtr insertAfter = ResolveDesiredZOrderInsertAfter(forceRaiseIfTopMost, out bool changeZOrder);
+        if (!changeZOrder)
+            return;
+
+        Win32Native.SetWindowPos(
+            _hwnd,
+            insertAfter,
+            0,
+            0,
+            0,
+            0,
+            Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_NOACTIVATE);
+    }
+
+    private IntPtr ResolveDesiredZOrderInsertAfter(bool forceRaiseIfTopMost, out bool changeZOrder)
+    {
+        changeZOrder = false;
+        if (_hwnd == IntPtr.Zero || _ownerHwnd == IntPtr.Zero || !Win32Native.IsWindow(_ownerHwnd))
+            return IntPtr.Zero;
+
+        long ownerExStyle = Win32Native.GetWindowLongPtr(_ownerHwnd, Win32Native.GWL_EXSTYLE).ToInt64();
+        bool ownerIsTopMost = (ownerExStyle & Win32Native.WS_EX_TOPMOST) != 0;
+
+        long popupExStyle = Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
+        bool popupIsTopMost = (popupExStyle & Win32Native.WS_EX_TOPMOST) != 0;
+
+        if (ownerIsTopMost == popupIsTopMost && !(forceRaiseIfTopMost && ownerIsTopMost))
+            return IntPtr.Zero;
+
+        changeZOrder = true;
+        return ownerIsTopMost ? Win32Native.HWND_TOPMOST : Win32Native.HWND_NOTOPMOST;
     }
 
     public void Dispose()
@@ -387,6 +434,26 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
         _hwnd = createdHwnd;
         s_livePopups[_hwnd] = this;
+
+        if (_enablePerMonitorDpi)
+        {
+            float windowScale = Win32Native.QueryDpiScaleForWindow(_hwnd);
+            if (!float.IsNaN(windowScale) && !float.IsInfinity(windowScale) && windowScale > 0f &&
+                Math.Abs(windowScale - _dpiScale) > 0.001f)
+            {
+                _dpiScale = windowScale;
+                _pixelWidth = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Width * _dpiScale), 1, MaxPopupPixelDimension);
+                _pixelHeight = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Height * _dpiScale), 1, MaxPopupPixelDimension);
+                Win32Native.SetWindowPos(
+                    _hwnd,
+                    IntPtr.Zero,
+                    _screenX,
+                    _screenY,
+                    _pixelWidth,
+                    _pixelHeight,
+                    Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+            }
+        }
     }
 
     private void FinalizePinTeardown()
@@ -405,15 +472,28 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         }
     }
 
-    private void ComputePhysicalGeometry()
+    private float ResolveOwnerDpiScale()
     {
         float scale = _dpiScaleProvider();
         if (float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f)
             scale = _ownerHwnd != IntPtr.Zero ? Win32Native.QueryDpiScaleForWindow(_ownerHwnd) : 1f;
         if (float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f)
             scale = 1f;
+        return scale;
+    }
 
-        _dpiScale = scale;
+    private void ComputePhysicalGeometry()
+    {
+        float ownerScale = ResolveOwnerDpiScale();
+        float popupScale = ownerScale;
+        if (_enablePerMonitorDpi && PlatformInfo.IsWindows && _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+        {
+            float windowScale = Win32Native.QueryDpiScaleForWindow(_hwnd);
+            if (!float.IsNaN(windowScale) && !float.IsInfinity(windowScale) && windowScale > 0f)
+                popupScale = windowScale;
+        }
+
+        _dpiScale = popupScale;
 
         var origin = new Win32Native.POINT { X = 0, Y = 0 };
         if (PlatformInfo.IsWindows && _ownerHwnd != IntPtr.Zero && Win32Native.IsWindow(_ownerHwnd))
@@ -421,10 +501,71 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
             Win32Native.ClientToScreen(_ownerHwnd, ref origin);
         }
 
-        _screenX = origin.X + (int)Math.Round(_boundsRelativeToOwner.X * _dpiScale);
-        _screenY = origin.Y + (int)Math.Round(_boundsRelativeToOwner.Y * _dpiScale);
+        _screenX = origin.X + (int)Math.Round(_boundsRelativeToOwner.X * ownerScale);
+        _screenY = origin.Y + (int)Math.Round(_boundsRelativeToOwner.Y * ownerScale);
         _pixelWidth = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Width * _dpiScale), 1, MaxPopupPixelDimension);
         _pixelHeight = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Height * _dpiScale), 1, MaxPopupPixelDimension);
+    }
+
+    private void HandleDpiChanged(IntPtr hWnd, float newScale, IntPtr suggestedRectPtr)
+    {
+        if (_isRendering)
+        {
+            _dpiChangesInCurrentRender++;
+            if (_dpiChangesInCurrentRender > 1)
+                return;
+        }
+
+        _dpiScale = newScale;
+
+        float ownerScale = ResolveOwnerDpiScale();
+        if (PlatformInfo.IsWindows && _ownerHwnd != IntPtr.Zero && Win32Native.IsWindow(_ownerHwnd))
+        {
+            var origin = new Win32Native.POINT { X = 0, Y = 0 };
+            Win32Native.ClientToScreen(_ownerHwnd, ref origin);
+            _screenX = origin.X + (int)Math.Round(_boundsRelativeToOwner.X * ownerScale);
+            _screenY = origin.Y + (int)Math.Round(_boundsRelativeToOwner.Y * ownerScale);
+        }
+        else if (suggestedRectPtr != IntPtr.Zero)
+        {
+            var suggested = Marshal.PtrToStructure<Win32Native.RECT>(suggestedRectPtr);
+            _screenX = suggested.Left;
+            _screenY = suggested.Top;
+        }
+
+        _pixelWidth = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Width * _dpiScale), 1, MaxPopupPixelDimension);
+        _pixelHeight = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Height * _dpiScale), 1, MaxPopupPixelDimension);
+
+        if (_isVisible)
+        {
+            if (_isRendering)
+            {
+                _needsRender = true;
+            }
+            else if (!RenderAndPresent())
+            {
+                Win32Native.SetWindowPos(
+                    hWnd,
+                    IntPtr.Zero,
+                    _screenX,
+                    _screenY,
+                    _pixelWidth,
+                    _pixelHeight,
+                    Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+            }
+        }
+        else
+        {
+            Win32Native.SetWindowPos(
+                hWnd,
+                IntPtr.Zero,
+                _screenX,
+                _screenY,
+                _pixelWidth,
+                _pixelHeight,
+                Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+            _needsRender = true;
+        }
     }
 
     private bool EnsureDibResources(int pixelWidth, int pixelHeight)
@@ -516,18 +657,20 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         }
     }
 
-    private void RenderAndPresent()
+    private bool RenderAndPresent()
     {
         if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
-            return;
+            return false;
 
         if (_isRendering)
         {
             _needsRender = true;
-            return;
+            return false;
         }
 
         _isRendering = true;
+        _dpiChangesInCurrentRender = 0;
+        bool presented = false;
         bool shouldPostWake = false;
         try
         {
@@ -577,7 +720,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                     AlphaFormat = Win32Native.AC_SRC_ALPHA
                 };
 
-                Win32Native.UpdateLayeredWindow(
+                presented = Win32Native.UpdateLayeredWindow(
                     _hwnd,
                     IntPtr.Zero,
                     ref dstPoint,
@@ -598,6 +741,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         finally
         {
             _isRendering = false;
+            _dpiChangesInCurrentRender = 0;
             if (_disposed)
             {
                 ReleaseDibResources();
@@ -608,6 +752,8 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                 Win32Native.PostMessageW(_hwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
             }
         }
+
+        return presented;
     }
 
     private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -733,6 +879,27 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                 {
                     if (wParam == IntPtr.Zero && _isVisible && !_disposed)
                         DismissRequested?.Invoke();
+                    return IntPtr.Zero;
+                }
+
+                case Win32Native.WM_DPICHANGED:
+                {
+                    if (!_enablePerMonitorDpi || _disposed || _inDpiChanged)
+                        return IntPtr.Zero;
+
+                    int newDpi = Win32Native.LowWord(wParam);
+                    if (newDpi >= 72 && newDpi <= 960)
+                    {
+                        _inDpiChanged = true;
+                        try
+                        {
+                            HandleDpiChanged(hWnd, newDpi / 96f, lParam);
+                        }
+                        finally
+                        {
+                            _inDpiChanged = false;
+                        }
+                    }
                     return IntPtr.Zero;
                 }
 

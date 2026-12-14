@@ -10,9 +10,10 @@ using MacUI.Sharp.Theme;
 namespace MacUI.Sharp.Facades;
 
 /// <summary>
-/// Full-viewport composite overlay container automatically mounted by <see cref="MacAppBuilder"/>
-/// to host application content beneath window-level <see cref="MacDrawer"/>, <see cref="MacNotificationCenter"/>,
-/// and <see cref="MacToastManager"/> feedback layers without blocking pointer hit-testing outside active overlays.
+/// Full-viewport composite overlay container automatically mounted onto <see cref="MacWindowRoot.FeedbackOverlay"/>
+/// by <see cref="MacAppBuilder"/> and <see cref="MacWindowManager"/> to host window-level <see cref="MacDrawer"/>,
+/// <see cref="MacNotificationCenter"/>, and <see cref="MacToastManager"/> feedback layers (with optional wrapped
+/// <see cref="Content"/>) without blocking pointer hit-testing outside active overlays.
 /// </summary>
 public sealed class MacFeedbackHost : MacElement
 {
@@ -33,7 +34,8 @@ public sealed class MacFeedbackHost : MacElement
     }
 
     /// <summary>
-    /// Gets or sets the primary application content displayed beneath the feedback overlay layers.
+    /// Gets or sets optional application content displayed beneath the feedback overlay layers.
+    /// May be <see langword="null"/> when this host is mounted directly on <see cref="MacWindowRoot.FeedbackOverlay"/>.
     /// </summary>
     public MacElement? Content
     {
@@ -69,6 +71,44 @@ public sealed class MacFeedbackHost : MacElement
         Drawer.HasActiveAnimation;
 
     public override double? GetNextAnimationWakeDelaySeconds() => null;
+
+    protected override MacElement? HitTestCore(MacPoint localPoint)
+    {
+        if (Bounds.IsEmpty || !Bounds.Contains(localPoint))
+            return null;
+
+        // Hit-test interactive overlay layers front-to-back only.
+        // Empty transparent background returns null so underlying TitleBar/Sidebar/Content remain clickable.
+        if (ToastManager.IsVisible)
+        {
+            MacElement? toastHit = ToastManager.HitTest(localPoint);
+            if (toastHit != null)
+                return toastHit;
+        }
+
+        if (NotificationCenter.IsVisible)
+        {
+            MacElement? notificationHit = NotificationCenter.HitTest(localPoint);
+            if (notificationHit != null)
+                return notificationHit;
+        }
+
+        if (Drawer.IsVisible)
+        {
+            MacElement? drawerHit = Drawer.HitTest(localPoint);
+            if (drawerHit != null)
+                return drawerHit;
+        }
+
+        if (_content != null && _content.IsVisible)
+        {
+            MacElement? contentHit = _content.HitTest(localPoint);
+            if (contentHit != null)
+                return contentHit;
+        }
+
+        return null;
+    }
 
     protected override bool HitTestSelf(MacPoint point) => false;
 
@@ -471,15 +511,13 @@ public static class MacModal
             title: title,
             message: message ?? string.Empty,
             primaryButtonText: primaryLabel,
-            icon: MacIconGlyph.Info)
-        {
-            IconTint = MacSystemColors.SystemBlue.Resolve(root.Theme.IsDark)
-        };
+            icon: MacIconGlyph.Info);
 
         if (onOk != null)
             dialog.PrimaryClicked += onOk;
 
         root.ShowOverlay(dialog);
+        BindDynamicIconTint(root, dialog, static theme => MacSystemColors.SystemBlue.Resolve(theme.IsDark));
         return true;
     }
 
@@ -498,15 +536,13 @@ public static class MacModal
             title: title,
             message: message ?? string.Empty,
             primaryButtonText: primaryLabel,
-            icon: MacIconGlyph.Warning)
-        {
-            IconTint = MacSystemColors.SystemOrange.Resolve(root.Theme.IsDark)
-        };
+            icon: MacIconGlyph.Warning);
 
         if (onOk != null)
             dialog.PrimaryClicked += onOk;
 
         root.ShowOverlay(dialog);
+        BindDynamicIconTint(root, dialog, static theme => MacSystemColors.SystemOrange.Resolve(theme.IsDark));
         return true;
     }
 
@@ -532,8 +568,7 @@ public static class MacModal
             secondaryButtonText: secondaryLabel,
             icon: MacIconGlyph.Info)
         {
-            StackedButtons = false,
-            IconTint = root.Theme.AccentColor
+            StackedButtons = false
         };
 
         if (onConfirm != null)
@@ -542,6 +577,7 @@ public static class MacModal
             dialog.SecondaryClicked += onCancel;
 
         root.ShowOverlay(dialog);
+        BindDynamicIconTint(root, dialog, static theme => theme.AccentColor);
         return true;
     }
 
@@ -568,8 +604,7 @@ public static class MacModal
             destructiveButtonText: dangerLabel,
             icon: MacIconGlyph.Warning)
         {
-            StackedButtons = false,
-            IconTint = MacSystemColors.SystemRed.Resolve(root.Theme.IsDark)
+            StackedButtons = false
         };
 
         if (onConfirm != null)
@@ -578,7 +613,54 @@ public static class MacModal
             dialog.SecondaryClicked += onCancel;
 
         root.ShowOverlay(dialog);
+        BindDynamicIconTint(root, dialog, static theme => MacSystemColors.SystemRed.Resolve(theme.IsDark));
         return true;
+    }
+
+    private static void BindDynamicIconTint(
+        MacWindowRoot root,
+        MacAlertDialog dialog,
+        Func<MacTheme, MacColor> resolveTint)
+    {
+        MacColor lastAutoTint = resolveTint(dialog.EffectiveTheme);
+        dialog.IconTint = lastAutoTint;
+
+        if (!dialog.IsAttachedToVisualTree)
+            return;
+
+        Action<MacTheme>? onThemeChanged = null;
+        Action? onDetached = null;
+
+        void Detach()
+        {
+            if (onThemeChanged != null)
+                root.ThemeChanged -= onThemeChanged;
+            if (onDetached != null)
+                dialog.DetachedFromVisualTree -= onDetached;
+        }
+
+        onThemeChanged = _ =>
+        {
+            if (!dialog.IsAttachedToVisualTree)
+            {
+                Detach();
+                return;
+            }
+
+            if (dialog.IconTint != lastAutoTint)
+            {
+                Detach();
+                return;
+            }
+
+            lastAutoTint = resolveTint(dialog.EffectiveTheme);
+            dialog.IconTint = lastAutoTint;
+        };
+
+        onDetached = Detach;
+
+        root.ThemeChanged += onThemeChanged;
+        dialog.DetachedFromVisualTree += onDetached;
     }
 
     public static bool ShowSheet(
@@ -717,17 +799,44 @@ public static class MacDrawerHost
         drawer.Content = content;
         drawer.Footer = footer;
 
-        if (!drawer.IsOpen)
-            drawer.Open();
+        bool wasOpen = drawer.IsOpen;
+        MacWindowRoot? root = ctx.Root;
+        Action? restoreFocus = null;
+        if (!wasOpen && root != null)
+        {
+            root.FocusManager.SaveFocus();
+            restoreFocus = AttachDrawerFocusRestore(root, drawer);
+        }
+
+        if (!wasOpen)
+        {
+            try
+            {
+                drawer.Open();
+            }
+            catch
+            {
+                restoreFocus?.Invoke();
+                throw;
+            }
+
+            if (!drawer.IsOpen)
+            {
+                restoreFocus?.Invoke();
+                root?.InvalidateMeasure();
+                root?.InvalidateVisual();
+                return true;
+            }
+        }
         else
         {
             drawer.InvalidateMeasure();
             drawer.InvalidateVisual();
         }
 
-        ctx.Root?.FocusManager.SetFocus(drawer);
-        ctx.Root?.InvalidateMeasure();
-        ctx.Root?.InvalidateVisual();
+        root?.FocusManager.SetFocus(drawer);
+        root?.InvalidateMeasure();
+        root?.InvalidateVisual();
         return true;
     }
 
@@ -739,10 +848,68 @@ public static class MacDrawerHost
             return false;
 
         drawer.Close();
-        if (ctx.Root != null && ReferenceEquals(ctx.Root.FocusManager.FocusedElement, drawer))
+
+        // If focus was saved by MacDrawerHost.Open, OpenChanged(false) above already restored it.
+        // Fallback: if the drawer was opened directly outside MacDrawerHost and still holds focus, clear it.
+        if (ctx.Root != null && IsElementOrDescendant(ctx.Root.FocusManager.FocusedElement, drawer))
             ctx.Root.FocusManager.ClearFocus();
 
         ctx.Root?.InvalidateVisual();
         return true;
+    }
+
+    private static Action AttachDrawerFocusRestore(MacWindowRoot root, MacDrawer drawer)
+    {
+        int restoredFlag = 0;
+        Action<bool>? onOpenChanged = null;
+        Action? onDetached = null;
+
+        void RestoreOnce()
+        {
+            if (Interlocked.Exchange(ref restoredFlag, 1) != 0)
+                return;
+
+            if (onOpenChanged != null)
+                drawer.OpenChanged -= onOpenChanged;
+            if (onDetached != null)
+                drawer.DetachedFromVisualTree -= onDetached;
+
+            if (!root.FocusManager.RestoreSavedFocus(root))
+            {
+                if (IsElementOrDescendant(root.FocusManager.FocusedElement, drawer))
+                    root.FocusManager.ClearFocus();
+                else
+                    root.FocusManager.ValidateFocus(root);
+            }
+            else
+            {
+                root.FocusManager.ValidateFocus(root);
+            }
+        }
+
+        onOpenChanged = isOpen =>
+        {
+            if (!isOpen)
+                RestoreOnce();
+        };
+
+        onDetached = RestoreOnce;
+
+        drawer.OpenChanged += onOpenChanged;
+        drawer.DetachedFromVisualTree += onDetached;
+        return RestoreOnce;
+    }
+
+    private static bool IsElementOrDescendant(MacElement? candidate, MacElement ancestor)
+    {
+        MacElement? current = candidate;
+        while (current != null)
+        {
+            if (ReferenceEquals(current, ancestor))
+                return true;
+            current = current.Parent;
+        }
+
+        return false;
     }
 }

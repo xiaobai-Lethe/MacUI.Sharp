@@ -1,3 +1,4 @@
+using System.Threading;
 using System.Windows.Input;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
@@ -24,6 +25,9 @@ public enum MacButtonVariant
 /// </summary>
 public class MacPushButton : MacElement
 {
+    private static readonly Action<MacElement, MacWeakCommandSubscription> s_onCommandCanExecuteChanged =
+        static (element, subscription) => ((MacPushButton)element).OnCommandCanExecuteChanged(subscription);
+
     private string _text;
     private MacIconGlyph _icon = MacIconGlyph.None;
     private MacButtonVariant _variant = MacButtonVariant.Secondary;
@@ -31,7 +35,7 @@ public class MacPushButton : MacElement
     private bool _pressedInside;
     private ICommand? _command;
     private object? _commandParameter;
-    private bool _isCommandSubscribed;
+    private MacWeakCommandSubscription? _commandSubscription;
 
     public event Action? Clicked;
 
@@ -98,7 +102,8 @@ public class MacPushButton : MacElement
     /// <summary>
     /// Optional <see cref="ICommand"/> invoked when the button is clicked or activated via keyboard.
     /// Automatically synchronizes <see cref="MacElement.IsEnabled"/> with <see cref="ICommand.CanExecute"/>
-    /// and detaches <see cref="ICommand.CanExecuteChanged"/> when removed from the visual tree.
+    /// via a leak-free weak <see cref="ICommand.CanExecuteChanged"/> listener and detaches immediately when
+    /// removed from the visual tree.
     /// </summary>
     public ICommand? Command
     {
@@ -163,31 +168,35 @@ public class MacPushButton : MacElement
 
     private void AttachCommandSubscription()
     {
-        if (_command == null || _isCommandSubscribed)
+        if (_command == null || _commandSubscription != null)
             return;
 
-        _command.CanExecuteChanged += OnCommandCanExecuteChanged;
-        _isCommandSubscribed = true;
+        _commandSubscription = new MacWeakCommandSubscription(this, _command, s_onCommandCanExecuteChanged);
     }
 
     private void DetachCommandSubscription()
     {
-        if (_command == null || !_isCommandSubscribed)
+        MacWeakCommandSubscription? subscription = _commandSubscription;
+        if (subscription == null)
             return;
 
-        _command.CanExecuteChanged -= OnCommandCanExecuteChanged;
-        _isCommandSubscribed = false;
+        _commandSubscription = null;
+        subscription.Detach();
     }
 
-    private void OnCommandCanExecuteChanged(object? sender, EventArgs e)
+    private void OnCommandCanExecuteChanged(MacWeakCommandSubscription subscription)
     {
+        if (!ReferenceEquals(_commandSubscription, subscription))
+            return;
+
         SyncCommandCanExecute();
     }
 
     private void SyncCommandCanExecute()
     {
-        if (_command != null)
-            IsEnabled = _command.CanExecute(_commandParameter);
+        ICommand? command = _command;
+        if (command != null)
+            IsEnabled = command.CanExecute(_commandParameter);
     }
 
     private void ExecuteCommand()
@@ -547,6 +556,53 @@ public class MacPushButton : MacElement
         else if (hasText)
         {
             canvas.DrawText(_text, Bounds.Deflate(new MacThickness(6f, 0f)), textStyle);
+        }
+    }
+}
+
+/// <summary>
+/// Leak-free weak <see cref="ICommand.CanExecuteChanged"/> subscription bridge shared by MacUI button controls.
+/// Prevents long-lived commands from retaining detached, never-attached, or closed-window buttons while still
+/// forwarding live updates and supporting deterministic unsubscription on visual-tree detachment.
+/// </summary>
+internal sealed class MacWeakCommandSubscription
+{
+    private readonly WeakReference<MacElement> _targetRef;
+    private readonly Action<MacElement, MacWeakCommandSubscription> _onCanExecuteChanged;
+    private readonly EventHandler _handler;
+    private ICommand? _command;
+
+    public MacWeakCommandSubscription(
+        MacElement target,
+        ICommand command,
+        Action<MacElement, MacWeakCommandSubscription> onCanExecuteChanged)
+    {
+        _targetRef = new WeakReference<MacElement>(target);
+        _onCanExecuteChanged = onCanExecuteChanged;
+        _handler = OnCanExecuteChanged;
+        _command = command;
+        command.CanExecuteChanged += _handler;
+    }
+
+    public void Detach()
+    {
+        ICommand? command = Interlocked.Exchange(ref _command, null);
+        if (command != null)
+            command.CanExecuteChanged -= _handler;
+    }
+
+    private void OnCanExecuteChanged(object? sender, EventArgs e)
+    {
+        if (Volatile.Read(ref _command) == null)
+            return;
+
+        if (_targetRef.TryGetTarget(out MacElement? target) && target != null)
+        {
+            _onCanExecuteChanged(target, this);
+        }
+        else
+        {
+            Detach();
         }
     }
 }

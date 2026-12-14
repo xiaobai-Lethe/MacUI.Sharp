@@ -502,20 +502,20 @@ public sealed class MacCollapse : MacElement
         return -1;
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         for (int i = 0; i < _items.Count; i++)
         {
             MacCollapseItem item = _items[i];
-            if (item.HeaderRect.Contains(point))
+            if (item.HeaderRect.Contains(localPoint))
                 return this;
 
-            if (item.Content.IsVisible && item.ExpandSpring.Value > 0.02 && item.BodyClipRect.Contains(point))
+            if (item.Content.IsVisible && item.ExpandSpring.Value > 0.02 && item.BodyClipRect.Contains(localPoint))
             {
-                MacElement? hit = item.Content.HitTest(point);
+                MacElement? hit = item.Content.HitTest(localPoint);
                 if (hit != null)
                     return hit;
             }

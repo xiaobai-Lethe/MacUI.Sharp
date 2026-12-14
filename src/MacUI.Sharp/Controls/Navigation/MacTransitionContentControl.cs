@@ -38,6 +38,9 @@ public class MacTransitionContentControl : MacElement
     private IMacCanvasSnapshot? _outgoingSnapshot;
     private IMacCanvasSnapshot? _incomingSnapshot;
     private MacRect _cachedSnapshotBounds = MacRect.Empty;
+    private bool _hasSavedOutgoingHitTestVisible;
+    private bool _savedOutgoingHitTestVisible;
+    private List<SavedFocusState>? _savedOutgoingFocusStates;
 
     /// <summary>
     /// Raised whenever an animated content transition finishes or is snapped to completion.
@@ -171,10 +174,10 @@ public class MacTransitionContentControl : MacElement
             DisposeTransitionSnapshots();
             RemoveOutgoingImmediately();
 
-            if (_current != null)
+            MacElement? previous = _current;
+            _current = null;
+            if (previous != null)
             {
-                MacElement previous = _current;
-                _current = null;
                 RemoveChild(previous);
             }
 
@@ -187,6 +190,12 @@ public class MacTransitionContentControl : MacElement
             _isTransitioning = false;
             _elapsed = 0.0;
             _activeKind = MacPageTransitionKind.None;
+
+            if (previous != null)
+            {
+                ClearFocusAndCaptureWithin(previous);
+            }
+
             InvalidateMeasure();
             InvalidateVisual();
             return;
@@ -196,7 +205,8 @@ public class MacTransitionContentControl : MacElement
         DisposeTransitionSnapshots();
         RemoveOutgoingImmediately();
 
-        _outgoing = _current;
+        MacElement outgoing = _current;
+        _outgoing = outgoing;
         _current = nextContent;
         AddChild(_current);
 
@@ -207,6 +217,8 @@ public class MacTransitionContentControl : MacElement
         _activeDirection = direction == MacTransitionDirection.Auto
             ? MacTransitionDirection.Forward
             : direction;
+
+        SuppressOutgoingInteraction(outgoing);
 
         InvalidateMeasure();
         InvalidateVisual();
@@ -246,20 +258,20 @@ public class MacTransitionContentControl : MacElement
     }
 
     /// <inheritdoc />
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         // Ignore _outgoing during exit so pointer input only reaches the active page.
         if (_current != null && _current.IsVisible)
         {
-            MacElement? hit = _current.HitTest(point);
+            MacElement? hit = _current.HitTest(localPoint);
             if (hit != null)
                 return hit;
         }
 
-        return HitTestSelf(point) ? this : null;
+        return HitTestSelf(localPoint) ? this : null;
     }
 
     /// <inheritdoc />
@@ -315,6 +327,7 @@ public class MacTransitionContentControl : MacElement
         try
         {
             canvas.ClipRect(clipRect);
+            using MacRenderCullScope clipScope = MacRenderCullContext.PushClipRect(clipRect);
 
             if (!_isTransitioning)
             {
@@ -461,6 +474,7 @@ public class MacTransitionContentControl : MacElement
     {
         if (ReferenceEquals(_outgoing, child))
         {
+            RestoreOutgoingInteractionState(child);
             _outgoing = null;
             _isTransitioning = false;
             DisposeTransitionSnapshots();
@@ -475,6 +489,11 @@ public class MacTransitionContentControl : MacElement
     /// <inheritdoc />
     protected override void OnChildrenCleared()
     {
+        if (_outgoing != null)
+        {
+            RestoreOutgoingInteractionState(_outgoing);
+        }
+
         _outgoing = null;
         _current = null;
         _isTransitioning = false;
@@ -488,8 +507,90 @@ public class MacTransitionContentControl : MacElement
             return;
 
         MacElement oldOutgoing = _outgoing;
+        RestoreOutgoingInteractionState(oldOutgoing);
         _outgoing = null;
         RemoveChild(oldOutgoing);
+    }
+
+    private void SuppressOutgoingInteraction(MacElement outgoing)
+    {
+        _savedOutgoingHitTestVisible = outgoing.IsHitTestVisible;
+        _hasSavedOutgoingHitTestVisible = true;
+        outgoing.IsHitTestVisible = false;
+
+        _savedOutgoingFocusStates?.Clear();
+        foreach (MacElement element in outgoing.WalkVisualTree())
+        {
+            if (element.IsFocusable)
+            {
+                _savedOutgoingFocusStates ??= new List<SavedFocusState>();
+                _savedOutgoingFocusStates.Add(new SavedFocusState(element, element.IsFocusable, element.IsTabStop));
+                element.IsFocusable = false;
+                element.IsTabStop = false;
+            }
+        }
+
+        ClearFocusAndCaptureWithin(outgoing);
+    }
+
+    private void RestoreOutgoingInteractionState(MacElement outgoing)
+    {
+        if (_hasSavedOutgoingHitTestVisible)
+        {
+            outgoing.IsHitTestVisible = _savedOutgoingHitTestVisible;
+            _hasSavedOutgoingHitTestVisible = false;
+        }
+
+        if (_savedOutgoingFocusStates != null && _savedOutgoingFocusStates.Count > 0)
+        {
+            for (int i = 0; i < _savedOutgoingFocusStates.Count; i++)
+            {
+                SavedFocusState saved = _savedOutgoingFocusStates[i];
+                saved.Element.IsFocusable = saved.IsFocusable;
+                saved.Element.IsTabStop = saved.IsTabStop;
+            }
+            _savedOutgoingFocusStates.Clear();
+        }
+    }
+
+    private void ClearFocusAndCaptureWithin(MacElement subtreeRoot)
+    {
+        MacWindowRoot? root = MacWindowRoot.FindFor(this);
+        if (root == null)
+            return;
+
+        if (IsDescendantOrSelf(root.FocusManager.FocusedElement, subtreeRoot))
+            root.FocusManager.ClearFocus();
+
+        if (IsDescendantOrSelf(root.PointerRouter.CapturedElement, subtreeRoot))
+            root.PointerRouter.CancelCapture();
+    }
+
+    private static bool IsDescendantOrSelf(MacElement? candidate, MacElement ancestor)
+    {
+        MacElement? cursor = candidate;
+        while (cursor != null)
+        {
+            if (ReferenceEquals(cursor, ancestor))
+                return true;
+            cursor = cursor.Parent;
+        }
+
+        return false;
+    }
+
+    private readonly struct SavedFocusState
+    {
+        public SavedFocusState(MacElement element, bool isFocusable, bool isTabStop)
+        {
+            Element = element;
+            IsFocusable = isFocusable;
+            IsTabStop = isTabStop;
+        }
+
+        public MacElement Element { get; }
+        public bool IsFocusable { get; }
+        public bool IsTabStop { get; }
     }
 
     private void CompleteTransition()

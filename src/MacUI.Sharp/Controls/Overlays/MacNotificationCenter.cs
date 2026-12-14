@@ -390,15 +390,15 @@ public class MacNotificationCenter : MacElement
         }
     }
 
-    public override MacElement? HitTest(MacPoint point)
+    protected override MacElement? HitTestCore(MacPoint localPoint)
     {
-        if (!IsVisible || !IsHitTestVisible || _items.Count == 0 || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || _items.Count == 0 || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
         if (_layoutEntries.Count == 0)
             RebuildLayout(Bounds, EffectiveTheme);
 
-        return FindEntryIndexAt(point) >= 0 ? this : null;
+        return FindEntryIndexAt(localPoint) >= 0 ? this : null;
     }
 
     protected override bool HitTestSelf(MacPoint point) => FindEntryIndexAt(point) >= 0;
