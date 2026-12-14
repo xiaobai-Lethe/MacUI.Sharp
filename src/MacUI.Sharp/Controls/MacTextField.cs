@@ -28,6 +28,7 @@ public class MacTextField : MacElement, IMacValidatable
     private int _caretIndex;
     private MacTextSelection _selection = MacTextSelection.Empty;
     private ControlSize _size = ControlSize.Regular;
+    private MacFlowDirection _flowDirection = MacFlowDirection.Auto;
     private MacValidationResult? _validation;
 
     private bool _isSelectingWithPointer;
@@ -198,6 +199,23 @@ public class MacTextField : MacElement, IMacValidatable
         {
             if (_size == value) return;
             _size = value;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Base Unicode BiDi writing direction (<see cref="MacFlowDirection.Auto"/> detects from the first strong character).
+    /// Forwarded into <see cref="BuildTextStyle"/> for measurement, caret hit-testing, and rendering.
+    /// </summary>
+    public MacFlowDirection FlowDirection
+    {
+        get => _flowDirection;
+        set
+        {
+            if (_flowDirection == value) return;
+            _flowDirection = value;
+            EnsureCaretVisible(GetTextContentRect().Width);
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -403,7 +421,8 @@ public class MacTextField : MacElement, IMacValidatable
         {
             FontSize = fontSize,
             VerticalAlignment = MacVerticalAlignment.Center,
-            Trimming = MacTextTrimming.None
+            Trimming = MacTextTrimming.None,
+            FlowDirection = _flowDirection
         };
     }
 
@@ -672,7 +691,9 @@ public class MacTextField : MacElement, IMacValidatable
                     }
                     else if (_caretIndex > 0 && _text.Length > 0)
                     {
-                        int removeAt = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
+                        int removeAt = primary
+                            ? StepPreviousWordBoundary(_text, _caretIndex)
+                            : MacGraphemeCluster.GetPreviousClusterStart(_text, _caretIndex);
                         int removeLen = _caretIndex - removeAt;
                         if (removeLen > 0)
                             CommitInteractiveEdit(_text.Remove(removeAt, removeLen), removeAt);
@@ -690,7 +711,9 @@ public class MacTextField : MacElement, IMacValidatable
                     }
                     else if (_caretIndex < _text.Length)
                     {
-                        int nextIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
+                        int nextIndex = primary
+                            ? StepNextWordBoundary(_text, _caretIndex)
+                            : MacGraphemeCluster.GetNextClusterEnd(_text, _caretIndex);
                         int removeLen = nextIndex - _caretIndex;
                         if (removeLen > 0)
                             CommitInteractiveEdit(_text.Remove(_caretIndex, removeLen), _caretIndex);
@@ -700,22 +723,50 @@ public class MacTextField : MacElement, IMacValidatable
                 break;
 
             case MacKey.Left:
-                if (shift)
-                    Selection = _selection.ExtendTo(MacInputHelpers.StepPreviousCodePoint(_text, _selection.Caret));
+                if (primary)
+                {
+                    int target = StepPreviousWordBoundary(_text, shift ? _selection.Caret : _caretIndex);
+                    if (shift)
+                        Selection = _selection.ExtendTo(target);
+                    else
+                        CaretIndex = target;
+                }
+                else if (shift)
+                {
+                    Selection = _selection.ExtendTo(MacGraphemeCluster.GetPreviousClusterStart(_text, _selection.Caret));
+                }
                 else if (!_selection.IsEmpty)
+                {
                     Selection = _selection.CollapseToStart();
+                }
                 else
-                    CaretIndex = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
+                {
+                    CaretIndex = MacGraphemeCluster.GetPreviousClusterStart(_text, _caretIndex);
+                }
                 e.Handled = true;
                 break;
 
             case MacKey.Right:
-                if (shift)
-                    Selection = _selection.ExtendTo(MacInputHelpers.StepNextCodePoint(_text, _selection.Caret));
+                if (primary)
+                {
+                    int target = StepNextWordBoundary(_text, shift ? _selection.Caret : _caretIndex);
+                    if (shift)
+                        Selection = _selection.ExtendTo(target);
+                    else
+                        CaretIndex = target;
+                }
+                else if (shift)
+                {
+                    Selection = _selection.ExtendTo(MacGraphemeCluster.GetNextClusterEnd(_text, _selection.Caret));
+                }
                 else if (!_selection.IsEmpty)
+                {
                     Selection = _selection.CollapseToEnd();
+                }
                 else
-                    CaretIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
+                {
+                    CaretIndex = MacGraphemeCluster.GetNextClusterEnd(_text, _caretIndex);
+                }
                 e.Handled = true;
                 break;
 
@@ -898,12 +949,14 @@ public class MacTextField : MacElement, IMacValidatable
                     {
                         float selStartX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, _selection.Start, style);
                         float selEndX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, _selection.End, style);
-                        float selW = Math.Max(2f, selEndX - selStartX);
+                        float selLeftX = Math.Min(selStartX, selEndX);
+                        float selRightX = Math.Max(selStartX, selEndX);
+                        float selW = Math.Max(2f, selRightX - selLeftX);
                         float selH = Math.Min(textRect.Height - 6f, style.FontSize * 1.32f);
                         float selY = textRect.Y + (textRect.Height - selH) * 0.5f;
 
                         MacRect selRect = new(
-                            textRect.X + selStartX - scrollShift,
+                            textRect.X + selLeftX - scrollShift,
                             selY,
                             selW,
                             selH);
@@ -927,7 +980,9 @@ public class MacTextField : MacElement, IMacValidatable
                     if (hasComposition)
                     {
                         float compStartX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart, style);
-                        float compEndX = Math.Max(compStartX + 2f, MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart + compLength, style));
+                        float compEndX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart + compLength, style);
+                        float compLeftX = Math.Min(compStartX, compEndX);
+                        float compRightX = Math.Max(compLeftX + 2f, Math.Max(compStartX, compEndX));
                         float textBandH = Math.Min(textRect.Height - 6f, style.FontSize * 1.2f);
                         float underlineY = textRect.Y + (textRect.Height + textBandH) * 0.5f;
                         MacColor underlineColor = hasError
@@ -935,8 +990,8 @@ public class MacTextField : MacElement, IMacValidatable
                             : theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
 
                         canvas.DrawLine(
-                            new MacPoint(textRect.X + compStartX - scrollShift, underlineY),
-                            new MacPoint(textRect.X + compEndX - scrollShift, underlineY),
+                            new MacPoint(textRect.X + compLeftX - scrollShift, underlineY),
+                            new MacPoint(textRect.X + compRightX - scrollShift, underlineY),
                             ApplyElementOpacity(underlineColor),
                             1.5f,
                             roundCap: true);
@@ -1049,6 +1104,117 @@ public class MacTextField : MacElement, IMacValidatable
         }
 
         _scrollShift = MathHelper.Clamp(shift, 0f, maxScroll);
+    }
+
+    private const int WordClassWhitespace = 0;
+    private const int WordClassWord = 1;
+    private const int WordClassSymbol = 2;
+
+    private int StepPreviousWordBoundary(string text, int index)
+    {
+        if (string.IsNullOrEmpty(text) || index <= 0)
+            return 0;
+
+        if (_isPassword)
+            return 0;
+
+        int pos = Math.Min(index, text.Length);
+
+        while (pos > 0)
+        {
+            int prev = MacGraphemeCluster.GetPreviousClusterStart(text, pos);
+            if (prev >= pos)
+                break;
+
+            if (ClassifyWordCluster(text, prev) != WordClassWhitespace)
+                break;
+
+            pos = prev;
+        }
+
+        if (pos <= 0)
+            return 0;
+
+        int firstStart = MacGraphemeCluster.GetPreviousClusterStart(text, pos);
+        if (firstStart >= pos)
+            return pos;
+
+        int targetClass = ClassifyWordCluster(text, firstStart);
+        pos = firstStart;
+
+        while (pos > 0)
+        {
+            int prev = MacGraphemeCluster.GetPreviousClusterStart(text, pos);
+            if (prev >= pos)
+                break;
+
+            if (ClassifyWordCluster(text, prev) != targetClass)
+                break;
+
+            pos = prev;
+        }
+
+        return pos;
+    }
+
+    private int StepNextWordBoundary(string text, int index)
+    {
+        if (string.IsNullOrEmpty(text))
+            return 0;
+
+        if (_isPassword)
+            return text.Length;
+
+        int len = text.Length;
+        if (index >= len)
+            return len;
+
+        int pos = Math.Max(0, index);
+
+        while (pos < len)
+        {
+            if (ClassifyWordCluster(text, pos) != WordClassWhitespace)
+                break;
+
+            int next = MacGraphemeCluster.GetNextClusterEnd(text, pos);
+            if (next <= pos)
+                break;
+
+            pos = next;
+        }
+
+        if (pos >= len)
+            return len;
+
+        int targetClass = ClassifyWordCluster(text, pos);
+        while (pos < len)
+        {
+            if (ClassifyWordCluster(text, pos) != targetClass)
+                break;
+
+            int next = MacGraphemeCluster.GetNextClusterEnd(text, pos);
+            if (next <= pos)
+                break;
+
+            pos = next;
+        }
+
+        return pos;
+    }
+
+    private static int ClassifyWordCluster(string text, int clusterStart)
+    {
+        if (clusterStart < 0 || clusterStart >= text.Length)
+            return WordClassWhitespace;
+
+        char c = text[clusterStart];
+        if (char.IsWhiteSpace(text, clusterStart))
+            return WordClassWhitespace;
+
+        if (c == '_' || char.IsLetterOrDigit(text, clusterStart))
+            return WordClassWord;
+
+        return WordClassSymbol;
     }
 
     private IMacClipboard ResolveClipboard() =>

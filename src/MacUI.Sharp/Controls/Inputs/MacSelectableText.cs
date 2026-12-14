@@ -19,6 +19,11 @@ public class MacSelectableText : MacElement
     private string _text = string.Empty;
     private MacTypographyRole _role = MacTypographyRole.Body;
     private MacColor? _color;
+    private MacFontSlant _fontSlant = MacFontSlant.Upright;
+    private MacTextDecorations _textDecorations = MacTextDecorations.None;
+    private MacFlowDirection _flowDirection = MacFlowDirection.Auto;
+    private string? _openTypeFeatures;
+    private MacColor? _decorationColor;
     private MacTextAlignment _textAlignment = MacTextAlignment.Start;
     private MacVerticalAlignment _verticalAlignment = MacVerticalAlignment.Center;
     private bool _wordWrap;
@@ -73,6 +78,79 @@ public class MacSelectableText : MacElement
         {
             if (_color == value) return;
             _color = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Font posture / slant (<see cref="MacFontSlant.Upright"/>, <see cref="MacFontSlant.Italic"/>, or <see cref="MacFontSlant.Oblique"/>).
+    /// </summary>
+    public MacFontSlant FontSlant
+    {
+        get => _fontSlant;
+        set
+        {
+            if (_fontSlant == value) return;
+            _fontSlant = value;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Composable text decorations (<see cref="MacTextDecorations.Underline"/>, <see cref="MacTextDecorations.Strikethrough"/>, <see cref="MacTextDecorations.Overline"/>).
+    /// </summary>
+    public MacTextDecorations TextDecorations
+    {
+        get => _textDecorations;
+        set
+        {
+            if (_textDecorations == value) return;
+            _textDecorations = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Base Unicode BiDi writing direction (<see cref="MacFlowDirection.Auto"/> detects from the first strong character).
+    /// </summary>
+    public MacFlowDirection FlowDirection
+    {
+        get => _flowDirection;
+        set
+        {
+            if (_flowDirection == value) return;
+            _flowDirection = value;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Optional comma-separated OpenType feature tags (for example <c>"tnum,liga,zero"</c> or <c>"-liga,+smcp"</c>).
+    /// </summary>
+    public string? OpenTypeFeatures
+    {
+        get => _openTypeFeatures;
+        set
+        {
+            if (string.Equals(_openTypeFeatures, value, StringComparison.Ordinal)) return;
+            _openTypeFeatures = value;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Optional override color for <see cref="TextDecorations"/> lines (defaults to the resolved text color when <see langword="null"/>).
+    /// </summary>
+    public MacColor? DecorationColor
+    {
+        get => _decorationColor;
+        set
+        {
+            if (_decorationColor == value) return;
+            _decorationColor = value;
             InvalidateVisual();
         }
     }
@@ -152,12 +230,20 @@ public class MacSelectableText : MacElement
     {
         MacTheme theme = EffectiveTheme;
         MacColor resolvedColor = ApplyElementOpacity(_color ?? theme.LabelColor);
+        MacColor? resolvedDecorationColor = _decorationColor.HasValue
+            ? ApplyElementOpacity(_decorationColor.Value)
+            : (MacColor?)null;
         MacTextStyle baseStyle = theme.Typography.GetStyle(_role, resolvedColor, _textAlignment);
         return baseStyle with
         {
             VerticalAlignment = _verticalAlignment,
             WordWrap = _wordWrap,
-            Trimming = MacTextTrimming.None
+            Trimming = MacTextTrimming.None,
+            Slant = _fontSlant,
+            Decorations = _textDecorations,
+            FlowDirection = _flowDirection,
+            OpenTypeFeatures = _openTypeFeatures,
+            DecorationColor = resolvedDecorationColor
         };
     }
 

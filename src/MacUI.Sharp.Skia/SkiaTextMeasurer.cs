@@ -3,6 +3,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Text;
 using SkiaSharp;
 using SkiaSharp.HarfBuzz;
 
@@ -38,6 +39,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
     private const int StackAllocGlyphThreshold = 256;
     private const float HarfBuzzFontSizeScale = 512f;
     private const int MaxHitTestShapers = 32;
+    internal const float SyntheticObliqueSkewX = -0.22f;
 
     private static readonly string[] EmptySingleLine = { string.Empty };
     private static readonly HitTestShaperPool SharedHitTestShapers = new(MaxHitTestShapers);
@@ -141,7 +143,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return 0f;
         }
 
-        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
+        using ScopedFont fontLease = AcquireScopedPrimaryFont(style, text);
         return MeasureLineWidth(text, fontLease.Font, style);
     }
 
@@ -153,56 +155,79 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             throw new ArgumentNullException(nameof(style));
         }
 
-        if (string.IsNullOrEmpty(text) || length <= 0)
+        if (string.IsNullOrEmpty(text))
         {
             return 0f;
         }
 
-        int clamped = AlignToCodePointBoundary(text, Math.Min(length, text.Length));
-        if (clamped <= 0)
+        int clamped = AlignToCodePointBoundary(text, MathHelper.Clamp(length, 0, text.Length));
+        IReadOnlyList<MacBiDiRun>? bidiRuns = ResolveBiDiRunsIfNeeded(text, style.FlowDirection);
+
+        // Fast-path for single-run pure LTR text: zero BiDi overhead.
+        if (bidiRuns is null)
         {
-            return 0f;
-        }
-
-        // Resolve typeface using the full text context so prefix metrics match SkiaMacCanvas.DrawText(text).
-        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
-        SKFont primaryFont = fontLease.Font;
-
-        if (clamped == text.Length)
-        {
-            return MeasureLineWidth(text, primaryFont, style);
-        }
-
-        float letterSpacing = style.LetterSpacing;
-        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
-        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
-
-        if (RequiresComplexShapingOrMarks(text, style))
-        {
-            if (TryMeasurePrefixWidthHarfBuzz(
-                    text,
-                    clamped,
-                    primaryFont,
-                    style,
-                    hasLetterSpacing,
-                    effectiveSpacing,
-                    out float shapedPrefixWidth))
+            if (clamped <= 0)
             {
-                return shapedPrefixWidth;
+                return 0f;
             }
 
-            string fallbackPrefix = text.Substring(0, clamped);
-            float fallbackWidth = MeasureLineWidth(fallbackPrefix, primaryFont, style);
-            if (hasLetterSpacing && fallbackWidth > GeometryEpsilon)
+            // Resolve typeface using the full text context so prefix metrics match SkiaMacCanvas.DrawText(text).
+            using ScopedFont fontLease = AcquireScopedPrimaryFont(style, text);
+            SKFont primaryFont = fontLease.Font;
+
+            float letterSpacing = style.LetterSpacing;
+            bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+            float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+
+            if (clamped >= text.Length)
             {
-                float fullWidth = MeasureLineWidth(text, primaryFont, style);
-                fallbackWidth = Math.Min(fullWidth, Math.Max(0f, fallbackWidth + effectiveSpacing));
+                return MeasureLtrLineWidth(text, primaryFont, style, hasLetterSpacing, effectiveSpacing);
             }
 
-            return Math.Max(0f, fallbackWidth);
+            if (RequiresComplexShapingOrMarks(text, style))
+            {
+                if (TryMeasurePrefixWidthHarfBuzz(
+                        text,
+                        clamped,
+                        primaryFont,
+                        style,
+                        hasLetterSpacing,
+                        effectiveSpacing,
+                        out float shapedPrefixWidth,
+                        forceRightToLeft: false))
+                {
+                    return shapedPrefixWidth;
+                }
+
+                string fallbackPrefix = text.Substring(0, clamped);
+                float fallbackWidth = MeasureLtrLineWidth(fallbackPrefix, primaryFont, style, hasLetterSpacing, effectiveSpacing);
+                if (hasLetterSpacing && fallbackWidth > GeometryEpsilon)
+                {
+                    float fullWidth = MeasureLtrLineWidth(text, primaryFont, style, hasLetterSpacing, effectiveSpacing);
+                    fallbackWidth = Math.Min(fullWidth, Math.Max(0f, fallbackWidth + effectiveSpacing));
+                }
+
+                return Math.Max(0f, fallbackWidth);
+            }
+
+            return MeasurePrefixWidthSimple(text, clamped, primaryFont, style, hasLetterSpacing, effectiveSpacing);
         }
 
-        return MeasurePrefixWidthSimple(text, clamped, primaryFont, style, hasLetterSpacing, effectiveSpacing);
+        // Full BiDi / RTL caret measurement: walk visual runs left-to-right and apply RTL right-to-left geometry.
+        using ScopedFont bidiFontLease = AcquireScopedPrimaryFont(style, text);
+        SKFont bidiPrimaryFont = bidiFontLease.Font;
+        float bidiLetterSpacing = style.LetterSpacing;
+        bool bidiHasLetterSpacing = IsFiniteNonZeroLetterSpacing(bidiLetterSpacing);
+        float bidiEffectiveSpacing = bidiHasLetterSpacing ? bidiLetterSpacing : 0f;
+
+        return MeasurePrefixWidthBiDi(
+            text,
+            clamped,
+            bidiRuns,
+            bidiPrimaryFont,
+            style,
+            bidiHasLetterSpacing,
+            bidiEffectiveSpacing);
     }
 
     /// <inheritdoc />
@@ -218,8 +243,10 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return 0;
         }
 
-        bool needsComplexShaping = RequiresComplexShapingOrMarks(text, style);
-        if (!needsComplexShaping)
+        IReadOnlyList<MacBiDiRun>? bidiRuns = ResolveBiDiRunsIfNeeded(text, style.FlowDirection);
+
+        // Fast-path for single-run pure LTR text: zero BiDi overhead.
+        if (bidiRuns is null)
         {
             if (localX <= 0f)
             {
@@ -230,31 +257,605 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             {
                 return text.Length;
             }
+
+            using ScopedFont fontLease = AcquireScopedPrimaryFont(style, text);
+            SKFont primaryFont = fontLease.Font;
+            float letterSpacing = style.LetterSpacing;
+            bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+            float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+
+            if (RequiresComplexShapingOrMarks(text, style) &&
+                TryHitTestCaretIndexHarfBuzz(
+                    text,
+                    localX,
+                    primaryFont,
+                    style,
+                    hasLetterSpacing,
+                    effectiveSpacing,
+                    out int shapedCaretIndex,
+                    forceRightToLeft: false))
+            {
+                return AlignToCodePointBoundary(text, shapedCaretIndex);
+            }
+
+            return HitTestCaretIndexSimple(text, localX, primaryFont, style, hasLetterSpacing, effectiveSpacing);
         }
 
-        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
-        SKFont primaryFont = fontLease.Font;
-        float letterSpacing = style.LetterSpacing;
-        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
-        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
-
-        if (needsComplexShaping &&
-            TryHitTestCaretIndexHarfBuzz(text, localX, primaryFont, style, hasLetterSpacing, effectiveSpacing, out int shapedCaretIndex))
-        {
-            return AlignToCodePointBoundary(text, shapedCaretIndex);
-        }
-
+        // Full BiDi / RTL hit-testing across ordered visual runs.
         if (localX <= 0f)
         {
-            return 0;
+            MacBiDiRun firstVisual = bidiRuns[0];
+            int leftMostIndex = firstVisual.IsRightToLeft
+                ? firstVisual.StartIndex + firstVisual.Length
+                : firstVisual.StartIndex;
+            return AlignToCodePointBoundary(text, leftMostIndex);
         }
 
         if (float.IsPositiveInfinity(localX))
         {
-            return text.Length;
+            MacBiDiRun lastVisual = bidiRuns[bidiRuns.Count - 1];
+            int rightMostIndex = lastVisual.IsRightToLeft
+                ? lastVisual.StartIndex
+                : lastVisual.StartIndex + lastVisual.Length;
+            return AlignToCodePointBoundary(text, rightMostIndex);
         }
 
-        return HitTestCaretIndexSimple(text, localX, primaryFont, style, hasLetterSpacing, effectiveSpacing);
+        using ScopedFont bidiFontLease = AcquireScopedPrimaryFont(style, text);
+        SKFont bidiPrimaryFont = bidiFontLease.Font;
+        float bidiLetterSpacing = style.LetterSpacing;
+        bool bidiHasLetterSpacing = IsFiniteNonZeroLetterSpacing(bidiLetterSpacing);
+        float bidiEffectiveSpacing = bidiHasLetterSpacing ? bidiLetterSpacing : 0f;
+
+        return HitTestCaretIndexBiDi(
+            text,
+            localX,
+            bidiRuns,
+            bidiPrimaryFont,
+            style,
+            bidiHasLetterSpacing,
+            bidiEffectiveSpacing);
+    }
+
+    private static IReadOnlyList<MacBiDiRun>? ResolveBiDiRunsIfNeeded(string text, MacFlowDirection flowDirection)
+    {
+        if (flowDirection != MacFlowDirection.RightToLeft && !MacUnicodeBiDi.ContainsRtlCharacters(text))
+        {
+            return null;
+        }
+
+        IReadOnlyList<MacBiDiRun> runs = MacUnicodeBiDi.ResolveVisualRuns(text, flowDirection);
+        if (runs.Count == 0 || (runs.Count == 1 && !runs[0].IsRightToLeft))
+        {
+            return null;
+        }
+
+        return runs;
+    }
+
+    private float MeasurePrefixWidthBiDi(
+        string text,
+        int charIndex,
+        IReadOnlyList<MacBiDiRun> bidiRuns,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing)
+    {
+        int targetVisualIndex = FindBiDiRunForCaret(bidiRuns, charIndex, text.Length);
+        if (targetVisualIndex < 0)
+        {
+            return 0f;
+        }
+
+        float runVisualStartX = 0f;
+        for (int i = 0; i < targetVisualIndex; i++)
+        {
+            MacBiDiRun precedingRun = bidiRuns[i];
+            if (precedingRun.Length <= 0)
+            {
+                continue;
+            }
+
+            string precedingText = precedingRun.StartIndex == 0 && precedingRun.Length == text.Length
+                ? text
+                : text.Substring(precedingRun.StartIndex, precedingRun.Length);
+            runVisualStartX += MeasureUnidirectionalRunWidth(
+                precedingText,
+                precedingRun.IsRightToLeft,
+                primaryFont,
+                style,
+                hasLetterSpacing,
+                letterSpacing);
+
+            if (hasLetterSpacing)
+            {
+                runVisualStartX += letterSpacing;
+            }
+        }
+
+        MacBiDiRun targetRun = bidiRuns[targetVisualIndex];
+        if (targetRun.Length <= 0)
+        {
+            return Math.Max(0f, runVisualStartX);
+        }
+
+        string targetText = targetRun.StartIndex == 0 && targetRun.Length == text.Length
+            ? text
+            : text.Substring(targetRun.StartIndex, targetRun.Length);
+        int localCharIndex = MathHelper.Clamp(charIndex - targetRun.StartIndex, 0, targetRun.Length);
+
+        float localCaretX = MeasureUnidirectionalRunCaretX(
+            targetText,
+            localCharIndex,
+            targetRun.IsRightToLeft,
+            primaryFont,
+            style,
+            hasLetterSpacing,
+            letterSpacing);
+
+        return Math.Max(0f, runVisualStartX + localCaretX);
+    }
+
+    private static int FindBiDiRunForCaret(IReadOnlyList<MacBiDiRun> bidiRuns, int charIndex, int textLength)
+    {
+        if (bidiRuns.Count == 0)
+        {
+            return -1;
+        }
+
+        if (charIndex < textLength)
+        {
+            for (int i = 0; i < bidiRuns.Count; i++)
+            {
+                MacBiDiRun run = bidiRuns[i];
+                if (run.Length > 0 && charIndex >= run.StartIndex && charIndex < run.StartIndex + run.Length)
+                {
+                    return i;
+                }
+            }
+        }
+
+        int bestIndex = -1;
+        int bestLogicalEnd = -1;
+        for (int i = 0; i < bidiRuns.Count; i++)
+        {
+            MacBiDiRun run = bidiRuns[i];
+            if (run.Length <= 0)
+            {
+                continue;
+            }
+
+            int runEnd = run.StartIndex + run.Length;
+            if (runEnd == charIndex)
+            {
+                return i;
+            }
+
+            if (runEnd > bestLogicalEnd)
+            {
+                bestLogicalEnd = runEnd;
+                bestIndex = i;
+            }
+        }
+
+        return bestIndex >= 0 ? bestIndex : 0;
+    }
+
+    private float MeasureUnidirectionalRunCaretX(
+        string runText,
+        int localCharIndex,
+        bool isRtl,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing)
+    {
+        int clamped = AlignToCodePointBoundary(runText, MathHelper.Clamp(localCharIndex, 0, runText.Length));
+
+        if (!isRtl)
+        {
+            if (clamped <= 0)
+            {
+                return 0f;
+            }
+
+            if (clamped >= runText.Length)
+            {
+                return MeasureLtrLineWidth(runText, primaryFont, style, hasLetterSpacing, letterSpacing);
+            }
+
+            if (RequiresComplexShapingOrMarks(runText, style))
+            {
+                if (TryMeasurePrefixWidthHarfBuzz(
+                        runText,
+                        clamped,
+                        primaryFont,
+                        style,
+                        hasLetterSpacing,
+                        letterSpacing,
+                        out float shapedLtrPrefix,
+                        forceRightToLeft: false))
+                {
+                    return shapedLtrPrefix;
+                }
+
+                string fallbackPrefix = runText.Substring(0, clamped);
+                float fallbackWidth = MeasureLtrLineWidth(fallbackPrefix, primaryFont, style, hasLetterSpacing, letterSpacing);
+                if (hasLetterSpacing && fallbackWidth > GeometryEpsilon)
+                {
+                    float fullWidth = MeasureLtrLineWidth(runText, primaryFont, style, hasLetterSpacing, letterSpacing);
+                    fallbackWidth = Math.Min(fullWidth, Math.Max(0f, fallbackWidth + letterSpacing));
+                }
+
+                return Math.Max(0f, fallbackWidth);
+            }
+
+            return MeasurePrefixWidthSimple(runText, clamped, primaryFont, style, hasLetterSpacing, letterSpacing);
+        }
+
+        // RTL run: caret 0 is at the RIGHT edge (runTotalWidth) and caret runText.Length is at the LEFT edge (0).
+        if (clamped >= runText.Length)
+        {
+            return 0f;
+        }
+
+        if (clamped <= 0)
+        {
+            return MeasureUnidirectionalRunWidth(runText, isRtl: true, primaryFont, style, hasLetterSpacing, letterSpacing);
+        }
+
+        if (TryMeasurePrefixWidthHarfBuzz(
+                runText,
+                clamped,
+                primaryFont,
+                style,
+                hasLetterSpacing,
+                letterSpacing,
+                out float shapedRtlCaretX,
+                forceRightToLeft: true))
+        {
+            return shapedRtlCaretX;
+        }
+
+        float totalRunWidth = MeasureUnidirectionalRunWidth(runText, isRtl: true, primaryFont, style, hasLetterSpacing, letterSpacing);
+        float logicalPrefixWidth = MeasurePrefixWidthSimple(runText, clamped, primaryFont, style, hasLetterSpacing, letterSpacing);
+        return Math.Max(0f, totalRunWidth - logicalPrefixWidth);
+    }
+
+    private int HitTestCaretIndexBiDi(
+        string text,
+        float localX,
+        IReadOnlyList<MacBiDiRun> bidiRuns,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing)
+    {
+        float cursorX = 0f;
+        int lastNonEmptyIndex = -1;
+
+        for (int i = 0; i < bidiRuns.Count; i++)
+        {
+            MacBiDiRun run = bidiRuns[i];
+            if (run.Length <= 0)
+            {
+                continue;
+            }
+
+            lastNonEmptyIndex = i;
+            float relX = localX - cursorX;
+            if (relX <= 0f)
+            {
+                int leftEdgeIndex = run.IsRightToLeft
+                    ? run.StartIndex + run.Length
+                    : run.StartIndex;
+                return AlignToCodePointBoundary(text, leftEdgeIndex);
+            }
+
+            bool hasFollowingVisualRun = false;
+            for (int next = i + 1; next < bidiRuns.Count; next++)
+            {
+                if (bidiRuns[next].Length > 0)
+                {
+                    hasFollowingVisualRun = true;
+                    break;
+                }
+            }
+
+            string runText = run.StartIndex == 0 && run.Length == text.Length
+                ? text
+                : text.Substring(run.StartIndex, run.Length);
+            int rightEdgeIndex = run.IsRightToLeft
+                ? run.StartIndex
+                : run.StartIndex + run.Length;
+            bool preferCurrentAtExactBoundary = !hasFollowingVisualRun || rightEdgeIndex == text.Length;
+
+            float runWidth = MeasureAndTryHitTestUnidirectionalRun(
+                runText,
+                run.StartIndex,
+                run.IsRightToLeft,
+                relX,
+                primaryFont,
+                style,
+                hasLetterSpacing,
+                letterSpacing,
+                hasFollowingVisualRun,
+                preferCurrentAtExactBoundary,
+                out bool hitInsideRun,
+                out int hitLogicalIndex);
+
+            if (hitInsideRun)
+            {
+                return AlignToCodePointBoundary(text, hitLogicalIndex);
+            }
+
+            cursorX += runWidth;
+            if (hasLetterSpacing && hasFollowingVisualRun)
+            {
+                if (letterSpacing > 0f && localX < cursorX + (letterSpacing * 0.5f))
+                {
+                    return AlignToCodePointBoundary(text, rightEdgeIndex);
+                }
+
+                cursorX += letterSpacing;
+            }
+        }
+
+        if (lastNonEmptyIndex >= 0)
+        {
+            MacBiDiRun lastRun = bidiRuns[lastNonEmptyIndex];
+            int rightMostIndex = lastRun.IsRightToLeft
+                ? lastRun.StartIndex
+                : lastRun.StartIndex + lastRun.Length;
+            return AlignToCodePointBoundary(text, rightMostIndex);
+        }
+
+        return 0;
+    }
+
+    private float MeasureAndTryHitTestUnidirectionalRun(
+        string runText,
+        int runLogicalStart,
+        bool isRtl,
+        float relX,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing,
+        bool hasFollowingVisualRun,
+        bool preferCurrentAtExactBoundary,
+        out bool hitInsideRun,
+        out int hitLogicalIndex)
+    {
+        hitInsideRun = false;
+        hitLogicalIndex = runLogicalStart;
+
+        if (!TryGetFallbackRuns(runText, primaryFont, style, out List<TextRun>? fontRuns) || fontRuns is null)
+        {
+            return MeasureAndTryHitTestSingleSegment(
+                runText,
+                runLogicalStart,
+                isRtl,
+                relX,
+                primaryFont,
+                style,
+                hasLetterSpacing,
+                letterSpacing,
+                hasFollowingVisualRun,
+                preferCurrentAtExactBoundary,
+                out hitInsideRun,
+                out hitLogicalIndex);
+        }
+
+        SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
+        float subCursorX = 0f;
+
+        for (int v = 0; v < fontRuns.Count; v++)
+        {
+            int r = isRtl ? (fontRuns.Count - 1 - v) : v;
+            TextRun fontRun = fontRuns[r];
+            string segment = runText.Substring(fontRun.Start, fontRun.Length);
+            bool usePrimary = fontRun.Typeface.Handle == primaryTypeface.Handle;
+            bool hasFollowingFontSubRun = v + 1 < fontRuns.Count;
+            bool hasFollowingVisualUnit = hasFollowingFontSubRun || hasFollowingVisualRun;
+            bool subPreferCurrentAtBoundary = !hasFollowingFontSubRun && preferCurrentAtExactBoundary;
+            float subRelX = relX - subCursorX;
+
+            if (subRelX <= 0f)
+            {
+                hitInsideRun = true;
+                hitLogicalIndex = isRtl
+                    ? (runLogicalStart + fontRun.Start + fontRun.Length)
+                    : (runLogicalStart + fontRun.Start);
+                return Math.Max(0f, subCursorX);
+            }
+
+            ScopedFont runFont = usePrimary ? default : AcquireScopedFont(fontRun.Typeface, primaryFont.Size, style.Slant);
+            try
+            {
+                SKFont activeFont = usePrimary ? primaryFont : runFont.Font;
+                float segWidth = MeasureAndTryHitTestSingleSegment(
+                    segment,
+                    runLogicalStart + fontRun.Start,
+                    isRtl,
+                    subRelX,
+                    activeFont,
+                    style,
+                    hasLetterSpacing,
+                    letterSpacing,
+                    hasFollowingVisualUnit,
+                    subPreferCurrentAtBoundary,
+                    out bool hitSub,
+                    out int subLogicalIndex);
+
+                if (hitSub)
+                {
+                    hitInsideRun = true;
+                    hitLogicalIndex = subLogicalIndex;
+                    return Math.Max(0f, subCursorX + segWidth);
+                }
+
+                subCursorX += segWidth;
+                if (hasLetterSpacing && hasFollowingFontSubRun)
+                {
+                    if (letterSpacing > 0f && relX < subCursorX + (letterSpacing * 0.5f))
+                    {
+                        hitInsideRun = true;
+                        hitLogicalIndex = isRtl
+                            ? (runLogicalStart + fontRun.Start)
+                            : (runLogicalStart + fontRun.Start + fontRun.Length);
+                        return Math.Max(0f, subCursorX);
+                    }
+
+                    subCursorX += letterSpacing;
+                }
+            }
+            finally
+            {
+                runFont.Dispose();
+            }
+        }
+
+        return Math.Max(0f, subCursorX);
+    }
+
+    private static float MeasureAndTryHitTestSingleSegment(
+        string segment,
+        int logicalStart,
+        bool isRtl,
+        float relX,
+        SKFont activeFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing,
+        bool hasFollowingVisualUnit,
+        bool preferCurrentAtExactBoundary,
+        out bool hitInsideSegment,
+        out int hitLogicalIndex)
+    {
+        hitInsideSegment = false;
+        hitLogicalIndex = logicalStart;
+
+        int rightEdgeIndex = isRtl ? logicalStart : (logicalStart + segment.Length);
+        bool useHarfBuzz = (isRtl || RequiresComplexShapingOrMarks(segment, style)) &&
+                           SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable &&
+                           SharedHitTestShapers.IsAvailable;
+
+        if (useHarfBuzz &&
+            TryShapeVisualClusters(
+                segment,
+                activeFont,
+                letterSpacing,
+                out List<VisualCluster>? clusters,
+                out float runWidth,
+                out bool shapedIsRtl,
+                forceRightToLeft: isRtl) &&
+            clusters is not null &&
+            clusters.Count > 0)
+        {
+            float effectiveSpan = hasLetterSpacing && hasFollowingVisualUnit && letterSpacing < 0f
+                ? Math.Max(0f, runWidth + letterSpacing)
+                : runWidth;
+
+            if (relX < effectiveSpan - GeometryEpsilon)
+            {
+                hitInsideSegment = true;
+                hitLogicalIndex = HitTestVisualClusters(segment, logicalStart, clusters, relX, shapedIsRtl);
+                return runWidth;
+            }
+
+            if (Math.Abs(relX - effectiveSpan) <= GeometryEpsilon && preferCurrentAtExactBoundary)
+            {
+                hitInsideSegment = true;
+                hitLogicalIndex = rightEdgeIndex;
+                return runWidth;
+            }
+
+            return runWidth;
+        }
+
+        float[] widths = activeFont.GetGlyphWidths(segment);
+        float simpleWidth = hasLetterSpacing
+            ? ComputeGlyphTotalWidth(widths, letterSpacing)
+            : Math.Max(0f, activeFont.MeasureText(segment));
+        float simpleEffectiveSpan = hasLetterSpacing && hasFollowingVisualUnit && letterSpacing < 0f
+            ? Math.Max(0f, simpleWidth + letterSpacing)
+            : simpleWidth;
+
+        if (relX < simpleEffectiveSpan - GeometryEpsilon)
+        {
+            hitInsideSegment = true;
+            hitLogicalIndex = HitTestSimpleSegment(
+                segment,
+                logicalStart,
+                activeFont,
+                widths,
+                relX,
+                simpleWidth,
+                isRtl,
+                hasLetterSpacing,
+                letterSpacing,
+                hasFollowingVisualUnit);
+            return simpleWidth;
+        }
+
+        if (Math.Abs(relX - simpleEffectiveSpan) <= GeometryEpsilon && preferCurrentAtExactBoundary)
+        {
+            hitInsideSegment = true;
+            hitLogicalIndex = rightEdgeIndex;
+            return simpleWidth;
+        }
+
+        return simpleWidth;
+    }
+
+    private static int HitTestSimpleSegment(
+        string segment,
+        int logicalStart,
+        SKFont font,
+        float[] widths,
+        float relX,
+        float segmentWidth,
+        bool isRtl,
+        bool hasLetterSpacing,
+        float letterSpacing,
+        bool hasFollowingChars)
+    {
+        if (relX <= 0f)
+        {
+            return isRtl ? (logicalStart + segment.Length) : logicalStart;
+        }
+
+        if (relX >= segmentWidth)
+        {
+            return isRtl ? logicalStart : (logicalStart + segment.Length);
+        }
+
+        float targetX = isRtl ? Math.Max(0f, segmentWidth - relX) : relX;
+        float cursorX = 0f;
+        int charIndex = 0;
+        int glyphIndex = 0;
+
+        while (charIndex < segment.Length)
+        {
+            int nextIndex = AdvanceOneCodePoint(segment, charIndex);
+            float glyphW = glyphIndex < widths.Length
+                ? widths[glyphIndex]
+                : font.MeasureText(segment.Substring(charIndex, nextIndex - charIndex));
+            bool hasNext = hasFollowingChars || nextIndex < segment.Length;
+            float rawStep = glyphW + (hasLetterSpacing && hasNext ? letterSpacing : 0f);
+            float splitHalf = Math.Max(0f, Math.Min(glyphW, rawStep)) * 0.5f;
+            if (targetX < cursorX + splitHalf)
+            {
+                return logicalStart + charIndex;
+            }
+
+            cursorX += rawStep;
+            glyphIndex++;
+            charIndex = nextIndex;
+        }
+
+        return logicalStart + segment.Length;
     }
 
     private float MeasurePrefixWidthSimple(
@@ -292,7 +893,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             int localLen = Math.Min(run.Length, clampedLength - run.Start);
             string segment = text.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
+            ScopedFont runLease = usePrimary ? default : AcquireScopedFont(run.Typeface, primaryFont.Size, style.Slant);
             try
             {
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
@@ -321,7 +922,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         MacTextStyle style,
         bool hasLetterSpacing,
         float letterSpacing,
-        out float prefixWidth)
+        out float prefixWidth,
+        bool? forceRightToLeft = null)
     {
         prefixWidth = 0f;
         if (!SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable || !SharedHitTestShapers.IsAvailable)
@@ -333,58 +935,95 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         if (!TryGetFallbackRuns(text, primaryFont, style, out List<TextRun>? runs) || runs is null)
         {
-            if (!TryShapeVisualClusters(text, primaryFont, effectiveSpacing, out List<VisualCluster>? clusters, out float runWidth, out bool isRtl) ||
+            if (!TryShapeVisualClusters(
+                    text,
+                    primaryFont,
+                    effectiveSpacing,
+                    out List<VisualCluster>? clusters,
+                    out float runWidth,
+                    out bool isRtl,
+                    forceRightToLeft) ||
                 clusters is null ||
-                clusters.Count == 0 ||
-                isRtl)
+                clusters.Count == 0)
             {
                 return false;
             }
 
-            prefixWidth = Math.Max(0f, MeasureLtrPrefixInVisualClusters(text, clusters, clampedLength, runWidth));
+            prefixWidth = isRtl
+                ? Math.Max(0f, MeasureRtlCaretInVisualClusters(text, clusters, clampedLength, runWidth))
+                : Math.Max(0f, MeasureLtrPrefixInVisualClusters(text, clusters, clampedLength, runWidth));
             return true;
         }
 
         SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
         float cursorX = 0f;
+        bool isRtlFlow = forceRightToLeft == true;
 
-        for (int r = 0; r < runs.Count; r++)
+        for (int v = 0; v < runs.Count; v++)
         {
+            int r = isRtlFlow ? (runs.Count - 1 - v) : v;
             TextRun run = runs[r];
-            if (clampedLength <= run.Start)
+            int runEnd = run.Start + run.Length;
+
+            if (!isRtlFlow && clampedLength <= run.Start)
             {
                 prefixWidth = Math.Max(0f, cursorX);
                 return true;
             }
 
-            int runEnd = run.Start + run.Length;
             string segment = text.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
+            bool hasFollowingVisualRun = v + 1 < runs.Count;
+            ScopedFont runLease = usePrimary ? default : AcquireScopedFont(run.Typeface, primaryFont.Size, style.Slant);
             try
             {
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
-                bool segmentComplex = RequiresComplexShapingOrMarks(segment, style);
+                bool segmentComplex = isRtlFlow || RequiresComplexShapingOrMarks(segment, style);
+                bool caretInRtlSubRun = isRtlFlow &&
+                                        ((clampedLength >= run.Start && clampedLength < runEnd) ||
+                                         (clampedLength >= text.Length && runEnd == text.Length));
 
                 if (segmentComplex &&
-                    TryShapeVisualClusters(segment, activeFont, effectiveSpacing, out List<VisualCluster>? clusters, out float runWidth, out bool runIsRtl) &&
+                    TryShapeVisualClusters(
+                        segment,
+                        activeFont,
+                        effectiveSpacing,
+                        out List<VisualCluster>? clusters,
+                        out float runWidth,
+                        out bool runIsRtl,
+                        forceRightToLeft) &&
                     clusters is not null &&
                     clusters.Count > 0)
                 {
-                    if (clampedLength < runEnd)
+                    if (isRtlFlow)
                     {
-                        if (runIsRtl)
+                        if (caretInRtlSubRun)
                         {
-                            return false;
+                            float localRtlX = MeasureRtlCaretInVisualClusters(segment, clusters, clampedLength - run.Start, runWidth);
+                            prefixWidth = Math.Max(0f, cursorX + localRtlX);
+                            return true;
                         }
 
-                        float localW = MeasureLtrPrefixInVisualClusters(segment, clusters, clampedLength - run.Start, runWidth);
+                        cursorX += runWidth;
+                        if (hasLetterSpacing && hasFollowingVisualRun)
+                        {
+                            cursorX += effectiveSpacing;
+                        }
+
+                        continue;
+                    }
+
+                    if (clampedLength < runEnd)
+                    {
+                        float localW = runIsRtl
+                            ? MeasureRtlCaretInVisualClusters(segment, clusters, clampedLength - run.Start, runWidth)
+                            : MeasureLtrPrefixInVisualClusters(segment, clusters, clampedLength - run.Start, runWidth);
                         prefixWidth = Math.Max(0f, cursorX + localW);
                         return true;
                     }
 
                     cursorX += runWidth;
-                    if (hasLetterSpacing && r + 1 < runs.Count)
+                    if (hasLetterSpacing && hasFollowingVisualRun)
                     {
                         cursorX += effectiveSpacing;
                     }
@@ -397,7 +1036,37 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 }
                 else
                 {
-                    bool hasFollowingRun = r + 1 < runs.Count;
+                    if (isRtlFlow)
+                    {
+                        float segTotalWidth = MeasureSimpleRunPrefixWidth(
+                            segment,
+                            segment.Length,
+                            activeFont,
+                            hasLetterSpacing,
+                            effectiveSpacing,
+                            hasFollowingChars: false);
+                        if (caretInRtlSubRun)
+                        {
+                            float localLogicalPrefix = MeasureSimpleRunPrefixWidth(
+                                segment,
+                                clampedLength - run.Start,
+                                activeFont,
+                                hasLetterSpacing,
+                                effectiveSpacing,
+                                hasFollowingChars: false);
+                            prefixWidth = Math.Max(0f, cursorX + Math.Max(0f, segTotalWidth - localLogicalPrefix));
+                            return true;
+                        }
+
+                        cursorX += segTotalWidth;
+                        if (hasLetterSpacing && hasFollowingVisualRun)
+                        {
+                            cursorX += effectiveSpacing;
+                        }
+
+                        continue;
+                    }
+
                     if (clampedLength < runEnd)
                     {
                         float localW = MeasureSimpleRunPrefixWidth(
@@ -417,7 +1086,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                         activeFont,
                         hasLetterSpacing,
                         effectiveSpacing,
-                        hasFollowingChars: hasFollowingRun);
+                        hasFollowingChars: hasFollowingVisualRun);
                     cursorX += segWidth;
                     if (clampedLength == runEnd)
                     {
@@ -527,6 +1196,59 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         return runWidth;
     }
 
+    private static float MeasureRtlCaretInVisualClusters(
+        string segment,
+        List<VisualCluster> clusters,
+        int localCharIndex,
+        float runWidth)
+    {
+        if (localCharIndex <= 0)
+        {
+            return runWidth;
+        }
+
+        if (localCharIndex >= segment.Length || clusters.Count == 0)
+        {
+            return 0f;
+        }
+
+        // HarfBuzz emits RTL clusters in visual left-to-right order (logically descending):
+        // - localCharIndex == c.ClusterStart is the leading (right) edge of cluster c (c.StartX + c.Width).
+        // - localCharIndex strictly inside [c.ClusterStart, c.ClusterEnd) snaps to its trailing (left) edge (c.StartX).
+        for (int i = 0; i < clusters.Count; i++)
+        {
+            VisualCluster c = clusters[i];
+            if (localCharIndex == c.ClusterStart)
+            {
+                return MathHelper.Clamp(c.StartX + c.Width, 0f, runWidth);
+            }
+
+            if (localCharIndex > c.ClusterStart && localCharIndex < c.ClusterEnd)
+            {
+                return MathHelper.Clamp(c.StartX, 0f, runWidth);
+            }
+        }
+
+        for (int i = 0; i < clusters.Count; i++)
+        {
+            VisualCluster c = clusters[i];
+            if (localCharIndex == c.ClusterEnd)
+            {
+                return MathHelper.Clamp(c.StartX, 0f, runWidth);
+            }
+        }
+
+        for (int i = 0; i < clusters.Count; i++)
+        {
+            if (clusters[i].ClusterStart < localCharIndex)
+            {
+                return MathHelper.Clamp(clusters[i].StartX, 0f, runWidth);
+            }
+        }
+
+        return 0f;
+    }
+
     private int HitTestCaretIndexSimple(
         string text,
         float localX,
@@ -570,7 +1292,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             TextRun run = runs[r];
             string segment = text.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
+            ScopedFont runLease = usePrimary ? default : AcquireScopedFont(run.Typeface, primaryFont.Size, style.Slant);
             try
             {
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
@@ -613,7 +1335,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         MacTextStyle style,
         bool hasLetterSpacing,
         float letterSpacing,
-        out int caretIndex)
+        out int caretIndex,
+        bool? forceRightToLeft = null)
     {
         caretIndex = 0;
         if (!SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable || !SharedHitTestShapers.IsAvailable)
@@ -625,7 +1348,14 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         if (!TryGetFallbackRuns(text, primaryFont, style, out List<TextRun>? runs) || runs is null)
         {
-            if (!TryShapeVisualClusters(text, primaryFont, effectiveSpacing, out List<VisualCluster>? clusters, out float runWidth, out bool isRtl) ||
+            if (!TryShapeVisualClusters(
+                    text,
+                    primaryFont,
+                    effectiveSpacing,
+                    out List<VisualCluster>? clusters,
+                    out float runWidth,
+                    out bool isRtl,
+                    forceRightToLeft) ||
                 clusters is null ||
                 clusters.Count == 0)
             {
@@ -657,14 +1387,21 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             TextRun run = runs[r];
             string segment = text.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
+            ScopedFont runLease = usePrimary ? default : AcquireScopedFont(run.Typeface, primaryFont.Size, style.Slant);
             try
             {
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
                 bool segmentComplex = RequiresComplexShapingOrMarks(segment, style);
 
                 if (segmentComplex &&
-                    TryShapeVisualClusters(segment, activeFont, effectiveSpacing, out List<VisualCluster>? clusters, out float runWidth, out bool runIsRtl) &&
+                    TryShapeVisualClusters(
+                        segment,
+                        activeFont,
+                        effectiveSpacing,
+                        out List<VisualCluster>? clusters,
+                        out float runWidth,
+                        out bool runIsRtl,
+                        forceRightToLeft) &&
                     clusters is not null &&
                     clusters.Count > 0)
                 {
@@ -779,7 +1516,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         float letterSpacing,
         out List<VisualCluster>? clusters,
         out float totalWidth,
-        out bool isRtl)
+        out bool isRtl,
+        bool? forceRightToLeft = null)
     {
         clusters = null;
         totalWidth = 0f;
@@ -790,7 +1528,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 font,
                 out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
                 out HarfBuzzSharp.GlyphPosition[]? glyphPositions,
-                out bool rtl))
+                out bool rtl,
+                forceRightToLeft))
         {
             return false;
         }
@@ -969,6 +1708,11 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return false;
         }
 
+        if (!string.IsNullOrWhiteSpace(style?.OpenTypeFeatures))
+        {
+            return true;
+        }
+
         SkiaHarfBuzzTextShaper activeShaper = shaper ?? SkiaHarfBuzzTextShaper.Shared;
         return activeShaper.RequiresComplexShaping(text, style) || ContainsCombiningMark(text);
     }
@@ -1019,7 +1763,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         if (string.IsNullOrEmpty(text))
         {
-            using SkiaFontCache.FontLease emptyFontLease = AcquirePrimaryFont(style, sampleText: null);
+            using ScopedFont emptyFontLease = AcquireScopedPrimaryFont(style, sampleText: null);
             float emptyLineHeight = ResolveLineHeight(emptyFontLease.Metrics, emptyFontLease.Font.Size, style);
             return new MacSize(0f, emptyLineHeight);
         }
@@ -1041,7 +1785,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
         }
 
-        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, nonEmptyText);
+        using ScopedFont fontLease = AcquireScopedPrimaryFont(style, nonEmptyText);
         SKFont primaryFont = fontLease.Font;
         float lineHeight = ResolveLineHeight(fontLease.Metrics, primaryFont.Size, style);
 
@@ -1090,38 +1834,66 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
     internal SkiaFontCache.FontLease AcquirePrimaryFont(MacTextStyle style, string? sampleText)
     {
-        SKTypeface typeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, sampleText);
+        SKTypeface typeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, sampleText, style.Slant);
         return SkiaFontCache.Shared.AcquireForCurrentRenderingMode(typeface, style.FontSize);
     }
 
     internal static SkiaFontCache.FontLease AcquireFont(SKTypeface typeface, float fontSize) =>
         SkiaFontCache.Shared.AcquireForCurrentRenderingMode(typeface, fontSize);
 
-    internal SKFont CreatePrimaryFont(MacTextStyle style, string? sampleText)
+    internal static bool NeedsSyntheticOblique(MacFontSlant slant, SKTypeface? typeface) =>
+        slant != MacFontSlant.Upright &&
+        (typeface is null || typeface.FontSlant == SKFontStyleSlant.Upright);
+
+    private ScopedFont AcquireScopedPrimaryFont(MacTextStyle style, string? sampleText)
     {
-        SKTypeface typeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, sampleText);
-        return CreateFont(typeface, style.FontSize);
+        SKTypeface typeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, sampleText, style.Slant);
+        return AcquireScopedFont(typeface, style.FontSize, style.Slant);
     }
 
-    internal static SKFont CreateFont(SKTypeface typeface, float fontSize)
+    private static ScopedFont AcquireScopedFont(SKTypeface typeface, float fontSize, MacFontSlant slant)
+    {
+        if (NeedsSyntheticOblique(slant, typeface))
+        {
+            return new ScopedFont(CreateFont(typeface, fontSize, slant));
+        }
+
+        return new ScopedFont(SkiaFontCache.Shared.AcquireForCurrentRenderingMode(typeface, fontSize));
+    }
+
+    internal SKFont CreatePrimaryFont(MacTextStyle style, string? sampleText)
+    {
+        SKTypeface typeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, sampleText, style.Slant);
+        return CreateFont(typeface, style.FontSize, style.Slant);
+    }
+
+    internal static SKFont CreateFont(SKTypeface typeface, float fontSize, MacFontSlant slant = MacFontSlant.Upright)
     {
         float safeSize = fontSize > 0f && !float.IsNaN(fontSize) && !float.IsInfinity(fontSize)
             ? fontSize
             : 13f;
 
+        SKTypeface resolvedTypeface = typeface ?? SKTypeface.Default;
         SkiaFontCache.ResolveFontSettings(
             MacTextMetrics.TextRenderingMode,
             out SKFontEdging edging,
             out SKFontHinting hinting,
             out bool baselineSnap);
 
-        return new SKFont(typeface, safeSize)
+        var font = new SKFont(resolvedTypeface, safeSize)
         {
             Edging = edging,
             Subpixel = true,
             Hinting = hinting,
             BaselineSnap = baselineSnap
         };
+
+        if (NeedsSyntheticOblique(slant, resolvedTypeface))
+        {
+            font.SkewX = SyntheticObliqueSkewX;
+        }
+
+        return font;
     }
 
     internal static float ResolveLineHeight(SKFont font, MacTextStyle style)
@@ -1152,26 +1924,72 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return 0f;
         }
 
+        bool needObliquePrimary = NeedsSyntheticOblique(style.Slant, primaryFont.Typeface) &&
+                                  Math.Abs(primaryFont.SkewX) < GeometryEpsilon;
+        using ScopedFont obliquePrimary = needObliquePrimary
+            ? new ScopedFont(CreateFont(primaryFont.Typeface ?? SKTypeface.Default, primaryFont.Size, style.Slant))
+            : default;
+        SKFont activePrimaryFont = needObliquePrimary ? obliquePrimary.Font : primaryFont;
+
         float letterSpacing = style.LetterSpacing;
         bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
 
-        if (!TryGetFallbackRuns(line, primaryFont, style, out List<TextRun>? runs) || runs is null)
+        IReadOnlyList<MacBiDiRun>? bidiRuns = ResolveBiDiRunsIfNeeded(line, style.FlowDirection);
+        if (bidiRuns is null)
         {
-            if (!hasLetterSpacing)
-            {
-                if (RequiresComplexShapingOrMarks(line, style) &&
-                    SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(line, primaryFont, out float shapedWidth))
-                {
-                    return shapedWidth;
-                }
+            return MeasureLtrLineWidth(line, activePrimaryFont, style, hasLetterSpacing, effectiveSpacing);
+        }
 
-                return Math.Max(0f, primaryFont.MeasureText(line));
+        float totalWidth = 0f;
+        bool hasMeasuredRun = false;
+        for (int i = 0; i < bidiRuns.Count; i++)
+        {
+            MacBiDiRun bidiRun = bidiRuns[i];
+            if (bidiRun.Length <= 0)
+            {
+                continue;
             }
 
-            if (RequiresComplexShapingOrMarks(line, style) &&
-                SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(line, primaryFont, out float shapedSpacedWidth, letterSpacing))
+            if (hasLetterSpacing && hasMeasuredRun)
             {
-                return shapedSpacedWidth;
+                totalWidth += effectiveSpacing;
+            }
+
+            string runText = bidiRun.StartIndex == 0 && bidiRun.Length == line.Length
+                ? line
+                : line.Substring(bidiRun.StartIndex, bidiRun.Length);
+            totalWidth += MeasureUnidirectionalRunWidth(
+                runText,
+                bidiRun.IsRightToLeft,
+                activePrimaryFont,
+                style,
+                hasLetterSpacing,
+                effectiveSpacing);
+            hasMeasuredRun = true;
+        }
+
+        return Math.Max(0f, totalWidth);
+    }
+
+    private float MeasureLtrLineWidth(
+        string line,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing)
+    {
+        if (!TryGetFallbackRuns(line, primaryFont, style, out List<TextRun>? runs) || runs is null)
+        {
+            if (RequiresComplexShapingOrMarks(line, style) &&
+                SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(line, primaryFont, style, out float shapedWidth, forceRightToLeft: false))
+            {
+                return shapedWidth;
+            }
+
+            if (!hasLetterSpacing)
+            {
+                return Math.Max(0f, primaryFont.MeasureText(line));
             }
 
             float[] widths = primaryFont.GetGlyphWidths(line);
@@ -1186,14 +2004,14 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             TextRun run = runs[r];
             string segment = line.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
+            ScopedFont runLease = usePrimary ? default : AcquireScopedFont(run.Typeface, primaryFont.Size, style.Slant);
             try
             {
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
                 if (!hasLetterSpacing)
                 {
                     if (RequiresComplexShapingOrMarks(segment, style) &&
-                        SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(segment, activeFont, out float shapedSegmentWidth))
+                        SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(segment, activeFont, style, out float shapedSegmentWidth, forceRightToLeft: false))
                     {
                         totalWidth += shapedSegmentWidth;
                     }
@@ -1205,7 +2023,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 else
                 {
                     if (RequiresComplexShapingOrMarks(segment, style) &&
-                        SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(segment, activeFont, out float shapedSegmentSpaced, letterSpacing))
+                        SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(segment, activeFont, style, out float shapedSegmentSpaced, forceRightToLeft: false))
                     {
                         totalWidth += shapedSegmentSpaced;
                     }
@@ -1238,6 +2056,101 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         return Math.Max(0f, totalWidth);
     }
 
+    private float MeasureUnidirectionalRunWidth(
+        string runText,
+        bool isRtl,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing)
+    {
+        if (!isRtl)
+        {
+            return MeasureLtrLineWidth(runText, primaryFont, style, hasLetterSpacing, letterSpacing);
+        }
+
+        if (!TryGetFallbackRuns(runText, primaryFont, style, out List<TextRun>? fontRuns) || fontRuns is null)
+        {
+            if (SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(runText, primaryFont, style, out float shapedRtlWidth, forceRightToLeft: true))
+            {
+                return shapedRtlWidth;
+            }
+
+            if (SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable &&
+                SharedHitTestShapers.IsAvailable &&
+                TryShapeVisualClusters(
+                    runText,
+                    primaryFont,
+                    letterSpacing,
+                    out _,
+                    out float clusterRtlWidth,
+                    out _,
+                    forceRightToLeft: true))
+            {
+                return clusterRtlWidth;
+            }
+
+            if (!hasLetterSpacing)
+            {
+                return Math.Max(0f, primaryFont.MeasureText(runText));
+            }
+
+            return ComputeGlyphTotalWidth(primaryFont.GetGlyphWidths(runText), letterSpacing);
+        }
+
+        SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
+        float totalWidth = 0f;
+
+        for (int v = 0; v < fontRuns.Count; v++)
+        {
+            int r = fontRuns.Count - 1 - v;
+            TextRun run = fontRuns[r];
+            string segment = runText.Substring(run.Start, run.Length);
+            bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
+            ScopedFont runLease = usePrimary ? default : AcquireScopedFont(run.Typeface, primaryFont.Size, style.Slant);
+            try
+            {
+                SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
+                if (SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(segment, activeFont, style, out float shapedSegWidth, forceRightToLeft: true))
+                {
+                    totalWidth += shapedSegWidth;
+                }
+                else if (SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable &&
+                         SharedHitTestShapers.IsAvailable &&
+                         TryShapeVisualClusters(
+                             segment,
+                             activeFont,
+                             letterSpacing,
+                             out _,
+                             out float clusterSegWidth,
+                             out _,
+                             forceRightToLeft: true))
+                {
+                    totalWidth += clusterSegWidth;
+                }
+                else if (!hasLetterSpacing)
+                {
+                    totalWidth += Math.Max(0f, activeFont.MeasureText(segment));
+                }
+                else
+                {
+                    totalWidth += ComputeGlyphTotalWidth(activeFont.GetGlyphWidths(segment), letterSpacing);
+                }
+
+                if (hasLetterSpacing && v + 1 < fontRuns.Count)
+                {
+                    totalWidth += letterSpacing;
+                }
+            }
+            finally
+            {
+                runLease.Dispose();
+            }
+        }
+
+        return Math.Max(0f, totalWidth);
+    }
+
     internal bool TryGetFallbackRuns(
         string text,
         SKFont primaryFont,
@@ -1245,7 +2158,12 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         out List<TextRun>? runs)
     {
         runs = null;
-        if (string.IsNullOrEmpty(text) || !HasMissingGlyphs(text, primaryFont))
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        if (!MayContainEmojiCluster(text) && !HasMissingGlyphs(text, primaryFont))
         {
             return false;
         }
@@ -1613,49 +2531,87 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
         SKTypeface currentTypeface = primaryTypeface;
+        SKTypeface? cachedEmojiTypeface = null;
+        bool resolvedEmojiTypeface = false;
         int runStart = 0;
-        int charIndex = 0;
+        int clusterStart = 0;
 
-        while (charIndex < text.Length)
+        while (clusterStart < text.Length)
         {
-            int nextIndex = AdvanceOneCodePoint(text, charIndex);
-            int codePoint = DecodeCodePoint(text, charIndex, nextIndex);
+            // Step strictly by Unicode Extended Grapheme Cluster (UAX #29) so ZWJ emoji chains,
+            // VS16/keycap/flag/skin-tone sequences, and base + combining-mark sequences (Latin diacritics,
+            // Arabic harakat, Hebrew niqqud, etc.) NEVER split across separate typeface runs.
+            int clusterEnd = MacGraphemeCluster.GetNextClusterEnd(text, clusterStart);
+            if (clusterEnd <= clusterStart)
+            {
+                clusterEnd = AdvanceOneCodePoint(text, clusterStart);
+            }
+            else if (clusterEnd > text.Length)
+            {
+                clusterEnd = text.Length;
+            }
 
-            SKTypeface charTypeface;
-            if (IsJoinerOrVariationSelector(codePoint))
+            int clusterLen = clusterEnd - clusterStart;
+            int baseEnd = AdvanceOneCodePoint(text, clusterStart);
+            if (baseEnd > clusterEnd)
             {
-                // Keep Emoji ZWJ, ZWNJ, and variation selectors attached to the active run so
-                // HarfBuzz receives intact grapheme clusters without splitting across typefaces.
-                charTypeface = charIndex > 0 ? currentTypeface : primaryTypeface;
+                baseEnd = clusterEnd;
             }
-            else if (IsIgnoredForFallback(codePoint) || primaryTypeface.ContainsGlyph(codePoint))
+
+            int baseCodePoint = DecodeCodePoint(text, clusterStart, baseEnd);
+            SKTypeface clusterTypeface;
+
+            if (MacGraphemeCluster.IsClusterEmojiPreferred(text, clusterStart, clusterLen))
             {
-                charTypeface = primaryTypeface;
-            }
-            else if (currentTypeface.Handle != primaryTypeface.Handle && currentTypeface.ContainsGlyph(codePoint))
-            {
-                charTypeface = currentTypeface;
+                if (!resolvedEmojiTypeface)
+                {
+                    cachedEmojiTypeface = _typefaceCache.ResolveColorEmoji(style.Weight);
+                    resolvedEmojiTypeface = true;
+                }
+
+                if (cachedEmojiTypeface is not null &&
+                    cachedEmojiTypeface.Handle != IntPtr.Zero &&
+                    EmojiTypefaceCoversCluster(cachedEmojiTypeface, text, clusterStart, clusterEnd, baseCodePoint))
+                {
+                    clusterTypeface = cachedEmojiTypeface;
+                }
+                else
+                {
+                    clusterTypeface = ResolveNonEmojiClusterTypeface(
+                        text,
+                        clusterStart,
+                        baseEnd,
+                        baseCodePoint,
+                        primaryTypeface,
+                        currentTypeface,
+                        style);
+                }
             }
             else
             {
-                string glyphText = text.Substring(charIndex, nextIndex - charIndex);
-                SKTypeface fallback = _typefaceCache.Resolve(style.FontFamily, style.Weight, glyphText);
-                charTypeface = fallback.ContainsGlyph(codePoint) ? fallback : primaryTypeface;
+                clusterTypeface = ResolveNonEmojiClusterTypeface(
+                    text,
+                    clusterStart,
+                    baseEnd,
+                    baseCodePoint,
+                    primaryTypeface,
+                    currentTypeface,
+                    style);
             }
 
-            if (charIndex == 0)
+            if (clusterStart == 0)
             {
-                currentTypeface = charTypeface;
+                currentTypeface = clusterTypeface;
                 runStart = 0;
             }
-            else if (charTypeface.Handle != currentTypeface.Handle)
+            else if (clusterTypeface.Handle != currentTypeface.Handle)
             {
-                runs.Add(new TextRun(runStart, charIndex - runStart, currentTypeface));
-                currentTypeface = charTypeface;
-                runStart = charIndex;
+                runs.Add(new TextRun(runStart, clusterStart - runStart, currentTypeface));
+                currentTypeface = clusterTypeface;
+                runStart = clusterStart;
             }
 
-            charIndex = nextIndex;
+            clusterStart = clusterEnd;
         }
 
         if (runStart < text.Length)
@@ -1664,6 +2620,118 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         }
 
         return runs;
+    }
+
+    private SKTypeface ResolveNonEmojiClusterTypeface(
+        string text,
+        int clusterStart,
+        int baseEnd,
+        int baseCodePoint,
+        SKTypeface primaryTypeface,
+        SKTypeface currentTypeface,
+        MacTextStyle style)
+    {
+        if (IsJoinerOrVariationSelector(baseCodePoint))
+        {
+            return clusterStart > 0 ? currentTypeface : primaryTypeface;
+        }
+
+        if (IsIgnoredForFallback(baseCodePoint) || primaryTypeface.ContainsGlyph(baseCodePoint))
+        {
+            return primaryTypeface;
+        }
+
+        if (currentTypeface.Handle != primaryTypeface.Handle && currentTypeface.ContainsGlyph(baseCodePoint))
+        {
+            return currentTypeface;
+        }
+
+        string baseGlyphText = text.Substring(clusterStart, baseEnd - clusterStart);
+        SKTypeface fallback = _typefaceCache.Resolve(style.FontFamily, style.Weight, baseGlyphText, style.Slant);
+        return fallback.ContainsGlyph(baseCodePoint) ? fallback : primaryTypeface;
+    }
+
+    private static bool EmojiTypefaceCoversCluster(
+        SKTypeface emojiTypeface,
+        string text,
+        int clusterStart,
+        int clusterEnd,
+        int baseCodePoint)
+    {
+        if (baseCodePoint < 0x80)
+        {
+            // Keycap emoji clusters (e.g. "1️⃣", "#️⃣", "*️⃣") start with an ASCII base character;
+            // require the emoji typeface to cover the enclosing keycap mark (U+20E3) so plain Latin
+            // fallback fonts are never mistaken for color emoji fonts.
+            return ContainsCodePoint(text, clusterStart, clusterEnd, 0x20E3) &&
+                   emojiTypeface.ContainsGlyph(0x20E3);
+        }
+
+        if (emojiTypeface.ContainsGlyph(baseCodePoint))
+        {
+            return true;
+        }
+
+        int offset = AdvanceOneCodePoint(text, clusterStart);
+        while (offset < clusterEnd)
+        {
+            int next = AdvanceOneCodePoint(text, offset);
+            int cp = DecodeCodePoint(text, offset, next);
+            if (!IsIgnoredForFallback(cp) && emojiTypeface.ContainsGlyph(cp))
+            {
+                return true;
+            }
+
+            offset = next;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsCodePoint(string text, int startIndex, int endIndex, int targetCodePoint)
+    {
+        int offset = startIndex;
+        while (offset < endIndex)
+        {
+            int next = AdvanceOneCodePoint(text, offset);
+            if (next > endIndex)
+            {
+                next = endIndex;
+            }
+
+            if (DecodeCodePoint(text, offset, next) == targetCodePoint)
+            {
+                return true;
+            }
+
+            offset = next;
+        }
+
+        return false;
+    }
+
+    private static bool MayContainEmojiCluster(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (ch < 0x200D)
+            {
+                continue;
+            }
+
+            if (char.IsHighSurrogate(ch) ||
+                ch == '\u200D' ||
+                ch == '\u20E3' ||
+                ch == '\uFE0F' ||
+                (ch >= '\u2300' && ch <= '\u27BF') ||
+                (ch >= '\u2B00' && ch <= '\u2BFF'))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool HasMissingGlyphs(string text, SKFont primaryFont)
@@ -1858,6 +2926,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         return true;
     }
 
+    private static string NormalizeOpenTypeFeatures(string? openTypeFeatures) =>
+        string.IsNullOrWhiteSpace(openTypeFeatures) ? string.Empty : openTypeFeatures!.Trim();
+
     private static MeasureCacheKey BuildMeasureCacheKey(string text, MacTextStyle style, float maxWidth)
     {
         float safeSize = style.FontSize > 0f && !float.IsNaN(style.FontSize) && !float.IsInfinity(style.FontSize)
@@ -1886,6 +2957,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             style.FontFamily ?? string.Empty,
             sizeQ,
             style.Weight,
+            style.Slant,
+            style.FlowDirection,
+            NormalizeOpenTypeFeatures(style.OpenTypeFeatures),
             letterSpacingQ,
             lineHeightQ,
             style.Trimming,
@@ -1915,6 +2989,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             typefaceHandle,
             style.FontFamily ?? string.Empty,
             style.Weight,
+            style.Slant,
+            style.FlowDirection,
+            NormalizeOpenTypeFeatures(style.OpenTypeFeatures),
             sizeQ,
             letterSpacingQ,
             shouldWrap,
@@ -1986,6 +3063,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             string fontFamily,
             int fontSizeHundredths,
             MacFontWeight weight,
+            MacFontSlant slant,
+            MacFlowDirection flowDirection,
+            string openTypeFeatures,
             int letterSpacingHundredths,
             int lineHeightHundredths,
             MacTextTrimming trimming,
@@ -1997,6 +3077,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             FontFamily = fontFamily;
             FontSizeHundredths = fontSizeHundredths;
             Weight = weight;
+            Slant = slant;
+            FlowDirection = flowDirection;
+            OpenTypeFeatures = openTypeFeatures;
             LetterSpacingHundredths = letterSpacingHundredths;
             LineHeightHundredths = lineHeightHundredths;
             Trimming = trimming;
@@ -2009,6 +3092,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public string FontFamily { get; }
         public int FontSizeHundredths { get; }
         public MacFontWeight Weight { get; }
+        public MacFontSlant Slant { get; }
+        public MacFlowDirection FlowDirection { get; }
+        public string OpenTypeFeatures { get; }
         public int LetterSpacingHundredths { get; }
         public int LineHeightHundredths { get; }
         public MacTextTrimming Trimming { get; }
@@ -2019,6 +3105,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public bool Equals(MeasureCacheKey other) =>
             FontSizeHundredths == other.FontSizeHundredths &&
             Weight == other.Weight &&
+            Slant == other.Slant &&
+            FlowDirection == other.FlowDirection &&
             LetterSpacingHundredths == other.LetterSpacingHundredths &&
             LineHeightHundredths == other.LineHeightHundredths &&
             Trimming == other.Trimming &&
@@ -2026,7 +3114,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             RenderingMode == other.RenderingMode &&
             MaxWidthHundredths == other.MaxWidthHundredths &&
             string.Equals(Text, other.Text, StringComparison.Ordinal) &&
-            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase);
+            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(OpenTypeFeatures, other.OpenTypeFeatures, StringComparison.Ordinal);
 
         public override bool Equals(object? obj) => obj is MeasureCacheKey other && Equals(other);
 
@@ -2039,6 +3128,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 hash = (hash * 31) + StringComparer.OrdinalIgnoreCase.GetHashCode(FontFamily);
                 hash = (hash * 31) + FontSizeHundredths;
                 hash = (hash * 31) + (int)Weight;
+                hash = (hash * 31) + (int)Slant;
+                hash = (hash * 31) + (int)FlowDirection;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(OpenTypeFeatures);
                 hash = (hash * 31) + LetterSpacingHundredths;
                 hash = (hash * 31) + LineHeightHundredths;
                 hash = (hash * 31) + (int)Trimming;
@@ -2069,6 +3161,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             IntPtr typefaceHandle,
             string fontFamily,
             MacFontWeight weight,
+            MacFontSlant slant,
+            MacFlowDirection flowDirection,
+            string openTypeFeatures,
             int fontSizeHundredths,
             int letterSpacingHundredths,
             bool shouldWrap,
@@ -2079,6 +3174,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             TypefaceHandle = typefaceHandle;
             FontFamily = fontFamily;
             Weight = weight;
+            Slant = slant;
+            FlowDirection = flowDirection;
+            OpenTypeFeatures = openTypeFeatures;
             FontSizeHundredths = fontSizeHundredths;
             LetterSpacingHundredths = letterSpacingHundredths;
             ShouldWrap = shouldWrap;
@@ -2090,6 +3188,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public IntPtr TypefaceHandle { get; }
         public string FontFamily { get; }
         public MacFontWeight Weight { get; }
+        public MacFontSlant Slant { get; }
+        public MacFlowDirection FlowDirection { get; }
+        public string OpenTypeFeatures { get; }
         public int FontSizeHundredths { get; }
         public int LetterSpacingHundredths { get; }
         public bool ShouldWrap { get; }
@@ -2099,13 +3200,16 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public bool Equals(LayoutCacheKey other) =>
             TypefaceHandle == other.TypefaceHandle &&
             Weight == other.Weight &&
+            Slant == other.Slant &&
+            FlowDirection == other.FlowDirection &&
             FontSizeHundredths == other.FontSizeHundredths &&
             LetterSpacingHundredths == other.LetterSpacingHundredths &&
             ShouldWrap == other.ShouldWrap &&
             RenderingMode == other.RenderingMode &&
             MaxWidthHundredths == other.MaxWidthHundredths &&
             string.Equals(Text, other.Text, StringComparison.Ordinal) &&
-            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase);
+            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(OpenTypeFeatures, other.OpenTypeFeatures, StringComparison.Ordinal);
 
         public override bool Equals(object? obj) => obj is LayoutCacheKey other && Equals(other);
 
@@ -2118,12 +3222,49 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 hash = (hash * 31) + TypefaceHandle.GetHashCode();
                 hash = (hash * 31) + StringComparer.OrdinalIgnoreCase.GetHashCode(FontFamily);
                 hash = (hash * 31) + (int)Weight;
+                hash = (hash * 31) + (int)Slant;
+                hash = (hash * 31) + (int)FlowDirection;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(OpenTypeFeatures);
                 hash = (hash * 31) + FontSizeHundredths;
                 hash = (hash * 31) + LetterSpacingHundredths;
                 hash = (hash * 31) + (ShouldWrap ? 1 : 0);
                 hash = (hash * 31) + (int)RenderingMode;
                 hash = (hash * 31) + MaxWidthHundredths;
                 return hash;
+            }
+        }
+    }
+
+    private readonly struct ScopedFont : IDisposable
+    {
+        private readonly SkiaFontCache.FontLease _lease;
+        private readonly SKFont? _ownedFont;
+
+        public ScopedFont(SkiaFontCache.FontLease lease)
+        {
+            _lease = lease;
+            _ownedFont = null;
+        }
+
+        public ScopedFont(SKFont ownedFont)
+        {
+            _lease = default;
+            _ownedFont = ownedFont;
+        }
+
+        public SKFont Font => _ownedFont ?? _lease.Font;
+
+        public SKFontMetrics Metrics => _ownedFont is not null ? _ownedFont.Metrics : _lease.Metrics;
+
+        public void Dispose()
+        {
+            if (_ownedFont is not null)
+            {
+                _ownedFont.Dispose();
+            }
+            else
+            {
+                _lease.Dispose();
             }
         }
     }
@@ -2264,7 +3405,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             SKFont font,
             out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
             out HarfBuzzSharp.GlyphPosition[]? glyphPositions,
-            out bool isRtl)
+            out bool isRtl,
+            bool? forceRightToLeft = null)
         {
             glyphInfos = null;
             glyphPositions = null;
@@ -2291,7 +3433,25 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             {
                 using var buffer = new HarfBuzzSharp.Buffer();
                 buffer.AddUtf16(text, 0, text.Length);
+                if (forceRightToLeft.HasValue)
+                {
+                    buffer.Direction = forceRightToLeft.Value
+                        ? HarfBuzzSharp.Direction.RightToLeft
+                        : HarfBuzzSharp.Direction.LeftToRight;
+                }
+
                 buffer.GuessSegmentProperties();
+                if (forceRightToLeft.HasValue)
+                {
+                    HarfBuzzSharp.Direction explicitDirection = forceRightToLeft.Value
+                        ? HarfBuzzSharp.Direction.RightToLeft
+                        : HarfBuzzSharp.Direction.LeftToRight;
+                    if (buffer.Direction != explicitDirection)
+                    {
+                        buffer.Direction = explicitDirection;
+                    }
+                }
+
                 isRtl = buffer.Direction == HarfBuzzSharp.Direction.RightToLeft;
 
                 lock (entry.ShapeLock)

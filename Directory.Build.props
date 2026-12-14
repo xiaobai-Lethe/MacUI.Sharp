@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.5.0-rc.4</Version>
+    <Version>0.6.0-rc.1</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.5-RC4 (0.5.0-rc.4): V0.5 系列最终冻结候选版，聚焦真实 NativeAOT 与裁剪门禁、一站式聚合包体验升级与全仓文档收口！重点包括：新增真实 PublishAot=true 与 PublishTrimmed=true 冒烟验证项目并接入 Windows / Linux 双平台 CI 门禁，验证核心控件与 Skia 渲染API 的真实原生发布链路；官方 dotnet new 项目模板（macui-app / macui-mvvm）与 Studio Demo 全面升级为一键安装 MacUI.Sharp.Desktop 与 MacDesktopApp.Create() 启动入口；深度加固 Win32 与 Linux（X11 / 原生 Wayland）平台后端 NativeAOT 互操作安全性；升级 Windows Demo 为 WinExe 无控制台黑框启动并新增 --wayland 命令行参数；修复 Demo 演示包重复打包 NUGET_README.md 的问题；并完成全站中英文文档刷新与 VitePress 死链门禁保护。 | V0.5-RC4 (0.5.0-rc.4) is the Series 0.5 freeze release candidate focusing on real NativeAOT/Trimming verification, unified desktop onboarding, and documentation quality: adds a dedicated real PublishAot=true and PublishTrimmed=true smoke project wired into Windows &amp; Linux CI gates; upgrades official dotnet new templates (macui-app / macui-mvvm) and Studio Demo to single-install MacUI.Sharp.Desktop with MacDesktopApp.Create(); hardens Win32 and Linux (X11 / native Wayland) NativeAOT interop; switches Demo to WinExe zero-console launch on Windows and adds the --wayland CLI option; fixes Demo package double-packing of NUGET_README.md; and refreshes full bilingual docs with a VitePress dead-link guard.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.6-RC1 (0.6.0-rc.1): V0.6 系列国际化排版与富文本里程碑候选版！全面升级 Skia / HarfBuzz 渲染API 的多语言文本引擎与编辑体验：支持 Unicode 双向文本（UAX #9 BiDi）RTL 与混合方向塑形及光标命中测试；支持原子化 ZWJ 彩色 Emoji 与组合音符字素簇（Grapheme Cluster）；新增按韩文 / 日文 / 中文文字系统感知的智能字体回退；新增 MacFontSlant（Italic / Oblique）与 CJK 合成斜体，以及 MacTextDecorations（下划线 / 删除线 / 上划线）；推出多片段内联富文本模型 MacFormattedText 与支持文本选择及超链接交互的 MacRichTextBlock 控件；新增 MacFontRegistry 自定义与嵌入式字体加载注册表；支持 OpenTypeFeatures 排版特性及 MacCodeEditor 连字渲染；扩展 GFM Markdown 删除线与任务列表解析；并全面升级文本编辑器的字素簇与按词光标导航。 | V0.6-RC1 (0.6.0-rc.1) launches Series 0.6 International Typography &amp; Rich Text across the Skia/HarfBuzz rendering engine and editors: Unicode BiDi (UAX #9) RTL &amp; mixed-direction shaping and caret hit-testing; atomic ZWJ Color Emoji &amp; combining-mark grapheme clusters; Korean/Japanese/Chinese script-aware font fallback; MacFontSlant Italic/Oblique with synthetic CJK oblique; MacTextDecorations Underline/Strikethrough/Overline; MacFormattedText &amp; MacRichTextBlock multi-span inline rich text with selection and clickable links; MacFontRegistry custom/embedded font loading; OpenType OpenTypeFeatures &amp; MacCodeEditor ligatures; GFM Markdown strikethrough &amp; task lists; and grapheme/word-wise caret navigation across text editors.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

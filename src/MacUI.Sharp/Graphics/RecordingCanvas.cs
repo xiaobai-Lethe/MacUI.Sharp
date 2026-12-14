@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Primitives;
 
@@ -282,7 +283,69 @@ public sealed class RecordingCanvas : IMacCanvas
 
     public void DrawText(string text, MacRect bounds, MacTextStyle style)
     {
-        _records.Add(new DrawRecord(nameof(DrawText), bounds, text, style.Color));
+        _records.Add(new DrawRecord(nameof(DrawText), bounds, FormatTextDetail(text, style), style?.Color));
+    }
+
+    private static string? FormatTextDetail(string? text, MacTextStyle? style)
+    {
+        if (style is null)
+            return text;
+
+        bool hasSlant = style.Slant != MacFontSlant.Upright;
+        bool hasDecorations = style.Decorations != MacTextDecorations.None;
+        bool hasFlowDirection = style.FlowDirection != MacFlowDirection.Auto;
+        string? trimmedFeatures = style.OpenTypeFeatures is { Length: > 0 } rawFeatures
+            ? rawFeatures.Trim()
+            : null;
+        bool hasOpenTypeFeatures = trimmedFeatures is { Length: > 0 };
+
+        if (!hasSlant && !hasDecorations && !hasFlowDirection && !hasOpenTypeFeatures)
+            return text;
+
+        var sb = new StringBuilder();
+        if (!string.IsNullOrEmpty(text))
+        {
+            sb.Append(text);
+            sb.Append(' ');
+        }
+
+        sb.Append('[');
+        bool first = true;
+
+        if (hasSlant)
+        {
+            sb.Append("slant=").Append(style.Slant.ToString());
+            first = false;
+        }
+
+        if (hasDecorations)
+        {
+            if (!first)
+                sb.Append("; ");
+            sb.Append("decorations=").Append(style.Decorations.ToString());
+            first = false;
+
+            if (style.DecorationColor is MacColor decorationColor)
+                sb.Append("; decorationColor=").Append(decorationColor.ToHex());
+        }
+
+        if (hasFlowDirection)
+        {
+            if (!first)
+                sb.Append("; ");
+            sb.Append("flowDirection=").Append(style.FlowDirection.ToString());
+            first = false;
+        }
+
+        if (hasOpenTypeFeatures)
+        {
+            if (!first)
+                sb.Append("; ");
+            sb.Append("openTypeFeatures=").Append(trimmedFeatures);
+        }
+
+        sb.Append(']');
+        return sb.ToString();
     }
 
     private static MacColor? ExtractPrimaryColor(MacBrush? fill, MacColor? stroke)

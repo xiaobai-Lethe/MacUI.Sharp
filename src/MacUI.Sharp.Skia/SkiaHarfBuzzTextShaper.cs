@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
@@ -7,15 +8,17 @@ using SkiaSharp.HarfBuzz;
 namespace MacUI.Sharp.Skia;
 
 /// <summary>
-/// HarfBuzz complex-script text shaper powered by <see cref="SKShaper"/>, providing OpenType
-/// shaping for RTL scripts (Arabic/Hebrew), Devanagari/Indic/Thai/Myanmar scripts, Emoji ZWJ
-/// and skin-tone clusters, and programming/typographic ligatures with thread-safe per-typeface
-/// shaper caching and graceful fallback when native HarfBuzz assets are unavailable.
+/// HarfBuzz complex-script text shaper powered by <see cref="HarfBuzzSharp.Font"/> and
+/// <see cref="SKShaper"/>-compatible metrics, providing OpenType GSUB/GPOS shaping (including
+/// kerning and explicit feature tags such as <c>tnum</c>, <c>liga</c>, <c>calt</c>, <c>zero</c>,
+/// <c>-kern</c>, <c>+smcp</c>), explicit Unicode BiDi (UAX #9) run direction control, synthetic
+/// oblique slant, RTL/Indic/combining-mark/Emoji ZWJ shaping, thread-safe per-typeface shaper
+/// caching, and graceful fallback when native HarfBuzz assets are unavailable.
 /// </summary>
 public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 {
     /// <summary>
-    /// Default maximum number of cached <see cref="SKShaper"/> instances kept in memory before LRU eviction.
+    /// Default maximum number of cached per-typeface HarfBuzz font shapers kept in memory before LRU eviction.
     /// </summary>
     public const int DefaultMaxCachedShapers = 64;
 
@@ -31,6 +34,15 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
     private const float GeometryEpsilon = 0.001f;
     private const float HundredthsScale = 100f;
+    private const int HarfBuzzFontSizeScale = 512;
+    private const float SyntheticObliqueSkewX = -0.22f;
+    private const int MaxCachedFeatureSpecs = 128;
+
+    private const uint OpenTypeTagLiga = ((uint)'l' << 24) | ((uint)'i' << 16) | ((uint)'g' << 8) | (uint)'a';
+    private const uint OpenTypeTagCalt = ((uint)'c' << 24) | ((uint)'a' << 16) | ((uint)'l' << 8) | (uint)'t';
+
+    private static readonly object FeatureCacheSync = new();
+    private static readonly Dictionary<string, HarfBuzzSharp.Feature[]> ParsedFeatureCache = new(StringComparer.Ordinal);
 
     private readonly object _cacheSync = new();
     private readonly Dictionary<IntPtr, LinkedListNode<ShaperEntry>> _entries = new();
@@ -97,12 +109,172 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     }
 
     /// <summary>
+    /// Parses a comma-, semicolon-, or whitespace-separated OpenType feature specification
+    /// (for example <c>"tnum,liga,zero,-kern,+smcp"</c>, <c>"ss01=2, cv01=1"</c>, or CSS-style
+    /// <c>"'tnum' 1, 'kern' 0"</c>) into <see cref="HarfBuzzSharp.Feature"/> values using a
+    /// zero-regex, NativeAOT-safe scanner. Invalid tokens are ignored cleanly without throwing.
+    /// </summary>
+    public static HarfBuzzSharp.Feature[] ParseOpenTypeFeatures(string? spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec))
+        {
+            return Array.Empty<HarfBuzzSharp.Feature>();
+        }
+
+        string text = spec!;
+        int len = text.Length;
+        int i = 0;
+        List<HarfBuzzSharp.Feature>? parsed = null;
+
+        while (i < len)
+        {
+            while (i < len && IsFeatureDelimiter(text[i]))
+            {
+                i++;
+            }
+
+            if (i >= len)
+            {
+                break;
+            }
+
+            bool hasExplicitPrefix = false;
+            uint value = 1u;
+            char prefix = text[i];
+            if (prefix == '-')
+            {
+                hasExplicitPrefix = true;
+                value = 0u;
+                i++;
+            }
+            else if (prefix == '+')
+            {
+                hasExplicitPrefix = true;
+                value = 1u;
+                i++;
+            }
+
+            bool quoted = false;
+            char quoteChar = '\0';
+            if (i < len && (text[i] == '\'' || text[i] == '"'))
+            {
+                quoted = true;
+                quoteChar = text[i];
+                i++;
+            }
+
+            int tagStart = i;
+            int tagEnd;
+            if (quoted)
+            {
+                while (i < len && text[i] != quoteChar && text[i] != ',' && text[i] != ';')
+                {
+                    i++;
+                }
+
+                tagEnd = i;
+                if (i < len && text[i] == quoteChar)
+                {
+                    i++;
+                }
+                else
+                {
+                    SkipToNextFeatureToken(text, ref i);
+                    continue;
+                }
+            }
+            else
+            {
+                while (i < len && !IsFeatureDelimiter(text[i]) && text[i] != '=')
+                {
+                    i++;
+                }
+
+                tagEnd = i;
+            }
+
+            int tagLen = tagEnd - tagStart;
+            bool validTag = tagLen == 4 &&
+                            IsValidOpenTypeTagChar(text[tagStart], quoted) &&
+                            IsValidOpenTypeTagChar(text[tagStart + 1], quoted) &&
+                            IsValidOpenTypeTagChar(text[tagStart + 2], quoted) &&
+                            IsValidOpenTypeTagChar(text[tagStart + 3], quoted);
+
+            int afterTag = i;
+            while (afterTag < len && (text[afterTag] == ' ' || text[afterTag] == '\t'))
+            {
+                afterTag++;
+            }
+
+            bool validValue = true;
+            if (afterTag < len && text[afterTag] == '=')
+            {
+                i = afterTag + 1;
+                while (i < len && (text[i] == ' ' || text[i] == '\t'))
+                {
+                    i++;
+                }
+
+                int valStart = i;
+                while (i < len && !IsFeatureDelimiter(text[i]))
+                {
+                    i++;
+                }
+
+                validValue = TryParseFeatureValue(text, valStart, i, allowBooleanWords: true, out value);
+            }
+            else if (validTag && !hasExplicitPrefix && afterTag > i && afterTag < len &&
+                     text[afterTag] != ',' && text[afterTag] != ';' &&
+                     text[afterTag] != '\'' && text[afterTag] != '"' &&
+                     text[afterTag] != '+' && text[afterTag] != '-')
+            {
+                int valEnd = afterTag;
+                while (valEnd < len && !IsFeatureDelimiter(text[valEnd]) && text[valEnd] != '=')
+                {
+                    valEnd++;
+                }
+
+                bool followedByEquals = valEnd < len && text[valEnd] == '=';
+                if (!followedByEquals &&
+                    TryParseFeatureValue(text, afterTag, valEnd, allowBooleanWords: false, out uint cssValue))
+                {
+                    value = cssValue;
+                    i = valEnd;
+                }
+            }
+            else if (!validTag)
+            {
+                SkipToNextFeatureToken(text, ref i);
+                continue;
+            }
+
+            if (!validTag || !validValue)
+            {
+                continue;
+            }
+
+            uint rawTag = ((uint)text[tagStart] << 24) |
+                          ((uint)text[tagStart + 1] << 16) |
+                          ((uint)text[tagStart + 2] << 8) |
+                          (uint)text[tagStart + 3];
+            HarfBuzzSharp.Tag tag = rawTag;
+
+            parsed ??= new List<HarfBuzzSharp.Feature>(4);
+            parsed.Add(new HarfBuzzSharp.Feature(tag, value, 0u, uint.MaxValue));
+        }
+
+        return parsed is null || parsed.Count == 0
+            ? Array.Empty<HarfBuzzSharp.Feature>()
+            : parsed.ToArray();
+    }
+
+    /// <summary>
     /// Gets a value indicating whether native HarfBuzz shaping is currently available on this host.
     /// </summary>
     public bool IsHarfBuzzAvailable => Volatile.Read(ref _nativeUnavailable) == 0;
 
     /// <summary>
-    /// Gets the number of <see cref="SKShaper"/> instances currently cached.
+    /// Gets the number of per-typeface HarfBuzz font shapers currently cached.
     /// </summary>
     public int CachedShaperCount
     {
@@ -141,6 +313,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             text,
             out bool containsRtl,
             out bool containsComplexScript,
+            out bool hasCombiningMark,
             out bool hasComplexEmoji,
             out bool hasProgrammingLigature,
             out bool hasTypographicLigature,
@@ -148,6 +321,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
         return containsRtl ||
                containsComplexScript ||
+               hasCombiningMark ||
                hasComplexEmoji ||
                hasProgrammingLigature ||
                hasTypographicLigature;
@@ -155,7 +329,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
     /// <summary>
     /// Determines whether <paramref name="text"/> requires HarfBuzz shaping given an optional
-    /// <see cref="MacTextStyle"/> font context.
+    /// <see cref="MacTextStyle"/> font and OpenType feature context.
     /// </summary>
     public bool RequiresComplexShaping(string text, MacTextStyle? style)
     {
@@ -164,16 +338,28 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return false;
         }
 
+        // Any explicit OpenType feature request (e.g. tnum, liga, calt, zero, -kern, +smcp, -liga)
+        // must route through HarfBuzz so GSUB/GPOS features apply to Latin/code runs as well.
+        if (style is not null && HasEffectiveOpenTypeFeatures(style.OpenTypeFeatures))
+        {
+            return true;
+        }
+
         AnalyzeText(
             text,
             out bool containsRtl,
             out bool containsComplexScript,
+            out bool hasCombiningMark,
             out bool hasComplexEmoji,
             out bool hasProgrammingLigature,
             out bool hasTypographicLigature,
             out _);
 
-        if (containsRtl || containsComplexScript || hasComplexEmoji || hasProgrammingLigature)
+        if (containsRtl ||
+            containsComplexScript ||
+            hasCombiningMark ||
+            hasComplexEmoji ||
+            hasProgrammingLigature)
         {
             return true;
         }
@@ -187,7 +373,18 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     }
 
     /// <inheritdoc />
-    public MacTextShapingResult Shape(string text, MacTextStyle style)
+    public MacTextShapingResult Shape(string text, MacTextStyle style) =>
+        ShapeRun(text, style, forceRightToLeft: null);
+
+    /// <summary>
+    /// Shapes a single text run using HarfBuzz with optional explicit Unicode BiDi (UAX #9) run
+    /// direction, OpenType features (<see cref="MacTextStyle.OpenTypeFeatures"/>), GPOS kerning,
+    /// and font-fallback segmentation.
+    /// </summary>
+    public MacTextShapingResult ShapeRun(
+        string text,
+        MacTextStyle style,
+        bool? forceRightToLeft = null)
     {
         if (style is null)
         {
@@ -209,12 +406,16 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             text,
             out bool containsRtl,
             out bool containsComplexScript,
+            out bool hasCombiningMark,
             out bool hasComplexEmoji,
             out bool hasProgrammingLigature,
             out bool hasTypographicLigature,
             out int codePointCount);
 
         bool isMonospace = IsMonospaceOrCodeFont(style.FontFamily);
+        string normalizedFeatures = NormalizeOpenTypeFeatures(style.OpenTypeFeatures);
+        HarfBuzzSharp.Feature[] features = GetCachedOpenTypeFeatures(normalizedFeatures);
+
         using SkiaFontCache.FontLease primaryLease = _textMeasurer.AcquirePrimaryFont(style, text);
         SKFont primaryFont = primaryLease.Font;
         bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(style.LetterSpacing);
@@ -229,7 +430,15 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             if (_textMeasurer.TryGetFallbackRuns(text, primaryFont, style, out List<SkiaTextMeasurer.TextRun>? runs) &&
                 runs is not null)
             {
-                if (TryShapeMultiRun(text, runs, primaryFont, effectiveSpacing, out float multiAdvance, out int multiGlyphs))
+                if (TryShapeMultiRun(
+                        text,
+                        runs,
+                        primaryFont,
+                        effectiveSpacing,
+                        forceRightToLeft,
+                        features,
+                        out float multiAdvance,
+                        out int multiGlyphs))
                 {
                     usedHarfBuzz = true;
                     advanceWidth = multiAdvance;
@@ -239,23 +448,27 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             else if (TryShapeSingleRun(
                          text,
                          primaryFont,
-                         captureGlyphData: hasLetterSpacing,
-                         out SKShaper.Result? singleResult,
-                         out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
-                         out HarfBuzzSharp.GlyphPosition[]? glyphPositions) &&
-                     singleResult is not null &&
-                     singleResult.Codepoints is not null)
+                         forceRightToLeft,
+                         features,
+                         computePositions: false,
+                         out ShapedGlyphRun singleRun) &&
+                     singleRun.GlyphCount > 0)
             {
                 usedHarfBuzz = true;
-                glyphCount = singleResult.Codepoints.Length;
+                glyphCount = singleRun.GlyphCount;
                 advanceWidth = hasLetterSpacing &&
                                glyphCount > 1 &&
-                               glyphInfos is not null &&
-                               glyphPositions is not null &&
-                               glyphInfos.Length == glyphCount &&
-                               glyphPositions.Length == glyphCount
-                    ? ComputeClusterSpacedAdvanceWidth(singleResult.Width, glyphInfos, glyphPositions, effectiveSpacing, out _)
-                    : SanitizeAdvance(singleResult.Width);
+                               singleRun.GlyphInfos is not null &&
+                               singleRun.GlyphPositions is not null &&
+                               singleRun.GlyphInfos.Length == glyphCount &&
+                               singleRun.GlyphPositions.Length == glyphCount
+                    ? ComputeClusterSpacedAdvanceWidth(
+                        singleRun.Width,
+                        singleRun.GlyphInfos,
+                        singleRun.GlyphPositions,
+                        effectiveSpacing,
+                        out _)
+                    : SanitizeAdvance(singleRun.Width);
             }
         }
 
@@ -268,23 +481,28 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             }
         }
 
+        bool ligatureExplicitlyDisabled = IsFeatureExplicitlyDisabled(features, OpenTypeTagLiga);
+        bool ligatureExplicitlyEnabled = IsFeatureExplicitlyEnabled(features, OpenTypeTagLiga) ||
+                                         IsFeatureExplicitlyEnabled(features, OpenTypeTagCalt);
+
         bool observedLigatureReduction =
             usedHarfBuzz &&
             !hasComplexEmoji &&
             !containsComplexScript &&
+            !hasCombiningMark &&
             !containsRtl &&
             glyphCount > 0 &&
             glyphCount < codePointCount;
 
-        bool hasLigatures =
-            hasProgrammingLigature ||
-            (!isMonospace && hasTypographicLigature) ||
-            observedLigatureReduction;
+        bool hasLigatures = !ligatureExplicitlyDisabled &&
+                            (hasProgrammingLigature ||
+                             ((!isMonospace || ligatureExplicitlyEnabled) && hasTypographicLigature) ||
+                             observedLigatureReduction);
 
         return new MacTextShapingResult(
             advanceWidth: Math.Max(0f, advanceWidth),
             glyphCount: Math.Max(0, glyphCount),
-            containsRtl: containsRtl,
+            containsRtl: containsRtl || forceRightToLeft == true,
             hasComplexEmoji: hasComplexEmoji,
             hasLigatures: hasLigatures,
             usedHarfBuzz: usedHarfBuzz);
@@ -300,14 +518,24 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         string text,
         SKFont font,
         Action<SKTextBlob, float> action,
-        float letterSpacing = 0f)
+        float letterSpacing = 0f,
+        bool? forceRightToLeft = null,
+        string? openTypeFeatures = null,
+        MacFontSlant slant = MacFontSlant.Upright)
     {
         if (action is null)
         {
             throw new ArgumentNullException(nameof(action));
         }
 
-        using TextBlobLease lease = TryAcquireTextBlob(text, font, useHarfBuzz: true, letterSpacing: letterSpacing);
+        using TextBlobLease lease = TryAcquireTextBlob(
+            text,
+            font,
+            useHarfBuzz: true,
+            letterSpacing: letterSpacing,
+            forceRightToLeft: forceRightToLeft,
+            openTypeFeatures: openTypeFeatures,
+            slant: slant);
         if (!lease.IsValid)
         {
             return false;
@@ -318,6 +546,34 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     }
 
     /// <summary>
+    /// Retrieves or builds a cached HarfBuzz-shaped <see cref="SKTextBlob"/> configured from
+    /// <paramref name="style"/> (letter spacing, OpenType features, and synthetic slant) and invokes
+    /// <paramref name="action"/> with the lease-protected blob and its horizontal advance width.
+    /// Callers MUST NOT dispose the supplied <see cref="SKTextBlob"/>.
+    /// </summary>
+    public bool WithShapedTextBlob(
+        string text,
+        SKFont font,
+        MacTextStyle style,
+        Action<SKTextBlob, float> action,
+        bool? forceRightToLeft = null)
+    {
+        if (style is null)
+        {
+            throw new ArgumentNullException(nameof(style));
+        }
+
+        return WithShapedTextBlob(
+            text,
+            font,
+            action,
+            letterSpacing: style.LetterSpacing,
+            forceRightToLeft: forceRightToLeft,
+            openTypeFeatures: style.OpenTypeFeatures,
+            slant: style.Slant);
+    }
+
+    /// <summary>
     /// Acquires a zero-allocation reference-counted lease for a cached (or uncached when longer than
     /// <see cref="MaxCachedBlobTextLength"/>) <see cref="SKTextBlob"/> anchored at origin <c>(0, 0)</c>.
     /// </summary>
@@ -325,24 +581,42 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         string text,
         SKFont font,
         bool useHarfBuzz,
-        float letterSpacing = 0f)
+        float letterSpacing = 0f,
+        bool? forceRightToLeft = null,
+        string? openTypeFeatures = null,
+        MacFontSlant slant = MacFontSlant.Upright)
     {
         if (string.IsNullOrEmpty(text) || font is null)
         {
             return default;
         }
 
-        if (useHarfBuzz && Volatile.Read(ref _nativeUnavailable) != 0)
+        bool nativeAvailable = Volatile.Read(ref _nativeUnavailable) == 0;
+        if (useHarfBuzz && !nativeAvailable)
         {
             return default;
         }
 
         bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
         float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+        string normalizedFeatures = NormalizeOpenTypeFeatures(openTypeFeatures);
+        HarfBuzzSharp.Feature[] features = GetCachedOpenTypeFeatures(normalizedFeatures);
+        bool hasOpenTypeFeatures = features.Length > 0;
+        bool effectiveUseHarfBuzz = useHarfBuzz ||
+                                    (nativeAvailable && (hasOpenTypeFeatures || forceRightToLeft == true));
 
         if (text.Length > MaxCachedBlobTextLength)
         {
-            SKTextBlob? uncached = BuildTextBlob(text, font, useHarfBuzz, effectiveSpacing, out float uncachedAdvance);
+            SKTextBlob? uncached = BuildTextBlob(
+                text,
+                font,
+                effectiveUseHarfBuzz,
+                strictHarfBuzz: useHarfBuzz,
+                effectiveSpacing,
+                forceRightToLeft,
+                features,
+                slant,
+                out float uncachedAdvance);
             return uncached is not null
                 ? new TextBlobLease(owner: null, entry: null, uncached, uncachedAdvance)
                 : default;
@@ -355,7 +629,16 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return default;
         }
 
-        TextBlobCacheKey key = BuildTextBlobKey(text, handle, font, useHarfBuzz, effectiveSpacing);
+        TextBlobCacheKey key = BuildTextBlobKey(
+            text,
+            handle,
+            typeface,
+            font,
+            effectiveUseHarfBuzz,
+            effectiveSpacing,
+            forceRightToLeft,
+            normalizedFeatures,
+            slant);
         SKTextBlob? staleToDispose = null;
 
         lock (_blobCacheSync)
@@ -385,7 +668,16 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         staleToDispose?.Dispose();
 
         // Shape and construct SKTextBlob outside the cache lock.
-        SKTextBlob? built = BuildTextBlob(text, font, useHarfBuzz, effectiveSpacing, out float builtAdvance);
+        SKTextBlob? built = BuildTextBlob(
+            text,
+            font,
+            effectiveUseHarfBuzz,
+            strictHarfBuzz: useHarfBuzz,
+            effectiveSpacing,
+            forceRightToLeft,
+            features,
+            slant,
+            out float builtAdvance);
         if (built is null)
         {
             return default;
@@ -458,13 +750,83 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     }
 
     /// <summary>
+    /// Acquires a reference-counted <see cref="TextBlobLease"/> configured from <paramref name="style"/>
+    /// (letter spacing, OpenType features, and synthetic slant) and an optional explicit BiDi direction.
+    /// </summary>
+    internal TextBlobLease TryAcquireTextBlob(
+        string text,
+        SKFont font,
+        MacTextStyle style,
+        bool useHarfBuzz,
+        bool? forceRightToLeft = null)
+    {
+        if (style is null)
+        {
+            throw new ArgumentNullException(nameof(style));
+        }
+
+        return TryAcquireTextBlob(
+            text,
+            font,
+            useHarfBuzz,
+            letterSpacing: style.LetterSpacing,
+            forceRightToLeft: forceRightToLeft,
+            openTypeFeatures: style.OpenTypeFeatures,
+            slant: style.Slant);
+    }
+
+    /// <summary>
+    /// Alias of <see cref="TryAcquireTextBlob(string, SKFont, bool, float, System.Nullable{bool}, string, MacFontSlant)"/>
+    /// returning a lease-protected cached <see cref="SKTextBlob"/> anchored at origin <c>(0, 0)</c>.
+    /// </summary>
+    internal TextBlobLease GetOrCreateTextBlob(
+        string text,
+        SKFont font,
+        bool useHarfBuzz,
+        float letterSpacing = 0f,
+        bool? forceRightToLeft = null,
+        string? openTypeFeatures = null,
+        MacFontSlant slant = MacFontSlant.Upright) =>
+        TryAcquireTextBlob(text, font, useHarfBuzz, letterSpacing, forceRightToLeft, openTypeFeatures, slant);
+
+    /// <summary>
+    /// Alias of <see cref="TryAcquireTextBlob(string, SKFont, MacTextStyle, bool, System.Nullable{bool})"/> returning
+    /// a lease-protected cached <see cref="SKTextBlob"/> configured from <paramref name="style"/>.
+    /// </summary>
+    internal TextBlobLease GetOrCreateTextBlob(
+        string text,
+        SKFont font,
+        MacTextStyle style,
+        bool useHarfBuzz,
+        bool? forceRightToLeft = null) =>
+        TryAcquireTextBlob(text, font, style, useHarfBuzz, forceRightToLeft);
+
+    /// <summary>
     /// Shapes <paramref name="text"/> with HarfBuzz using <paramref name="font"/> and builds a
     /// positioned <see cref="SKTextBlob"/> anchored at origin <c>(0, 0)</c> for direct rendering
     /// on <see cref="SKCanvas"/>. Returns <see langword="null"/> if HarfBuzz is unavailable or
     /// shaping cannot produce a valid run.
     /// </summary>
-    internal SKTextBlob? TryShapeToTextBlob(string text, SKFont font, out float advanceWidth) =>
-        BuildHarfBuzzTextBlob(text, font, letterSpacing: 0f, out advanceWidth);
+    internal SKTextBlob? TryShapeToTextBlob(
+        string text,
+        SKFont font,
+        out float advanceWidth,
+        float letterSpacing = 0f,
+        bool? forceRightToLeft = null,
+        string? openTypeFeatures = null,
+        MacFontSlant slant = MacFontSlant.Upright)
+    {
+        string normalizedFeatures = NormalizeOpenTypeFeatures(openTypeFeatures);
+        HarfBuzzSharp.Feature[] features = GetCachedOpenTypeFeatures(normalizedFeatures);
+        return BuildHarfBuzzTextBlob(
+            text,
+            font,
+            letterSpacing,
+            forceRightToLeft,
+            features,
+            slant,
+            out advanceWidth);
+    }
 
     /// <summary>
     /// Measures the HarfBuzz-shaped horizontal advance width for a single-typeface run without
@@ -474,7 +836,10 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         string text,
         SKFont font,
         out float advanceWidth,
-        float letterSpacing = 0f)
+        float letterSpacing = 0f,
+        bool? forceRightToLeft = null,
+        string? openTypeFeatures = null,
+        MacFontSlant slant = MacFontSlant.Upright)
     {
         advanceWidth = 0f;
         if (string.IsNullOrEmpty(text) || font is null || Volatile.Read(ref _nativeUnavailable) != 0)
@@ -484,6 +849,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
         bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
         float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+        string normalizedFeatures = NormalizeOpenTypeFeatures(openTypeFeatures);
 
         // Fast path: reuse cached shaped advance width if this run is already in the SKTextBlob cache.
         if (text.Length <= MaxCachedBlobTextLength)
@@ -492,7 +858,16 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             IntPtr handle = typeface.Handle;
             if (handle != IntPtr.Zero)
             {
-                TextBlobCacheKey key = BuildTextBlobKey(text, handle, font, useHarfBuzz: true, letterSpacing: effectiveSpacing);
+                TextBlobCacheKey key = BuildTextBlobKey(
+                    text,
+                    handle,
+                    typeface,
+                    font,
+                    useHarfBuzz: true,
+                    letterSpacing: effectiveSpacing,
+                    forceRightToLeft: forceRightToLeft,
+                    normalizedOpenTypeFeatures: normalizedFeatures,
+                    slant: slant);
                 lock (_blobCacheSync)
                 {
                     if (!_blobsDisposed &&
@@ -508,31 +883,30 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             }
         }
 
+        HarfBuzzSharp.Feature[] features = GetCachedOpenTypeFeatures(normalizedFeatures);
         if (!TryShapeSingleRun(
                 text,
                 font,
-                captureGlyphData: hasLetterSpacing,
-                out SKShaper.Result? shaped,
-                out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
-                out HarfBuzzSharp.GlyphPosition[]? glyphPositions) ||
-            shaped is null ||
-            shaped.Codepoints is null ||
-            shaped.Codepoints.Length == 0)
+                forceRightToLeft,
+                features,
+                computePositions: false,
+                out ShapedGlyphRun shaped) ||
+            shaped.GlyphCount == 0)
         {
             return false;
         }
 
         if (hasLetterSpacing &&
-            shaped.Codepoints.Length > 1 &&
-            glyphInfos is not null &&
-            glyphPositions is not null &&
-            glyphInfos.Length == shaped.Codepoints.Length &&
-            glyphPositions.Length == shaped.Codepoints.Length)
+            shaped.GlyphCount > 1 &&
+            shaped.GlyphInfos is not null &&
+            shaped.GlyphPositions is not null &&
+            shaped.GlyphInfos.Length == shaped.GlyphCount &&
+            shaped.GlyphPositions.Length == shaped.GlyphCount)
         {
             advanceWidth = ComputeClusterSpacedAdvanceWidth(
                 shaped.Width,
-                glyphInfos,
-                glyphPositions,
+                shaped.GlyphInfos,
+                shaped.GlyphPositions,
                 effectiveSpacing,
                 out _);
         }
@@ -545,25 +919,51 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     }
 
     /// <summary>
-    /// Clears and disposes all cached <see cref="SKShaper"/> and <see cref="SKTextBlob"/> instances
+    /// Measures the HarfBuzz-shaped horizontal advance width for a single-typeface run using
+    /// <paramref name="style"/> settings (letter spacing, OpenType features, and slant).
+    /// </summary>
+    internal bool TryMeasureShapedWidth(
+        string text,
+        SKFont font,
+        MacTextStyle style,
+        out float advanceWidth,
+        bool? forceRightToLeft = null)
+    {
+        if (style is null)
+        {
+            throw new ArgumentNullException(nameof(style));
+        }
+
+        return TryMeasureShapedWidth(
+            text,
+            font,
+            out advanceWidth,
+            letterSpacing: style.LetterSpacing,
+            forceRightToLeft: forceRightToLeft,
+            openTypeFeatures: style.OpenTypeFeatures,
+            slant: style.Slant);
+    }
+
+    /// <summary>
+    /// Clears and disposes all cached HarfBuzz font shapers and <see cref="SKTextBlob"/> instances
     /// currently held by this shaper.
     /// </summary>
     public void ClearCache()
     {
-        List<SKShaper>? shapersToDispose = null;
+        List<HarfBuzzSharp.Font>? fontsToDispose = null;
         List<SKTextBlob>? blobsToDispose = null;
 
         lock (_cacheSync)
         {
             if (!_disposed && _entries.Count > 0)
             {
-                shapersToDispose = new List<SKShaper>(_entries.Count);
+                fontsToDispose = new List<HarfBuzzSharp.Font>(_entries.Count);
                 foreach (ShaperEntry entry in _lruList)
                 {
-                    SKShaper? shaper = MarkEntryEvictedLocked(entry);
-                    if (shaper is not null)
+                    HarfBuzzSharp.Font? hbFont = MarkEntryEvictedLocked(entry);
+                    if (hbFont is not null)
                     {
-                        shapersToDispose.Add(shaper);
+                        fontsToDispose.Add(hbFont);
                     }
                 }
 
@@ -591,12 +991,12 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             }
         }
 
-        DisposeShapers(shapersToDispose);
+        DisposeHarfBuzzFonts(fontsToDispose);
         DisposeTextBlobs(blobsToDispose);
     }
 
     /// <summary>
-    /// Releases all cached <see cref="SKShaper"/> and <see cref="SKTextBlob"/> instances owned by this instance.
+    /// Releases all cached HarfBuzz font shapers and <see cref="SKTextBlob"/> instances owned by this instance.
     /// Calling <see cref="Dispose"/> on <see cref="Shared"/> is a safe no-op.
     /// </summary>
     public void Dispose()
@@ -606,7 +1006,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return;
         }
 
-        List<SKShaper>? shapersToDispose = null;
+        List<HarfBuzzSharp.Font>? fontsToDispose = null;
         List<SKTextBlob>? blobsToDispose = null;
 
         lock (_cacheSync)
@@ -616,13 +1016,13 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                 _disposed = true;
                 if (_lruList.Count > 0)
                 {
-                    shapersToDispose = new List<SKShaper>(_lruList.Count);
+                    fontsToDispose = new List<HarfBuzzSharp.Font>(_lruList.Count);
                     foreach (ShaperEntry entry in _lruList)
                     {
-                        SKShaper? shaper = MarkEntryEvictedLocked(entry);
-                        if (shaper is not null)
+                        HarfBuzzSharp.Font? hbFont = MarkEntryEvictedLocked(entry);
+                        if (hbFont is not null)
                         {
-                            shapersToDispose.Add(shaper);
+                            fontsToDispose.Add(hbFont);
                         }
                     }
                 }
@@ -655,7 +1055,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             }
         }
 
-        DisposeShapers(shapersToDispose);
+        DisposeHarfBuzzFonts(fontsToDispose);
         DisposeTextBlobs(blobsToDispose);
     }
 
@@ -664,6 +1064,8 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         List<SkiaTextMeasurer.TextRun> runs,
         SKFont primaryFont,
         float letterSpacing,
+        bool? forceRightToLeft,
+        HarfBuzzSharp.Feature[] features,
         out float totalAdvanceWidth,
         out int totalGlyphCount)
     {
@@ -684,24 +1086,28 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                 if (!TryShapeSingleRun(
                         segment,
                         activeFont,
-                        captureGlyphData: hasLetterSpacing,
-                        out SKShaper.Result? runResult,
-                        out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
-                        out HarfBuzzSharp.GlyphPosition[]? glyphPositions) ||
-                    runResult is null ||
-                    runResult.Codepoints is null)
+                        forceRightToLeft,
+                        features,
+                        computePositions: false,
+                        out ShapedGlyphRun runResult) ||
+                    runResult.GlyphCount <= 0)
                 {
                     return false;
                 }
 
-                int runGlyphCount = runResult.Codepoints.Length;
+                int runGlyphCount = runResult.GlyphCount;
                 float runAdvance = hasLetterSpacing &&
                                    runGlyphCount > 1 &&
-                                   glyphInfos is not null &&
-                                   glyphPositions is not null &&
-                                   glyphInfos.Length == runGlyphCount &&
-                                   glyphPositions.Length == runGlyphCount
-                    ? ComputeClusterSpacedAdvanceWidth(runResult.Width, glyphInfos, glyphPositions, letterSpacing, out _)
+                                   runResult.GlyphInfos is not null &&
+                                   runResult.GlyphPositions is not null &&
+                                   runResult.GlyphInfos.Length == runGlyphCount &&
+                                   runResult.GlyphPositions.Length == runGlyphCount
+                    ? ComputeClusterSpacedAdvanceWidth(
+                        runResult.Width,
+                        runResult.GlyphInfos,
+                        runResult.GlyphPositions,
+                        letterSpacing,
+                        out _)
                     : SanitizeAdvance(runResult.Width);
 
                 totalAdvanceWidth += runAdvance;
@@ -725,16 +1131,14 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     private bool TryShapeSingleRun(
         string text,
         SKFont font,
-        bool captureGlyphData,
-        out SKShaper.Result? result,
-        out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
-        out HarfBuzzSharp.GlyphPosition[]? glyphPositions)
+        bool? forceRightToLeft,
+        HarfBuzzSharp.Feature[]? features,
+        bool computePositions,
+        out ShapedGlyphRun shaped)
     {
-        result = null;
-        glyphInfos = null;
-        glyphPositions = null;
+        shaped = default;
 
-        if (Volatile.Read(ref _nativeUnavailable) != 0)
+        if (string.IsNullOrEmpty(text) || font is null || Volatile.Read(ref _nativeUnavailable) != 0)
         {
             return false;
         }
@@ -753,38 +1157,106 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
         try
         {
-            if (!captureGlyphData)
-            {
-                // SKShaper mutates its underlying HarfBuzzSharp.Font scale per font.Size,
-                // so serialize shaping calls per cached SKShaper instance.
-                lock (entry.ShapeLock)
-                {
-                    result = entry.Shaper.Shape(text, font);
-                }
-
-                return result is not null;
-            }
-
             using var buffer = new HarfBuzzSharp.Buffer();
             buffer.AddUtf16(text, 0, text.Length);
-            buffer.GuessSegmentProperties();
 
-            lock (entry.ShapeLock)
+            if (forceRightToLeft.HasValue)
             {
-                result = entry.Shaper.Shape(buffer, font);
+                // Set explicit UAX #9 run direction BEFORE GuessSegmentProperties() so HarfBuzz
+                // auto-detects script & language while strictly honoring our BiDi direction.
+                buffer.Direction = forceRightToLeft.Value
+                    ? HarfBuzzSharp.Direction.RightToLeft
+                    : HarfBuzzSharp.Direction.LeftToRight;
             }
 
-            if (result is null || buffer.Length <= 0)
+            buffer.GuessSegmentProperties();
+
+            if (forceRightToLeft.HasValue)
+            {
+                HarfBuzzSharp.Direction explicitDirection = forceRightToLeft.Value
+                    ? HarfBuzzSharp.Direction.RightToLeft
+                    : HarfBuzzSharp.Direction.LeftToRight;
+                if (buffer.Direction != explicitDirection)
+                {
+                    buffer.Direction = explicitDirection;
+                }
+            }
+
+            HarfBuzzSharp.Feature[] activeFeatures = features ?? Array.Empty<HarfBuzzSharp.Feature>();
+            lock (entry.ShapeLock)
+            {
+                entry.HbFont.Shape(buffer, activeFeatures);
+            }
+
+            if (buffer.Length <= 0)
             {
                 return false;
             }
 
-            glyphInfos = buffer.GlyphInfos;
-            glyphPositions = buffer.GlyphPositions;
-            return glyphInfos is not null &&
-                   glyphPositions is not null &&
-                   glyphInfos.Length > 0 &&
-                   glyphInfos.Length == glyphPositions.Length;
+            HarfBuzzSharp.GlyphInfo[]? glyphInfos = buffer.GlyphInfos;
+            HarfBuzzSharp.GlyphPosition[]? glyphPositions = buffer.GlyphPositions;
+            if (glyphInfos is null ||
+                glyphPositions is null ||
+                glyphInfos.Length == 0 ||
+                glyphInfos.Length != glyphPositions.Length)
+            {
+                return false;
+            }
+
+            int count = glyphInfos.Length;
+            float safeFontSize = font.Size > 0f && !float.IsNaN(font.Size) && !float.IsInfinity(font.Size)
+                ? font.Size
+                : 13f;
+            float fontScaleX = font.ScaleX != 0f && !float.IsNaN(font.ScaleX) && !float.IsInfinity(font.ScaleX)
+                ? font.ScaleX
+                : 1f;
+            float textSizeY = safeFontSize / HarfBuzzFontSizeScale;
+            float textSizeX = (safeFontSize * fontScaleX) / HarfBuzzFontSizeScale;
+
+            if (!computePositions)
+            {
+                float advanceX = 0f;
+                for (int i = 0; i < count; i++)
+                {
+                    advanceX += glyphPositions[i].XAdvance * textSizeX;
+                }
+
+                shaped = new ShapedGlyphRun(
+                    codepoints: null,
+                    points: null,
+                    width: SanitizeAdvance(advanceX),
+                    glyphCount: count,
+                    glyphInfos: glyphInfos,
+                    glyphPositions: glyphPositions);
+                return true;
+            }
+
+            var codepoints = new uint[count];
+            var points = new SKPoint[count];
+            float xPos = 0f;
+            float yPos = 0f;
+
+            for (int i = 0; i < count; i++)
+            {
+                codepoints[i] = glyphInfos[i].Codepoint;
+                HarfBuzzSharp.GlyphPosition pos = glyphPositions[i];
+                // HarfBuzz uses +Y up; Skia uses +Y down, so negate YOffset and YAdvance.
+                points[i] = new SKPoint(
+                    xPos + (pos.XOffset * textSizeX),
+                    yPos - (pos.YOffset * textSizeY));
+
+                xPos += pos.XAdvance * textSizeX;
+                yPos -= pos.YAdvance * textSizeY;
+            }
+
+            shaped = new ShapedGlyphRun(
+                codepoints: codepoints,
+                points: points,
+                width: SanitizeAdvance(xPos),
+                glyphCount: count,
+                glyphInfos: glyphInfos,
+                glyphPositions: glyphPositions);
+            return true;
         }
         catch (Exception ex) when (IsNativeHarfBuzzLoadFailure(ex))
         {
@@ -801,6 +1273,63 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         }
     }
 
+    private static HarfBuzzSharp.Font? CreateHarfBuzzFont(SKTypeface typeface)
+    {
+        SKStreamAsset? stream = typeface.OpenStream(out int ttcIndex);
+        if (stream is null)
+        {
+            return null;
+        }
+
+        if (stream.HasLength && stream.Length <= 0)
+        {
+            stream.Dispose();
+            return null;
+        }
+
+        try
+        {
+            HarfBuzzSharp.Blob? blob = stream.ToHarfBuzzBlob();
+            if (blob is null)
+            {
+                stream.Dispose();
+                return null;
+            }
+
+            // Ownership of stream has transferred to blob's native release delegate.
+            stream = null;
+
+            int safeIndex = ttcIndex >= 0 ? ttcIndex : 0;
+            using (blob)
+            using (var face = new HarfBuzzSharp.Face(blob, safeIndex))
+            {
+                face.Index = safeIndex;
+                if (typeface.UnitsPerEm > 0)
+                {
+                    face.UnitsPerEm = typeface.UnitsPerEm;
+                }
+
+                var hbFont = new HarfBuzzSharp.Font(face);
+                try
+                {
+                    hbFont.SetScale(HarfBuzzFontSizeScale, HarfBuzzFontSizeScale);
+                    hbFont.SetFunctionsOpenType();
+                    return hbFont;
+                }
+                catch
+                {
+                    hbFont.Dispose();
+                    throw;
+                }
+            }
+        }
+        catch
+        {
+            stream?.Dispose();
+            throw;
+        }
+    }
+
     private ShaperEntry? AcquireShaperEntry(SKTypeface typeface)
     {
         IntPtr handle = typeface.Handle;
@@ -809,7 +1338,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return null;
         }
 
-        SKShaper? staleToDispose = null;
+        HarfBuzzSharp.Font? staleToDispose = null;
 
         lock (_cacheSync)
         {
@@ -837,11 +1366,11 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
         staleToDispose?.Dispose();
 
-        // Construct SKShaper outside the cache lock to keep lookups uncontended.
-        SKShaper? created;
+        // Construct HarfBuzzSharp.Font outside the cache lock to keep lookups uncontended.
+        HarfBuzzSharp.Font? created;
         try
         {
-            created = new SKShaper(typeface);
+            created = CreateHarfBuzzFont(typeface);
         }
         catch (Exception ex) when (IsNativeHarfBuzzLoadFailure(ex))
         {
@@ -853,8 +1382,13 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return null;
         }
 
-        List<SKShaper>? evictedShapers = null;
-        SKShaper? duplicateToDispose = null;
+        if (created is null)
+        {
+            return null;
+        }
+
+        List<HarfBuzzSharp.Font>? evictedFonts = null;
+        HarfBuzzSharp.Font? duplicateToDispose = null;
         ShaperEntry? resultEntry = null;
 
         lock (_cacheSync)
@@ -877,11 +1411,11 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                 {
                     _entries.Remove(handle);
                     _lruList.Remove(oldNode);
-                    SKShaper? oldShaper = MarkEntryEvictedLocked(oldNode.Value);
-                    if (oldShaper is not null)
+                    HarfBuzzSharp.Font? oldFont = MarkEntryEvictedLocked(oldNode.Value);
+                    if (oldFont is not null)
                     {
-                        evictedShapers ??= new List<SKShaper>();
-                        evictedShapers.Add(oldShaper);
+                        evictedFonts ??= new List<HarfBuzzSharp.Font>();
+                        evictedFonts.Add(oldFont);
                     }
                 }
 
@@ -900,24 +1434,24 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                     _lruList.RemoveLast();
                     _entries.Remove(oldest.Value.Handle);
 
-                    SKShaper? evicted = MarkEntryEvictedLocked(oldest.Value);
+                    HarfBuzzSharp.Font? evicted = MarkEntryEvictedLocked(oldest.Value);
                     if (evicted is not null)
                     {
-                        evictedShapers ??= new List<SKShaper>();
-                        evictedShapers.Add(evicted);
+                        evictedFonts ??= new List<HarfBuzzSharp.Font>();
+                        evictedFonts.Add(evicted);
                     }
                 }
             }
         }
 
         duplicateToDispose?.Dispose();
-        DisposeShapers(evictedShapers);
+        DisposeHarfBuzzFonts(evictedFonts);
         return resultEntry;
     }
 
     private void ReleaseShaperLease(ShaperEntry entry)
     {
-        SKShaper? toDispose = null;
+        HarfBuzzSharp.Font? toDispose = null;
 
         lock (_cacheSync)
         {
@@ -929,7 +1463,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
             {
                 entry.Disposed = true;
-                toDispose = entry.Shaper;
+                toDispose = entry.HbFont;
             }
         }
 
@@ -945,28 +1479,28 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         }
     }
 
-    private static SKShaper? MarkEntryEvictedLocked(ShaperEntry entry)
+    private static HarfBuzzSharp.Font? MarkEntryEvictedLocked(ShaperEntry entry)
     {
         entry.Evicted = true;
         if (entry.ActiveLeases == 0 && !entry.Disposed)
         {
             entry.Disposed = true;
-            return entry.Shaper;
+            return entry.HbFont;
         }
 
         return null;
     }
 
-    private static void DisposeShapers(List<SKShaper>? shapers)
+    private static void DisposeHarfBuzzFonts(List<HarfBuzzSharp.Font>? fonts)
     {
-        if (shapers is null)
+        if (fonts is null)
         {
             return;
         }
 
-        for (int i = 0; i < shapers.Count; i++)
+        for (int i = 0; i < fonts.Count; i++)
         {
-            shapers[i].Dispose();
+            fonts[i].Dispose();
         }
     }
 
@@ -1047,6 +1581,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         string text,
         out bool containsRtl,
         out bool containsComplexScript,
+        out bool hasCombiningMark,
         out bool hasComplexEmoji,
         out bool hasProgrammingLigature,
         out bool hasTypographicLigature,
@@ -1054,6 +1589,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     {
         containsRtl = false;
         containsComplexScript = false;
+        hasCombiningMark = false;
         hasComplexEmoji = false;
         hasProgrammingLigature = false;
         hasTypographicLigature = false;
@@ -1062,6 +1598,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         int len = text.Length;
         for (int i = 0; i < len; i++)
         {
+            int charIndex = i;
             char ch = text[i];
             int codePoint;
             if (char.IsHighSurrogate(ch) && i + 1 < len && char.IsLowSurrogate(text[i + 1]))
@@ -1086,6 +1623,11 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                 containsComplexScript = true;
             }
 
+            if (!hasCombiningMark && IsCombiningMarkCodePoint(codePoint, text, charIndex))
+            {
+                hasCombiningMark = true;
+            }
+
             if (!hasComplexEmoji && IsComplexEmojiCodePoint(codePoint))
             {
                 hasComplexEmoji = true;
@@ -1098,17 +1640,21 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                 if (!hasProgrammingLigature)
                 {
                     if ((ch == '-' && next == '>') ||
-                        (ch == '=' && next == '>') ||
+                        (ch == '<' && (next == '-' || next == '=')) ||
+                        (ch == '=' && (next == '>' || next == '=')) ||
                         (ch == '!' && next == '=') ||
-                        (ch == '<' && next == '=') ||
                         (ch == '>' && next == '=') ||
-                        (ch == '=' && next == '=' && i + 2 < len && text[i + 2] == '='))
+                        (ch == '&' && next == '&') ||
+                        (ch == '|' && next == '|'))
                     {
                         hasProgrammingLigature = true;
                     }
                 }
 
-                if (!hasTypographicLigature && ch == 'f' && (next == 'i' || next == 'l'))
+                if (!hasTypographicLigature && ch == 'f' &&
+                    (next == 'i' ||
+                     next == 'l' ||
+                     (next == 'f' && i + 2 < len && (text[i + 2] == 'i' || text[i + 2] == 'l'))))
                 {
                     hasTypographicLigature = true;
                 }
@@ -1117,12 +1663,23 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     }
 
     private static bool IsRtlCodePoint(int cp) =>
-        // Hebrew (0590–05FF) + Hebrew Presentation Forms (FB1D–FB4F)
+        // Hebrew (0590–05FF, including Hebrew niqqud & cantillation) + Hebrew Presentation Forms (FB1D–FB4F)
         (cp >= 0x0590 && cp <= 0x05FF) ||
         (cp >= 0xFB1D && cp <= 0xFB4F) ||
-        // Arabic (0600–06FF) & Arabic Supplement (0750–077F)
+        // Arabic (0600–06FF, including Arabic harakat) & Arabic Supplement (0750–077F)
         (cp >= 0x0600 && cp <= 0x06FF) ||
         (cp >= 0x0750 && cp <= 0x077F) ||
+        // Syriac (0700–074F) & Syriac Supplement (0860–086F)
+        (cp >= 0x0700 && cp <= 0x074F) ||
+        (cp >= 0x0860 && cp <= 0x086F) ||
+        // Thaana (0780–07BF)
+        (cp >= 0x0780 && cp <= 0x07BF) ||
+        // NKo (07C0–07FF)
+        (cp >= 0x07C0 && cp <= 0x07FF) ||
+        // Samaritan (0800–083F)
+        (cp >= 0x0800 && cp <= 0x083F) ||
+        // Mandaic (0840–085F)
+        (cp >= 0x0840 && cp <= 0x085F) ||
         // Arabic Extended-B / Extended-A (0870–08FF, includes 08A0–08FF)
         (cp >= 0x0870 && cp <= 0x08FF) ||
         // Arabic Presentation Forms-A (FB50–FDFF) & Forms-B (FE70–FEFE; excludes U+FEFF BOM)
@@ -1145,6 +1702,48 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         (cp >= 0xA8E0 && cp <= 0xA8FF) ||
         (cp >= 0xA9E0 && cp <= 0xA9FF) ||
         (cp >= 0xAA60 && cp <= 0xAA7F);
+
+    private static bool IsCombiningMarkCodePoint(int cp, string text, int utf16Index)
+    {
+        if (cp < 0x0300)
+        {
+            return false;
+        }
+
+        // Fast-path common combining mark blocks:
+        // Combining Diacritical Marks (0300–036F), Hebrew Niqqud/Cantillation (0591–05C7),
+        // Arabic Harakat/Tashkil (0610–061A, 064B–065F, 0670, 06D6–06ED),
+        // Combining Extended/Supplement/Symbols (1AB0–1AFF, 1DC0–1DFF, 20D0–20FF incl. U+20E3),
+        // and Combining Half Marks (FE20–FE2F).
+        if ((cp >= 0x0300 && cp <= 0x036F) ||
+            (cp >= 0x0591 && cp <= 0x05BD) ||
+            cp == 0x05BF ||
+            cp == 0x05C1 ||
+            cp == 0x05C2 ||
+            cp == 0x05C4 ||
+            cp == 0x05C5 ||
+            cp == 0x05C7 ||
+            (cp >= 0x0610 && cp <= 0x061A) ||
+            (cp >= 0x064B && cp <= 0x065F) ||
+            cp == 0x0670 ||
+            (cp >= 0x06D6 && cp <= 0x06DC) ||
+            (cp >= 0x06DF && cp <= 0x06E4) ||
+            cp == 0x06E7 ||
+            cp == 0x06E8 ||
+            (cp >= 0x06EA && cp <= 0x06ED) ||
+            (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+            (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+            (cp >= 0x20D0 && cp <= 0x20FF) ||
+            (cp >= 0xFE20 && cp <= 0xFE2F))
+        {
+            return true;
+        }
+
+        UnicodeCategory cat = CharUnicodeInfo.GetUnicodeCategory(text, utf16Index);
+        return cat == UnicodeCategory.NonSpacingMark ||
+               cat == UnicodeCategory.EnclosingMark ||
+               cat == UnicodeCategory.SpacingCombiningMark;
+    }
 
     private static bool IsComplexEmojiCodePoint(int cp) =>
         // Emoji ZWJ, Emoji Variation Selector-16, Combining Enclosing Keycap
@@ -1175,6 +1774,203 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                family.IndexOf("Fira", StringComparison.OrdinalIgnoreCase) >= 0 ||
                family.IndexOf("Iosevka", StringComparison.OrdinalIgnoreCase) >= 0 ||
                family.IndexOf("Hack", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static string NormalizeOpenTypeFeatures(string? spec) =>
+        string.IsNullOrWhiteSpace(spec) ? string.Empty : spec!.Trim();
+
+    private static bool HasEffectiveOpenTypeFeatures(string? spec)
+    {
+        string normalized = NormalizeOpenTypeFeatures(spec);
+        return normalized.Length > 0 && GetCachedOpenTypeFeatures(normalized).Length > 0;
+    }
+
+    private static HarfBuzzSharp.Feature[] GetCachedOpenTypeFeatures(string? normalizedSpec)
+    {
+        if (string.IsNullOrEmpty(normalizedSpec))
+        {
+            return Array.Empty<HarfBuzzSharp.Feature>();
+        }
+
+        string key = normalizedSpec!;
+        lock (FeatureCacheSync)
+        {
+            if (ParsedFeatureCache.TryGetValue(key, out HarfBuzzSharp.Feature[]? cached))
+            {
+                return cached;
+            }
+        }
+
+        HarfBuzzSharp.Feature[] parsed = ParseOpenTypeFeatures(key);
+
+        lock (FeatureCacheSync)
+        {
+            if (ParsedFeatureCache.TryGetValue(key, out HarfBuzzSharp.Feature[]? raced))
+            {
+                return raced;
+            }
+
+            if (ParsedFeatureCache.Count >= MaxCachedFeatureSpecs)
+            {
+                ParsedFeatureCache.Clear();
+            }
+
+            ParsedFeatureCache[key] = parsed;
+            return parsed;
+        }
+    }
+
+    private static bool IsFeatureExplicitlyDisabled(HarfBuzzSharp.Feature[] features, uint rawTag)
+    {
+        bool disabled = false;
+        for (int i = 0; i < features.Length; i++)
+        {
+            if ((uint)features[i].Tag == rawTag)
+            {
+                disabled = features[i].Value == 0u;
+            }
+        }
+
+        return disabled;
+    }
+
+    private static bool IsFeatureExplicitlyEnabled(HarfBuzzSharp.Feature[] features, uint rawTag)
+    {
+        bool enabled = false;
+        for (int i = 0; i < features.Length; i++)
+        {
+            if ((uint)features[i].Tag == rawTag)
+            {
+                enabled = features[i].Value != 0u;
+            }
+        }
+
+        return enabled;
+    }
+
+    private static bool IsFeatureDelimiter(char ch) =>
+        ch == ',' || ch == ';' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+
+    private static bool IsValidOpenTypeTagChar(char ch, bool allowSpace) =>
+        allowSpace ? (ch >= 0x20 && ch <= 0x7E) : (ch > 0x20 && ch <= 0x7E);
+
+    private static void SkipToNextFeatureToken(string text, ref int index)
+    {
+        int len = text.Length;
+        while (index < len && !IsFeatureDelimiter(text[index]))
+        {
+            index++;
+        }
+    }
+
+    private static bool TryParseFeatureValue(
+        string text,
+        int start,
+        int end,
+        bool allowBooleanWords,
+        out uint value)
+    {
+        if (TryParseUnsignedInt(text, start, end, out value))
+        {
+            return true;
+        }
+
+        if (EqualsIgnoreCaseAscii(text, start, end, "on") ||
+            (allowBooleanWords && EqualsIgnoreCaseAscii(text, start, end, "true")))
+        {
+            value = 1u;
+            return true;
+        }
+
+        if (EqualsIgnoreCaseAscii(text, start, end, "off") ||
+            (allowBooleanWords && EqualsIgnoreCaseAscii(text, start, end, "false")))
+        {
+            value = 0u;
+            return true;
+        }
+
+        value = 0u;
+        return false;
+    }
+
+    private static bool TryParseUnsignedInt(string text, int start, int end, out uint value)
+    {
+        value = 0u;
+        if (start >= end)
+        {
+            return false;
+        }
+
+        ulong acc = 0ul;
+        for (int p = start; p < end; p++)
+        {
+            char ch = text[p];
+            if (ch < '0' || ch > '9')
+            {
+                return false;
+            }
+
+            acc = (acc * 10ul) + (ulong)(ch - '0');
+            if (acc > uint.MaxValue)
+            {
+                return false;
+            }
+        }
+
+        value = (uint)acc;
+        return true;
+    }
+
+    private static bool EqualsIgnoreCaseAscii(string text, int start, int end, string lowerLiteral)
+    {
+        if (end - start != lowerLiteral.Length)
+        {
+            return false;
+        }
+
+        for (int k = 0; k < lowerLiteral.Length; k++)
+        {
+            char ch = text[start + k];
+            if (ch >= 'A' && ch <= 'Z')
+            {
+                ch = (char)(ch + 32);
+            }
+
+            if (ch != lowerLiteral[k])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool NeedsSyntheticOblique(SKFont font, SKTypeface typeface, MacFontSlant slant) =>
+        slant != MacFontSlant.Upright &&
+        typeface.FontSlant == SKFontStyleSlant.Upright &&
+        Math.Abs(font.SkewX) < GeometryEpsilon;
+
+    private static float ResolveEffectiveSkewX(SKFont font, SKTypeface typeface, MacFontSlant slant) =>
+        NeedsSyntheticOblique(font, typeface, slant) ? SyntheticObliqueSkewX : font.SkewX;
+
+    private static SKFont? CreateSyntheticObliqueFontIfNeeded(SKFont font, SKTypeface typeface, MacFontSlant slant)
+    {
+        if (!NeedsSyntheticOblique(font, typeface, slant))
+        {
+            return null;
+        }
+
+        return new SKFont(typeface, font.Size, font.ScaleX, SyntheticObliqueSkewX)
+        {
+            Edging = font.Edging,
+            Subpixel = font.Subpixel,
+            Hinting = font.Hinting,
+            BaselineSnap = font.BaselineSnap,
+            LinearMetrics = font.LinearMetrics,
+            Embolden = font.Embolden,
+            EmbeddedBitmaps = font.EmbeddedBitmaps,
+            ForceAutoHinting = font.ForceAutoHinting
+        };
     }
 
     private static bool IsFiniteNonZeroLetterSpacing(float letterSpacing) =>
@@ -1257,12 +2053,27 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         string text,
         SKFont font,
         bool useHarfBuzz,
+        bool strictHarfBuzz,
         float letterSpacing,
+        bool? forceRightToLeft,
+        HarfBuzzSharp.Feature[] features,
+        MacFontSlant slant,
         out float advanceWidth)
     {
         if (useHarfBuzz)
         {
-            return BuildHarfBuzzTextBlob(text, font, letterSpacing, out advanceWidth);
+            SKTextBlob? shapedBlob = BuildHarfBuzzTextBlob(
+                text,
+                font,
+                letterSpacing,
+                forceRightToLeft,
+                features,
+                slant,
+                out advanceWidth);
+            if (shapedBlob is not null || strictHarfBuzz)
+            {
+                return shapedBlob;
+            }
         }
 
         advanceWidth = 0f;
@@ -1271,19 +2082,23 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return null;
         }
 
+        SKTypeface typeface = font.Typeface ?? SKTypeface.Default;
+        using SKFont? syntheticFont = CreateSyntheticObliqueFontIfNeeded(font, typeface, slant);
+        SKFont blobFont = syntheticFont ?? font;
+
         if (Math.Abs(letterSpacing) < GeometryEpsilon)
         {
-            SKTextBlob? simpleBlob = SKTextBlob.Create(text, font, SKPoint.Empty);
+            SKTextBlob? simpleBlob = SKTextBlob.Create(text, blobFont, SKPoint.Empty);
             if (simpleBlob is null)
             {
                 return null;
             }
 
-            advanceWidth = SanitizeAdvance(font.MeasureText(text));
+            advanceWidth = SanitizeAdvance(blobFont.MeasureText(text));
             return simpleBlob;
         }
 
-        float[] widths = font.GetGlyphWidths(text);
+        float[] widths = blobFont.GetGlyphWidths(text);
         if (widths.Length == 0)
         {
             return null;
@@ -1297,7 +2112,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             cursor += widths[i] + letterSpacing;
         }
 
-        SKTextBlob? spacedBlob = SKTextBlob.CreateHorizontal(text, font, xPositions, 0f);
+        SKTextBlob? spacedBlob = SKTextBlob.CreateHorizontal(text, blobFont, xPositions, 0f);
         if (spacedBlob is null)
         {
             return null;
@@ -1311,6 +2126,9 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         string text,
         SKFont font,
         float letterSpacing,
+        bool? forceRightToLeft,
+        HarfBuzzSharp.Feature[] features,
+        MacFontSlant slant,
         out float advanceWidth)
     {
         advanceWidth = 0f;
@@ -1323,44 +2141,48 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         if (!TryShapeSingleRun(
                 text,
                 font,
-                captureGlyphData: hasLetterSpacing,
-                out SKShaper.Result? shaped,
-                out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
-                out HarfBuzzSharp.GlyphPosition[]? glyphPositions) ||
-            shaped is null)
+                forceRightToLeft,
+                features,
+                computePositions: true,
+                out ShapedGlyphRun shaped) ||
+            shaped.Codepoints is null ||
+            shaped.Points is null ||
+            shaped.GlyphCount == 0 ||
+            shaped.Codepoints.Length != shaped.Points.Length)
         {
             return null;
         }
 
-        uint[]? codepoints = shaped.Codepoints;
-        SKPoint[]? points = shaped.Points;
-        if (codepoints is null || points is null || codepoints.Length == 0 || codepoints.Length != points.Length)
-        {
-            return null;
-        }
-
-        int count = codepoints.Length;
+        int count = shaped.GlyphCount;
+        uint[] codepoints = shaped.Codepoints;
+        SKPoint[] points = shaped.Points;
         var glyphs = new ushort[count];
         for (int i = 0; i < count; i++)
         {
             glyphs[i] = unchecked((ushort)codepoints[i]);
         }
 
+        SKTypeface typeface = font.Typeface ?? SKTypeface.Default;
+        using SKFont? syntheticFont = CreateSyntheticObliqueFontIfNeeded(font, typeface, slant);
+        SKFont blobFont = syntheticFont ?? font;
+
         using var builder = new SKTextBlobBuilder();
-        SKPositionedRunBuffer runBuffer = builder.AllocatePositionedRun(font, count);
+        SKPositionedRunBuffer runBuffer = builder.AllocatePositionedRun(blobFont, count);
         runBuffer.SetGlyphs(glyphs);
 
         if (hasLetterSpacing &&
             count > 1 &&
-            glyphInfos is not null &&
-            glyphPositions is not null &&
-            glyphInfos.Length == count &&
-            glyphPositions.Length == count)
+            shaped.GlyphInfos is not null &&
+            shaped.GlyphPositions is not null &&
+            shaped.GlyphInfos.Length == count &&
+            shaped.GlyphPositions.Length == count)
         {
             // Accumulate inter-cluster tracking only when advancing to a new glyph cluster with
             // positive advance so zero-advance combining marks/diacritics stay anchored to their
             // base glyph and never inflate the total run width.
             var adjustedPoints = new SKPoint[count];
+            HarfBuzzSharp.GlyphInfo[] glyphInfos = shaped.GlyphInfos;
+            HarfBuzzSharp.GlyphPosition[] glyphPositions = shaped.GlyphPositions;
             float extraOffset = 0f;
             int advancingClusterCount = 0;
             int idx = 0;
@@ -1417,14 +2239,23 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     private static TextBlobCacheKey BuildTextBlobKey(
         string text,
         IntPtr typefaceHandle,
+        SKTypeface typeface,
         SKFont font,
         bool useHarfBuzz,
-        float letterSpacing)
+        float letterSpacing,
+        bool? forceRightToLeft,
+        string normalizedOpenTypeFeatures,
+        MacFontSlant slant)
     {
         int sizeQ = Math.Max(1, (int)Math.Round(font.Size * HundredthsScale, MidpointRounding.AwayFromZero));
         int letterSpacingQ = Math.Abs(letterSpacing) < GeometryEpsilon
             ? 0
             : (int)Math.Round(letterSpacing * HundredthsScale, MidpointRounding.AwayFromZero);
+
+        float effectiveSkewX = ResolveEffectiveSkewX(font, typeface, slant);
+        int skewXQ = Math.Abs(effectiveSkewX) < GeometryEpsilon
+            ? 0
+            : (int)Math.Round(effectiveSkewX * HundredthsScale, MidpointRounding.AwayFromZero);
 
         byte flags = (byte)((font.Subpixel ? 1 : 0) |
                             (font.BaselineSnap ? 2 : 0) |
@@ -1432,7 +2263,20 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                             (((int)font.Edging & 0x3) << 3) |
                             (((int)font.Hinting & 0x3) << 5));
 
-        return new TextBlobCacheKey(text, typefaceHandle, sizeQ, letterSpacingQ, flags);
+        sbyte biDiDirection = forceRightToLeft.HasValue
+            ? (forceRightToLeft.Value ? (sbyte)1 : (sbyte)0)
+            : (sbyte)-1;
+
+        return new TextBlobCacheKey(
+            text,
+            typefaceHandle,
+            sizeQ,
+            letterSpacingQ,
+            flags,
+            slant,
+            skewXQ,
+            biDiDirection,
+            normalizedOpenTypeFeatures);
     }
 
     private void ReleaseBlobLease(TextBlobEntry entry)
@@ -1490,6 +2334,32 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         }
     }
 
+    private readonly struct ShapedGlyphRun
+    {
+        public ShapedGlyphRun(
+            uint[]? codepoints,
+            SKPoint[]? points,
+            float width,
+            int glyphCount,
+            HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+            HarfBuzzSharp.GlyphPosition[]? glyphPositions)
+        {
+            Codepoints = codepoints;
+            Points = points;
+            Width = width;
+            GlyphCount = glyphCount;
+            GlyphInfos = glyphInfos;
+            GlyphPositions = glyphPositions;
+        }
+
+        public uint[]? Codepoints { get; }
+        public SKPoint[]? Points { get; }
+        public float Width { get; }
+        public int GlyphCount { get; }
+        public HarfBuzzSharp.GlyphInfo[]? GlyphInfos { get; }
+        public HarfBuzzSharp.GlyphPosition[]? GlyphPositions { get; }
+    }
+
     internal readonly struct TextBlobLease : IDisposable
     {
         private readonly SkiaHarfBuzzTextShaper? _owner;
@@ -1528,13 +2398,21 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             IntPtr typefaceHandle,
             int fontSizeHundredths,
             int letterSpacingHundredths,
-            byte fontFlags)
+            byte fontFlags,
+            MacFontSlant slant = MacFontSlant.Upright,
+            int skewXHundredths = 0,
+            sbyte biDiDirection = -1,
+            string? openTypeFeatures = null)
         {
             Text = text;
             TypefaceHandle = typefaceHandle;
             FontSizeHundredths = fontSizeHundredths;
             LetterSpacingHundredths = letterSpacingHundredths;
             FontFlags = fontFlags;
+            Slant = slant;
+            SkewXHundredths = skewXHundredths;
+            BiDiDirection = biDiDirection;
+            OpenTypeFeatures = openTypeFeatures ?? string.Empty;
         }
 
         public string Text { get; }
@@ -1542,13 +2420,21 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         public int FontSizeHundredths { get; }
         public int LetterSpacingHundredths { get; }
         public byte FontFlags { get; }
+        public MacFontSlant Slant { get; }
+        public int SkewXHundredths { get; }
+        public sbyte BiDiDirection { get; }
+        public string OpenTypeFeatures { get; }
 
         public bool Equals(TextBlobCacheKey other) =>
             TypefaceHandle == other.TypefaceHandle &&
             FontSizeHundredths == other.FontSizeHundredths &&
             LetterSpacingHundredths == other.LetterSpacingHundredths &&
             FontFlags == other.FontFlags &&
-            string.Equals(Text, other.Text, StringComparison.Ordinal);
+            Slant == other.Slant &&
+            SkewXHundredths == other.SkewXHundredths &&
+            BiDiDirection == other.BiDiDirection &&
+            string.Equals(Text, other.Text, StringComparison.Ordinal) &&
+            string.Equals(OpenTypeFeatures, other.OpenTypeFeatures, StringComparison.Ordinal);
 
         public override bool Equals(object? obj) => obj is TextBlobCacheKey other && Equals(other);
 
@@ -1562,6 +2448,14 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                 hash = (hash * 31) + FontSizeHundredths;
                 hash = (hash * 31) + LetterSpacingHundredths;
                 hash = (hash * 31) + FontFlags;
+                hash = (hash * 31) + (int)Slant;
+                hash = (hash * 31) + SkewXHundredths;
+                hash = (hash * 31) + BiDiDirection;
+                if (OpenTypeFeatures.Length > 0)
+                {
+                    hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(OpenTypeFeatures);
+                }
+
                 return hash;
             }
         }
@@ -1588,17 +2482,17 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
     private sealed class ShaperEntry
     {
-        public ShaperEntry(IntPtr handle, SKTypeface typeface, SKShaper shaper)
+        public ShaperEntry(IntPtr handle, SKTypeface typeface, HarfBuzzSharp.Font hbFont)
         {
             Handle = handle;
             Typeface = typeface;
-            Shaper = shaper;
+            HbFont = hbFont;
             ShapeLock = new object();
         }
 
         public IntPtr Handle { get; }
         public SKTypeface Typeface { get; }
-        public SKShaper Shaper { get; }
+        public HarfBuzzSharp.Font HbFont { get; }
         public object ShapeLock { get; }
         public int ActiveLeases { get; set; }
         public bool Evicted { get; set; }

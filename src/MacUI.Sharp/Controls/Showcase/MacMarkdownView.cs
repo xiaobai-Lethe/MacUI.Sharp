@@ -22,8 +22,19 @@ public enum MacMarkdownBlockKind
     BulletList = 6,
     NumberedList = 7,
     HorizontalRule = 8,
-    Table = 9
+    Table = 9,
+    Heading4 = 10,
+    Heading5 = 11,
+    Heading6 = 12,
+    TaskList = 13
 }
+
+/// <summary>
+/// Immutable task item entry inside a GFM task list (<c>- [ ]</c> / <c>- [x]</c>).
+/// </summary>
+public sealed record MacMarkdownTaskItem(
+    string Text,
+    bool IsChecked);
 
 /// <summary>
 /// Immutable structural block node parsed from Markdown source text.
@@ -33,7 +44,8 @@ public sealed record MacMarkdownBlock(
     string Text,
     string? Language = null,
     IReadOnlyList<string>? Items = null,
-    IReadOnlyList<IReadOnlyList<string>>? TableRows = null);
+    IReadOnlyList<IReadOnlyList<string>>? TableRows = null,
+    IReadOnlyList<MacMarkdownTaskItem>? TaskItems = null);
 
 /// <summary>
 /// Inline formatting span kinds supported inside paragraphs, headings, lists, blockquotes, and table cells.
@@ -44,7 +56,9 @@ public enum MacMarkdownInlineKind
     Bold = 1,
     Italic = 2,
     Code = 3,
-    Link = 4
+    Link = 4,
+    BoldItalic = 5,
+    Strikethrough = 6
 }
 
 /// <summary>
@@ -56,9 +70,9 @@ public sealed record MacMarkdownInlineSpan(
     string? Url = null);
 
 /// <summary>
-/// Zero-dependency, pure-C# Markdown parser supporting headings (<c>#</c>/<c>##</c>/<c>###</c>),
-/// paragraphs with inline code/bold/italic/links, fenced code blocks with language tags,
-/// blockquotes, bullet and numbered lists, horizontal rules, and GFM pipe tables.
+/// Zero-dependency, pure-C# Markdown parser supporting ATX headings (<c>#</c>–<c>######</c>),
+/// paragraphs with inline code/bold/italic/bold-italic/strikethrough/links, fenced code blocks with language tags,
+/// blockquotes, GFM task lists (<c>- [ ]</c>/<c>- [x]</c>), bullet and numbered lists, horizontal rules, and GFM pipe tables.
 /// </summary>
 public static class MacMarkdownParser
 {
@@ -123,7 +137,7 @@ public static class MacMarkdownParser
                 continue;
             }
 
-            // 3. ATX Heading (#, ##, ###)
+            // 3. ATX Heading (# .. ######)
             if (TryParseHeading(trimmed, out MacMarkdownBlockKind headingKind, out string headingText))
             {
                 blocks.Add(new MacMarkdownBlock(headingKind, headingText));
@@ -185,7 +199,50 @@ public static class MacMarkdownParser
                 continue;
             }
 
-            // 6. Bullet list (-, *, +)
+            // 6. GFM Task list (- [ ] / - [x] / - [X]) — checked before plain bullet lists
+            if (TryParseTaskItem(line, out bool firstChecked, out string firstTaskText))
+            {
+                var taskItems = new List<MacMarkdownTaskItem> { new(firstTaskText, firstChecked) };
+                var itemTexts = new List<string> { firstTaskText };
+                i++;
+
+                while (i < lines.Length)
+                {
+                    string nextLine = lines[i];
+                    string nextTrimmed = nextLine.Trim();
+                    if (nextTrimmed.Length == 0)
+                        break;
+
+                    if (TryParseTaskItem(nextLine, out bool nextChecked, out string nextTaskText))
+                    {
+                        taskItems.Add(new MacMarkdownTaskItem(nextTaskText, nextChecked));
+                        itemTexts.Add(nextTaskText);
+                        i++;
+                    }
+                    else if (IsIndentedContinuation(nextLine) && !IsBlockBoundary(lines, i))
+                    {
+                        int lastIdx = taskItems.Count - 1;
+                        MacMarkdownTaskItem prev = taskItems[lastIdx];
+                        string merged = prev.Text.Length > 0 ? prev.Text + " " + nextTrimmed : nextTrimmed;
+                        taskItems[lastIdx] = prev with { Text = merged };
+                        itemTexts[lastIdx] = merged;
+                        i++;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                blocks.Add(new MacMarkdownBlock(
+                    MacMarkdownBlockKind.TaskList,
+                    string.Join("\n", itemTexts),
+                    Items: itemTexts,
+                    TaskItems: taskItems));
+                continue;
+            }
+
+            // 7. Bullet list (-, *, +)
             if (TryParseBulletItem(line, out string firstBullet))
             {
                 var items = new List<string> { firstBullet };
@@ -196,6 +253,9 @@ public static class MacMarkdownParser
                     string nextLine = lines[i];
                     string nextTrimmed = nextLine.Trim();
                     if (nextTrimmed.Length == 0)
+                        break;
+
+                    if (TryParseTaskItem(nextLine, out _, out _))
                         break;
 
                     if (TryParseBulletItem(nextLine, out string nextBullet))
@@ -221,7 +281,7 @@ public static class MacMarkdownParser
                 continue;
             }
 
-            // 7. Numbered list (1. item)
+            // 8. Numbered list (1. item)
             if (TryParseNumberedItem(line, out string firstNumbered))
             {
                 var items = new List<string> { firstNumbered };
@@ -257,7 +317,7 @@ public static class MacMarkdownParser
                 continue;
             }
 
-            // 8. Paragraph (join consecutive soft-wrapped lines until blank line or next block)
+            // 9. Paragraph (join consecutive soft-wrapped lines until blank line or next block)
             var paraBuilder = new StringBuilder();
             while (i < lines.Length)
             {
@@ -285,7 +345,8 @@ public static class MacMarkdownParser
     }
 
     /// <summary>
-    /// Tokenizes inline Markdown syntax (<c>`code`</c>, <c>**bold**</c>, <c>*italic*</c>, and <c>[label](url)</c>)
+    /// Tokenizes inline Markdown syntax (<c>`code`</c>, <c>***bold italic***</c>, <c>**bold**</c>,
+    /// <c>*italic*</c>/<c>_italic_</c>, <c>~~strikethrough~~</c>, and <c>[label](url)</c>)
     /// into ordered <see cref="MacMarkdownInlineSpan"/> elements.
     /// </summary>
     public static IReadOnlyList<MacMarkdownInlineSpan> ParseInlines(string? text)
@@ -349,30 +410,113 @@ public static class MacMarkdownParser
                 continue;
             }
 
-            // Bold: **text** or __text__
-            if ((ch == '*' || ch == '_') && i + 1 < source.Length && source[i + 1] == ch)
+            // GFM Strikethrough: ~~deleted~~
+            if (ch == '~' &&
+                i + 2 < source.Length &&
+                source[i + 1] == '~' &&
+                !char.IsWhiteSpace(source[i + 2]) &&
+                source[i + 2] != '~')
             {
-                string marker = ch == '*' ? "**" : "__";
-                int closeIdx = source.IndexOf(marker, i + 2, StringComparison.Ordinal);
+                int closeIdx = FindClosingMultiMarker(source, i + 2, '~', count: 2, requireWordBoundary: false);
                 if (closeIdx > i + 2)
                 {
                     FlushPlain();
-                    string boldText = source.Substring(i + 2, closeIdx - (i + 2));
-                    spans.Add(new MacMarkdownInlineSpan(MacMarkdownInlineKind.Bold, boldText));
+                    string strikeText = source.Substring(i + 2, closeIdx - (i + 2));
+                    spans.Add(new MacMarkdownInlineSpan(MacMarkdownInlineKind.Strikethrough, strikeText));
                     i = closeIdx + 2;
                     continue;
                 }
             }
 
-            // Italic: *text*
-            if (ch == '*' && i + 1 < source.Length && !char.IsWhiteSpace(source[i + 1]))
+            // Bold + Italic: ***text*** or ___text___
+            if ((ch == '*' || ch == '_') &&
+                i + 3 < source.Length &&
+                source[i + 1] == ch &&
+                source[i + 2] == ch &&
+                !char.IsWhiteSpace(source[i + 3]) &&
+                source[i + 3] != ch &&
+                (ch == '*' || i == 0 || !IsAsciiAlphaNumeric(source[i - 1])))
             {
-                int closeIdx = FindSingleAsteriskClose(source, i + 1);
+                int closeIdx = FindClosingMultiMarker(source, i + 3, ch, count: 3, requireWordBoundary: ch == '_');
+                if (closeIdx > i + 3)
+                {
+                    FlushPlain();
+                    string boldItalicText = source.Substring(i + 3, closeIdx - (i + 3));
+                    spans.Add(new MacMarkdownInlineSpan(MacMarkdownInlineKind.BoldItalic, boldItalicText));
+                    i = closeIdx + 3;
+                    continue;
+                }
+            }
+
+            // Bold: **text** or __text__ (also unwraps **_text_** and __*text*__ into BoldItalic)
+            if ((ch == '*' || ch == '_') &&
+                i + 2 < source.Length &&
+                source[i + 1] == ch &&
+                !char.IsWhiteSpace(source[i + 2]) &&
+                source[i + 2] != ch &&
+                (ch == '*' || i == 0 || !IsAsciiAlphaNumeric(source[i - 1])))
+            {
+                int closeIdx = FindClosingMultiMarker(source, i + 2, ch, count: 2, requireWordBoundary: ch == '_');
+                if (closeIdx > i + 2)
+                {
+                    FlushPlain();
+                    string boldText = source.Substring(i + 2, closeIdx - (i + 2));
+                    char innerAlt = ch == '*' ? '_' : '*';
+                    if (boldText.Length >= 3 &&
+                        boldText[0] == innerAlt &&
+                        boldText[boldText.Length - 1] == innerAlt &&
+                        !char.IsWhiteSpace(boldText[1]) &&
+                        !char.IsWhiteSpace(boldText[boldText.Length - 2]) &&
+                        boldText[1] != innerAlt &&
+                        boldText[boldText.Length - 2] != innerAlt &&
+                        FindSingleDelimiterClose(boldText, 1, innerAlt, requireWordBoundary: innerAlt == '_') == boldText.Length - 1)
+                    {
+                        spans.Add(new MacMarkdownInlineSpan(
+                            MacMarkdownInlineKind.BoldItalic,
+                            boldText.Substring(1, boldText.Length - 2)));
+                    }
+                    else
+                    {
+                        spans.Add(new MacMarkdownInlineSpan(MacMarkdownInlineKind.Bold, boldText));
+                    }
+
+                    i = closeIdx + 2;
+                    continue;
+                }
+            }
+
+            // Italic: *text* or _text_ (also unwraps *__text__* and _**text**_ into BoldItalic)
+            if ((ch == '*' || ch == '_') &&
+                i + 1 < source.Length &&
+                !char.IsWhiteSpace(source[i + 1]) &&
+                source[i + 1] != ch &&
+                (ch == '*' || i == 0 || !IsAsciiAlphaNumeric(source[i - 1])))
+            {
+                int closeIdx = FindSingleDelimiterClose(source, i + 1, ch, requireWordBoundary: ch == '_');
                 if (closeIdx > i + 1)
                 {
                     FlushPlain();
                     string italicText = source.Substring(i + 1, closeIdx - (i + 1));
-                    spans.Add(new MacMarkdownInlineSpan(MacMarkdownInlineKind.Italic, italicText));
+                    char innerAlt = ch == '*' ? '_' : '*';
+                    if (italicText.Length >= 5 &&
+                        italicText[0] == innerAlt &&
+                        italicText[1] == innerAlt &&
+                        italicText[italicText.Length - 2] == innerAlt &&
+                        italicText[italicText.Length - 1] == innerAlt &&
+                        !char.IsWhiteSpace(italicText[2]) &&
+                        !char.IsWhiteSpace(italicText[italicText.Length - 3]) &&
+                        italicText[2] != innerAlt &&
+                        FindClosingMultiMarker(italicText, 2, innerAlt, count: 2, requireWordBoundary: innerAlt == '_') == italicText.Length - 2)
+                    {
+                        spans.Add(new MacMarkdownInlineSpan(
+                            MacMarkdownInlineKind.BoldItalic,
+                            italicText.Substring(2, italicText.Length - 4)));
+                    }
+                    else
+                    {
+                        spans.Add(new MacMarkdownInlineSpan(MacMarkdownInlineKind.Italic, italicText));
+                    }
+
                     i = closeIdx + 1;
                     continue;
                 }
@@ -493,7 +637,10 @@ public static class MacMarkdownParser
         {
             1 => MacMarkdownBlockKind.Heading1,
             2 => MacMarkdownBlockKind.Heading2,
-            _ => MacMarkdownBlockKind.Heading3
+            3 => MacMarkdownBlockKind.Heading3,
+            4 => MacMarkdownBlockKind.Heading4,
+            5 => MacMarkdownBlockKind.Heading5,
+            _ => MacMarkdownBlockKind.Heading6
         };
         text = raw;
         return true;
@@ -516,6 +663,49 @@ public static class MacMarkdownParser
         }
 
         return pos < line.Length ? line.Substring(pos) : string.Empty;
+    }
+
+    internal static bool TryParseTaskPrefix(string rawItem, out bool isChecked, out string itemText)
+    {
+        isChecked = false;
+        itemText = string.Empty;
+
+        if (string.IsNullOrEmpty(rawItem) || rawItem.Length < 3 || rawItem[0] != '[' || rawItem[2] != ']')
+            return false;
+
+        char state = rawItem[1];
+        if (state == ' ')
+        {
+            isChecked = false;
+        }
+        else if (state == 'x' || state == 'X')
+        {
+            isChecked = true;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (rawItem.Length == 3)
+        {
+            itemText = string.Empty;
+            return true;
+        }
+
+        if (rawItem[3] != ' ' && rawItem[3] != '\t')
+            return false;
+
+        itemText = rawItem.Substring(4).Trim();
+        return true;
+    }
+
+    private static bool TryParseTaskItem(string line, out bool isChecked, out string itemText)
+    {
+        isChecked = false;
+        itemText = string.Empty;
+        return TryParseBulletItem(line, out string rawItem) &&
+               TryParseTaskPrefix(rawItem, out isChecked, out itemText);
     }
 
     private static bool TryParseBulletItem(string line, out string itemText)
@@ -767,35 +957,103 @@ public static class MacMarkdownParser
         return true;
     }
 
-    private static int FindSingleAsteriskClose(string source, int start)
+    private static int FindClosingMultiMarker(
+        string source,
+        int start,
+        char marker,
+        int count,
+        bool requireWordBoundary)
     {
-        for (int i = start; i < source.Length; i++)
+        int i = start;
+        while (i <= source.Length - count)
         {
             if (source[i] == '\\' && i + 1 < source.Length)
             {
-                i++;
+                i += 2;
                 continue;
             }
 
-            if (source[i] == '*')
+            if (source[i] == marker)
             {
-                bool isDouble = (i + 1 < source.Length && source[i + 1] == '*');
-                if (!isDouble && !char.IsWhiteSpace(source[i - 1]))
-                    return i;
+                int run = 0;
+                while (i + run < source.Length && source[i + run] == marker)
+                    run++;
+
+                if (run == count)
+                {
+                    bool validPrev = i > start && !char.IsWhiteSpace(source[i - 1]);
+                    bool validNext = !requireWordBoundary ||
+                                     i + count >= source.Length ||
+                                     !IsAsciiAlphaNumeric(source[i + count]);
+                    if (validPrev && validNext)
+                        return i;
+                }
+
+                i += run;
+                continue;
             }
+
+            i++;
         }
 
         return -1;
     }
 
+    private static int FindSingleDelimiterClose(
+        string source,
+        int start,
+        char delimiter,
+        bool requireWordBoundary)
+    {
+        int i = start;
+        while (i < source.Length)
+        {
+            if (source[i] == '\\' && i + 1 < source.Length)
+            {
+                i += 2;
+                continue;
+            }
+
+            if (source[i] == delimiter)
+            {
+                int run = 0;
+                while (i + run < source.Length && source[i + run] == delimiter)
+                    run++;
+
+                if (run == 1)
+                {
+                    bool validPrev = i > start && !char.IsWhiteSpace(source[i - 1]);
+                    bool validNext = !requireWordBoundary ||
+                                     i + 1 >= source.Length ||
+                                     !IsAsciiAlphaNumeric(source[i + 1]);
+                    if (validPrev && validNext)
+                        return i;
+                }
+
+                i += run;
+                continue;
+            }
+
+            i++;
+        }
+
+        return -1;
+    }
+
+    private static bool IsAsciiAlphaNumeric(char c) =>
+        (c >= 'a' && c <= 'z') ||
+        (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9');
+
     private static bool IsEscapable(char c) =>
-        c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '(' || c == ')' || c == '#' || c == '|';
+        c == '\\' || c == '`' || c == '*' || c == '_' || c == '~' || c == '[' || c == ']' || c == '(' || c == ')' || c == '#' || c == '|';
 }
 
 /// <summary>
 /// Apple-editorial quality native Markdown display control backed by <see cref="MacMarkdownParser"/>
-/// and rendered directly through <see cref="IMacCanvas"/> with SF headings, rounded monospaced code cards,
-/// accent-bordered frosted blockquotes, neat bullet/numbered lists, macOS Squircle tables, clickable links,
+/// and rendered directly through <see cref="IMacCanvas"/> with SF headings (H1–H6), true italic/bold-italic,
+/// GFM strikethrough, underlined clickable links, rounded monospaced code cards, accent-bordered frosted
+/// blockquotes, GFM task lists with macOS checkboxes, bullet/numbered lists, macOS Squircle tables,
 /// and vertical wheel scrolling with an overlay <see cref="MacScrollBar"/>.
 /// </summary>
 public sealed class MacMarkdownView : MacElement
@@ -803,6 +1061,7 @@ public sealed class MacMarkdownView : MacElement
     private const float ScrollStep = 42f;
     private const float BlockSpacing = 12f;
     private const float HeadingTopSpacing = 8f;
+    private const float MinorHeadingTopSpacing = 4f;
     private const float CodeHeaderHeight = 28f;
     private const float CodePadX = 14f;
     private const float CodePadY = 12f;
@@ -812,6 +1071,7 @@ public sealed class MacMarkdownView : MacElement
     private const float ListItemGap = 6f;
     private const float BulletGutterWidth = 20f;
     private const float NumberGutterWidth = 26f;
+    private const float TaskGutterWidth = 24f;
     private const float TableCellPadX = 12f;
     private const float TableCellPadY = 8f;
     private const float InlineCodePadX = 5f;
@@ -827,6 +1087,7 @@ public sealed class MacMarkdownView : MacElement
     private string? _hoveredLinkUrl;
     private string? _pressedLinkUrl;
     private bool _suppressChildLayoutInvalidation;
+    private bool _strikethroughCompletedTasks = true;
 
     public event Action<string>? LinkClicked;
 
@@ -894,6 +1155,23 @@ public sealed class MacMarkdownView : MacElement
     /// Overlay macOS capsule scrollbar managed by this view.
     /// </summary>
     public MacScrollBar ScrollBar => _scrollBar;
+
+    /// <summary>
+    /// When <see langword="true"/> (default), completed GFM task list items (<c>- [x]</c>)
+    /// render with a subtle muted foreground tint and strikethrough text decoration.
+    /// </summary>
+    public bool StrikethroughCompletedTasks
+    {
+        get => _strikethroughCompletedTasks;
+        set
+        {
+            if (_strikethroughCompletedTasks == value)
+                return;
+
+            _strikethroughCompletedTasks = value;
+            InvalidateVisual();
+        }
+    }
 
     /// <summary>
     /// Scrolls vertically to <paramref name="offsetY"/>, clamped to valid document bounds.
@@ -1189,7 +1467,7 @@ public sealed class MacMarkdownView : MacElement
             {
                 y += BlockSpacing;
                 if (IsHeading(block.Kind))
-                    y += HeadingTopSpacing;
+                    y += GetHeadingTopSpacing(block.Kind);
             }
 
             float blockH = LayoutOrRenderBlock(
@@ -1224,7 +1502,7 @@ public sealed class MacMarkdownView : MacElement
             {
                 y += BlockSpacing;
                 if (IsHeading(block.Kind))
-                    y += HeadingTopSpacing;
+                    y += GetHeadingTopSpacing(block.Kind);
             }
 
             float drawY = inner.Y + y - _scrollOffsetY;
@@ -1265,6 +1543,9 @@ public sealed class MacMarkdownView : MacElement
             case MacMarkdownBlockKind.Heading1:
             case MacMarkdownBlockKind.Heading2:
             case MacMarkdownBlockKind.Heading3:
+            case MacMarkdownBlockKind.Heading4:
+            case MacMarkdownBlockKind.Heading5:
+            case MacMarkdownBlockKind.Heading6:
                 return ProcessHeading(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
 
             case MacMarkdownBlockKind.Paragraph:
@@ -1275,6 +1556,9 @@ public sealed class MacMarkdownView : MacElement
 
             case MacMarkdownBlockKind.BlockQuote:
                 return ProcessBlockQuote(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
+
+            case MacMarkdownBlockKind.TaskList:
+                return ProcessTaskList(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
 
             case MacMarkdownBlockKind.BulletList:
                 return ProcessList(canvas, theme, block, x, drawY, width, ordered: false, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
@@ -1656,6 +1940,143 @@ public sealed class MacMarkdownView : MacElement
         return cursorY;
     }
 
+    private float ProcessTaskList(
+        IMacCanvas? canvas,
+        MacTheme theme,
+        MacMarkdownBlock block,
+        float x,
+        float drawY,
+        float width,
+        float viewportTop,
+        float viewportBottom,
+        bool draw,
+        bool recordLinks,
+        float linkBaseY)
+    {
+        IReadOnlyList<MacMarkdownTaskItem>? taskItems = block.TaskItems;
+        IReadOnlyList<string>? fallbackItems = block.Items;
+        int itemCount = taskItems?.Count ?? fallbackItems?.Count ?? 0;
+        if (itemCount == 0)
+            return 0f;
+
+        float textX = x + TaskGutterWidth;
+        float textW = Math.Max(40f, width - TaskGutterWidth);
+
+        MacTextStyle pendingStyle = CreateBodyStyle(theme, theme.LabelColor);
+        MacTextStyle completedStyle = _strikethroughCompletedTasks
+            ? CreateBodyStyle(theme, theme.SecondaryLabelColor) with
+            {
+                Decorations = MacTextDecorations.Strikethrough,
+                DecorationColor = ApplyElementOpacity(theme.SecondaryLabelColor.WithOpacity(0.75))
+            }
+            : pendingStyle;
+
+        float cursorY = 0f;
+        for (int i = 0; i < itemCount; i++)
+        {
+            MacMarkdownTaskItem item;
+            if (taskItems != null)
+            {
+                item = taskItems[i];
+            }
+            else
+            {
+                string raw = fallbackItems![i];
+                if (MacMarkdownParser.TryParseTaskPrefix(raw, out bool parsedChecked, out string parsedText))
+                    item = new MacMarkdownTaskItem(parsedText, parsedChecked);
+                else
+                    item = new MacMarkdownTaskItem(raw, IsChecked: false);
+            }
+
+            MacTextStyle itemStyle = item.IsChecked ? completedStyle : pendingStyle;
+            RichTextLayout layout = LayoutRichText(canvas, theme, item.Text, itemStyle, textW);
+            float itemDrawY = drawY + cursorY;
+            float itemLinkY = linkBaseY + cursorY;
+
+            if (recordLinks)
+            {
+                RecordLayoutLinks(layout, textX, itemLinkY);
+            }
+
+            if (draw && canvas != null && itemDrawY + layout.Height >= viewportTop && itemDrawY <= viewportBottom)
+            {
+                const float boxSize = 14.5f;
+                float firstLineH = layout.Lines.Count > 0 ? layout.Lines[0].Height : itemStyle.LineHeight;
+                float boxX = x + 1f;
+                float boxY = itemDrawY + (firstLineH - boxSize) * 0.5f;
+                DrawTaskCheckbox(canvas, theme, new MacRect(boxX, boxY, boxSize, boxSize), item.IsChecked);
+
+                if (layout.Lines.Count > 0)
+                {
+                    DrawRichText(canvas, theme, layout, textX, itemDrawY);
+                }
+            }
+
+            cursorY += layout.Height;
+            if (i < itemCount - 1)
+                cursorY += ListItemGap;
+        }
+
+        return cursorY;
+    }
+
+    private void DrawTaskCheckbox(IMacCanvas canvas, MacTheme theme, MacRect boxRect, bool isChecked)
+    {
+        float boxSize = boxRect.Width;
+        float radius = boxSize * (4.5f / 16f);
+        MacCornerRadius corner = new(radius);
+
+        if (isChecked)
+        {
+            canvas.DrawRoundRect(
+                boxRect,
+                corner,
+                MacLinearGradientBrush.Vertical(
+                    ApplyElementOpacity(theme.AccentLight),
+                    ApplyElementOpacity(theme.AccentColor)),
+                stroke: ApplyElementOpacity(theme.AccentDark2.WithOpacity(0.50)),
+                strokeWidth: 0.75f,
+                squircle: true);
+
+            // Subtle inner top specular highlight matching MacCheckBox
+            canvas.DrawRoundRect(
+                boxRect.Deflate(0.75f),
+                new MacCornerRadius(Math.Max(1f, radius - 0.75f)),
+                fill: null,
+                stroke: ApplyElementOpacity(MacColor.FromRgba(255, 255, 255, 0.24)),
+                strokeWidth: 0.65f,
+                squircle: true);
+
+            var check = new MacVectorPath()
+                .MoveTo(boxRect.X + boxSize * 0.22f, boxRect.Y + boxSize * 0.53f)
+                .LineTo(boxRect.X + boxSize * 0.42f, boxRect.Y + boxSize * 0.74f)
+                .LineTo(boxRect.X + boxSize * 0.79f, boxRect.Y + boxSize * 0.28f);
+
+            canvas.DrawPath(
+                check,
+                fill: null,
+                stroke: ApplyElementOpacity(MacColor.White),
+                strokeWidth: Math.Max(1.65f, boxSize * 0.13f),
+                roundCap: true);
+        }
+        else
+        {
+            MacColor fill = theme.IsDark
+                ? MacColor.FromRgba(255, 255, 255, 0.05)
+                : theme.InputBackground;
+
+            canvas.DrawRoundRect(
+                boxRect,
+                corner,
+                new MacSolidBrush(ApplyElementOpacity(fill)),
+                stroke: ApplyElementOpacity(theme.BorderHigh),
+                strokeWidth: 1f,
+                squircle: true);
+
+            canvas.DrawShadow(boxRect, corner, theme.ControlRecessedShadow, squircle: true);
+        }
+    }
+
     private float ProcessHorizontalRule(
         IMacCanvas? canvas,
         MacTheme theme,
@@ -1979,7 +2400,8 @@ public sealed class MacMarkdownView : MacElement
             {
                 RichSegment seg = line.Segments[s];
                 float sx = originX + seg.X;
-                MacRect segRect = new(sx, y, Math.Max(1f, seg.Width + 2f), line.Height);
+                float overhang = seg.Style.Slant != MacFontSlant.Upright ? 3f : 2f;
+                MacRect segRect = new(sx, y, Math.Max(1f, seg.Width + overhang), line.Height);
 
                 if (seg.Kind == MacMarkdownInlineKind.Code)
                 {
@@ -2018,18 +2440,13 @@ public sealed class MacMarkdownView : MacElement
                             ? theme.LinkColor.Lighten(10)
                             : theme.LinkColor;
 
-                    drawStyle = drawStyle with { Color = ApplyElementOpacity(linkColor) };
+                    drawStyle = drawStyle with
+                    {
+                        Color = ApplyElementOpacity(linkColor),
+                        Decorations = drawStyle.Decorations | MacTextDecorations.Underline,
+                        DecorationColor = ApplyElementOpacity(linkColor.WithOpacity(isHovered || isPressed ? 0.94 : 0.52))
+                    };
                     canvas.DrawText(seg.Text, segRect, drawStyle);
-
-                    // Crisp editorial link underline
-                    float underlineY = y + line.Height - 2.2f;
-                    MacColor lineColor = ApplyElementOpacity(linkColor.WithOpacity(isHovered ? 0.92 : 0.48));
-                    canvas.DrawLine(
-                        new MacPoint(sx, underlineY),
-                        new MacPoint(sx + seg.Width, underlineY),
-                        lineColor,
-                        isHovered ? 1.15f : 0.85f,
-                        roundCap: false);
                     continue;
                 }
 
@@ -2085,35 +2502,69 @@ public sealed class MacMarkdownView : MacElement
         InvalidateVisual();
     }
 
-    private MacTextStyle ResolveInlineStyle(MacTheme theme, MacTextStyle baseStyle, MacMarkdownInlineKind kind) =>
-        kind switch
+    private MacTextStyle ResolveInlineStyle(MacTheme theme, MacTextStyle baseStyle, MacMarkdownInlineKind kind)
+    {
+        switch (kind)
         {
-            MacMarkdownInlineKind.Bold => baseStyle with
+            case MacMarkdownInlineKind.Bold:
+                return baseStyle with
+                {
+                    Weight = baseStyle.Weight >= MacFontWeight.SemiBold ? MacFontWeight.Bold : MacFontWeight.SemiBold
+                };
+
+            case MacMarkdownInlineKind.Italic:
+                return baseStyle with
+                {
+                    Slant = MacFontSlant.Italic
+                };
+
+            case MacMarkdownInlineKind.BoldItalic:
+                return baseStyle with
+                {
+                    Weight = MacFontWeight.Bold,
+                    Slant = MacFontSlant.Italic
+                };
+
+            case MacMarkdownInlineKind.Strikethrough:
             {
-                Weight = baseStyle.Weight >= MacFontWeight.SemiBold ? MacFontWeight.Bold : MacFontWeight.SemiBold
-            },
-            MacMarkdownInlineKind.Italic => baseStyle with
-            {
-                Weight = MacFontWeight.Medium,
-                Color = baseStyle.Color.HasValue
-                    ? baseStyle.Color.Value.MultiplyOpacity(0.88)
-                    : ApplyElementOpacity(theme.SecondaryLabelColor)
-            },
-            MacMarkdownInlineKind.Code => baseStyle with
-            {
-                FontFamily = "SF Mono",
-                FontSize = Math.Max(10.5f, baseStyle.FontSize - 1.2f),
-                Weight = MacFontWeight.Medium,
-                LetterSpacing = 0f,
-                Color = ApplyElementOpacity(theme.IsDark ? MacColor.FromHex("#FF7AB2") : MacColor.FromHex("#C41A16"))
-            },
-            MacMarkdownInlineKind.Link => baseStyle with
-            {
-                Weight = MacFontWeight.Medium,
-                Color = ApplyElementOpacity(theme.LinkColor)
-            },
-            _ => baseStyle
-        };
+                bool alreadyStruck = (baseStyle.Decorations & MacTextDecorations.Strikethrough) != 0;
+                MacColor strikeForeground = alreadyStruck
+                    ? (baseStyle.Color ?? ApplyElementOpacity(theme.SecondaryLabelColor))
+                    : (baseStyle.Color.HasValue
+                        ? baseStyle.Color.Value.MultiplyOpacity(0.62)
+                        : ApplyElementOpacity(theme.SecondaryLabelColor));
+
+                return baseStyle with
+                {
+                    Color = strikeForeground,
+                    Decorations = baseStyle.Decorations | MacTextDecorations.Strikethrough,
+                    DecorationColor = strikeForeground.MultiplyOpacity(0.92)
+                };
+            }
+
+            case MacMarkdownInlineKind.Code:
+                return baseStyle with
+                {
+                    FontFamily = "SF Mono",
+                    FontSize = Math.Max(10.5f, baseStyle.FontSize - 1.2f),
+                    Weight = MacFontWeight.Medium,
+                    LetterSpacing = 0f,
+                    Color = ApplyElementOpacity(theme.IsDark ? MacColor.FromHex("#FF7AB2") : MacColor.FromHex("#C41A16"))
+                };
+
+            case MacMarkdownInlineKind.Link:
+                return baseStyle with
+                {
+                    Weight = MacFontWeight.Medium,
+                    Color = ApplyElementOpacity(theme.LinkColor),
+                    Decorations = baseStyle.Decorations | MacTextDecorations.Underline,
+                    DecorationColor = ApplyElementOpacity(theme.LinkColor.WithOpacity(0.52))
+                };
+
+            default:
+                return baseStyle;
+        }
+    }
 
     private MacTextStyle CreateHeadingStyle(MacTheme theme, MacMarkdownBlockKind kind) =>
         kind switch
@@ -2142,13 +2593,46 @@ public sealed class MacMarkdownView : MacElement
                 VerticalAlignment = MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.None
             },
-            _ => theme.Typography.Title3 with
+            MacMarkdownBlockKind.Heading3 => theme.Typography.Title3 with
             {
                 FontSize = 14.5f,
                 Weight = MacFontWeight.SemiBold,
                 LetterSpacing = -0.10f,
                 LineHeight = 20f,
                 Color = ApplyElementOpacity(theme.LabelColor),
+                Alignment = MacTextAlignment.Start,
+                VerticalAlignment = MacVerticalAlignment.Center,
+                Trimming = MacTextTrimming.None
+            },
+            MacMarkdownBlockKind.Heading4 => theme.Typography.Headline with
+            {
+                FontSize = 13.5f,
+                Weight = MacFontWeight.SemiBold,
+                LetterSpacing = -0.05f,
+                LineHeight = 19f,
+                Color = ApplyElementOpacity(theme.LabelColor),
+                Alignment = MacTextAlignment.Start,
+                VerticalAlignment = MacVerticalAlignment.Center,
+                Trimming = MacTextTrimming.None
+            },
+            MacMarkdownBlockKind.Heading5 => theme.Typography.Callout with
+            {
+                FontSize = 12.5f,
+                Weight = MacFontWeight.SemiBold,
+                LetterSpacing = 0.04f,
+                LineHeight = 18f,
+                Color = ApplyElementOpacity(theme.LabelColor.MultiplyOpacity(0.84)),
+                Alignment = MacTextAlignment.Start,
+                VerticalAlignment = MacVerticalAlignment.Center,
+                Trimming = MacTextTrimming.None
+            },
+            _ => theme.Typography.Subheadline with
+            {
+                FontSize = 11.5f,
+                Weight = MacFontWeight.SemiBold,
+                LetterSpacing = 0.16f,
+                LineHeight = 16.5f,
+                Color = ApplyElementOpacity(theme.SecondaryLabelColor),
                 Alignment = MacTextAlignment.Start,
                 VerticalAlignment = MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.None
@@ -2290,7 +2774,17 @@ public sealed class MacMarkdownView : MacElement
     private static bool IsHeading(MacMarkdownBlockKind kind) =>
         kind == MacMarkdownBlockKind.Heading1 ||
         kind == MacMarkdownBlockKind.Heading2 ||
-        kind == MacMarkdownBlockKind.Heading3;
+        kind == MacMarkdownBlockKind.Heading3 ||
+        kind == MacMarkdownBlockKind.Heading4 ||
+        kind == MacMarkdownBlockKind.Heading5 ||
+        kind == MacMarkdownBlockKind.Heading6;
+
+    private static float GetHeadingTopSpacing(MacMarkdownBlockKind kind) =>
+        kind == MacMarkdownBlockKind.Heading1 ||
+        kind == MacMarkdownBlockKind.Heading2 ||
+        kind == MacMarkdownBlockKind.Heading3
+            ? HeadingTopSpacing
+            : MinorHeadingTopSpacing;
 
     private readonly struct LinkHitRegion
     {

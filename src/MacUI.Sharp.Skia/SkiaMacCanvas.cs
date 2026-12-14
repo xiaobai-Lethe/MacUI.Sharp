@@ -2,6 +2,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Text;
 using SkiaSharp;
 
 namespace MacUI.Sharp.Skia;
@@ -14,6 +15,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
 {
     private const float GeometryEpsilon = 0.001f;
     private const float DrawFitTolerance = 0.02f;
+    private const float SyntheticObliqueSkewX = -0.22f;
+    private const string Ellipsis = "\u2026";
     private const int MaxSnapshotDimension = 4096;
     private static readonly SKSamplingOptions HighQualityImageSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
     private static readonly SKSamplingOptions FastAnimationSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
@@ -1027,14 +1030,16 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             return;
         }
 
-        using SkiaFontCache.FontLease fontLease = _textMeasurer.AcquirePrimaryFont(style, text);
-        SKFont font = fontLease.Font;
-        SKFontMetrics metrics = fontLease.Metrics;
+        SKTypeface primaryTypeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, text, style.Slant);
+        using StyledFontHandle primaryFontHandle = AcquireStyledFont(primaryTypeface, style.FontSize, style.Slant);
+        SKFont font = primaryFontHandle.Font;
+        SKFont baseFont = primaryFontHandle.BaseFont;
+        SKFontMetrics metrics = primaryFontHandle.Metrics;
         float lineHeight = SkiaTextMeasurer.ResolveLineHeight(metrics, font.Size, style);
         float availableWidth = bounds.Width > 0f ? bounds.Width : float.PositiveInfinity;
         float layoutWidth = !float.IsPositiveInfinity(availableWidth) ? availableWidth + DrawFitTolerance : availableWidth;
 
-        IReadOnlyList<string> cachedLines = _textMeasurer.LayoutTextLinesCached(text, font, style, layoutWidth);
+        IReadOnlyList<string> cachedLines = _textMeasurer.LayoutTextLinesCached(text, baseFont, style, layoutWidth);
         int visibleLineCount = cachedLines.Count;
         if (visibleLineCount == 0)
         {
@@ -1052,21 +1057,16 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             {
                 string lastVisible = cachedLines[maxLines - 1];
                 string nextLine = cachedLines[maxLines];
-                bool joinWithoutSpace =
-                    lastVisible.Length > 0 &&
-                    nextLine.Length > 0 &&
-                    (SkiaTextMeasurer.IsCjkChar(lastVisible[lastVisible.Length - 1]) ||
-                     SkiaTextMeasurer.IsCjkChar(nextLine[0]));
-                string overflowTail = joinWithoutSpace ? lastVisible + nextLine : lastVisible + " " + nextLine;
                 visibleLineCount = maxLines;
-                if (style.Trimming != MacTextTrimming.None && !float.IsPositiveInfinity(availableWidth))
+                if (style.Trimming != MacTextTrimming.None)
                 {
-                    overriddenLastLine = _textMeasurer.TruncateLine(
-                        overflowTail,
-                        font,
+                    overriddenLastLine = ResolveOverflowEllipsisLine(
+                        lastVisible,
+                        nextLine,
+                        baseFont,
                         style,
                         layoutWidth,
-                        style.Trimming);
+                        !float.IsPositiveInfinity(availableWidth));
                 }
             }
         }
@@ -1094,13 +1094,15 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         _textPaint.ImageFilter = null;
         _textPaint.MaskFilter = null;
 
-        bool hasLetterSpacing = Math.Abs(style.LetterSpacing) >= GeometryEpsilon;
-        SKTextAlign skAlign = style.Alignment switch
-        {
-            MacTextAlignment.Center => SKTextAlign.Center,
-            MacTextAlignment.End => SKTextAlign.Right,
-            _ => SKTextAlign.Left
-        };
+        bool hasLetterSpacing = !float.IsNaN(style.LetterSpacing) &&
+                                !float.IsInfinity(style.LetterSpacing) &&
+                                Math.Abs(style.LetterSpacing) >= GeometryEpsilon;
+        float effectiveSpacing = hasLetterSpacing ? style.LetterSpacing : 0f;
+
+        MacFlowDirection paragraphDirection = MacUnicodeBiDi.DetectParagraphDirection(text, style.FlowDirection);
+        bool isRtlParagraph = paragraphDirection == MacFlowDirection.RightToLeft;
+        SKTextAlign skAlign = ResolveVisualTextAlign(style.Alignment, isRtlParagraph);
+        bool hasDecorations = style.Decorations != MacTextDecorations.None;
 
         bool snapPixels = MacTextMetrics.TextRenderingMode != MacTextRenderingMode.SmoothAntiAlias;
         SKMatrix currentMatrix = _canvas.TotalMatrix;
@@ -1117,7 +1119,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 : cachedLines[i];
             if (trimUnwrappedLines)
             {
-                line = _textMeasurer.TruncateLine(line, font, style, layoutWidth, style.Trimming);
+                line = _textMeasurer.TruncateLine(line, baseFont, style, layoutWidth, style.Trimming);
             }
 
             if (line.Length == 0)
@@ -1128,99 +1130,150 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             float rawBaselineY = blockTop + (i * lineHeight) + baselineOffset;
             float baselineY = canSnapGrid ? SnapToPhysicalPixel(rawBaselineY, currentMatrix.ScaleY, currentMatrix.TransY) : rawBaselineY;
 
-            if (_textMeasurer.TryGetFallbackRuns(line, font, style, out List<SkiaTextMeasurer.TextRun>? runs) &&
-                runs is not null)
+            float drawnLineStartX;
+            float drawnLineWidth;
+
+            bool needsBiDiLayout = isRtlParagraph ||
+                                   style.FlowDirection == MacFlowDirection.RightToLeft ||
+                                   MacUnicodeBiDi.ContainsRtlCharacters(line);
+
+            if (needsBiDiLayout)
             {
-                DrawMultiRunLine(line, runs, bounds, baselineY, style, font, hasLetterSpacing, canSnapGrid, currentMatrix.ScaleX, currentMatrix.TransX);
-                continue;
+                DrawBiDiLine(
+                    line,
+                    paragraphDirection,
+                    isRtlParagraph,
+                    bounds,
+                    baselineY,
+                    style,
+                    primaryFontHandle,
+                    hasLetterSpacing,
+                    effectiveSpacing,
+                    canSnapGrid,
+                    currentMatrix.ScaleX,
+                    currentMatrix.TransX,
+                    out drawnLineStartX,
+                    out drawnLineWidth);
             }
-
-            bool useHarfBuzz = SkiaTextMeasurer.RequiresComplexShapingOrMarks(line, style, _textShaper);
-            if (!hasLetterSpacing)
+            else if (_textMeasurer.TryGetFallbackRuns(line, baseFont, style, out List<SkiaTextMeasurer.TextRun>? runs) &&
+                     runs is not null)
             {
-                if (useHarfBuzz)
-                {
-                    using SkiaHarfBuzzTextShaper.TextBlobLease shapedLease = _textShaper.TryAcquireTextBlob(line, font, useHarfBuzz: true);
-                    if (shapedLease.IsValid)
-                    {
-                        float shapedWidth = shapedLease.AdvanceWidth;
-                        float rawDrawX = style.Alignment switch
-                        {
-                            MacTextAlignment.Center => bounds.CenterX - (shapedWidth * 0.5f),
-                            MacTextAlignment.End => bounds.Right - shapedWidth,
-                            _ => bounds.Left
-                        };
-                        float drawX = canSnapGrid ? SnapToPhysicalPixel(rawDrawX, currentMatrix.ScaleX, currentMatrix.TransX) : rawDrawX;
-                        _canvas.DrawText(shapedLease.Blob!, drawX, baselineY, _textPaint);
-                        continue;
-                    }
-                }
-
-                using SkiaHarfBuzzTextShaper.TextBlobLease simpleLease = _textShaper.TryAcquireTextBlob(line, font, useHarfBuzz: false);
-                if (simpleLease.IsValid)
-                {
-                    float advanceWidth = simpleLease.AdvanceWidth;
-                    float rawDrawX = style.Alignment switch
-                    {
-                        MacTextAlignment.Center => bounds.CenterX - (advanceWidth * 0.5f),
-                        MacTextAlignment.End => bounds.Right - advanceWidth,
-                        _ => bounds.Left
-                    };
-                    float drawX = canSnapGrid ? SnapToPhysicalPixel(rawDrawX, currentMatrix.ScaleX, currentMatrix.TransX) : rawDrawX;
-                    _canvas.DrawText(simpleLease.Blob!, drawX, baselineY, _textPaint);
-                    continue;
-                }
-
-                float rawAnchorX = style.Alignment switch
-                {
-                    MacTextAlignment.Center => bounds.CenterX,
-                    MacTextAlignment.End => bounds.Right,
-                    _ => bounds.Left
-                };
-                float anchorX = canSnapGrid ? SnapToPhysicalPixel(rawAnchorX, currentMatrix.ScaleX, currentMatrix.TransX) : rawAnchorX;
-
-                _canvas.DrawText(line, anchorX, baselineY, skAlign, font, _textPaint);
+                DrawMultiRunLine(
+                    line,
+                    runs,
+                    bounds,
+                    baselineY,
+                    style,
+                    primaryFontHandle,
+                    isRtlParagraph,
+                    hasLetterSpacing,
+                    canSnapGrid,
+                    currentMatrix.ScaleX,
+                    currentMatrix.TransX,
+                    out drawnLineStartX,
+                    out drawnLineWidth);
             }
             else
             {
+                bool useHarfBuzz = SkiaTextMeasurer.RequiresComplexShapingOrMarks(line, style, _textShaper);
+                bool drewLine = false;
+                drawnLineStartX = bounds.Left;
+                drawnLineWidth = 0f;
+
                 if (useHarfBuzz)
                 {
-                    using SkiaHarfBuzzTextShaper.TextBlobLease shapedSpacedLease = _textShaper.TryAcquireTextBlob(
+                    using SkiaHarfBuzzTextShaper.TextBlobLease shapedLease = _textShaper.TryAcquireTextBlob(
                         line,
                         font,
                         useHarfBuzz: true,
-                        letterSpacing: style.LetterSpacing);
-                    if (shapedSpacedLease.IsValid)
+                        letterSpacing: effectiveSpacing,
+                        openTypeFeatures: style.OpenTypeFeatures,
+                        slant: style.Slant);
+                    if (shapedLease.IsValid)
                     {
-                        float totalWidth = shapedSpacedLease.AdvanceWidth;
-                        float rawStartX = style.Alignment switch
-                        {
-                            MacTextAlignment.Center => bounds.CenterX - (totalWidth * 0.5f),
-                            MacTextAlignment.End => bounds.Right - totalWidth,
-                            _ => bounds.Left
-                        };
-                        float startX = canSnapGrid ? SnapToPhysicalPixel(rawStartX, currentMatrix.ScaleX, currentMatrix.TransX) : rawStartX;
-                        _canvas.DrawText(shapedSpacedLease.Blob!, startX, baselineY, _textPaint);
-                        continue;
+                        float shapedWidth = SanitizeAdvance(shapedLease.AdvanceWidth);
+                        float rawDrawX = ResolveVisualLineStartX(bounds, shapedWidth, style.Alignment, isRtlParagraph);
+                        float drawX = canSnapGrid ? SnapToPhysicalPixel(rawDrawX, currentMatrix.ScaleX, currentMatrix.TransX) : rawDrawX;
+                        _canvas.DrawText(shapedLease.Blob!, drawX, baselineY, _textPaint);
+                        drawnLineStartX = drawX;
+                        drawnLineWidth = shapedWidth;
+                        drewLine = true;
                     }
                 }
 
-                using SkiaHarfBuzzTextShaper.TextBlobLease spacedLease = _textShaper.TryAcquireTextBlob(line, font, useHarfBuzz: false, letterSpacing: style.LetterSpacing);
-                if (spacedLease.IsValid)
+                if (!drewLine)
                 {
-                    float totalWidth = spacedLease.AdvanceWidth;
-                    float rawStartX = style.Alignment switch
+                    using SkiaHarfBuzzTextShaper.TextBlobLease simpleLease = _textShaper.TryAcquireTextBlob(
+                        line,
+                        font,
+                        useHarfBuzz: false,
+                        letterSpacing: effectiveSpacing,
+                        openTypeFeatures: useHarfBuzz ? null : style.OpenTypeFeatures,
+                        slant: style.Slant);
+                    if (simpleLease.IsValid)
                     {
-                        MacTextAlignment.Center => bounds.CenterX - (totalWidth * 0.5f),
-                        MacTextAlignment.End => bounds.Right - totalWidth,
-                        _ => bounds.Left
-                    };
-                    float startX = canSnapGrid ? SnapToPhysicalPixel(rawStartX, currentMatrix.ScaleX, currentMatrix.TransX) : rawStartX;
-                    _canvas.DrawText(spacedLease.Blob!, startX, baselineY, _textPaint);
-                    continue;
+                        float advanceWidth = SanitizeAdvance(simpleLease.AdvanceWidth);
+                        float rawDrawX = ResolveVisualLineStartX(bounds, advanceWidth, style.Alignment, isRtlParagraph);
+                        float drawX = canSnapGrid ? SnapToPhysicalPixel(rawDrawX, currentMatrix.ScaleX, currentMatrix.TransX) : rawDrawX;
+                        _canvas.DrawText(simpleLease.Blob!, drawX, baselineY, _textPaint);
+                        drawnLineStartX = drawX;
+                        drawnLineWidth = advanceWidth;
+                        drewLine = true;
+                    }
                 }
 
-                DrawLetterSpacedLine(line, bounds, baselineY, style.Alignment, style.LetterSpacing, font, canSnapGrid, currentMatrix.ScaleX, currentMatrix.TransX);
+                if (!drewLine)
+                {
+                    if (!hasLetterSpacing)
+                    {
+                        float rawAnchorX = skAlign switch
+                        {
+                            SKTextAlign.Center => bounds.CenterX,
+                            SKTextAlign.Right => bounds.Right,
+                            _ => bounds.Left
+                        };
+                        float anchorX = canSnapGrid ? SnapToPhysicalPixel(rawAnchorX, currentMatrix.ScaleX, currentMatrix.TransX) : rawAnchorX;
+                        _canvas.DrawText(line, anchorX, baselineY, skAlign, font, _textPaint);
+
+                        if (hasDecorations)
+                        {
+                            drawnLineWidth = SanitizeAdvance(font.MeasureText(line));
+                            float rawStartX = ResolveVisualLineStartX(bounds, drawnLineWidth, style.Alignment, isRtlParagraph);
+                            drawnLineStartX = canSnapGrid ? SnapToPhysicalPixel(rawStartX, currentMatrix.ScaleX, currentMatrix.TransX) : rawStartX;
+                        }
+                    }
+                    else
+                    {
+                        DrawLetterSpacedLine(
+                            line,
+                            bounds,
+                            baselineY,
+                            style.Alignment,
+                            isRtlParagraph,
+                            style.LetterSpacing,
+                            font,
+                            canSnapGrid,
+                            currentMatrix.ScaleX,
+                            currentMatrix.TransX,
+                            out drawnLineStartX,
+                            out drawnLineWidth);
+                    }
+                }
+            }
+
+            if (hasDecorations && drawnLineWidth > 0.5f)
+            {
+                DrawTextDecorations(
+                    style,
+                    textColor,
+                    metrics,
+                    font.Size,
+                    drawnLineStartX,
+                    drawnLineWidth,
+                    baselineY,
+                    canSnapGrid,
+                    currentMatrix.ScaleY,
+                    currentMatrix.TransY);
             }
         }
     }
@@ -1940,106 +1993,730 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         return (float)((Math.Round(physical) - translationPx) / dpiScale);
     }
 
+    private static SKTextAlign ResolveVisualTextAlign(MacTextAlignment alignment, bool isRtlParagraph) =>
+        alignment switch
+        {
+            MacTextAlignment.Center => SKTextAlign.Center,
+            MacTextAlignment.End => isRtlParagraph ? SKTextAlign.Left : SKTextAlign.Right,
+            _ => isRtlParagraph ? SKTextAlign.Right : SKTextAlign.Left
+        };
+
+    private static float ResolveVisualLineStartX(
+        MacRect bounds,
+        float lineWidth,
+        MacTextAlignment alignment,
+        bool isRtlParagraph) =>
+        alignment switch
+        {
+            MacTextAlignment.Center => bounds.CenterX - (lineWidth * 0.5f),
+            MacTextAlignment.End => isRtlParagraph ? bounds.Left : bounds.Right - lineWidth,
+            _ => isRtlParagraph ? bounds.Right - lineWidth : bounds.Left
+        };
+
+    private static StyledFontHandle AcquireStyledFont(SKTypeface typeface, float fontSize, MacFontSlant slant)
+    {
+        SKTypeface resolvedTypeface = typeface is not null && typeface.Handle != IntPtr.Zero
+            ? typeface
+            : SKTypeface.Default;
+        SkiaFontCache.FontLease baseLease = SkiaFontCache.Shared.AcquireForCurrentRenderingMode(resolvedTypeface, fontSize);
+        bool needsSyntheticOblique = slant != MacFontSlant.Upright &&
+                                     resolvedTypeface.FontSlant == SKFontStyleSlant.Upright &&
+                                     Math.Abs(baseLease.Font.SkewX) < GeometryEpsilon;
+        if (!needsSyntheticOblique)
+        {
+            return new StyledFontHandle(baseLease, ownedSkewFont: null);
+        }
+
+        try
+        {
+            SKFont syntheticFont = SkiaTextMeasurer.CreateFont(resolvedTypeface, baseLease.Font.Size);
+            syntheticFont.SkewX = SyntheticObliqueSkewX;
+            return new StyledFontHandle(baseLease, syntheticFont);
+        }
+        catch
+        {
+            baseLease.Dispose();
+            throw;
+        }
+    }
+
+    private SKTypeface ResolveSlantedFallbackTypeface(SKTypeface fallbackTypeface, string segment, MacTextStyle style)
+    {
+        if (style.Slant == MacFontSlant.Upright ||
+            fallbackTypeface.FontSlant != SKFontStyleSlant.Upright ||
+            string.IsNullOrEmpty(fallbackTypeface.FamilyName))
+        {
+            return fallbackTypeface;
+        }
+
+        SKTypeface candidate = _typefaceCache.Resolve(fallbackTypeface.FamilyName, style.Weight, segment, style.Slant);
+        if (candidate.Handle != IntPtr.Zero &&
+            candidate.FontSlant != SKFontStyleSlant.Upright &&
+            AllVisibleCodePointsSupported(candidate, segment))
+        {
+            return candidate;
+        }
+
+        return fallbackTypeface;
+    }
+
+    private static bool AllVisibleCodePointsSupported(SKTypeface typeface, string text)
+    {
+        int i = 0;
+        while (i < text.Length)
+        {
+            int next = AdvanceOneCodePoint(text, i);
+            int codePoint = DecodeCodePoint(text, i, next);
+            if (codePoint >= 0x20 &&
+                codePoint != 0x00AD &&
+                codePoint != 0x200B &&
+                codePoint != 0x200C &&
+                codePoint != 0x200D &&
+                codePoint != 0x20E3 &&
+                codePoint != 0xFE0E &&
+                codePoint != 0xFE0F &&
+                codePoint != 0xFEFF &&
+                !typeface.ContainsGlyph(codePoint))
+            {
+                return false;
+            }
+
+            i = next;
+        }
+
+        return true;
+    }
+
+    private string ResolveOverflowEllipsisLine(
+        string lastVisible,
+        string nextLine,
+        SKFont primaryFont,
+        MacTextStyle style,
+        float layoutWidth,
+        bool hasBoundedWidth)
+    {
+        if (!hasBoundedWidth)
+        {
+            return AppendEllipsisToFit(lastVisible, primaryFont, style, float.PositiveInfinity);
+        }
+
+        bool joinWithoutSpace =
+            lastVisible.Length > 0 &&
+            nextLine.Length > 0 &&
+            (SkiaTextMeasurer.IsCjkChar(lastVisible[lastVisible.Length - 1]) ||
+             SkiaTextMeasurer.IsCjkChar(nextLine[0]));
+
+        string overflowTail;
+        if (lastVisible.Length == 0)
+        {
+            overflowTail = nextLine;
+        }
+        else if (nextLine.Length == 0)
+        {
+            overflowTail = lastVisible;
+        }
+        else
+        {
+            overflowTail = joinWithoutSpace ? lastVisible + nextLine : lastVisible + " " + nextLine;
+        }
+
+        if (overflowTail.Length > 0)
+        {
+            string truncated = _textMeasurer.TruncateLine(
+                overflowTail,
+                primaryFont,
+                style,
+                layoutWidth,
+                style.Trimming);
+
+            if (!ReferenceEquals(truncated, overflowTail) &&
+                truncated.EndsWith(Ellipsis, StringComparison.Ordinal))
+            {
+                return truncated;
+            }
+        }
+
+        return AppendEllipsisToFit(lastVisible, primaryFont, style, layoutWidth);
+    }
+
+    private string AppendEllipsisToFit(
+        string line,
+        SKFont primaryFont,
+        MacTextStyle style,
+        float maxWidth)
+    {
+        string trimmed = line.TrimEnd();
+        if (trimmed.EndsWith(Ellipsis, StringComparison.Ordinal))
+        {
+            if (float.IsPositiveInfinity(maxWidth) ||
+                _textMeasurer.MeasureLineWidth(trimmed, primaryFont, style) <= maxWidth)
+            {
+                return trimmed;
+            }
+
+            trimmed = trimmed.Substring(0, trimmed.Length - Ellipsis.Length).TrimEnd();
+        }
+
+        string withEllipsis = trimmed.Length == 0 ? Ellipsis : trimmed + Ellipsis;
+        if (float.IsPositiveInfinity(maxWidth) ||
+            _textMeasurer.MeasureLineWidth(withEllipsis, primaryFont, style) <= maxWidth)
+        {
+            return withEllipsis;
+        }
+
+        float ellipsisWidth = _textMeasurer.MeasureLineWidth(Ellipsis, primaryFont, style);
+        if (ellipsisWidth >= maxWidth)
+        {
+            return maxWidth > 0f ? Ellipsis : string.Empty;
+        }
+
+        int low = 0;
+        int high = trimmed.Length;
+        int bestLength = 0;
+
+        while (low <= high)
+        {
+            int mid = low + ((high - low) >> 1);
+            int adjustedMid = AlignToCodePointBoundary(trimmed, mid);
+            string candidate = trimmed.Substring(0, adjustedMid).TrimEnd() + Ellipsis;
+
+            if (_textMeasurer.MeasureLineWidth(candidate, primaryFont, style) <= maxWidth)
+            {
+                bestLength = adjustedMid;
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        if (bestLength <= 0)
+        {
+            return Ellipsis;
+        }
+
+        if (style.Trimming == MacTextTrimming.WordEllipsis)
+        {
+            int wordBreak = FindPreviousWordBoundary(trimmed, bestLength);
+            if (wordBreak > 0)
+            {
+                bestLength = wordBreak;
+            }
+        }
+
+        string prefix = trimmed.Substring(0, bestLength).TrimEnd();
+        return prefix.Length == 0 ? Ellipsis : prefix + Ellipsis;
+    }
+
+    private void DrawTextDecorations(
+        MacTextStyle style,
+        MacColor effectiveTextColor,
+        SKFontMetrics metrics,
+        float fontSize,
+        float lineStartX,
+        float lineWidth,
+        float baselineY,
+        bool canSnapGrid,
+        float scaleY,
+        float transY)
+    {
+        MacTextDecorations decorations = style.Decorations;
+        if (decorations == MacTextDecorations.None || lineWidth <= 0.5f)
+        {
+            return;
+        }
+
+        MacColor decorationColor = style.DecorationColor ?? effectiveTextColor;
+        if (decorationColor.A == 0)
+        {
+            return;
+        }
+
+        float safeFontSize = fontSize > 0f && !float.IsNaN(fontSize) && !float.IsInfinity(fontSize)
+            ? fontSize
+            : 13f;
+        float fallbackThickness = Math.Max(1f, safeFontSize / 14f);
+        float underlineThickness = metrics.UnderlineThickness.HasValue &&
+                                   !float.IsNaN(metrics.UnderlineThickness.Value) &&
+                                   !float.IsInfinity(metrics.UnderlineThickness.Value) &&
+                                   metrics.UnderlineThickness.Value > 0.25f
+            ? Math.Max(1f, metrics.UnderlineThickness.Value)
+            : fallbackThickness;
+        float strikeoutThickness = metrics.StrikeoutThickness.HasValue &&
+                                   !float.IsNaN(metrics.StrikeoutThickness.Value) &&
+                                   !float.IsInfinity(metrics.StrikeoutThickness.Value) &&
+                                   metrics.StrikeoutThickness.Value > 0.25f
+            ? Math.Max(1f, metrics.StrikeoutThickness.Value)
+            : underlineThickness;
+
+        float x1 = lineStartX;
+        float x2 = lineStartX + lineWidth;
+
+        if ((decorations & MacTextDecorations.Underline) != 0)
+        {
+            float underlineOffset = metrics.UnderlinePosition.HasValue &&
+                                    !float.IsNaN(metrics.UnderlinePosition.Value) &&
+                                    !float.IsInfinity(metrics.UnderlinePosition.Value)
+                ? metrics.UnderlinePosition.Value
+                : safeFontSize * 0.14f;
+            float rawY = baselineY + underlineOffset;
+            float y = canSnapGrid ? SnapToPhysicalPixel(rawY, scaleY, transY) : rawY;
+            ConfigureStrokePaint(decorationColor, underlineThickness, roundCap: false);
+            _canvas.DrawLine(x1, y, x2, y, _strokePaint);
+        }
+
+        if ((decorations & MacTextDecorations.Strikethrough) != 0)
+        {
+            float strikeOffset = metrics.StrikeoutPosition.HasValue &&
+                                 !float.IsNaN(metrics.StrikeoutPosition.Value) &&
+                                 !float.IsInfinity(metrics.StrikeoutPosition.Value)
+                ? metrics.StrikeoutPosition.Value
+                : -(safeFontSize * 0.28f);
+            float rawY = baselineY + strikeOffset;
+            float y = canSnapGrid ? SnapToPhysicalPixel(rawY, scaleY, transY) : rawY;
+            ConfigureStrokePaint(decorationColor, strikeoutThickness, roundCap: false);
+            _canvas.DrawLine(x1, y, x2, y, _strokePaint);
+        }
+
+        if ((decorations & MacTextDecorations.Overline) != 0)
+        {
+            float rawY = baselineY + metrics.Ascent + (underlineThickness * 0.5f);
+            float y = canSnapGrid ? SnapToPhysicalPixel(rawY, scaleY, transY) : rawY;
+            ConfigureStrokePaint(decorationColor, underlineThickness, roundCap: false);
+            _canvas.DrawLine(x1, y, x2, y, _strokePaint);
+        }
+    }
+
+    private void DrawBiDiLine(
+        string line,
+        MacFlowDirection paragraphDirection,
+        bool isRtlParagraph,
+        MacRect bounds,
+        float baselineY,
+        MacTextStyle style,
+        StyledFontHandle primaryFontHandle,
+        bool hasLetterSpacing,
+        float effectiveSpacing,
+        bool canSnapGrid,
+        float scaleX,
+        float transX,
+        out float lineStartX,
+        out float lineWidth)
+    {
+        lineStartX = bounds.Left;
+        lineWidth = 0f;
+
+        IReadOnlyList<MacBiDiRun> visualRuns = MacUnicodeBiDi.ResolveVisualRuns(line, paragraphDirection);
+        if (visualRuns.Count == 0)
+        {
+            return;
+        }
+
+        SKFont primaryBaseFont = primaryFontHandle.BaseFont;
+        SKTypeface primaryTypeface = primaryBaseFont.Typeface ?? SKTypeface.Default;
+        var preparedRuns = new List<PreparedBiDiSubRun>(visualRuns.Count);
+
+        try
+        {
+            for (int v = 0; v < visualRuns.Count; v++)
+            {
+                MacBiDiRun bidiRun = visualRuns[v];
+                int start = MathHelper.Clamp(bidiRun.StartIndex, 0, line.Length);
+                int length = Math.Min(bidiRun.Length, line.Length - start);
+                if (length <= 0)
+                {
+                    continue;
+                }
+
+                string bidiSegment = line.Substring(start, length);
+                if (_textMeasurer.TryGetFallbackRuns(bidiSegment, primaryBaseFont, style, out List<SkiaTextMeasurer.TextRun>? fallbackRuns) &&
+                    fallbackRuns is not null &&
+                    fallbackRuns.Count > 0)
+                {
+                    if (bidiRun.IsRightToLeft)
+                    {
+                        for (int r = fallbackRuns.Count - 1; r >= 0; r--)
+                        {
+                            SkiaTextMeasurer.TextRun fontRun = fallbackRuns[r];
+                            string subSegment = bidiSegment.Substring(fontRun.Start, fontRun.Length);
+                            bool isPrimary = fontRun.Typeface.Handle == primaryTypeface.Handle;
+                            AddPreparedBiDiSubRun(
+                                preparedRuns,
+                                subSegment,
+                                fontRun.Typeface,
+                                isPrimary,
+                                primaryFontHandle,
+                                style,
+                                hasLetterSpacing,
+                                effectiveSpacing,
+                                forceRightToLeft: true);
+                        }
+                    }
+                    else
+                    {
+                        for (int r = 0; r < fallbackRuns.Count; r++)
+                        {
+                            SkiaTextMeasurer.TextRun fontRun = fallbackRuns[r];
+                            string subSegment = bidiSegment.Substring(fontRun.Start, fontRun.Length);
+                            bool isPrimary = fontRun.Typeface.Handle == primaryTypeface.Handle;
+                            AddPreparedBiDiSubRun(
+                                preparedRuns,
+                                subSegment,
+                                fontRun.Typeface,
+                                isPrimary,
+                                primaryFontHandle,
+                                style,
+                                hasLetterSpacing,
+                                effectiveSpacing,
+                                forceRightToLeft: false);
+                        }
+                    }
+                }
+                else
+                {
+                    AddPreparedBiDiSubRun(
+                        preparedRuns,
+                        bidiSegment,
+                        primaryTypeface,
+                        isPrimaryTypeface: true,
+                        primaryFontHandle,
+                        style,
+                        hasLetterSpacing,
+                        effectiveSpacing,
+                        forceRightToLeft: bidiRun.IsRightToLeft);
+                }
+            }
+
+            if (preparedRuns.Count == 0)
+            {
+                return;
+            }
+
+            float totalWidth = 0f;
+            for (int i = 0; i < preparedRuns.Count; i++)
+            {
+                totalWidth += preparedRuns[i].AdvanceWidth;
+            }
+
+            if (hasLetterSpacing && preparedRuns.Count > 1)
+            {
+                totalWidth += (preparedRuns.Count - 1) * effectiveSpacing;
+            }
+
+            totalWidth = Math.Max(0f, totalWidth);
+            float rawStartX = ResolveVisualLineStartX(bounds, totalWidth, style.Alignment, isRtlParagraph);
+            float startX = canSnapGrid ? SnapToPhysicalPixel(rawStartX, scaleX, transX) : rawStartX;
+            float cursorX = startX;
+
+            for (int i = 0; i < preparedRuns.Count; i++)
+            {
+                PreparedBiDiSubRun subRun = preparedRuns[i];
+                if (subRun.BlobLease.IsValid)
+                {
+                    _canvas.DrawText(subRun.BlobLease.Blob!, cursorX, baselineY, _textPaint);
+                }
+                else if (hasLetterSpacing)
+                {
+                    DrawLetterSpacedSegment(subRun.Segment, cursorX, baselineY, effectiveSpacing, subRun.DrawFont, out _);
+                }
+                else
+                {
+                    _canvas.DrawText(subRun.Segment, cursorX, baselineY, SKTextAlign.Left, subRun.DrawFont, _textPaint);
+                }
+
+                cursorX += subRun.AdvanceWidth;
+                if (hasLetterSpacing && i + 1 < preparedRuns.Count)
+                {
+                    cursorX += effectiveSpacing;
+                }
+            }
+
+            lineStartX = startX;
+            lineWidth = totalWidth;
+        }
+        finally
+        {
+            DisposePreparedRuns(preparedRuns);
+        }
+    }
+
+    private void AddPreparedBiDiSubRun(
+        List<PreparedBiDiSubRun> preparedRuns,
+        string segment,
+        SKTypeface runTypeface,
+        bool isPrimaryTypeface,
+        StyledFontHandle primaryFontHandle,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float effectiveSpacing,
+        bool forceRightToLeft)
+    {
+        if (string.IsNullOrEmpty(segment))
+        {
+            return;
+        }
+
+        StyledFontHandle ownedFontHandle = default;
+        bool ownsFontHandle = false;
+        SkiaHarfBuzzTextShaper.TextBlobLease blobLease = default;
+        bool ownershipTransferred = false;
+
+        try
+        {
+            SKFont activeFont;
+
+            if (isPrimaryTypeface)
+            {
+                activeFont = primaryFontHandle.Font;
+            }
+            else
+            {
+                SKTypeface resolvedRunTypeface = ResolveSlantedFallbackTypeface(runTypeface, segment, style);
+                ownedFontHandle = AcquireStyledFont(resolvedRunTypeface, primaryFontHandle.Font.Size, style.Slant);
+                ownsFontHandle = true;
+                activeFont = ownedFontHandle.Font;
+            }
+
+            bool useHarfBuzz = forceRightToLeft || SkiaTextMeasurer.RequiresComplexShapingOrMarks(segment, style, _textShaper);
+            if (useHarfBuzz)
+            {
+                blobLease = _textShaper.TryAcquireTextBlob(
+                    segment,
+                    activeFont,
+                    useHarfBuzz: true,
+                    letterSpacing: effectiveSpacing,
+                    forceRightToLeft: forceRightToLeft,
+                    openTypeFeatures: style.OpenTypeFeatures,
+                    slant: style.Slant);
+            }
+
+            if (!blobLease.IsValid)
+            {
+                blobLease = _textShaper.TryAcquireTextBlob(
+                    segment,
+                    activeFont,
+                    useHarfBuzz: false,
+                    letterSpacing: effectiveSpacing,
+                    forceRightToLeft: useHarfBuzz ? null : (bool?)forceRightToLeft,
+                    openTypeFeatures: useHarfBuzz ? null : style.OpenTypeFeatures,
+                    slant: style.Slant);
+            }
+
+            float advanceWidth = blobLease.IsValid
+                ? SanitizeAdvance(blobLease.AdvanceWidth)
+                : MeasureDirectSegmentWidth(segment, activeFont, hasLetterSpacing, effectiveSpacing);
+
+            preparedRuns.Add(new PreparedBiDiSubRun(
+                segment,
+                activeFont,
+                ownedFontHandle,
+                ownsFontHandle,
+                blobLease,
+                advanceWidth));
+            ownershipTransferred = true;
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+            {
+                blobLease.Dispose();
+                if (ownsFontHandle)
+                {
+                    ownedFontHandle.Dispose();
+                }
+            }
+        }
+    }
+
+    private static void DisposePreparedRuns(List<PreparedBiDiSubRun> preparedRuns)
+    {
+        for (int i = 0; i < preparedRuns.Count; i++)
+        {
+            preparedRuns[i].Dispose();
+        }
+    }
+
+    private static float MeasureDirectSegmentWidth(string segment, SKFont font, bool hasLetterSpacing, float letterSpacing)
+    {
+        if (hasLetterSpacing)
+        {
+            float[] widths = font.GetGlyphWidths(segment);
+            return SkiaTextMeasurer.ComputeGlyphTotalWidth(widths, letterSpacing);
+        }
+
+        return SanitizeAdvance(font.MeasureText(segment));
+    }
+
+    private static float SanitizeAdvance(float width) =>
+        float.IsNaN(width) || float.IsInfinity(width) || width < 0f ? 0f : width;
+
+    private static int AlignToCodePointBoundary(string text, int index)
+    {
+        if (index <= 0)
+        {
+            return 0;
+        }
+
+        if (index >= text.Length)
+        {
+            return text.Length;
+        }
+
+        if (char.IsLowSurrogate(text[index]) && char.IsHighSurrogate(text[index - 1]))
+        {
+            return index - 1;
+        }
+
+        return index;
+    }
+
+    private static int AdvanceOneCodePoint(string text, int index)
+    {
+        if (index + 1 < text.Length && char.IsHighSurrogate(text[index]) && char.IsLowSurrogate(text[index + 1]))
+        {
+            return index + 2;
+        }
+
+        return index + 1;
+    }
+
+    private static int DecodeCodePoint(string text, int startIndex, int endIndex)
+    {
+        if (endIndex - startIndex == 2 &&
+            char.IsHighSurrogate(text[startIndex]) &&
+            char.IsLowSurrogate(text[startIndex + 1]))
+        {
+            return char.ConvertToUtf32(text[startIndex], text[startIndex + 1]);
+        }
+
+        return text[startIndex];
+    }
+
+    private static int FindPreviousWordBoundary(string text, int maxLength)
+    {
+        if (maxLength < text.Length && char.IsWhiteSpace(text[maxLength]))
+        {
+            return maxLength;
+        }
+
+        for (int i = maxLength - 1; i > 0; i--)
+        {
+            if (char.IsWhiteSpace(text[i]))
+            {
+                return i;
+            }
+        }
+
+        return 0;
+    }
+
     private void DrawMultiRunLine(
         string line,
         List<SkiaTextMeasurer.TextRun> runs,
         MacRect bounds,
         float baselineY,
         MacTextStyle style,
-        SKFont primaryFont,
+        StyledFontHandle primaryFontHandle,
+        bool isRtlParagraph,
         bool hasLetterSpacing,
         bool canSnapGrid,
         float scaleX,
-        float transX)
+        float transX,
+        out float lineStartX,
+        out float lineWidth)
     {
-        float totalWidth = _textMeasurer.MeasureLineWidth(line, primaryFont, style);
-        float rawCursorX = style.Alignment switch
-        {
-            MacTextAlignment.Center => bounds.CenterX - (totalWidth * 0.5f),
-            MacTextAlignment.End => bounds.Right - totalWidth,
-            _ => bounds.Left
-        };
-        float cursorX = canSnapGrid ? SnapToPhysicalPixel(rawCursorX, scaleX, transX) : rawCursorX;
+        SKFont primaryFont = primaryFontHandle.Font;
+        SKFont primaryBaseFont = primaryFontHandle.BaseFont;
+        float totalWidth = _textMeasurer.MeasureLineWidth(line, primaryBaseFont, style);
+        float rawCursorX = ResolveVisualLineStartX(bounds, totalWidth, style.Alignment, isRtlParagraph);
+        float startX = canSnapGrid ? SnapToPhysicalPixel(rawCursorX, scaleX, transX) : rawCursorX;
+        float cursorX = startX;
+        float effectiveSpacing = hasLetterSpacing ? style.LetterSpacing : 0f;
 
-        SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
+        SKTypeface primaryTypeface = primaryBaseFont.Typeface ?? SKTypeface.Default;
         for (int r = 0; r < runs.Count; r++)
         {
             SkiaTextMeasurer.TextRun run = runs[r];
             string segment = line.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SkiaFontCache.FontLease runLease = usePrimary ? default : SkiaTextMeasurer.AcquireFont(run.Typeface, primaryFont.Size);
+            StyledFontHandle runFontHandle = default;
+            if (!usePrimary)
+            {
+                SKTypeface resolvedRunTypeface = ResolveSlantedFallbackTypeface(run.Typeface, segment, style);
+                runFontHandle = AcquireStyledFont(resolvedRunTypeface, primaryFont.Size, style.Slant);
+            }
+
             try
             {
-                SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
+                SKFont activeFont = usePrimary ? primaryFont : runFontHandle.Font;
                 bool useHarfBuzz = SkiaTextMeasurer.RequiresComplexShapingOrMarks(segment, style, _textShaper);
-                if (!hasLetterSpacing)
-                {
-                    if (useHarfBuzz)
-                    {
-                        using SkiaHarfBuzzTextShaper.TextBlobLease shapedLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: true);
-                        if (shapedLease.IsValid)
-                        {
-                            _canvas.DrawText(shapedLease.Blob!, cursorX, baselineY, _textPaint);
-                            cursorX += shapedLease.AdvanceWidth;
-                            continue;
-                        }
-                    }
+                bool drewSegment = false;
 
-                    using SkiaHarfBuzzTextShaper.TextBlobLease simpleLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: false);
+                if (useHarfBuzz)
+                {
+                    using SkiaHarfBuzzTextShaper.TextBlobLease shapedLease = _textShaper.TryAcquireTextBlob(
+                        segment,
+                        activeFont,
+                        useHarfBuzz: true,
+                        letterSpacing: effectiveSpacing,
+                        openTypeFeatures: style.OpenTypeFeatures,
+                        slant: style.Slant);
+                    if (shapedLease.IsValid)
+                    {
+                        _canvas.DrawText(shapedLease.Blob!, cursorX, baselineY, _textPaint);
+                        cursorX += SanitizeAdvance(shapedLease.AdvanceWidth);
+                        drewSegment = true;
+                    }
+                }
+
+                if (!drewSegment)
+                {
+                    using SkiaHarfBuzzTextShaper.TextBlobLease simpleLease = _textShaper.TryAcquireTextBlob(
+                        segment,
+                        activeFont,
+                        useHarfBuzz: false,
+                        letterSpacing: effectiveSpacing,
+                        openTypeFeatures: useHarfBuzz ? null : style.OpenTypeFeatures,
+                        slant: style.Slant);
                     if (simpleLease.IsValid)
                     {
                         _canvas.DrawText(simpleLease.Blob!, cursorX, baselineY, _textPaint);
-                        cursorX += simpleLease.AdvanceWidth;
-                        continue;
+                        cursorX += SanitizeAdvance(simpleLease.AdvanceWidth);
+                        drewSegment = true;
                     }
-
-                    _canvas.DrawText(segment, cursorX, baselineY, SKTextAlign.Left, activeFont, _textPaint);
-                    cursorX += activeFont.MeasureText(segment);
                 }
-                else
+
+                if (!drewSegment)
                 {
-                    bool drewSpaced = false;
-                    if (useHarfBuzz)
+                    if (!hasLetterSpacing)
                     {
-                        using SkiaHarfBuzzTextShaper.TextBlobLease shapedSpacedLease = _textShaper.TryAcquireTextBlob(
-                            segment,
-                            activeFont,
-                            useHarfBuzz: true,
-                            letterSpacing: style.LetterSpacing);
-                        if (shapedSpacedLease.IsValid)
-                        {
-                            _canvas.DrawText(shapedSpacedLease.Blob!, cursorX, baselineY, _textPaint);
-                            cursorX += shapedSpacedLease.AdvanceWidth;
-                            drewSpaced = true;
-                        }
+                        _canvas.DrawText(segment, cursorX, baselineY, SKTextAlign.Left, activeFont, _textPaint);
+                        cursorX += SanitizeAdvance(activeFont.MeasureText(segment));
                     }
+                    else
+                    {
+                        DrawLetterSpacedSegment(segment, cursorX, baselineY, style.LetterSpacing, activeFont, out float advanceWidth);
+                        cursorX += advanceWidth;
+                    }
+                }
 
-                    if (!drewSpaced)
-                    {
-                        using SkiaHarfBuzzTextShaper.TextBlobLease spacedLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: false, letterSpacing: style.LetterSpacing);
-                        if (spacedLease.IsValid)
-                        {
-                            _canvas.DrawText(spacedLease.Blob!, cursorX, baselineY, _textPaint);
-                            cursorX += spacedLease.AdvanceWidth;
-                        }
-                        else
-                        {
-                            DrawLetterSpacedSegment(segment, cursorX, baselineY, style.LetterSpacing, activeFont, out float advanceWidth);
-                            cursorX += advanceWidth;
-                        }
-                    }
-
-                    if (r + 1 < runs.Count)
-                    {
-                        cursorX += style.LetterSpacing;
-                    }
+                if (hasLetterSpacing && r + 1 < runs.Count)
+                {
+                    cursorX += style.LetterSpacing;
                 }
             }
             finally
             {
-                runLease.Dispose();
+                if (!usePrimary)
+                {
+                    runFontHandle.Dispose();
+                }
             }
         }
+
+        lineStartX = startX;
+        lineWidth = Math.Max(0f, cursorX - startX);
     }
 
     private void DrawLetterSpacedLine(
@@ -2047,12 +2724,18 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         MacRect bounds,
         float baselineY,
         MacTextAlignment alignment,
+        bool isRtlParagraph,
         float letterSpacing,
         SKFont font,
         bool canSnapGrid,
         float scaleX,
-        float transX)
+        float transX,
+        out float lineStartX,
+        out float lineWidth)
     {
+        lineStartX = bounds.Left;
+        lineWidth = 0f;
+
         float[] widths = font.GetGlyphWidths(line);
         if (widths.Length == 0)
         {
@@ -2060,12 +2743,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         }
 
         float totalWidth = SkiaTextMeasurer.ComputeGlyphTotalWidth(widths, letterSpacing);
-        float rawStartX = alignment switch
-        {
-            MacTextAlignment.Center => bounds.CenterX - (totalWidth * 0.5f),
-            MacTextAlignment.End => bounds.Right - totalWidth,
-            _ => bounds.Left
-        };
+        float rawStartX = ResolveVisualLineStartX(bounds, totalWidth, alignment, isRtlParagraph);
         float startX = canSnapGrid ? SnapToPhysicalPixel(rawStartX, scaleX, transX) : rawStartX;
 
         var xPositions = new float[widths.Length];
@@ -2080,6 +2758,66 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         if (blob is not null)
         {
             _canvas.DrawText(blob, 0f, 0f, _textPaint);
+        }
+
+        lineStartX = startX;
+        lineWidth = totalWidth;
+    }
+
+    private readonly struct StyledFontHandle : IDisposable
+    {
+        private readonly SkiaFontCache.FontLease _baseLease;
+        private readonly SKFont? _ownedSkewFont;
+
+        public StyledFontHandle(SkiaFontCache.FontLease baseLease, SKFont? ownedSkewFont)
+        {
+            _baseLease = baseLease;
+            _ownedSkewFont = ownedSkewFont;
+        }
+
+        public SKFont Font => _ownedSkewFont ?? _baseLease.Font;
+        public SKFont BaseFont => _baseLease.Font;
+        public SKFontMetrics Metrics => _baseLease.Metrics;
+
+        public void Dispose()
+        {
+            _ownedSkewFont?.Dispose();
+            _baseLease.Dispose();
+        }
+    }
+
+    private readonly struct PreparedBiDiSubRun : IDisposable
+    {
+        public PreparedBiDiSubRun(
+            string segment,
+            SKFont drawFont,
+            StyledFontHandle ownedFontHandle,
+            bool ownsFontHandle,
+            SkiaHarfBuzzTextShaper.TextBlobLease blobLease,
+            float advanceWidth)
+        {
+            Segment = segment;
+            DrawFont = drawFont;
+            OwnedFontHandle = ownedFontHandle;
+            OwnsFontHandle = ownsFontHandle;
+            BlobLease = blobLease;
+            AdvanceWidth = advanceWidth;
+        }
+
+        public string Segment { get; }
+        public SKFont DrawFont { get; }
+        public StyledFontHandle OwnedFontHandle { get; }
+        public bool OwnsFontHandle { get; }
+        public SkiaHarfBuzzTextShaper.TextBlobLease BlobLease { get; }
+        public float AdvanceWidth { get; }
+
+        public void Dispose()
+        {
+            BlobLease.Dispose();
+            if (OwnsFontHandle)
+            {
+                OwnedFontHandle.Dispose();
+            }
         }
     }
 

@@ -4,6 +4,42 @@
 
 ---
 
+## [V0.6-RC1] (0.6.0-rc.1) — 2026-12-15
+
+**MacUI.Sharp** V0.6 系列国际化排版与富文本首个候选版（对应 NuGet 包版本 `0.6.0-rc.1` / Series 0.6 International Typography & Rich Text）：围绕 Skia / HarfBuzz 渲染API 与全套文本编辑控件展开国际化排版与富文本能力跃升，带来 Unicode 双向文本（UAX #9 BiDi）RTL 与混合方向塑形及光标命中测试、原子化 ZWJ 彩色 Emoji 与组合音符字素簇、韩文 / 日文 / 中文文字系统感知字体回退、`MacFontSlant` 斜体与 CJK 合成斜体、`MacTextDecorations` 装饰线、`MacFormattedText` 与 `MacRichTextBlock` 多片段内联富文本（含选区与超链接）、`MacFontRegistry` 自定义/嵌入式字体加载、`OpenTypeFeatures` 与 `MacCodeEditor` 连字渲染、GFM Markdown 删除线与任务列表，以及全文本编辑器的字素簇与按词光标导航升级。
+
+### 国际化文本排版、双向布局与多语种字体回退（International Typography, Unicode BiDi & Script-Aware Fallback）
+- **Unicode 双向文本（UAX #9 BiDi）RTL 与混合方向塑形及命中测试**：
+  - 在文本布局与 Skia / HarfBuzz 渲染API 中实现遵循 Unicode UAX #9 的双向分段、视觉重排与从右到左（RTL）/ 混合方向塑形，同步补齐双向文本下的精准光标位置计算与点击命中测试（Hit-Testing）；
+- **原子化 ZWJ 彩色 Emoji 与组合音符字素簇（Grapheme Clusters）**：
+  - 将 ZWJ 零宽连字彩色 Emoji、肤色修饰符、国旗区域指示符及组合变音符号（Combining Marks）作为原子字素簇统一处理，确保 Skia 渲染API 绘制、宽度测量、软折行与文本选区不再拆断复杂 Emoji 或组合音标；
+- **韩文 / 日文 / 中文文字系统感知字体回退（CJK Script-Aware Font Fallback）**：
+  - 新增按韩文（Hangul）、日文（Kana / Kanji）与中文（CJK）文字系统自动感知的智能字体回退策略，在 Windows（Win32）与 Linux（X11 / 原生 Wayland）下自动匹配各语种地道字形，避免混排时字体风格错配。
+
+### 字体样式、文本装饰、自定义字体与 OpenType 特性（Font Slant, Decorations, Custom Fonts & OpenType）
+- **`MacFontSlant` 斜体 / 倾斜与 CJK 合成斜体**：
+  - 新增 `MacFontSlant`（`Normal` / `Italic` / `Oblique`）字体倾斜样式支持，对缺少原生斜体字形的中日韩（CJK）字体自动应用平滑的合成斜体变换，保证多语种斜体排版视觉一致；
+- **`MacTextDecorations` 文本装饰线体系**：
+  - 新增 `MacTextDecorations` 文本装饰标志，原生支持下划线（`Underline`）、删除线（`Strikethrough`）与上划线（`Overline`）及其自由组合，并随字体基线、字号与 DPI 精准对齐绘制；
+- **`MacFontRegistry` 自定义与嵌入式字体加载**：
+  - 新增 `MacFontRegistry` 全局字体注册中心，支持从本地文件路径、流或程序集嵌入式资源动态加载自定义字体（TTF / OTF 等），并直接接入 Skia 渲染API 字体解析与缓存体系；
+- **OpenType `OpenTypeFeatures` 与 `MacCodeEditor` 编程连字**：
+  - 新增 `OpenTypeFeatures` 支持标准 OpenType 排版特性开关配置，并将连字（Ligatures）特性接入 `MacCodeEditor`，在等宽代码字体下清晰呈现 `=>`、`!=`、`===`、`->` 等编程连字。
+
+### 富文本控件、GFM Markdown 与编辑器光标导航（Rich Text, GFM Markdown & Editor Caret Navigation）
+- **多片段内联富文本模型与控件（`MacFormattedText` & `MacRichTextBlock`）**：
+  - 全新推出多片段（Multi-Span）内联富文本模型 `MacFormattedText` 及配套展示控件 `MacRichTextBlock`，支持在连续段落与自动换行中混排不同字体、字重、`MacFontSlant`、`MacTextDecorations`、颜色与自定义内联样式；
+  - `MacRichTextBlock` 内置跨片段文本选择、剪贴板复制以及可点击超链接（Links）悬停反馈与激活回调；
+- **GFM Markdown 删除线与任务列表扩展**：
+  - 扩展内置 Markdown 渲染与解析能力，原生支持 GitHub Flavored Markdown（GFM）`~~删除线~~` 语法及 `- [ ]` / `- [x]` 任务列表（Task Lists）；
+- **全文本编辑器字素簇与按词光标导航（Grapheme & Word-Wise Caret Navigation）**：
+  - 全面升级单行与多行文本编辑控件，统一支持按字素簇（Grapheme Cluster）精确移动、退格与删除以及按词（Word-Wise）快捷键跳转与选区扩展，彻底消除多码点 Emoji、组合音符与多语种混合文本的编辑错位。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.6.0-rc.1`。
+
+---
+
 ## [V0.5-RC4] (0.5.0-rc.4) — 2026-12-15
 
 **MacUI.Sharp** V0.5 系列最终冻结候选版（对应 NuGet 包版本 `0.5.0-rc.4` / Series 0.5 Freeze — Real NativeAOT & Trimming CI Gates, Unified `MacUI.Sharp.Desktop` Onboarding, Interop Hardening & Docs Refresh）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）补齐真实的 `PublishAot=true` 与 `PublishTrimmed=true` 原生发布冒烟工程和双平台 CI 门禁，将官方 `dotnet new` 项目模板与 Studio Demo 全面升级为一键安装 `MacUI.Sharp.Desktop` 与 `MacDesktopApp.Create()` 启动入口，深度加固 Win32 与 Linux 原生后端的 NativeAOT 互操作兼容性，升级 Windows Demo 为无控制台黑框 `WinExe` 启动并新增 `--wayland` 命令行体验参数，修复 Demo 演示包重复打包 `NUGET_README.md` 的问题，并完成全站中英文文档刷新与 VitePress 死链保护门禁。

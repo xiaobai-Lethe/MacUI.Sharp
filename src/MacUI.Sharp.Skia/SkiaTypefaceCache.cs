@@ -1,18 +1,20 @@
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Text;
 using SkiaSharp;
 
 namespace MacUI.Sharp.Skia;
 
 /// <summary>
 /// Thread-safe cache and cross-platform resolver for <see cref="SKTypeface"/> instances,
-/// prioritizing Apple San Francisco typography with polished Windows and Linux fallback chains
-/// including CJK and Unicode symbol coverage.
+/// prioritizing custom/embedded fonts from <see cref="MacFontRegistry"/> and Apple San Francisco
+/// typography with polished Windows and Linux fallback chains including true Italic/Oblique slant,
+/// Color Emoji, and script-aware Chinese/Japanese/Korean (CJK) coverage.
 /// </summary>
 public sealed class SkiaTypefaceCache : IDisposable
 {
     /// <summary>
-    /// Default maximum number of primary font-family/weight mappings retained in the LRU cache.
+    /// Default maximum number of primary font-family/weight/slant/script mappings retained in the LRU cache.
     /// Underlying native <see cref="SKTypeface"/> instances are deduplicated in the typeface pool
     /// so evicting a family mapping never disposes a typeface still held by callers or shared caches.
     /// </summary>
@@ -25,9 +27,15 @@ public sealed class SkiaTypefaceCache : IDisposable
     /// </summary>
     public const int DefaultMaxCharFallbackEntries = 512;
 
-    // Canonical CJK probe glyph ('中', U+4E2D) used exclusively to resolve _primaryCache CJK entries
-    // so rare ideographs, symbols, or Emoji can never poison the primary CJK UI typeface slot.
-    private const int CanonicalCjkProbeCodePoint = 0x4E2D;
+    // Canonical script probe glyphs used exclusively to resolve _primaryEntries and _emojiCache slots
+    // so rare ideographs, symbols, or Emoji can never poison a primary UI typeface slot.
+    private const int CanonicalChineseProbeCodePoint = 0x4E2D;  // '中'
+    private const int CanonicalJapaneseProbeCodePoint = 0x3042; // 'あ'
+    private const int CanonicalKoreanProbeCodePoint = 0xD55C;   // '한'
+    private const int CanonicalEmojiProbeCodePoint = 0x1F600;   // '😀'
+
+    // Upper bound for sample-text scanning so very large editor buffers remain O(1) bounded.
+    private const int MaxSampleScanChars = 2048;
 
     private static readonly string[] WindowsLatinChain =
     {
@@ -51,17 +59,42 @@ public sealed class SkiaTypefaceCache : IDisposable
         "Microsoft YaHei UI"
     };
 
-    private static readonly string[] WindowsCjkChain =
+    private static readonly string[] WindowsChineseChain =
     {
         "SF Pro Text",
         "SF Pro Display",
         "Microsoft YaHei UI",
         "Microsoft YaHei",
+        "Noto Sans CJK SC",
         "Noto Sans SC",
         "PingFang SC",
         "Segoe UI Variable Text",
         "Segoe UI Variable",
         "Segoe UI"
+    };
+
+    private static readonly string[] WindowsJapaneseChain =
+    {
+        "Yu Gothic UI",
+        "Meiryo",
+        "Meiryo UI",
+        "Yu Gothic",
+        "Noto Sans CJK JP",
+        "Noto Sans JP",
+        "MS UI Gothic",
+        "Microsoft YaHei UI"
+    };
+
+    private static readonly string[] WindowsKoreanChain =
+    {
+        "Malgun Gothic",
+        "Noto Sans CJK KR",
+        "Noto Sans KR",
+        "NanumGothic",
+        "Nanum Gothic",
+        "NanumBarunGothic",
+        "Gulim",
+        "Dotum"
     };
 
     private static readonly string[] WindowsMonoChain =
@@ -73,6 +106,12 @@ public sealed class SkiaTypefaceCache : IDisposable
         "Segoe UI Variable",
         "Segoe UI",
         "Microsoft YaHei UI"
+    };
+
+    private static readonly string[] WindowsEmojiChain =
+    {
+        "Segoe UI Emoji",
+        "Segoe UI Symbol"
     };
 
     private static readonly string[] LinuxLatinChain =
@@ -87,16 +126,46 @@ public sealed class SkiaTypefaceCache : IDisposable
         "Liberation Sans"
     };
 
-    private static readonly string[] LinuxCjkChain =
+    private static readonly string[] LinuxChineseChain =
     {
         "SF Pro Text",
         "Noto Sans CJK SC",
         "Noto Sans SC",
+        "Source Han Sans SC",
         "Noto Sans CJK TC",
         "Noto Sans CJK JP",
         "WenQuanYi Micro Hei",
         "Inter",
         "Noto Sans",
+        "DejaVu Sans"
+    };
+
+    private static readonly string[] LinuxJapaneseChain =
+    {
+        "Noto Sans CJK JP",
+        "Noto Sans JP",
+        "Source Han Sans JP",
+        "IPAexGothic",
+        "IPAGothic",
+        "TakaoPGothic",
+        "VL PGothic",
+        "Yu Gothic UI",
+        "Meiryo",
+        "Noto Sans CJK SC",
+        "DejaVu Sans"
+    };
+
+    private static readonly string[] LinuxKoreanChain =
+    {
+        "Noto Sans CJK KR",
+        "Noto Sans KR",
+        "Source Han Sans KR",
+        "NanumGothic",
+        "Nanum Gothic",
+        "NanumBarunGothic",
+        "UnDotum",
+        "Malgun Gothic",
+        "Noto Sans CJK SC",
         "DejaVu Sans"
     };
 
@@ -110,9 +179,17 @@ public sealed class SkiaTypefaceCache : IDisposable
         "Noto Sans"
     };
 
-    // Serializes cold-miss native SKFontManager resolution and isolated-cache disposal so
-    // SkiaSharp's global HandleDictionary can never hand out a deduplicated SKTypeface handle
-    // that another thread is concurrently probing or disposing.
+    private static readonly string[] LinuxEmojiChain =
+    {
+        "Noto Color Emoji",
+        "Twemoji Mozilla",
+        "EmojiOne Color",
+        "Symbola"
+    };
+
+    // Serializes cold-miss native SKFontManager resolution, custom font registry synchronization,
+    // and isolated-cache disposal so SkiaSharp's global HandleDictionary can never hand out a
+    // deduplicated SKTypeface handle that another thread is concurrently probing or disposing.
     // Strict lock ordering: ResolveSync -> instance _sync -> Shared._sync -> GlobalHandleSync.
     private static readonly object ResolveSync = new();
     private static readonly object GlobalHandleSync = new();
@@ -123,8 +200,12 @@ public sealed class SkiaTypefaceCache : IDisposable
     private readonly LinkedList<PrimaryCacheEntry> _primaryLru = new();
     private readonly Dictionary<FallbackCharKey, LinkedListNode<FallbackCharEntry>> _charFallbackEntries = new();
     private readonly LinkedList<FallbackCharEntry> _charFallbackLru = new();
+    private readonly Dictionary<int, SKTypeface> _emojiCache = new();
     private readonly Dictionary<TypefacePoolKey, SKTypeface> _typefacePool = new();
     private readonly Dictionary<IntPtr, SKTypeface> _typefaceByHandle = new();
+    private readonly Dictionary<string, CustomFontEntry> _customFontsById = new(StringComparer.Ordinal);
+    private CustomFontEntry[] _customFonts = Array.Empty<CustomFontEntry>();
+    private int _lastRegistryRevision;
     private readonly int _maxPrimaryEntries;
     private readonly int _maxCharFallbackEntries;
     private readonly bool _isSharedInstance;
@@ -229,16 +310,68 @@ public sealed class SkiaTypefaceCache : IDisposable
     }
 
     /// <summary>
+    /// Gets the current number of custom <see cref="SKTypeface"/> instances loaded from <see cref="MacFontRegistry"/>.
+    /// </summary>
+    public int CustomFontCount
+    {
+        get
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return 0;
+            }
+
+            EnsureCustomFontsSynced();
+            lock (_sync)
+            {
+                return _customFonts.Length;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Determines whether <paramref name="codePoint"/> belongs to Korean Hangul Unicode blocks
+    /// (Hangul Syllables, Hangul Jamo, or Hangul Compatibility Jamo).
+    /// </summary>
+    public static bool IsKoreanHangulCodePoint(int codePoint) =>
+        // Hangul Jamo
+        (codePoint >= 0x1100 && codePoint <= 0x11FF) ||
+        // Hangul Compatibility Jamo
+        (codePoint >= 0x3130 && codePoint <= 0x318F) ||
+        // Hangul Jamo Extended-A
+        (codePoint >= 0xA960 && codePoint <= 0xA97F) ||
+        // Hangul Syllables
+        (codePoint >= 0xAC00 && codePoint <= 0xD7AF) ||
+        // Hangul Jamo Extended-B
+        (codePoint >= 0xD7B0 && codePoint <= 0xD7FF);
+
+    /// <summary>
+    /// Determines whether <paramref name="codePoint"/> belongs to Japanese Kana Unicode blocks
+    /// (Hiragana, Katakana, Katakana Phonetic Extensions, or Halfwidth Katakana).
+    /// </summary>
+    public static bool IsJapaneseKanaCodePoint(int codePoint) =>
+        // Hiragana & Katakana
+        (codePoint >= 0x3040 && codePoint <= 0x30FF) ||
+        // Katakana Phonetic Extensions
+        (codePoint >= 0x31F0 && codePoint <= 0x31FF) ||
+        // Halfwidth Katakana
+        (codePoint >= 0xFF65 && codePoint <= 0xFF9F);
+
+    /// <summary>
     /// Determines whether <paramref name="codePoint"/> belongs to a CJK, Kana, Hangul, Bopomofo,
     /// or CJK/Fullwidth punctuation Unicode block (explicitly excluding Emoji, Symbols, Private Use Areas,
     /// and Mathematical Alphanumeric Symbols).
     /// </summary>
     public static bool IsCjkCodePoint(int codePoint) =>
+        // Hangul Jamo
+        (codePoint >= 0x1100 && codePoint <= 0x11FF) ||
         // CJK Radicals / Kangxi / Symbols & Punctuation / Hiragana / Katakana / Bopomofo /
         // Hangul Compat / Kanbun / Enclosed CJK / CJK Unified Ideographs Ext A & Main
         (codePoint >= 0x2E80 && codePoint <= 0x9FFF) ||
-        // Hangul Syllables
-        (codePoint >= 0xAC00 && codePoint <= 0xD7AF) ||
+        // Hangul Jamo Extended-A
+        (codePoint >= 0xA960 && codePoint <= 0xA97F) ||
+        // Hangul Syllables & Hangul Jamo Extended-B
+        (codePoint >= 0xAC00 && codePoint <= 0xD7FF) ||
         // CJK Compatibility Ideographs
         (codePoint >= 0xF900 && codePoint <= 0xFAFF) ||
         // CJK Compatibility Forms
@@ -249,32 +382,290 @@ public sealed class SkiaTypefaceCache : IDisposable
         (codePoint >= 0x20000 && codePoint <= 0x323AF);
 
     /// <summary>
-    /// Resolves the best available <see cref="SKTypeface"/> for the requested font family, weight,
-    /// and optional sample text (used to detect CJK scripts or missing Unicode glyphs).
+    /// Determines whether <paramref name="codePoint"/> belongs to an Emoji or Pictograph Unicode block.
     /// </summary>
-    public SKTypeface Resolve(string? fontFamily, MacFontWeight weight, string? sampleText = null)
+    public static bool IsEmojiCodePoint(int codePoint) =>
+        // Mahjong, Domino, Playing Cards, Regional Indicators, Pictographs, Emoticons, Transport, Symbols Ext-A
+        (codePoint >= 0x1F000 && codePoint <= 0x1FAFF) ||
+        // Miscellaneous Symbols & Dingbats
+        (codePoint >= 0x2600 && codePoint <= 0x27BF) ||
+        // Watch / Hourglass / Media playback emoji symbols
+        (codePoint >= 0x231A && codePoint <= 0x231B) ||
+        (codePoint >= 0x23E9 && codePoint <= 0x23F3) ||
+        (codePoint >= 0x23F8 && codePoint <= 0x23FA) ||
+        codePoint == 0x2B50 ||
+        codePoint == 0x2B55;
+
+    /// <summary>
+    /// Resolves the best available <see cref="SKTypeface"/> for the requested font family, weight,
+    /// optional sample text (used for script-aware CJK detection without promoting Emoji/Symbols over Latin text),
+    /// and font slant posture.
+    /// </summary>
+    public SKTypeface Resolve(
+        string? fontFamily,
+        MacFontWeight weight,
+        string? sampleText = null,
+        MacFontSlant slant = MacFontSlant.Upright)
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            throw new ObjectDisposedException(nameof(SkiaTypefaceCache));
-        }
+        ThrowIfDisposed();
+        EnsureCustomFontsSynced();
 
         string normalizedFamily = NormalizeFamilyKey(fontFamily);
-        AnalyzeSampleText(sampleText, out bool requiresCjk, out int sampleCjkCodePoint, out int firstNonAsciiCodePoint);
+        AnalyzeSampleText(
+            sampleText,
+            out CjkScript cjkScript,
+            out int sampleCjkCodePoint,
+            out int firstOtherScriptCodePoint,
+            out int firstEmojiCodePoint,
+            out int firstSymbolCodePoint,
+            out bool hasLatinLetterOrDigit,
+            out bool hasAsciiPrintable,
+            out bool hasEmojiPresentationSelector);
 
-        var primaryKey = new PrimaryCacheKey(normalizedFamily, weight, requiresCjk);
-        SKTypeface resolved = GetOrAddPrimaryTypeface(primaryKey);
+        SKTypeface resolved = GetOrAddPrimaryTypeface(normalizedFamily, weight, cjkScript, slant);
 
-        // Verify glyph coverage for CJK or special symbols (e.g., macOS shortcut glyphs ⌘ ⌥ ⇧,
-        // Emoji, or rare CJK Ext B–I ideographs) so missing glyphs cleanly fall back via
-        // SKFontManager.Default.MatchCharacter without ever poisoning _primaryCache.
-        int checkCodePoint = sampleCjkCodePoint != 0 ? sampleCjkCodePoint : firstNonAsciiCodePoint;
-        if (checkCodePoint != 0 && !resolved.ContainsGlyph(checkCodePoint))
+        // 1. CJK script path (Chinese / Japanese / Korean): verify coverage of the sampled CJK code point
+        //    (e.g., rare CJK Ext B–I ideographs) without poisoning _primaryEntries.
+        if (cjkScript != CjkScript.None)
         {
-            return ResolveCharacterFallback(weight, checkCodePoint, resolved);
+            if (sampleCjkCodePoint != 0 && !resolved.ContainsGlyph(sampleCjkCodePoint))
+            {
+                return ResolveCharacterFallback(weight, slant, sampleCjkCodePoint, resolved);
+            }
+
+            return resolved;
+        }
+
+        // 2. Non-Latin writing scripts (Arabic, Hebrew, Devanagari, Thai, Cyrillic, Greek, etc.):
+        //    fall back when no Latin letters/digits are present and the primary typeface lacks coverage.
+        if (firstOtherScriptCodePoint != 0)
+        {
+            if (!hasLatinLetterOrDigit && !resolved.ContainsGlyph(firstOtherScriptCodePoint))
+            {
+                return ResolveCharacterFallback(weight, slant, firstOtherScriptCodePoint, resolved);
+            }
+
+            return resolved;
+        }
+
+        // 3. Anti-Promotion Fix: when Latin/ASCII text appears alongside Emoji or Symbols
+        //    (e.g., "Hello 🚀", "⌘ Copy", "[🚀]"), keep the primary typeface for line height and
+        //    Latin characters so per-run fallback resolves ONLY the emoji/symbol clusters.
+        if (hasAsciiPrintable || hasLatinLetterOrDigit)
+        {
+            return resolved;
+        }
+
+        // 4. Pure Emoji string (e.g., "🚀", "🎉🔥", "❤️", or single-cluster fallback):
+        if (firstEmojiCodePoint != 0)
+        {
+            bool needsColorEmoji = !resolved.ContainsGlyph(firstEmojiCodePoint) ||
+                                   (hasEmojiPresentationSelector && !IsEmojiFamily(resolved.FamilyName));
+            if (needsColorEmoji)
+            {
+                SKTypeface emojiFace = ResolveColorEmoji(weight);
+                if (emojiFace.ContainsGlyph(firstEmojiCodePoint))
+                {
+                    return emojiFace;
+                }
+
+                if (!resolved.ContainsGlyph(firstEmojiCodePoint))
+                {
+                    return ResolveCharacterFallback(weight, slant, firstEmojiCodePoint, resolved);
+                }
+            }
+
+            return resolved;
+        }
+
+        // 5. Pure Symbol string (e.g., "⌘", "⌥⇧⌘", or single-symbol fallback):
+        if (firstSymbolCodePoint != 0 && !resolved.ContainsGlyph(firstSymbolCodePoint))
+        {
+            return ResolveCharacterFallback(weight, slant, firstSymbolCodePoint, resolved);
         }
 
         return resolved;
+    }
+
+    /// <summary>
+    /// Resolves the best available <see cref="SKTypeface"/> capable of rendering a specific Unicode
+    /// <paramref name="codePoint"/> for the given font weight and slant posture.
+    /// </summary>
+    public SKTypeface ResolveForCodePoint(
+        int codePoint,
+        MacFontWeight weight = MacFontWeight.Regular,
+        MacFontSlant slant = MacFontSlant.Upright,
+        SKTypeface? fallback = null)
+    {
+        ThrowIfDisposed();
+        EnsureCustomFontsSynced();
+
+        if (codePoint == 0)
+        {
+            return (fallback is not null && fallback.Handle != IntPtr.Zero)
+                ? fallback
+                : GetOrAddPrimaryTypeface(string.Empty, weight, CjkScript.None, slant);
+        }
+
+        if (IsEmojiCodePoint(codePoint))
+        {
+            SKTypeface emojiFace = ResolveColorEmoji(weight);
+            if (emojiFace.ContainsGlyph(codePoint))
+            {
+                return emojiFace;
+            }
+        }
+
+        CjkScript script = ClassifyCodePointCjkScript(codePoint);
+        if (script != CjkScript.None)
+        {
+            SKTypeface cjkFace = GetOrAddPrimaryTypeface(string.Empty, weight, script, slant);
+            if (cjkFace.ContainsGlyph(codePoint))
+            {
+                return cjkFace;
+            }
+        }
+
+        SKTypeface effectiveFallback = (fallback is not null && fallback.Handle != IntPtr.Zero)
+            ? fallback
+            : GetOrAddPrimaryTypeface(string.Empty, weight, CjkScript.None, slant);
+
+        if (effectiveFallback.Handle != IntPtr.Zero && effectiveFallback.ContainsGlyph(codePoint))
+        {
+            return effectiveFallback;
+        }
+
+        return ResolveCharacterFallback(weight, slant, codePoint, effectiveFallback);
+    }
+
+    /// <summary>
+    /// Resolves the best available <see cref="SKTypeface"/> capable of rendering a specific Unicode
+    /// <paramref name="codePoint"/>, preferring <paramref name="fontFamily"/> (and custom fonts)
+    /// before falling back to Color Emoji, script-aware CJK, or system character matching.
+    /// </summary>
+    public SKTypeface ResolveForCodePoint(
+        string? fontFamily,
+        MacFontWeight weight,
+        int codePoint,
+        MacFontSlant slant = MacFontSlant.Upright)
+    {
+        ThrowIfDisposed();
+        EnsureCustomFontsSynced();
+
+        string normalizedFamily = NormalizeFamilyKey(fontFamily);
+
+        if (IsEmojiCodePoint(codePoint))
+        {
+            if (normalizedFamily.Length > 0)
+            {
+                SKTypeface explicitPrimary = GetOrAddPrimaryTypeface(normalizedFamily, weight, CjkScript.None, slant);
+                if (explicitPrimary.ContainsGlyph(codePoint))
+                {
+                    return explicitPrimary;
+                }
+            }
+
+            SKTypeface emojiFace = ResolveColorEmoji(weight);
+            if (emojiFace.ContainsGlyph(codePoint))
+            {
+                return emojiFace;
+            }
+
+            SKTypeface fallbackPrimary = GetOrAddPrimaryTypeface(normalizedFamily, weight, CjkScript.None, slant);
+            return ResolveCharacterFallback(weight, slant, codePoint, fallbackPrimary);
+        }
+
+        CjkScript script = ClassifyCodePointCjkScript(codePoint);
+        SKTypeface primary = GetOrAddPrimaryTypeface(normalizedFamily, weight, script, slant);
+        if (codePoint == 0 || primary.ContainsGlyph(codePoint))
+        {
+            return primary;
+        }
+
+        return ResolveCharacterFallback(weight, slant, codePoint, primary);
+    }
+
+    /// <summary>
+    /// Resolves and caches the platform Color Emoji <see cref="SKTypeface"/>
+    /// (e.g., Segoe UI Emoji on Windows, Noto Color Emoji / Twemoji Mozilla on Linux),
+    /// falling back to matching canonical emoji code point <c>U+1F600</c> when none of the
+    /// named platform emoji families are installed.
+    /// </summary>
+    public SKTypeface ResolveColorEmoji(MacFontWeight weight = MacFontWeight.Regular)
+    {
+        ThrowIfDisposed();
+        EnsureCustomFontsSynced();
+
+        int clampedWeight = ClampWeight((int)weight);
+
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (_emojiCache.TryGetValue(clampedWeight, out SKTypeface? cached))
+            {
+                return cached;
+            }
+        }
+
+        lock (ResolveSync)
+        {
+            SyncCustomFontsIfNeededUnderResolveSync();
+
+            CustomFontEntry[] customFontsSnapshot;
+            lock (_sync)
+            {
+                ThrowIfDisposed();
+                if (_emojiCache.TryGetValue(clampedWeight, out SKTypeface? racedBeforeResolve))
+                {
+                    return racedBeforeResolve;
+                }
+
+                customFontsSnapshot = _customFonts;
+            }
+
+            IntPtr defaultHandle = SKTypeface.Default?.Handle ?? IntPtr.Zero;
+            SKTypeface candidate = ResolveColorEmojiUncached(
+                (MacFontWeight)clampedWeight,
+                customFontsSnapshot,
+                defaultHandle);
+
+            SKTypeface? redundantToDispose = null;
+            SKTypeface result;
+
+            lock (_sync)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    redundantToDispose = candidate;
+                    result = candidate;
+                }
+                else if (_emojiCache.TryGetValue(clampedWeight, out SKTypeface? raced))
+                {
+                    result = raced;
+                    if (!ReferenceEquals(candidate, result) &&
+                        candidate.Handle != result.Handle &&
+                        candidate.Handle != defaultHandle &&
+                        !_typefaceByHandle.ContainsKey(candidate.Handle))
+                    {
+                        redundantToDispose = candidate;
+                    }
+                }
+                else
+                {
+                    result = InternTypefaceLocked(candidate, verifyCodePoint: 0, defaultHandle, out redundantToDispose);
+                    _emojiCache[clampedWeight] = result;
+                }
+            }
+
+            DisposeIfUnowned(redundantToDispose, defaultHandle);
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(SkiaTypefaceCache));
+            }
+
+            return result;
+        }
     }
 
     /// <summary>
@@ -313,8 +704,11 @@ public sealed class SkiaTypefaceCache : IDisposable
                 _primaryLru.Clear();
                 _charFallbackEntries.Clear();
                 _charFallbackLru.Clear();
+                _emojiCache.Clear();
                 _typefacePool.Clear();
                 _typefaceByHandle.Clear();
+                _customFontsById.Clear();
+                _customFonts = Array.Empty<CustomFontEntry>();
             }
 
             if (trackedEntries is null)
@@ -355,11 +749,17 @@ public sealed class SkiaTypefaceCache : IDisposable
         }
     }
 
-    private SKTypeface GetOrAddPrimaryTypeface(PrimaryCacheKey primaryKey)
+    private SKTypeface GetOrAddPrimaryTypeface(
+        string normalizedFamily,
+        MacFontWeight weight,
+        CjkScript script,
+        MacFontSlant slant = MacFontSlant.Upright)
     {
+        var primaryKey = new PrimaryCacheKey(normalizedFamily, weight, slant, script);
+
         lock (_sync)
         {
-            ThrowIfDisposedLocked();
+            ThrowIfDisposed();
             if (_primaryEntries.TryGetValue(primaryKey, out LinkedListNode<PrimaryCacheEntry>? cachedNode))
             {
                 PromoteToMostRecentLocked(_primaryLru, cachedNode);
@@ -369,19 +769,31 @@ public sealed class SkiaTypefaceCache : IDisposable
 
         lock (ResolveSync)
         {
+            SyncCustomFontsIfNeededUnderResolveSync();
+
+            CustomFontEntry[] customFontsSnapshot;
             lock (_sync)
             {
-                ThrowIfDisposedLocked();
+                ThrowIfDisposed();
                 if (_primaryEntries.TryGetValue(primaryKey, out LinkedListNode<PrimaryCacheEntry>? racedBeforeResolve))
                 {
                     PromoteToMostRecentLocked(_primaryLru, racedBeforeResolve);
                     return racedBeforeResolve.Value.Typeface;
                 }
+
+                customFontsSnapshot = _customFonts;
             }
 
-            // Resolve using only canonical CJK probing (U+4E2D '中') when RequiresCjk is true.
+            // Resolve using only canonical script probing ('中' / 'あ' / '한') when a CJK script is active.
             IntPtr defaultHandle = SKTypeface.Default?.Handle ?? IntPtr.Zero;
-            SKTypeface candidate = ResolveUncached(primaryKey.Family, primaryKey.Weight, primaryKey.RequiresCjk, defaultHandle);
+            SKTypeface candidate = ResolveUncached(
+                primaryKey.Family,
+                primaryKey.Weight,
+                primaryKey.Slant,
+                primaryKey.Script,
+                customFontsSnapshot,
+                defaultHandle);
+
             SKTypeface? redundantToDispose = null;
             SKTypeface result;
 
@@ -431,6 +843,291 @@ public sealed class SkiaTypefaceCache : IDisposable
 
             return result;
         }
+    }
+
+    private void EnsureCustomFontsSynced()
+    {
+        int currentRevision = MacFontRegistry.Revision;
+        if (Volatile.Read(ref _lastRegistryRevision) == currentRevision)
+        {
+            return;
+        }
+
+        lock (ResolveSync)
+        {
+            SyncCustomFontsIfNeededUnderResolveSync();
+        }
+    }
+
+    private void SyncCustomFontsIfNeededUnderResolveSync()
+    {
+        ThrowIfDisposed();
+
+        // Read Revision strictly BEFORE GetRegisteredFonts() so a concurrent registration/unregistration
+        // can never be skipped (worst case triggers one harmless follow-up sync that reuses IDs).
+        int currentRevision = MacFontRegistry.Revision;
+        if (Volatile.Read(ref _lastRegistryRevision) == currentRevision)
+        {
+            return;
+        }
+
+        IReadOnlyList<MacRegisteredFont> snapshot = MacFontRegistry.GetRegisteredFonts();
+        SyncCustomFontsUnderResolveSync(snapshot, currentRevision);
+    }
+
+    private void SyncCustomFontsUnderResolveSync(IReadOnlyList<MacRegisteredFont> snapshot, int targetRevision)
+    {
+        IntPtr defaultHandle = SKTypeface.Default?.Handle ?? IntPtr.Zero;
+
+        Dictionary<string, CustomFontEntry>? existingById = null;
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (_customFontsById.Count > 0)
+            {
+                existingById = new Dictionary<string, CustomFontEntry>(_customFontsById, StringComparer.Ordinal);
+            }
+        }
+
+        List<CustomFontEntry>? nextList = snapshot.Count > 0 ? new List<CustomFontEntry>(snapshot.Count) : null;
+        Dictionary<string, CustomFontEntry>? nextById = snapshot.Count > 0
+            ? new Dictionary<string, CustomFontEntry>(snapshot.Count, StringComparer.Ordinal)
+            : null;
+        List<SKTypeface>? newlyCreatedTypefaces = null;
+
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            MacRegisteredFont reg = snapshot[i];
+            if (existingById is not null &&
+                existingById.TryGetValue(reg.Id, out CustomFontEntry existing) &&
+                existing.Typeface.Handle != IntPtr.Zero)
+            {
+                nextList!.Add(existing);
+                nextById![reg.Id] = existing;
+                continue;
+            }
+
+            SKTypeface? loaded = LoadCustomTypeface(reg.Data);
+            if (loaded is null || loaded.Handle == IntPtr.Zero)
+            {
+                continue;
+            }
+
+            int effectiveWeight = reg.WeightOverride.HasValue
+                ? ClampWeight((int)reg.WeightOverride.Value)
+                : ClampWeight(loaded.FontWeight);
+            MacFontSlant effectiveSlant = reg.SlantOverride ?? FromSkiaSlant(loaded.FontSlant);
+            string nativeFamily = loaded.FamilyName ?? string.Empty;
+
+            var customEntry = new CustomFontEntry(
+                reg.AliasFamily,
+                nativeFamily,
+                effectiveWeight,
+                effectiveSlant,
+                loaded);
+
+            nextList!.Add(customEntry);
+            nextById![reg.Id] = customEntry;
+            newlyCreatedTypefaces ??= new List<SKTypeface>();
+            newlyCreatedTypefaces.Add(loaded);
+        }
+
+        CustomFontEntry[] nextArray = nextList is not null && nextList.Count > 0
+            ? nextList.ToArray()
+            : Array.Empty<CustomFontEntry>();
+
+        List<SKTypeface>? disposeIfAborted = null;
+
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                disposeIfAborted = newlyCreatedTypefaces;
+            }
+            else
+            {
+                // Track newly loaded custom SKTypeface handles in _typefaceByHandle + GlobalHandleRefCounts
+                // (never inserting into _typefacePool so custom fonts never collide with OS system fonts).
+                if (newlyCreatedTypefaces is not null)
+                {
+                    for (int i = 0; i < newlyCreatedTypefaces.Count; i++)
+                    {
+                        SKTypeface tf = newlyCreatedTypefaces[i];
+                        IntPtr handle = tf.Handle;
+                        if (handle != IntPtr.Zero && handle != defaultHandle && !_typefaceByHandle.ContainsKey(handle))
+                        {
+                            _typefaceByHandle[handle] = tf;
+                            RegisterGlobalHandle(handle);
+                        }
+                    }
+                }
+
+                _customFontsById.Clear();
+                if (nextById is not null)
+                {
+                    foreach (KeyValuePair<string, CustomFontEntry> kvp in nextById)
+                    {
+                        _customFontsById[kvp.Key] = kvp.Value;
+                    }
+                }
+
+                _customFonts = nextArray;
+
+                // Clear stale resolution mappings so added/removed custom fonts take effect immediately,
+                // without disposing shared or pooled native handles that callers may still reference.
+                _primaryEntries.Clear();
+                _primaryLru.Clear();
+                _charFallbackEntries.Clear();
+                _charFallbackLru.Clear();
+                _emojiCache.Clear();
+
+                Volatile.Write(ref _lastRegistryRevision, targetRevision);
+            }
+        }
+
+        if (disposeIfAborted is not null)
+        {
+            for (int i = 0; i < disposeIfAborted.Count; i++)
+            {
+                DisposeIfUnowned(disposeIfAborted[i], defaultHandle);
+            }
+
+            throw new ObjectDisposedException(nameof(SkiaTypefaceCache));
+        }
+    }
+
+    private static SKTypeface? LoadCustomTypeface(byte[] data)
+    {
+        if (data is null || data.Length == 0)
+        {
+            return null;
+        }
+
+        using SKData? skData = SKData.CreateCopy(data);
+        if (skData is null || skData.Handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        return SKTypeface.FromData(skData);
+    }
+
+    private static SKTypeface? TryMatchCustomFont(
+        CustomFontEntry[] customFonts,
+        string candidateFamily,
+        MacFontWeight weight,
+        MacFontSlant slant,
+        int requiredCodePoint)
+    {
+        if (customFonts.Length == 0 || string.IsNullOrWhiteSpace(candidateFamily))
+        {
+            return null;
+        }
+
+        string requested = candidateFamily.Trim();
+        int requestedWeight = ClampWeight((int)weight);
+
+        CustomFontEntry best = default;
+        int bestScore = int.MaxValue;
+        bool found = false;
+
+        for (int i = 0; i < customFonts.Length; i++)
+        {
+            CustomFontEntry entry = customFonts[i];
+            SKTypeface tf = entry.Typeface;
+            if (tf.Handle == IntPtr.Zero)
+            {
+                continue;
+            }
+
+            int familyPenalty = GetCustomFontFamilyMatchPenalty(in entry, requested);
+            if (familyPenalty < 0)
+            {
+                continue;
+            }
+
+            if (requiredCodePoint != 0 && !tf.ContainsGlyph(requiredCodePoint))
+            {
+                continue;
+            }
+
+            int slantPenalty = GetSlantMatchPenalty(entry.EffectiveSlant, slant);
+            int weightPenalty = GetWeightMatchPenalty(entry.EffectiveWeight, requestedWeight);
+            int score = familyPenalty + slantPenalty + weightPenalty;
+
+            if (!found || score < bestScore)
+            {
+                best = entry;
+                bestScore = score;
+                found = true;
+            }
+        }
+
+        return found ? best.Typeface : null;
+    }
+
+    private static int GetCustomFontFamilyMatchPenalty(in CustomFontEntry entry, string requested)
+    {
+        if (entry.AliasFamily is not null)
+        {
+            if (string.Equals(entry.AliasFamily, requested, StringComparison.OrdinalIgnoreCase))
+            {
+                return 0;
+            }
+
+            if (IsFamilyMatch(entry.AliasFamily, requested))
+            {
+                return 10_000;
+            }
+        }
+
+        if (entry.NativeFamily.Length > 0)
+        {
+            if (string.Equals(entry.NativeFamily, requested, StringComparison.OrdinalIgnoreCase))
+            {
+                return 10;
+            }
+
+            if (IsFamilyMatch(entry.NativeFamily, requested))
+            {
+                return 10_010;
+            }
+        }
+
+        return -1;
+    }
+
+    private static int GetSlantMatchPenalty(MacFontSlant candidateSlant, MacFontSlant requestedSlant)
+    {
+        if (candidateSlant == requestedSlant)
+        {
+            return 0;
+        }
+
+        if ((requestedSlant == MacFontSlant.Italic && candidateSlant == MacFontSlant.Oblique) ||
+            (requestedSlant == MacFontSlant.Oblique && candidateSlant == MacFontSlant.Italic))
+        {
+            return 50;
+        }
+
+        return 2_000;
+    }
+
+    private static int GetWeightMatchPenalty(int candidateWeight, int requestedWeight)
+    {
+        int diff = candidateWeight >= requestedWeight
+            ? candidateWeight - requestedWeight
+            : requestedWeight - candidateWeight;
+
+        int tieBreaker = 0;
+        if (diff > 0)
+        {
+            bool preferHeavier = requestedWeight >= 600;
+            bool isHeavier = candidateWeight > requestedWeight;
+            tieBreaker = preferHeavier == isHeavier ? 0 : 1;
+        }
+
+        return (diff * 2) + tieBreaker;
     }
 
     private bool ContainsHandle(IntPtr handle)
@@ -535,29 +1232,38 @@ public sealed class SkiaTypefaceCache : IDisposable
     private SKTypeface ResolveUncached(
         string normalizedFamily,
         MacFontWeight weight,
-        bool requiresCjk,
+        MacFontSlant slant,
+        CjkScript script,
+        CustomFontEntry[] customFonts,
         IntPtr defaultHandle)
     {
         SKFontManager fontManager = SKFontManager.Default;
-        using SKFontStyle fontStyle = CreateFontStyle(weight);
-        // Always probe curated CJK chains with canonical '中' (U+4E2D) rather than an arbitrary caller glyph.
-        int probeCodePoint = requiresCjk ? CanonicalCjkProbeCodePoint : 0;
+        using SKFontStyle fontStyle = CreateFontStyle(weight, slant);
+        // Always probe curated CJK chains with canonical '中' / 'あ' / '한' rather than an arbitrary caller glyph.
+        int probeCodePoint = GetCanonicalProbeCodePoint(script);
         bool isMonospaceRequest = IsMonospaceFamily(normalizedFamily);
         bool isDisplayRequest = IsDisplayFamily(normalizedFamily);
 
-        // 1. Try explicit requested family name(s) first (supports comma-separated font stacks).
-        if (!string.IsNullOrEmpty(normalizedFamily))
+        // 1. Try explicit requested family name(s) first (supports comma-separated font stacks),
+        //    searching registered MacFontRegistry custom fonts before querying OS system font managers.
+        if (normalizedFamily.Length > 0)
         {
             string[] requestedFamilies = normalizedFamily.Split(',');
             for (int i = 0; i < requestedFamilies.Length; i++)
             {
                 string candidate = requestedFamilies[i].Trim().Trim('\'', '"');
-                if (string.IsNullOrEmpty(candidate))
+                if (candidate.Length == 0)
                 {
                     continue;
                 }
 
-                SKTypeface? matched = TryMatchExactFamily(fontManager, candidate, fontStyle, probeCodePoint, defaultHandle);
+                SKTypeface? customMatch = TryMatchCustomFont(customFonts, candidate, weight, slant, probeCodePoint);
+                if (customMatch is not null)
+                {
+                    return customMatch;
+                }
+
+                SKTypeface? matched = TryMatchExactFamily(fontManager, candidate, fontStyle, slant, probeCodePoint, defaultHandle);
                 if (matched is not null)
                 {
                     return matched;
@@ -565,18 +1271,26 @@ public sealed class SkiaTypefaceCache : IDisposable
             }
         }
 
-        // 2. Walk curated platform fallback chain.
-        string[] fallbackChain = GetFallbackChain(isMonospaceRequest, isDisplayRequest, requiresCjk);
+        // 2. Walk curated platform & script-aware fallback chain (checking custom fonts first).
+        string[] fallbackChain = GetFallbackChain(isMonospaceRequest, isDisplayRequest, script);
         for (int i = 0; i < fallbackChain.Length; i++)
         {
-            SKTypeface? matched = TryMatchExactFamily(fontManager, fallbackChain[i], fontStyle, probeCodePoint, defaultHandle);
+            string chainFamily = fallbackChain[i];
+
+            SKTypeface? customMatch = TryMatchCustomFont(customFonts, chainFamily, weight, slant, probeCodePoint);
+            if (customMatch is not null)
+            {
+                return customMatch;
+            }
+
+            SKTypeface? matched = TryMatchExactFamily(fontManager, chainFamily, fontStyle, slant, probeCodePoint, defaultHandle);
             if (matched is not null)
             {
                 return matched;
             }
         }
 
-        // 3. Character-based fallback via system font manager (probing canonical '中' when CJK is required).
+        // 3. Character-based fallback via system font manager (probing canonical '中' / 'あ' / '한' when CJK is required).
         if (probeCodePoint != 0)
         {
             SKTypeface? charMatch = fontManager.MatchCharacter(null, fontStyle, null, probeCodePoint);
@@ -586,7 +1300,7 @@ public sealed class SkiaTypefaceCache : IDisposable
             }
         }
 
-        // 4. Platform default family with requested weight.
+        // 4. Platform default family with requested weight & slant.
         SKTypeface? weightedDefault = fontManager.MatchFamily(null, fontStyle);
         if (weightedDefault is not null)
         {
@@ -596,13 +1310,88 @@ public sealed class SkiaTypefaceCache : IDisposable
         return SKTypeface.Default;
     }
 
-    private SKTypeface ResolveCharacterFallback(MacFontWeight weight, int codePoint, SKTypeface fallback)
+    private SKTypeface ResolveColorEmojiUncached(
+        MacFontWeight weight,
+        CustomFontEntry[] customFonts,
+        IntPtr defaultHandle)
     {
-        var key = new FallbackCharKey(weight, codePoint);
+        SKFontManager fontManager = SKFontManager.Default;
+        using SKFontStyle style = CreateFontStyle(weight, MacFontSlant.Upright);
+        string[] emojiChain = PlatformInfo.IsLinux ? LinuxEmojiChain : WindowsEmojiChain;
+
+        // 1. Walk platform Color Emoji chain (checking custom fonts first) verifying U+1F600 ('😀').
+        for (int i = 0; i < emojiChain.Length; i++)
+        {
+            string chainFamily = emojiChain[i];
+
+            SKTypeface? customMatch = TryMatchCustomFont(
+                customFonts,
+                chainFamily,
+                weight,
+                MacFontSlant.Upright,
+                CanonicalEmojiProbeCodePoint);
+            if (customMatch is not null)
+            {
+                return customMatch;
+            }
+
+            SKTypeface? matched = TryMatchExactFamily(
+                fontManager,
+                chainFamily,
+                style,
+                MacFontSlant.Upright,
+                CanonicalEmojiProbeCodePoint,
+                defaultHandle);
+            if (matched is not null)
+            {
+                return matched;
+            }
+        }
+
+        // 2. Character-based fallback matching canonical emoji code point U+1F600 ('😀').
+        SKTypeface? charMatch = fontManager.MatchCharacter(null, style, null, CanonicalEmojiProbeCodePoint);
+        if (charMatch is not null)
+        {
+            return charMatch;
+        }
+
+        // 3. Accept any installed chain family without requiring U+1F600 (e.g., monochrome Symbola / Segoe UI Symbol).
+        for (int i = 0; i < emojiChain.Length; i++)
+        {
+            SKTypeface? matched = TryMatchExactFamily(
+                fontManager,
+                emojiChain[i],
+                style,
+                MacFontSlant.Upright,
+                requiredCodePoint: 0,
+                defaultHandle);
+            if (matched is not null)
+            {
+                return matched;
+            }
+        }
+
+        // 4. Final fallback to platform default typeface.
+        SKTypeface? weightedDefault = fontManager.MatchFamily(null, style);
+        if (weightedDefault is not null)
+        {
+            return weightedDefault;
+        }
+
+        return SKTypeface.Default;
+    }
+
+    private SKTypeface ResolveCharacterFallback(
+        MacFontWeight weight,
+        MacFontSlant slant,
+        int codePoint,
+        SKTypeface fallback)
+    {
+        var key = new FallbackCharKey(weight, slant, codePoint);
 
         lock (_sync)
         {
-            ThrowIfDisposedLocked();
+            ThrowIfDisposed();
             if (_charFallbackEntries.TryGetValue(key, out LinkedListNode<FallbackCharEntry>? existingNode))
             {
                 PromoteToMostRecentLocked(_charFallbackLru, existingNode);
@@ -612,9 +1401,11 @@ public sealed class SkiaTypefaceCache : IDisposable
 
         lock (ResolveSync)
         {
+            SyncCustomFontsIfNeededUnderResolveSync();
+
             lock (_sync)
             {
-                ThrowIfDisposedLocked();
+                ThrowIfDisposed();
                 if (_charFallbackEntries.TryGetValue(key, out LinkedListNode<FallbackCharEntry>? racedBeforeMatch))
                 {
                     PromoteToMostRecentLocked(_charFallbackLru, racedBeforeMatch);
@@ -624,7 +1415,7 @@ public sealed class SkiaTypefaceCache : IDisposable
 
             // Query system font manager outside _sync so DirectWrite/FontConfig matching never blocks cache hits.
             SKTypeface? matched;
-            using (SKFontStyle style = CreateFontStyle(weight))
+            using (SKFontStyle style = CreateFontStyle(weight, slant))
             {
                 matched = SKFontManager.Default.MatchCharacter(null, style, null, codePoint);
             }
@@ -700,12 +1491,12 @@ public sealed class SkiaTypefaceCache : IDisposable
 
         if (_typefaceByHandle.TryGetValue(candidate.Handle, out SKTypeface? existingByHandle))
         {
-            // Same underlying native SkTypeface* handle is already pooled (do NOT dispose).
+            // Same underlying native SkTypeface* handle is already tracked (including custom fonts; do NOT dispose).
             return existingByHandle;
         }
 
         string familyName = candidate.FamilyName ?? string.Empty;
-        if (!string.IsNullOrEmpty(familyName))
+        if (familyName.Length > 0)
         {
             var poolKey = new TypefacePoolKey(
                 familyName,
@@ -745,7 +1536,7 @@ public sealed class SkiaTypefaceCache : IDisposable
         }
     }
 
-    private void ThrowIfDisposedLocked()
+    private void ThrowIfDisposed()
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
@@ -757,6 +1548,7 @@ public sealed class SkiaTypefaceCache : IDisposable
         SKFontManager fontManager,
         string candidate,
         SKFontStyle style,
+        MacFontSlant requestedSlant,
         int requiredCodePoint,
         IntPtr defaultHandle)
     {
@@ -769,16 +1561,44 @@ public sealed class SkiaTypefaceCache : IDisposable
         bool nameMatches = IsFamilyMatch(match.FamilyName, candidate);
         bool glyphMatches = requiredCodePoint == 0 || match.ContainsGlyph(requiredCodePoint);
 
-        if (nameMatches && glyphMatches)
+        if (!nameMatches || !glyphMatches)
         {
-            return match;
+            // CRITICAL: SkiaSharp deduplicates SkTypeface* handles in its global HandleDictionary,
+            // so probing a font already cached in this instance, Shared, or another active cache
+            // returns that live managed SKTypeface. NEVER dispose a tracked handle or SKTypeface.Default.
+            DisposeIfUnowned(match, defaultHandle);
+            return null;
         }
 
-        // CRITICAL: SkiaSharp deduplicates SkTypeface* handles in its global HandleDictionary,
-        // so probing a font already cached in this instance, Shared, or another active cache
-        // returns that live managed SKTypeface. NEVER dispose a tracked handle or SKTypeface.Default.
-        DisposeIfUnowned(match, defaultHandle);
-        return null;
+        // CSS Fonts Level 4 slant fallback: if Oblique was requested and OS returned Upright,
+        // try Italic (and vice-versa for Italic -> Oblique) before settling on Upright.
+        if (requestedSlant != MacFontSlant.Upright && match.FontSlant == SKFontStyleSlant.Upright)
+        {
+            MacFontSlant alternateSlant = requestedSlant == MacFontSlant.Oblique
+                ? MacFontSlant.Italic
+                : MacFontSlant.Oblique;
+
+            using SKFontStyle altStyle = CreateFontStyleFromNumericWeight(style.Weight, alternateSlant);
+            SKTypeface? altMatch = fontManager.MatchFamily(candidate, altStyle);
+            if (altMatch is not null && altMatch.Handle != IntPtr.Zero)
+            {
+                if (altMatch.Handle != match.Handle &&
+                    altMatch.FontSlant != SKFontStyleSlant.Upright &&
+                    IsFamilyMatch(altMatch.FamilyName, candidate) &&
+                    (requiredCodePoint == 0 || altMatch.ContainsGlyph(requiredCodePoint)))
+                {
+                    DisposeIfUnowned(match, defaultHandle);
+                    return altMatch;
+                }
+
+                if (altMatch.Handle != match.Handle)
+                {
+                    DisposeIfUnowned(altMatch, defaultHandle);
+                }
+            }
+        }
+
+        return match;
     }
 
     internal static bool IsFamilyMatch(string? resolvedName, string requestedName)
@@ -843,6 +1663,20 @@ public sealed class SkiaTypefaceCache : IDisposable
 
         return tokenCount > 0;
     }
+
+    internal static SKFontStyleSlant ToSkiaSlant(MacFontSlant slant) => slant switch
+    {
+        MacFontSlant.Italic => SKFontStyleSlant.Italic,
+        MacFontSlant.Oblique => SKFontStyleSlant.Oblique,
+        _ => SKFontStyleSlant.Upright
+    };
+
+    private static MacFontSlant FromSkiaSlant(SKFontStyleSlant slant) => slant switch
+    {
+        SKFontStyleSlant.Italic => MacFontSlant.Italic,
+        SKFontStyleSlant.Oblique => MacFontSlant.Oblique,
+        _ => MacFontSlant.Upright
+    };
 
     private static bool IsRecognizedFamilyVariantToken(string source, int start, int length)
     {
@@ -919,35 +1753,73 @@ public sealed class SkiaTypefaceCache : IDisposable
         return true;
     }
 
-    private static string[] GetFallbackChain(bool isMonospace, bool isDisplay, bool requiresCjk)
+    private static string[] GetFallbackChain(bool isMonospace, bool isDisplay, CjkScript script)
     {
         if (PlatformInfo.IsLinux)
         {
-            if (requiresCjk)
+            switch (script)
             {
-                return LinuxCjkChain;
+                case CjkScript.Chinese:
+                    return LinuxChineseChain;
+                case CjkScript.Japanese:
+                    return LinuxJapaneseChain;
+                case CjkScript.Korean:
+                    return LinuxKoreanChain;
+                default:
+                    return isMonospace ? LinuxMonoChain : LinuxLatinChain;
             }
-
-            return isMonospace ? LinuxMonoChain : LinuxLatinChain;
         }
 
         // Default to Windows chain on Windows (and unknown platforms).
-        if (requiresCjk)
+        switch (script)
         {
-            return WindowsCjkChain;
+            case CjkScript.Chinese:
+                return WindowsChineseChain;
+            case CjkScript.Japanese:
+                return WindowsJapaneseChain;
+            case CjkScript.Korean:
+                return WindowsKoreanChain;
+            default:
+                if (isMonospace)
+                {
+                    return WindowsMonoChain;
+                }
+
+                return isDisplay ? WindowsDisplayChain : WindowsLatinChain;
+        }
+    }
+
+    private static int GetCanonicalProbeCodePoint(CjkScript script) => script switch
+    {
+        CjkScript.Chinese => CanonicalChineseProbeCodePoint,
+        CjkScript.Japanese => CanonicalJapaneseProbeCodePoint,
+        CjkScript.Korean => CanonicalKoreanProbeCodePoint,
+        _ => 0
+    };
+
+    private static CjkScript ClassifyCodePointCjkScript(int codePoint)
+    {
+        if (IsKoreanHangulCodePoint(codePoint))
+        {
+            return CjkScript.Korean;
         }
 
-        if (isMonospace)
+        if (IsJapaneseKanaCodePoint(codePoint))
         {
-            return WindowsMonoChain;
+            return CjkScript.Japanese;
         }
 
-        return isDisplay ? WindowsDisplayChain : WindowsLatinChain;
+        if (IsCjkCodePoint(codePoint))
+        {
+            return CjkScript.Chinese;
+        }
+
+        return CjkScript.None;
     }
 
     private static bool IsDisplayFamily(string family)
     {
-        if (string.IsNullOrEmpty(family))
+        if (family.Length == 0)
         {
             return false;
         }
@@ -955,20 +1827,37 @@ public sealed class SkiaTypefaceCache : IDisposable
         return family.IndexOf("Display", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
-    private static SKFontStyle CreateFontStyle(MacFontWeight weight)
+    private static bool IsEmojiFamily(string? familyName)
     {
-        int numericWeight = (int)weight;
-        if (numericWeight < 100)
+        if (familyName is null || familyName.Length == 0)
         {
-            numericWeight = 400;
-        }
-        else if (numericWeight > 900)
-        {
-            numericWeight = 900;
+            return false;
         }
 
-        return new SKFontStyle(numericWeight, (int)SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+        return familyName.IndexOf("Emoji", StringComparison.OrdinalIgnoreCase) >= 0 ||
+               familyName.IndexOf("Symbola", StringComparison.OrdinalIgnoreCase) >= 0;
     }
+
+    private static int ClampWeight(int numericWeight)
+    {
+        if (numericWeight < 100)
+        {
+            return 400;
+        }
+
+        if (numericWeight > 900)
+        {
+            return 900;
+        }
+
+        return numericWeight;
+    }
+
+    private static SKFontStyle CreateFontStyle(MacFontWeight weight, MacFontSlant slant) =>
+        CreateFontStyleFromNumericWeight((int)weight, slant);
+
+    private static SKFontStyle CreateFontStyleFromNumericWeight(int numericWeight, MacFontSlant slant) =>
+        new(ClampWeight(numericWeight), (int)SKFontStyleWidth.Normal, ToSkiaSlant(slant));
 
     private static string NormalizeFamilyKey(string? fontFamily)
     {
@@ -982,7 +1871,7 @@ public sealed class SkiaTypefaceCache : IDisposable
 
     private static bool IsMonospaceFamily(string family)
     {
-        if (string.IsNullOrEmpty(family))
+        if (family.Length == 0)
         {
             return false;
         }
@@ -995,21 +1884,46 @@ public sealed class SkiaTypefaceCache : IDisposable
 
     private static void AnalyzeSampleText(
         string? sampleText,
-        out bool requiresCjk,
+        out CjkScript cjkScript,
         out int sampleCjkCodePoint,
-        out int firstNonAsciiCodePoint)
+        out int firstOtherScriptCodePoint,
+        out int firstEmojiCodePoint,
+        out int firstSymbolCodePoint,
+        out bool hasLatinLetterOrDigit,
+        out bool hasAsciiPrintable,
+        out bool hasEmojiPresentationSelector)
     {
-        requiresCjk = false;
+        cjkScript = CjkScript.None;
         sampleCjkCodePoint = 0;
-        firstNonAsciiCodePoint = 0;
+        firstOtherScriptCodePoint = 0;
+        firstEmojiCodePoint = 0;
+        firstSymbolCodePoint = 0;
+        hasLatinLetterOrDigit = false;
+        hasAsciiPrintable = false;
+        hasEmojiPresentationSelector = false;
 
-        if (string.IsNullOrEmpty(sampleText))
+        if (sampleText is null || sampleText.Length == 0)
         {
             return;
         }
 
-        string text = sampleText!;
-        for (int i = 0; i < text.Length; i++)
+        string text = sampleText;
+        int scanLimit = text.Length;
+        if (scanLimit > MaxSampleScanChars)
+        {
+            scanLimit = MaxSampleScanChars;
+            if (char.IsHighSurrogate(text[scanLimit - 1]) &&
+                scanLimit < text.Length &&
+                char.IsLowSurrogate(text[scanLimit]))
+            {
+                scanLimit++;
+            }
+        }
+
+        int firstHanCodePoint = 0;
+        int firstBmpHanCodePoint = 0;
+
+        for (int i = 0; i < scanLimit; i++)
         {
             int codePoint;
             char ch = text[i];
@@ -1023,46 +1937,197 @@ public sealed class SkiaTypefaceCache : IDisposable
                 codePoint = ch;
             }
 
-            if (IsCjkCodePoint(codePoint))
+            if (codePoint == 0xFE0F)
             {
-                requiresCjk = true;
-                sampleCjkCodePoint = codePoint;
-                return;
+                hasEmojiPresentationSelector = true;
+                continue;
             }
 
-            if (firstNonAsciiCodePoint == 0 &&
-                codePoint > 0x7F &&
-                !IsIgnorableSampleCodePoint(codePoint) &&
-                (codePoint > 0xFFFF || !char.IsWhiteSpace(ch)))
+            if (IsIgnorableSampleCodePoint(codePoint) || (codePoint <= 0xFFFF && char.IsWhiteSpace(ch)))
             {
-                firstNonAsciiCodePoint = codePoint;
+                continue;
             }
+
+            // 1. Script-aware CJK detection: Korean Hangul and Japanese Kana take precedence over generic Han
+            //    so mixed strings like "日本語のテキスト" or "漢字 한국어" select Japanese/Korean chains cleanly.
+            if (IsKoreanHangulCodePoint(codePoint))
+            {
+                if (cjkScript == CjkScript.None || cjkScript == CjkScript.Chinese)
+                {
+                    cjkScript = CjkScript.Korean;
+                    sampleCjkCodePoint = codePoint;
+                    return;
+                }
+
+                continue;
+            }
+
+            if (IsJapaneseKanaCodePoint(codePoint))
+            {
+                if (cjkScript == CjkScript.None || cjkScript == CjkScript.Chinese)
+                {
+                    cjkScript = CjkScript.Japanese;
+                    sampleCjkCodePoint = codePoint;
+                    return;
+                }
+
+                continue;
+            }
+
+            if (IsCjkCodePoint(codePoint))
+            {
+                if (cjkScript == CjkScript.None)
+                {
+                    cjkScript = CjkScript.Chinese;
+                }
+
+                if (firstHanCodePoint == 0)
+                {
+                    firstHanCodePoint = codePoint;
+                }
+
+                if (firstBmpHanCodePoint == 0 && codePoint <= 0xFFFF)
+                {
+                    firstBmpHanCodePoint = codePoint;
+                }
+
+                continue;
+            }
+
+            // 2. Basic ASCII printable characters (letters, digits, punctuation).
+            if (codePoint >= 0x21 && codePoint <= 0x7E)
+            {
+                hasAsciiPrintable = true;
+                if ((codePoint >= 'A' && codePoint <= 'Z') ||
+                    (codePoint >= 'a' && codePoint <= 'z') ||
+                    (codePoint >= '0' && codePoint <= '9'))
+                {
+                    hasLatinLetterOrDigit = true;
+                }
+
+                continue;
+            }
+
+            // 3. Extended Latin letters (Latin-1 Supplement, Latin Extended-A/B, Latin Extended Additional).
+            if (IsExtendedLatinLetter(codePoint))
+            {
+                hasLatinLetterOrDigit = true;
+                continue;
+            }
+
+            // 4. Emoji code points (kept distinct so Emoji never promotes over Latin/base text).
+            if (IsEmojiCodePoint(codePoint))
+            {
+                if (firstEmojiCodePoint == 0)
+                {
+                    firstEmojiCodePoint = codePoint;
+                }
+
+                continue;
+            }
+
+            // 5. Symbols, UI technical glyphs (e.g., ⌘ ⌥ ⇧), Dingbats, Math, PUA icon ranges.
+            if (IsSymbolCodePoint(codePoint))
+            {
+                if (firstSymbolCodePoint == 0)
+                {
+                    firstSymbolCodePoint = codePoint;
+                }
+
+                continue;
+            }
+
+            // 6. Other non-Latin natural scripts (Arabic, Hebrew, Cyrillic, Greek, Devanagari, Thai, etc.).
+            if (firstOtherScriptCodePoint == 0 && codePoint > 0x7F)
+            {
+                firstOtherScriptCodePoint = codePoint;
+            }
+        }
+
+        if (cjkScript == CjkScript.Chinese)
+        {
+            sampleCjkCodePoint = firstBmpHanCodePoint != 0 ? firstBmpHanCodePoint : firstHanCodePoint;
         }
     }
 
+    private static bool IsExtendedLatinLetter(int codePoint) =>
+        (codePoint >= 0x00C0 && codePoint <= 0x00D6) ||
+        (codePoint >= 0x00D8 && codePoint <= 0x00F6) ||
+        (codePoint >= 0x00F8 && codePoint <= 0x024F) ||
+        (codePoint >= 0x1E00 && codePoint <= 0x1EFF);
+
+    private static bool IsSymbolCodePoint(int codePoint) =>
+        (codePoint >= 0x00A1 && codePoint <= 0x00BF) ||
+        codePoint == 0x00D7 ||
+        codePoint == 0x00F7 ||
+        // General punctuation, currency, letterlike, arrows, math, technical (⌘ ⌥ ⇧), box drawing, geometric shapes, dingbats
+        (codePoint >= 0x2000 && codePoint <= 0x2BFF) ||
+        // Private Use Area (icon fonts / SF Symbols / Nerd Fonts)
+        (codePoint >= 0xE000 && codePoint <= 0xF8FF) ||
+        // Mathematical Alphanumeric Symbols
+        (codePoint >= 0x1D400 && codePoint <= 0x1D7FF) ||
+        // Emoji / Pictographs / Extended Symbols
+        (codePoint >= 0x1F000 && codePoint <= 0x1FAFF);
+
     private static bool IsIgnorableSampleCodePoint(int codePoint) =>
+        codePoint < 0x20 ||
+        (codePoint >= 0x7F && codePoint <= 0xA0) ||
         codePoint == 0x00AD ||
         (codePoint >= 0x200B && codePoint <= 0x200F) ||
-        codePoint == 0xFE0E ||
-        codePoint == 0xFE0F ||
-        codePoint == 0xFEFF;
+        (codePoint >= 0xFE00 && codePoint <= 0xFE0F) ||
+        codePoint == 0xFEFF ||
+        (codePoint >= 0xE0100 && codePoint <= 0xE01EF);
+
+    private enum CjkScript : byte
+    {
+        None = 0,
+        Chinese = 1,
+        Japanese = 2,
+        Korean = 3
+    }
+
+    private readonly struct CustomFontEntry
+    {
+        public CustomFontEntry(
+            string? aliasFamily,
+            string nativeFamily,
+            int effectiveWeight,
+            MacFontSlant effectiveSlant,
+            SKTypeface typeface)
+        {
+            AliasFamily = aliasFamily;
+            NativeFamily = nativeFamily;
+            EffectiveWeight = effectiveWeight;
+            EffectiveSlant = effectiveSlant;
+            Typeface = typeface;
+        }
+
+        public string? AliasFamily { get; }
+        public string NativeFamily { get; }
+        public int EffectiveWeight { get; }
+        public MacFontSlant EffectiveSlant { get; }
+        public SKTypeface Typeface { get; }
+    }
 
     private readonly struct PrimaryCacheKey : IEquatable<PrimaryCacheKey>
     {
-        public PrimaryCacheKey(string family, MacFontWeight weight, bool requiresCjk)
+        public PrimaryCacheKey(string family, MacFontWeight weight, MacFontSlant slant, CjkScript script)
         {
             Family = family;
             Weight = weight;
-            RequiresCjk = requiresCjk;
+            Slant = slant;
+            Script = script;
         }
 
         public string Family { get; }
         public MacFontWeight Weight { get; }
-        public bool RequiresCjk { get; }
+        public MacFontSlant Slant { get; }
+        public CjkScript Script { get; }
 
         public bool Equals(PrimaryCacheKey other) =>
             Weight == other.Weight &&
-            RequiresCjk == other.RequiresCjk &&
+            Slant == other.Slant &&
+            Script == other.Script &&
             string.Equals(Family, other.Family, StringComparison.OrdinalIgnoreCase);
 
         public override bool Equals(object? obj) => obj is PrimaryCacheKey other && Equals(other);
@@ -1073,7 +2138,8 @@ public sealed class SkiaTypefaceCache : IDisposable
             {
                 int hash = StringComparer.OrdinalIgnoreCase.GetHashCode(Family);
                 hash = (hash * 397) ^ (int)Weight;
-                hash = (hash * 397) ^ (RequiresCjk ? 1 : 0);
+                hash = (hash * 397) ^ (int)Slant;
+                hash = (hash * 397) ^ (int)Script;
                 return hash;
             }
         }
@@ -1093,17 +2159,21 @@ public sealed class SkiaTypefaceCache : IDisposable
 
     private readonly struct FallbackCharKey : IEquatable<FallbackCharKey>
     {
-        public FallbackCharKey(MacFontWeight weight, int codePoint)
+        public FallbackCharKey(MacFontWeight weight, MacFontSlant slant, int codePoint)
         {
             Weight = weight;
+            Slant = slant;
             CodePoint = codePoint;
         }
 
         public MacFontWeight Weight { get; }
+        public MacFontSlant Slant { get; }
         public int CodePoint { get; }
 
         public bool Equals(FallbackCharKey other) =>
-            Weight == other.Weight && CodePoint == other.CodePoint;
+            Weight == other.Weight &&
+            Slant == other.Slant &&
+            CodePoint == other.CodePoint;
 
         public override bool Equals(object? obj) => obj is FallbackCharKey other && Equals(other);
 
@@ -1111,7 +2181,10 @@ public sealed class SkiaTypefaceCache : IDisposable
         {
             unchecked
             {
-                return ((int)Weight * 397) ^ CodePoint;
+                int hash = (int)Weight;
+                hash = (hash * 397) ^ (int)Slant;
+                hash = (hash * 397) ^ CodePoint;
+                return hash;
             }
         }
     }

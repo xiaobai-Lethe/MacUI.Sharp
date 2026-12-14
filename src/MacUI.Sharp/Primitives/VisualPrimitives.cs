@@ -155,6 +155,38 @@ public enum MacTextTrimming
 }
 
 /// <summary>
+/// Font posture / slant for text rendering and shaping.
+/// </summary>
+public enum MacFontSlant
+{
+    Upright = 0,
+    Italic = 1,
+    Oblique = 2
+}
+
+/// <summary>
+/// Composable text decoration flags rendered alongside text runs.
+/// </summary>
+[Flags]
+public enum MacTextDecorations
+{
+    None = 0,
+    Underline = 1,
+    Strikethrough = 2,
+    Overline = 4
+}
+
+/// <summary>
+/// Base writing direction for Unicode Bidirectional (UAX #9) text layout.
+/// </summary>
+public enum MacFlowDirection
+{
+    Auto = 0,
+    LeftToRight = 1,
+    RightToLeft = 2
+}
+
+/// <summary>
 /// Immutable typography styling descriptor for text rendering and measurement.
 /// </summary>
 public sealed record MacTextStyle(
@@ -167,7 +199,33 @@ public sealed record MacTextStyle(
     MacTextAlignment Alignment = MacTextAlignment.Start,
     MacVerticalAlignment VerticalAlignment = MacVerticalAlignment.Center,
     MacTextTrimming Trimming = MacTextTrimming.CharacterEllipsis,
-    bool WordWrap = false);
+    bool WordWrap = false)
+{
+    /// <summary>
+    /// Font slant posture (Upright, Italic, or Oblique).
+    /// </summary>
+    public MacFontSlant Slant { get; init; } = MacFontSlant.Upright;
+
+    /// <summary>
+    /// Text decorations (Underline, Strikethrough, Overline).
+    /// </summary>
+    public MacTextDecorations Decorations { get; init; } = MacTextDecorations.None;
+
+    /// <summary>
+    /// Base Unicode BiDi flow direction (Auto detects from first strong character).
+    /// </summary>
+    public MacFlowDirection FlowDirection { get; init; } = MacFlowDirection.Auto;
+
+    /// <summary>
+    /// Optional comma-separated OpenType feature tags (for example <c>"tnum,liga,zero"</c> or <c>"-liga,+smcp"</c>).
+    /// </summary>
+    public string? OpenTypeFeatures { get; init; }
+
+    /// <summary>
+    /// Optional override color for <see cref="Decorations"/> lines (defaults to text color when <see langword="null"/>).
+    /// </summary>
+    public MacColor? DecorationColor { get; init; }
+}
 
 /// <summary>
 /// Represents an outer drop shadow or inner recessed shadow.
