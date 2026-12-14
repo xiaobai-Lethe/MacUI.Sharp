@@ -1215,7 +1215,7 @@ public static class LayoutsPage
             };
 
             canvas.DrawText("MacViewbox", new MacRect(Bounds.X + 60f, Bounds.Y + 18f, Bounds.Width - 70f, 18f), titleStyle);
-            canvas.DrawText("Vector · 2x", new MacRect(Bounds.X + 60f, Bounds.Y + 37f, Bounds.Width - 70f, 15f), subStyle);
+            canvas.DrawText(DemoStrings.T("矢量 · 2x", "Vector · 2x"), new MacRect(Bounds.X + 60f, Bounds.Y + 37f, Bounds.Width - 70f, 15f), subStyle);
 
             // Bottom calibration rule ticks
             float ruleY = Bounds.Bottom - 16f;

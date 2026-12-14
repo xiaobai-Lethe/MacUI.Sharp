@@ -716,7 +716,7 @@ public static class Win32GenieAnimator
             ? Math.Max(0f, normalCornerRadius)
             : 12f;
 
-        int refreshHz = Win32Native.QueryPrimaryMonitorRefreshRate();
+        int refreshHz = Win32Native.QueryMonitorRefreshRate(sourceHwnd);
         int targetFps = MathHelper.Clamp(refreshHz, 60, 240);
         double frameIntervalMs = 1000.0 / targetFps;
 
@@ -1047,7 +1047,7 @@ public static class Win32GenieAnimator
         int safeCols = MathHelper.Clamp(meshCols, 4, 128);
         int safeRows = MathHelper.Clamp(meshRows, 4, 128);
 
-        int refreshHz = Win32Native.QueryPrimaryMonitorRefreshRate();
+        int refreshHz = Win32Native.QueryMonitorRefreshRate(sourceHwnd);
         int targetFps = MathHelper.Clamp(refreshHz, 60, 240);
         double frameIntervalMs = 1000.0 / targetFps;
 
@@ -1607,10 +1607,32 @@ public static class Win32GenieAnimator
         if (overlayHwnd == IntPtr.Zero)
             return;
 
-        while (Win32Native.PeekMessageW(out Win32Native.MSG msg, overlayHwnd, 0, 0, Win32Native.PM_REMOVE))
+        // Pump the full thread message queue (hWnd == IntPtr.Zero) rather than filtering solely to
+        // overlayHwnd so sibling windows, tray icons, timers, and dispatched callbacks remain alive
+        // during transitions. Re-post WM_QUIT if seen so outer loops exit cleanly.
+        const int maxMessagesPerPump = 64;
+        bool sawQuit = false;
+        int quitExitCode = 0;
+
+        for (int i = 0; i < maxMessagesPerPump; i++)
         {
+            if (!Win32Native.PeekMessageW(out Win32Native.MSG msg, IntPtr.Zero, 0, 0, Win32Native.PM_REMOVE))
+                break;
+
+            if (msg.message == Win32Native.WM_QUIT)
+            {
+                sawQuit = true;
+                quitExitCode = unchecked((int)msg.wParam.ToInt64());
+                break;
+            }
+
             Win32Native.TranslateMessage(ref msg);
             Win32Native.DispatchMessageW(ref msg);
+        }
+
+        if (sawQuit)
+        {
+            Win32Native.PostQuitMessage(quitExitCode);
         }
     }
 

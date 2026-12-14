@@ -68,7 +68,7 @@ export default withMermaid(
         { text: '架构开发', link: '/development/architecture' },
         { text: '排错帮助', link: '/help/faq-and-troubleshooting' },
         {
-          text: 'V0.3-RC4',
+          text: 'V0.4-RC',
           items: [
             { text: 'GitHub 仓库', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp' },
             { text: 'Releases 发布记录', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },

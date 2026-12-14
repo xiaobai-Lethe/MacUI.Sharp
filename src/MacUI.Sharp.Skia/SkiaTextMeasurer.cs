@@ -1,7 +1,10 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
 using SkiaSharp;
+using SkiaSharp.HarfBuzz;
 
 namespace MacUI.Sharp.Skia;
 
@@ -33,8 +36,11 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
     private const float HundredthsScale = 100f;
     private const float MaxQuantizableWidth = 10_000_000f;
     private const int StackAllocGlyphThreshold = 256;
+    private const float HarfBuzzFontSizeScale = 512f;
+    private const int MaxHitTestShapers = 32;
 
     private static readonly string[] EmptySingleLine = { string.Empty };
+    private static readonly HitTestShaperPool SharedHitTestShapers = new(MaxHitTestShapers);
 
     private readonly SkiaTypefaceCache _typefaceCache;
     private readonly object _measureCacheSync = new();
@@ -164,7 +170,39 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             throw new ArgumentNullException(nameof(style));
         }
 
-        if (string.IsNullOrEmpty(text) || localX <= 0f || float.IsNaN(localX))
+        if (string.IsNullOrEmpty(text) || float.IsNaN(localX))
+        {
+            return 0;
+        }
+
+        bool needsComplexShaping = RequiresComplexShapingOrMarks(text, style);
+        if (!needsComplexShaping)
+        {
+            if (localX <= 0f)
+            {
+                return 0;
+            }
+
+            if (float.IsPositiveInfinity(localX))
+            {
+                return text.Length;
+            }
+        }
+
+        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
+        SKFont primaryFont = fontLease.Font;
+        float letterSpacing = style.LetterSpacing;
+        bool hasLetterSpacing = !float.IsNaN(letterSpacing) &&
+                                !float.IsInfinity(letterSpacing) &&
+                                Math.Abs(letterSpacing) >= GeometryEpsilon;
+
+        if (needsComplexShaping &&
+            TryHitTestCaretIndexHarfBuzz(text, localX, primaryFont, style, hasLetterSpacing, letterSpacing, out int shapedCaretIndex))
+        {
+            return AlignToCodePointBoundary(text, shapedCaretIndex);
+        }
+
+        if (localX <= 0f)
         {
             return 0;
         }
@@ -174,10 +212,17 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return text.Length;
         }
 
-        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
-        SKFont primaryFont = fontLease.Font;
-        float letterSpacing = style.LetterSpacing;
-        bool hasLetterSpacing = Math.Abs(letterSpacing) >= GeometryEpsilon;
+        return HitTestCaretIndexSimple(text, localX, primaryFont, style, hasLetterSpacing, letterSpacing);
+    }
+
+    private int HitTestCaretIndexSimple(
+        string text,
+        float localX,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing)
+    {
         float cursorX = 0f;
         int globalGlyphIndex = 0;
 
@@ -244,6 +289,417 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         }
 
         return text.Length;
+    }
+
+    private bool TryHitTestCaretIndexHarfBuzz(
+        string text,
+        float localX,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing,
+        out int caretIndex)
+    {
+        caretIndex = 0;
+        if (!SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable || !SharedHitTestShapers.IsAvailable)
+        {
+            return false;
+        }
+
+        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+
+        if (!TryGetFallbackRuns(text, primaryFont, style, out List<TextRun>? runs) || runs is null)
+        {
+            if (!TryShapeVisualClusters(text, primaryFont, effectiveSpacing, out List<VisualCluster>? clusters, out float runWidth, out bool isRtl) ||
+                clusters is null ||
+                clusters.Count == 0)
+            {
+                return false;
+            }
+
+            if (localX <= 0f)
+            {
+                caretIndex = isRtl ? text.Length : 0;
+                return true;
+            }
+
+            if (float.IsPositiveInfinity(localX) || localX >= runWidth)
+            {
+                caretIndex = isRtl ? 0 : text.Length;
+                return true;
+            }
+
+            caretIndex = HitTestVisualClusters(text, runStart: 0, clusters, localX, isRtl);
+            return true;
+        }
+
+        SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
+        float cursorX = 0f;
+        bool allRunsRtl = true;
+
+        for (int r = 0; r < runs.Count; r++)
+        {
+            TextRun run = runs[r];
+            string segment = text.Substring(run.Start, run.Length);
+            bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
+            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
+            try
+            {
+                SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
+                bool segmentComplex = RequiresComplexShapingOrMarks(segment, style);
+
+                if (segmentComplex &&
+                    TryShapeVisualClusters(segment, activeFont, effectiveSpacing, out List<VisualCluster>? clusters, out float runWidth, out bool runIsRtl) &&
+                    clusters is not null &&
+                    clusters.Count > 0)
+                {
+                    if (!runIsRtl)
+                    {
+                        allRunsRtl = false;
+                    }
+
+                    if (r == 0 && localX <= 0f)
+                    {
+                        caretIndex = runIsRtl ? (run.Start + run.Length) : run.Start;
+                        return true;
+                    }
+
+                    if (localX < cursorX + runWidth)
+                    {
+                        caretIndex = HitTestVisualClusters(segment, run.Start, clusters, localX - cursorX, runIsRtl);
+                        return true;
+                    }
+
+                    cursorX += runWidth;
+                    if (hasLetterSpacing && r + 1 < runs.Count)
+                    {
+                        if (letterSpacing > 0f && localX < cursorX + (letterSpacing * 0.5f))
+                        {
+                            caretIndex = runIsRtl ? run.Start : (run.Start + run.Length);
+                            return true;
+                        }
+
+                        cursorX = Math.Max(0f, cursorX + letterSpacing);
+                    }
+                }
+                else
+                {
+                    allRunsRtl = false;
+                    if (r == 0 && localX <= 0f)
+                    {
+                        caretIndex = 0;
+                        return true;
+                    }
+
+                    float[] runWidths = activeFont.GetGlyphWidths(segment);
+                    int segOffset = 0;
+                    int localGlyphIndex = 0;
+
+                    while (segOffset < segment.Length)
+                    {
+                        int nextSegOffset = AdvanceOneCodePoint(segment, segOffset);
+                        float glyphW = localGlyphIndex < runWidths.Length
+                            ? runWidths[localGlyphIndex]
+                            : activeFont.MeasureText(segment.Substring(segOffset, nextSegOffset - segOffset));
+                        float step = Math.Max(0f, glyphW + (hasLetterSpacing && localGlyphIndex > 0 ? letterSpacing : 0f));
+                        if (localX < cursorX + (step * 0.5f))
+                        {
+                            caretIndex = run.Start + segOffset;
+                            return true;
+                        }
+
+                        cursorX += step;
+                        localGlyphIndex++;
+                        segOffset = nextSegOffset;
+                    }
+
+                    if (hasLetterSpacing && r + 1 < runs.Count)
+                    {
+                        if (letterSpacing > 0f && localX < cursorX + (letterSpacing * 0.5f))
+                        {
+                            caretIndex = run.Start + run.Length;
+                            return true;
+                        }
+
+                        cursorX = Math.Max(0f, cursorX + letterSpacing);
+                    }
+                }
+            }
+            finally
+            {
+                runLease.Dispose();
+            }
+        }
+
+        caretIndex = allRunsRtl && runs.Count == 1 ? 0 : text.Length;
+        return true;
+    }
+
+    private static bool TryShapeVisualClusters(
+        string segment,
+        SKFont font,
+        float letterSpacing,
+        out List<VisualCluster>? clusters,
+        out float totalWidth,
+        out bool isRtl)
+    {
+        clusters = null;
+        totalWidth = 0f;
+        isRtl = false;
+
+        if (!SharedHitTestShapers.TryShapeUtf16(
+                segment,
+                font,
+                out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+                out HarfBuzzSharp.GlyphPosition[]? glyphPositions,
+                out bool rtl))
+        {
+            return false;
+        }
+
+        if (glyphInfos is null || glyphPositions is null || glyphInfos.Length == 0 || glyphInfos.Length != glyphPositions.Length)
+        {
+            return false;
+        }
+
+        isRtl = rtl;
+        int glyphCount = glyphInfos.Length;
+        bool hasLetterSpacing = Math.Abs(letterSpacing) >= GeometryEpsilon;
+        float fontScaleX = font.ScaleX != 0f ? font.ScaleX : 1f;
+        float hbScaleX = (font.Size * fontScaleX) / HarfBuzzFontSizeScale;
+
+        var rawClusters = new List<VisualCluster>(glyphCount);
+        var uniqueStarts = new List<int>(glyphCount);
+        float relX = 0f;
+        int g = 0;
+
+        while (g < glyphCount)
+        {
+            int rawCluster = (int)Math.Min((uint)segment.Length, glyphInfos[g].Cluster);
+            int clusterStart = AlignToCodePointBoundary(segment, rawCluster);
+            float clusterStartX = relX;
+            float clusterWidth = 0f;
+
+            while (g < glyphCount)
+            {
+                int nextRaw = (int)Math.Min((uint)segment.Length, glyphInfos[g].Cluster);
+                if (nextRaw != rawCluster)
+                {
+                    break;
+                }
+
+                float rawAdv = glyphPositions[g].XAdvance * hbScaleX;
+                if (float.IsNaN(rawAdv) || float.IsInfinity(rawAdv) || rawAdv < 0f)
+                {
+                    rawAdv = 0f;
+                }
+
+                float glyphStep = rawAdv;
+                if (hasLetterSpacing && g + 1 < glyphCount)
+                {
+                    glyphStep = Math.Max(0f, glyphStep + letterSpacing);
+                }
+
+                clusterWidth += glyphStep;
+                relX += glyphStep;
+                g++;
+            }
+
+            rawClusters.Add(new VisualCluster(clusterStart, clusterStart, clusterStartX, clusterWidth));
+            uniqueStarts.Add(clusterStart);
+        }
+
+        uniqueStarts.Sort();
+        int uniqueCount = 0;
+        for (int i = 0; i < uniqueStarts.Count; i++)
+        {
+            if (uniqueCount == 0 || uniqueStarts[i] != uniqueStarts[uniqueCount - 1])
+            {
+                uniqueStarts[uniqueCount++] = uniqueStarts[i];
+            }
+        }
+
+        var resolved = new List<VisualCluster>(rawClusters.Count);
+        for (int i = 0; i < rawClusters.Count; i++)
+        {
+            VisualCluster c = rawClusters[i];
+            int pos = uniqueStarts.BinarySearch(0, uniqueCount, c.ClusterStart, Comparer<int>.Default);
+            int rawEnd = (pos >= 0 && pos + 1 < uniqueCount) ? uniqueStarts[pos + 1] : segment.Length;
+            int clusterEnd = AlignToCodePointBoundary(segment, Math.Max(c.ClusterStart, rawEnd));
+            resolved.Add(new VisualCluster(c.ClusterStart, clusterEnd, c.StartX, c.Width));
+        }
+
+        clusters = resolved;
+        totalWidth = Math.Max(0f, relX);
+        return true;
+    }
+
+    private static int HitTestVisualClusters(
+        string segment,
+        int runStart,
+        List<VisualCluster> clusters,
+        float relX,
+        bool isRtl)
+    {
+        if (clusters.Count == 0)
+        {
+            return runStart;
+        }
+
+        if (relX <= 0f)
+        {
+            VisualCluster first = clusters[0];
+            int leadingOffset = isRtl ? first.ClusterEnd : first.ClusterStart;
+            return runStart + AlignToCodePointBoundary(segment, leadingOffset);
+        }
+
+        for (int i = 0; i < clusters.Count; i++)
+        {
+            VisualCluster c = clusters[i];
+            float endX = c.StartX + c.Width;
+            if (relX < endX || i == clusters.Count - 1)
+            {
+                // Subdivide pure-ASCII multi-character ligatures (e.g. "fi", "->", "===") proportionally
+                // while keeping combining marks, Indic conjuncts, ZWJ emoji, and RTL clusters atomic.
+                if (!isRtl &&
+                    c.ClusterEnd - c.ClusterStart > 1 &&
+                    IsPureAsciiSpan(segment, c.ClusterStart, c.ClusterEnd))
+                {
+                    int charCount = c.ClusterEnd - c.ClusterStart;
+                    float fraction = c.Width > GeometryEpsilon
+                        ? MathHelper.Clamp((relX - c.StartX) / c.Width, 0f, 1f)
+                        : 0f;
+                    int subOffset = (int)Math.Round(fraction * charCount, MidpointRounding.AwayFromZero);
+                    return runStart + c.ClusterStart + MathHelper.Clamp(subOffset, 0, charCount);
+                }
+
+                bool isLeftHalf = relX < c.StartX + (c.Width * 0.5f);
+                int offset = isRtl
+                    ? (isLeftHalf ? c.ClusterEnd : c.ClusterStart)
+                    : (isLeftHalf ? c.ClusterStart : c.ClusterEnd);
+                return runStart + AlignToCodePointBoundary(segment, offset);
+            }
+        }
+
+        VisualCluster last = clusters[clusters.Count - 1];
+        int trailingOffset = isRtl ? last.ClusterStart : last.ClusterEnd;
+        return runStart + AlignToCodePointBoundary(segment, trailingOffset);
+    }
+
+    private static bool IsPureAsciiSpan(string text, int start, int end)
+    {
+        for (int i = start; i < end && i < text.Length; i++)
+        {
+            if (text[i] >= 0x80)
+            {
+                return false;
+            }
+        }
+
+        return end > start;
+    }
+
+    private static bool TryMeasureHarfBuzzWidth(
+        string text,
+        SKFont font,
+        float letterSpacing,
+        out float advanceWidth,
+        out int glyphCount)
+    {
+        advanceWidth = 0f;
+        glyphCount = 0;
+
+        if (!SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable || !SharedHitTestShapers.IsAvailable)
+        {
+            return false;
+        }
+
+        if (!SharedHitTestShapers.TryShapeUtf16(
+                text,
+                font,
+                out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+                out HarfBuzzSharp.GlyphPosition[]? glyphPositions,
+                out _))
+        {
+            return false;
+        }
+
+        if (glyphInfos is null || glyphPositions is null || glyphInfos.Length == 0 || glyphInfos.Length != glyphPositions.Length)
+        {
+            return false;
+        }
+
+        glyphCount = glyphInfos.Length;
+        float fontScaleX = font.ScaleX != 0f ? font.ScaleX : 1f;
+        float hbScaleX = (font.Size * fontScaleX) / HarfBuzzFontSizeScale;
+        float total = 0f;
+
+        for (int i = 0; i < glyphCount; i++)
+        {
+            float adv = glyphPositions[i].XAdvance * hbScaleX;
+            if (!float.IsNaN(adv) && !float.IsInfinity(adv) && adv > 0f)
+            {
+                total += adv;
+            }
+        }
+
+        if (Math.Abs(letterSpacing) >= GeometryEpsilon && glyphCount > 1)
+        {
+            total += (glyphCount - 1) * letterSpacing;
+        }
+
+        advanceWidth = Math.Max(0f, total);
+        return true;
+    }
+
+    internal static bool RequiresComplexShapingOrMarks(
+        string text,
+        MacTextStyle? style,
+        SkiaHarfBuzzTextShaper? shaper = null)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        SkiaHarfBuzzTextShaper activeShaper = shaper ?? SkiaHarfBuzzTextShaper.Shared;
+        return activeShaper.RequiresComplexShaping(text, style) || ContainsCombiningMark(text);
+    }
+
+    internal static bool ContainsCombiningMark(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (ch < 0x0300)
+            {
+                continue;
+            }
+
+            if ((ch >= 0x0300 && ch <= 0x036F) ||
+                (ch >= 0x1AB0 && ch <= 0x1AFF) ||
+                (ch >= 0x1DC0 && ch <= 0x1DFF) ||
+                (ch >= 0x20D0 && ch <= 0x20FF) ||
+                (ch >= 0xFE20 && ch <= 0xFE2F))
+            {
+                return true;
+            }
+
+            UnicodeCategory cat = CharUnicodeInfo.GetUnicodeCategory(text, i);
+            if (cat == UnicodeCategory.NonSpacingMark ||
+                cat == UnicodeCategory.EnclosingMark ||
+                cat == UnicodeCategory.SpacingCombiningMark)
+            {
+                return true;
+            }
+
+            if (char.IsHighSurrogate(ch) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                i++;
+            }
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
@@ -396,7 +852,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         {
             if (!hasLetterSpacing)
             {
-                if (SkiaHarfBuzzTextShaper.Shared.RequiresComplexShaping(line, style) &&
+                if (RequiresComplexShapingOrMarks(line, style) &&
                     SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(line, primaryFont, out float shapedWidth))
                 {
                     return shapedWidth;
@@ -405,13 +861,18 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 return Math.Max(0f, primaryFont.MeasureText(line));
             }
 
+            if (RequiresComplexShapingOrMarks(line, style) &&
+                TryMeasureHarfBuzzWidth(line, primaryFont, letterSpacing, out float shapedSpacedWidth, out _))
+            {
+                return shapedSpacedWidth;
+            }
+
             float[] widths = primaryFont.GetGlyphWidths(line);
             return ComputeGlyphTotalWidth(widths, letterSpacing);
         }
 
         SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
         float totalWidth = 0f;
-        int totalGlyphs = 0;
 
         for (int r = 0; r < runs.Count; r++)
         {
@@ -424,7 +885,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
                 if (!hasLetterSpacing)
                 {
-                    if (SkiaHarfBuzzTextShaper.Shared.RequiresComplexShaping(segment, style) &&
+                    if (RequiresComplexShapingOrMarks(segment, style) &&
                         SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(segment, activeFont, out float shapedSegmentWidth))
                     {
                         totalWidth += shapedSegmentWidth;
@@ -436,24 +897,36 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 }
                 else
                 {
-                    float[] widths = activeFont.GetGlyphWidths(segment);
-                    for (int j = 0; j < widths.Length; j++)
+                    if (RequiresComplexShapingOrMarks(segment, style) &&
+                        TryMeasureHarfBuzzWidth(segment, activeFont, letterSpacing, out float shapedSegmentSpaced, out int shapedGlyphCount) &&
+                        shapedGlyphCount > 0)
                     {
-                        totalWidth += widths[j];
+                        totalWidth += shapedSegmentSpaced;
+                    }
+                    else
+                    {
+                        float[] widths = activeFont.GetGlyphWidths(segment);
+                        for (int j = 0; j < widths.Length; j++)
+                        {
+                            totalWidth += widths[j];
+                        }
+
+                        if (widths.Length > 1)
+                        {
+                            totalWidth += (widths.Length - 1) * letterSpacing;
+                        }
                     }
 
-                    totalGlyphs += widths.Length;
+                    if (r + 1 < runs.Count)
+                    {
+                        totalWidth += letterSpacing;
+                    }
                 }
             }
             finally
             {
                 runLease.Dispose();
             }
-        }
-
-        if (hasLetterSpacing && totalGlyphs > 1)
-        {
-            totalWidth += (totalGlyphs - 1) * letterSpacing;
         }
 
         return Math.Max(0f, totalWidth);
@@ -688,7 +1161,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         return Math.Max(0f, total);
     }
 
-    internal static bool IsCjkChar(char ch) => ch >= 0x2E80;
+    internal static bool IsCjkChar(char ch) => SkiaTypefaceCache.IsCjkCodePoint(ch);
 
     private void WrapParagraph(
         string paragraph,
@@ -973,7 +1446,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
                 tokens.Add(text.Substring(start, i - start));
             }
-            else if (IsCjkChar(c))
+            else if (SkiaTypefaceCache.IsCjkCodePoint(DecodeCodePoint(text, i, AdvanceOneCodePoint(text, i))))
             {
                 int next = AdvanceOneCodePoint(text, i);
                 tokens.Add(text.Substring(i, next - i));
@@ -982,10 +1455,16 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             else
             {
                 int start = i;
-                while (i < text.Length && !char.IsWhiteSpace(text[i]) && !IsCjkChar(text[i]))
+                while (i < text.Length && !char.IsWhiteSpace(text[i]))
                 {
+                    int next = AdvanceOneCodePoint(text, i);
+                    if (SkiaTypefaceCache.IsCjkCodePoint(DecodeCodePoint(text, i, next)))
+                    {
+                        break;
+                    }
+
                     char current = text[i];
-                    i = AdvanceOneCodePoint(text, i);
+                    i = next;
                     if (current == '-' && i < text.Length)
                     {
                         break;
@@ -1369,5 +1848,283 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public int Start { get; }
         public int Length { get; }
         public SKTypeface Typeface { get; }
+    }
+
+    private readonly struct VisualCluster
+    {
+        public VisualCluster(int clusterStart, int clusterEnd, float startX, float width)
+        {
+            ClusterStart = clusterStart;
+            ClusterEnd = clusterEnd;
+            StartX = startX;
+            Width = width;
+        }
+
+        public int ClusterStart { get; }
+        public int ClusterEnd { get; }
+        public float StartX { get; }
+        public float Width { get; }
+    }
+
+    private sealed class HitTestShaperPool
+    {
+        private readonly object _sync = new();
+        private readonly Dictionary<IntPtr, LinkedListNode<ShaperEntry>> _entries = new();
+        private readonly LinkedList<ShaperEntry> _lruList = new();
+        private readonly int _maxEntries;
+        private int _nativeUnavailable;
+
+        public HitTestShaperPool(int maxEntries)
+        {
+            _maxEntries = Math.Max(1, maxEntries);
+        }
+
+        public bool IsAvailable => Volatile.Read(ref _nativeUnavailable) == 0;
+
+        public bool TryShapeUtf16(
+            string text,
+            SKFont font,
+            out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+            out HarfBuzzSharp.GlyphPosition[]? glyphPositions,
+            out bool isRtl)
+        {
+            glyphInfos = null;
+            glyphPositions = null;
+            isRtl = false;
+
+            if (string.IsNullOrEmpty(text) || font is null || Volatile.Read(ref _nativeUnavailable) != 0)
+            {
+                return false;
+            }
+
+            SKTypeface typeface = font.Typeface ?? SKTypeface.Default;
+            if (typeface is null || typeface.Handle == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            ShaperEntry? entry = AcquireEntry(typeface);
+            if (entry is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                using var buffer = new HarfBuzzSharp.Buffer();
+                buffer.AddUtf16(text, 0, text.Length);
+                buffer.GuessSegmentProperties();
+                isRtl = buffer.Direction == HarfBuzzSharp.Direction.RightToLeft;
+
+                lock (entry.ShapeLock)
+                {
+                    _ = entry.Shaper.Shape(buffer, font);
+                }
+
+                if (buffer.Length <= 0)
+                {
+                    return false;
+                }
+
+                glyphInfos = buffer.GlyphInfos;
+                glyphPositions = buffer.GlyphPositions;
+                return glyphInfos is not null &&
+                       glyphPositions is not null &&
+                       glyphInfos.Length > 0 &&
+                       glyphInfos.Length == glyphPositions.Length;
+            }
+            catch (Exception ex) when (IsNativeHarfBuzzLoadFailure(ex))
+            {
+                Volatile.Write(ref _nativeUnavailable, 1);
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                ReleaseLease(entry);
+            }
+        }
+
+        private ShaperEntry? AcquireEntry(SKTypeface typeface)
+        {
+            IntPtr handle = typeface.Handle;
+            if (handle == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            SKShaper? staleToDispose = null;
+            lock (_sync)
+            {
+                if (_entries.TryGetValue(handle, out LinkedListNode<ShaperEntry>? existingNode))
+                {
+                    if (ReferenceEquals(existingNode.Value.Typeface, typeface) &&
+                        existingNode.Value.Typeface.Handle == handle)
+                    {
+                        PromoteToMostRecentLocked(_lruList, existingNode);
+                        existingNode.Value.ActiveLeases++;
+                        return existingNode.Value;
+                    }
+
+                    _entries.Remove(handle);
+                    _lruList.Remove(existingNode);
+                    staleToDispose = MarkEvictedLocked(existingNode.Value);
+                }
+            }
+
+            staleToDispose?.Dispose();
+
+            SKShaper created;
+            try
+            {
+                created = new SKShaper(typeface);
+            }
+            catch (Exception ex) when (IsNativeHarfBuzzLoadFailure(ex))
+            {
+                Volatile.Write(ref _nativeUnavailable, 1);
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+
+            List<SKShaper>? evictedShapers = null;
+            SKShaper? duplicateToDispose = null;
+            ShaperEntry resultEntry;
+
+            lock (_sync)
+            {
+                if (_entries.TryGetValue(handle, out LinkedListNode<ShaperEntry>? racedNode) &&
+                    ReferenceEquals(racedNode.Value.Typeface, typeface) &&
+                    racedNode.Value.Typeface.Handle == handle)
+                {
+                    duplicateToDispose = created;
+                    PromoteToMostRecentLocked(_lruList, racedNode);
+                    racedNode.Value.ActiveLeases++;
+                    resultEntry = racedNode.Value;
+                }
+                else
+                {
+                    if (_entries.TryGetValue(handle, out LinkedListNode<ShaperEntry>? oldNode))
+                    {
+                        _entries.Remove(handle);
+                        _lruList.Remove(oldNode);
+                        SKShaper? oldShaper = MarkEvictedLocked(oldNode.Value);
+                        if (oldShaper is not null)
+                        {
+                            evictedShapers ??= new List<SKShaper>();
+                            evictedShapers.Add(oldShaper);
+                        }
+                    }
+
+                    var entry = new ShaperEntry(handle, typeface, created)
+                    {
+                        ActiveLeases = 1
+                    };
+                    var node = new LinkedListNode<ShaperEntry>(entry);
+                    _lruList.AddFirst(node);
+                    _entries[handle] = node;
+                    resultEntry = entry;
+
+                    while (_entries.Count > _maxEntries && _lruList.Last is not null)
+                    {
+                        LinkedListNode<ShaperEntry> oldest = _lruList.Last;
+                        _lruList.RemoveLast();
+                        _entries.Remove(oldest.Value.Handle);
+
+                        SKShaper? evicted = MarkEvictedLocked(oldest.Value);
+                        if (evicted is not null)
+                        {
+                            evictedShapers ??= new List<SKShaper>();
+                            evictedShapers.Add(evicted);
+                        }
+                    }
+                }
+            }
+
+            duplicateToDispose?.Dispose();
+            if (evictedShapers is not null)
+            {
+                for (int i = 0; i < evictedShapers.Count; i++)
+                {
+                    evictedShapers[i].Dispose();
+                }
+            }
+
+            return resultEntry;
+        }
+
+        private void ReleaseLease(ShaperEntry entry)
+        {
+            SKShaper? toDispose = null;
+            lock (_sync)
+            {
+                if (entry.ActiveLeases > 0)
+                {
+                    entry.ActiveLeases--;
+                }
+
+                if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
+                {
+                    entry.Disposed = true;
+                    toDispose = entry.Shaper;
+                }
+            }
+
+            toDispose?.Dispose();
+        }
+
+        private static SKShaper? MarkEvictedLocked(ShaperEntry entry)
+        {
+            entry.Evicted = true;
+            if (entry.ActiveLeases == 0 && !entry.Disposed)
+            {
+                entry.Disposed = true;
+                return entry.Shaper;
+            }
+
+            return null;
+        }
+
+        private static bool IsNativeHarfBuzzLoadFailure(Exception ex)
+        {
+            Exception? current = ex;
+            while (current is not null)
+            {
+                if (current is DllNotFoundException ||
+                    current is EntryPointNotFoundException ||
+                    current is BadImageFormatException)
+                {
+                    return true;
+                }
+
+                current = current.InnerException;
+            }
+
+            return false;
+        }
+
+        private sealed class ShaperEntry
+        {
+            public ShaperEntry(IntPtr handle, SKTypeface typeface, SKShaper shaper)
+            {
+                Handle = handle;
+                Typeface = typeface;
+                Shaper = shaper;
+                ShapeLock = new object();
+            }
+
+            public IntPtr Handle { get; }
+            public SKTypeface Typeface { get; }
+            public SKShaper Shaper { get; }
+            public object ShapeLock { get; }
+            public int ActiveLeases { get; set; }
+            public bool Evicted { get; set; }
+            public bool Disposed { get; set; }
+        }
     }
 }

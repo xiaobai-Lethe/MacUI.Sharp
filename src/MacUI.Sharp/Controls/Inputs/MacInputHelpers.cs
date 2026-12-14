@@ -32,6 +32,65 @@ internal static class MacInputHelpers
     public static IMacClipboard ResolveClipboard(MacElement element, IMacClipboard fallback) =>
         MacWindowRoot.FindFor(element)?.Clipboard ?? fallback;
 
+    /// <summary>
+    /// Steps backward by one Unicode scalar value (2 UTF-16 code units across a valid surrogate pair, else 1),
+    /// clamped to <c>0</c>.
+    /// </summary>
+    public static int StepPreviousCodePoint(string text, int index)
+    {
+        if (string.IsNullOrEmpty(text) || index <= 0)
+            return 0;
+
+        int clamped = Math.Min(index, text.Length);
+        if (clamped >= 2 && char.IsLowSurrogate(text[clamped - 1]) && char.IsHighSurrogate(text[clamped - 2]))
+            return clamped - 2;
+
+        return clamped - 1;
+    }
+
+    /// <summary>
+    /// Steps forward by one Unicode scalar value (2 UTF-16 code units across a valid surrogate pair, else 1),
+    /// clamped to <paramref name="text"/> length.
+    /// </summary>
+    public static int StepNextCodePoint(string text, int index)
+    {
+        if (string.IsNullOrEmpty(text))
+            return 0;
+
+        if (index < 0)
+            index = 0;
+
+        if (index >= text.Length)
+            return text.Length;
+
+        if (index + 1 < text.Length && char.IsHighSurrogate(text[index]) && char.IsLowSurrogate(text[index + 1]))
+            return index + 2;
+
+        return index + 1;
+    }
+
+    /// <summary>
+    /// Clears keyboard focus from <paramref name="element"/> strictly once, routing through the owning
+    /// <see cref="MacWindowRoot.FocusManager"/> when attached so <see cref="MacElement.OnFocusChanged"/>
+    /// never fires twice.
+    /// </summary>
+    public static void ClearFocusOnce(MacElement element)
+    {
+        MacWindowRoot? root = MacWindowRoot.FindFor(element);
+        if (root != null && ReferenceEquals(root.FocusManager.FocusedElement, element))
+        {
+            root.FocusManager.ClearFocus();
+            return;
+        }
+
+        if (element.IsFocused)
+        {
+            element.IsFocused = false;
+            element.OnFocusChanged(false);
+            element.InvalidateVisual();
+        }
+    }
+
     public static bool HasPrimaryShortcutModifier(MacKeyModifiers modifiers) =>
         (modifiers & (MacKeyModifiers.Control | MacKeyModifiers.Meta)) != 0;
 

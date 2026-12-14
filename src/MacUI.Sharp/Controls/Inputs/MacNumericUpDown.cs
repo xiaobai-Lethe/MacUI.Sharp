@@ -540,9 +540,7 @@ public class MacNumericUpDown : MacElement
             case MacKey.Escape:
                 _isEditingText = false;
                 SyncEditBufferFromValue(collapseCaretToEnd: true);
-                IsFocused = false;
-                OnFocusChanged(false);
-                InvalidateVisual();
+                MacInputHelpers.ClearFocusOnce(this);
                 e.Handled = true;
                 break;
         }
@@ -567,6 +565,8 @@ public class MacNumericUpDown : MacElement
 
         InvalidateVisual();
     }
+
+    public override bool IsAcceptingTextInput => IsEnabled;
 
     public override bool HasActiveAnimation => (IsFocused && IsEnabled) || base.HasActiveAnimation;
 

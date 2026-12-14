@@ -244,6 +244,8 @@ public class MacCommandPalette : MacElement
     /// </summary>
     public bool IsOpen => _isOpen;
 
+    public override bool IsAcceptingTextInput => IsEnabled && (_isOpen || IsFocused);
+
     /// <summary>
     /// Adds a single command item to the palette and refreshes filtering.
     /// </summary>
@@ -833,8 +835,10 @@ public class MacCommandPalette : MacElement
                 }
                 else if (_caretIndex > 0 && _query.Length > 0)
                 {
-                    int removeAt = _caretIndex - 1;
-                    SetQueryInternal(_query.Remove(removeAt, 1), removeAt);
+                    int removeAt = MacInputHelpers.StepPreviousCodePoint(_query, _caretIndex);
+                    int removeLen = _caretIndex - removeAt;
+                    if (removeLen > 0)
+                        SetQueryInternal(_query.Remove(removeAt, removeLen), removeAt);
                 }
                 e.Handled = true;
                 break;
@@ -842,18 +846,21 @@ public class MacCommandPalette : MacElement
             case MacKey.Delete:
                 if (_caretIndex < _query.Length)
                 {
-                    SetQueryInternal(_query.Remove(_caretIndex, 1), _caretIndex);
+                    int nextIndex = MacInputHelpers.StepNextCodePoint(_query, _caretIndex);
+                    int removeLen = nextIndex - _caretIndex;
+                    if (removeLen > 0)
+                        SetQueryInternal(_query.Remove(_caretIndex, removeLen), _caretIndex);
                 }
                 e.Handled = true;
                 break;
 
             case MacKey.Left:
-                CaretIndex = Math.Max(0, _caretIndex - 1);
+                CaretIndex = MacInputHelpers.StepPreviousCodePoint(_query, _caretIndex);
                 e.Handled = true;
                 break;
 
             case MacKey.Right:
-                CaretIndex = Math.Min(_query.Length, _caretIndex + 1);
+                CaretIndex = MacInputHelpers.StepNextCodePoint(_query, _caretIndex);
                 e.Handled = true;
                 break;
 

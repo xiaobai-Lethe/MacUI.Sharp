@@ -20,8 +20,86 @@
     <NoDefaultExcludes>true</NoDefaultExcludes>
   </PropertyGroup>
 
+  <!-- Keep template sources visible in IDEs without packing raw unstamped files -->
   <ItemGroup>
-    <Content Include="content\**\*" Exclude="content\**\bin\**;content\**\obj\**" PackagePath="content" />
+    <None Include="content\**\*" Exclude="content\**\bin\**;content\**\obj\**" Pack="false" />
   </ItemGroup>
+
+  <!-- Inline task to stamp the active NuGet PackageVersion into MacUI.Sharp* PackageReference elements -->
+  <UsingTask TaskName="StampTemplatePackageVersions"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <PackageVersion ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs">
+        <![CDATA[
+        var pattern = new Regex(
+            @"(<PackageReference\b[^>]*\bInclude=""MacUI\.Sharp(?:\.[^""]*)?""[^>]*\bVersion="")([^""]+)("")",
+            RegexOptions.CultureInvariant);
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        foreach (var item in Files)
+        {
+            string path = item.GetMetadata("FullPath");
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                continue;
+
+            string original = File.ReadAllText(path, utf8NoBom);
+            string updated = pattern.Replace(original, m => m.Groups[1].Value + PackageVersion + m.Groups[3].Value);
+            if (!string.Equals(original, updated, StringComparison.Ordinal))
+                File.WriteAllText(path, updated, utf8NoBom);
+        }
+        ]]>
+      </Code>
+    </Task>
+  </UsingTask>
+
+  <!-- Copy template content (including .template.config/template.json), stamp PackageVersion, and pack stamped tree -->
+  <Target Name="StampTemplateContentForPack" BeforeTargets="GenerateNuspec;_GetPackageFiles">
+    <PropertyGroup>
+      <_TemplateStampVersion Condition="'$(PackageVersion)' != ''">$(PackageVersion)</_TemplateStampVersion>
+      <_TemplateStampVersion Condition="'$(_TemplateStampVersion)' == ''">$(Version)</_TemplateStampVersion>
+      <_StampedContentDir>$(IntermediateOutputPath)stamped-content\</_StampedContentDir>
+    </PropertyGroup>
+
+    <RemoveDir Directories="$(_StampedContentDir)" Condition="Exists('$(_StampedContentDir)')" />
+
+    <ItemGroup>
+      <_RawTemplateFiles Include="content\**\*" Exclude="content\**\bin\**;content\**\obj\**" />
+    </ItemGroup>
+
+    <Copy SourceFiles="@(_RawTemplateFiles)"
+          DestinationFiles="@(_RawTemplateFiles->'$(_StampedContentDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          OverwriteReadOnlyFiles="true" />
+
+    <ItemGroup>
+      <_StampedTemplateProjectFiles Include="$(_StampedContentDir)**\*.csproj" />
+    </ItemGroup>
+
+    <StampTemplatePackageVersions Files="@(_StampedTemplateProjectFiles)"
+                                  PackageVersion="$(_TemplateStampVersion)"
+                                  Condition="'$(_TemplateStampVersion)' != '' and '@(_StampedTemplateProjectFiles)' != ''" />
+
+    <ItemGroup>
+      <_StampedContentFiles Include="$(_StampedContentDir)**\*" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <None Include="@(_StampedContentFiles)">
+        <Pack>true</Pack>
+        <PackagePath>content</PackagePath>
+      </None>
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CleanStampedTemplateContent" AfterTargets="Clean">
+    <RemoveDir Directories="$(IntermediateOutputPath)stamped-content\" Condition="Exists('$(IntermediateOutputPath)stamped-content\')" />
+  </Target>
 
 </Project>

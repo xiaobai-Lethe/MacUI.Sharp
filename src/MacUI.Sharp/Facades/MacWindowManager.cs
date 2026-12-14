@@ -144,6 +144,15 @@ public sealed class MacManagedWindow : IDisposable
         {
             try
             {
+                Root.DetachPlatformWindow();
+            }
+            catch
+            {
+                // Best-effort handler detachment during shutdown
+            }
+
+            try
+            {
                 Window.Dispose();
             }
             catch
@@ -168,6 +177,7 @@ public static class MacWindowManager
     private static readonly List<MacManagedWindow> ManagedWindows = new();
     private static IPlatformHost? _host;
     private static MacManagedWindow? _activeWindow;
+    private static MacPlatformOptions? _defaultPlatformOptions;
 
     /// <summary>
     /// Raised whenever a managed window is registered or opened.
@@ -233,7 +243,35 @@ public static class MacWindowManager
     public static void UnbindHost()
     {
         lock (Sync)
+        {
             _host = null;
+            _defaultPlatformOptions = null;
+        }
+    }
+
+    /// <summary>
+    /// Configures the default <see cref="MacPlatformOptions"/> template (preferred rendering backends,
+    /// Vulkan, driver blacklist, HiDPI, and Wayland preference) inherited by windows created via
+    /// <see cref="Open"/> and <see cref="OpenDialog(MacWindowOptions, Func{MacWindowRoot, MacElement}, MacWindowRoot?, Action{MacWindowRoot, IPlatformWindow}?)"/>.
+    /// Automatically populated by <see cref="MacAppBuilder.Run"/>.
+    /// </summary>
+    public static void SetDefaultPlatformOptions(MacPlatformOptions? options)
+    {
+        lock (Sync)
+        {
+            _defaultPlatformOptions = options != null ? ClonePlatformOptions(options) : null;
+        }
+    }
+
+    /// <summary>
+    /// Returns a cloned snapshot of the currently configured default <see cref="MacPlatformOptions"/>, if any.
+    /// </summary>
+    public static MacPlatformOptions? GetDefaultPlatformOptions()
+    {
+        lock (Sync)
+        {
+            return _defaultPlatformOptions != null ? ClonePlatformOptions(_defaultPlatformOptions) : null;
+        }
     }
 
     /// <summary>
@@ -352,11 +390,23 @@ public static class MacWindowManager
             }
         }
 
+        MacPlatformOptions? defaults = GetDefaultPlatformOptions();
         var platformOptions = new MacPlatformOptions
         {
+            PreferredBackends = defaults != null
+                ? defaults.PreferredBackends
+                : Array.Empty<RenderBackendType>(),
+            EnableVulkan = defaults?.EnableVulkan ?? false,
+            EnableDriverBlacklist = defaults?.EnableDriverBlacklist ?? true,
+            AdditionalBlacklistedRenderers = defaults != null
+                ? defaults.AdditionalBlacklistedRenderers
+                : Array.Empty<string>(),
+            PerformanceMode = MacConfig.PerformanceMode,
+            FrameRateMode = MacConfig.FrameRateMode,
+            TargetFps = MacConfig.TargetFps,
             RenderOnDemand = MacConfig.RenderOnDemand,
-            EnableDriverBlacklist = true,
-            EnablePerMonitorDpi = true
+            EnablePerMonitorDpi = defaults?.EnablePerMonitorDpi ?? true,
+            PreferWayland = defaults?.PreferWayland ?? false
         };
 
         IPlatformWindow window = host.CreateWindow(effectiveOptions, platformOptions);
@@ -370,6 +420,7 @@ public static class MacWindowManager
 
         var feedbackHost = new MacFeedbackHost();
         IDisposable configBinding = MacConfig.AttachWindow(root, window);
+        MacManagedWindow? managed = null;
 
         try
         {
@@ -378,9 +429,9 @@ public static class MacWindowManager
             root.Content = feedbackHost;
             root.AttachPlatformWindow(window);
 
-            configure?.Invoke(root, window);
-
-            MacManagedWindow managed = RegisterExistingWindow(
+            // Register BEFORE invoking configure so any window.Closed handler subscribed by configure
+            // executes AFTER MacWindowManager removes the closed window from Windows.
+            managed = RegisterExistingWindow(
                 root,
                 window,
                 feedbackHost,
@@ -389,13 +440,32 @@ public static class MacWindowManager
                 owner: owner,
                 ownsWindow: true);
 
-            window.Show();
+            configure?.Invoke(root, window);
+
+            if (!managed.IsClosed)
+                window.Show();
             return managed;
         }
         catch
         {
-            configBinding.Dispose();
-            window.Dispose();
+            root.DetachPlatformWindow();
+            if (managed != null)
+            {
+                try
+                {
+                    UnregisterWindow(managed, raiseClosedEvent: true);
+                }
+                catch
+                {
+                    // Preserve original failure from contentFactory / configure / Show
+                }
+            }
+            else
+            {
+                configBinding.Dispose();
+                window.Dispose();
+            }
+
             throw;
         }
     }
@@ -496,6 +566,11 @@ public static class MacWindowManager
 
     private static void HandleManagedWindowClosed(MacManagedWindow managed)
     {
+        UnregisterWindow(managed, raiseClosedEvent: true);
+    }
+
+    private static void UnregisterWindow(MacManagedWindow managed, bool raiseClosedEvent)
+    {
         bool wasRemoved;
         MacManagedWindow? fallbackActive = null;
         IPlatformHost? currentHost;
@@ -514,6 +589,7 @@ public static class MacWindowManager
             }
         }
 
+        managed.Root.DetachPlatformWindow();
         bool firstClose = managed.MarkClosedAndCleanup();
 
         if (fallbackActive != null)
@@ -525,10 +601,42 @@ public static class MacWindowManager
             MacUIContext.ClearIfRoot(managed.Root);
         }
 
-        if (wasRemoved || firstClose)
+        if (raiseClosedEvent && (wasRemoved || firstClose))
         {
             WindowClosed?.Invoke(managed);
         }
+    }
+
+    private static MacPlatformOptions ClonePlatformOptions(MacPlatformOptions source)
+    {
+        RenderBackendType[] preferred = source.PreferredBackends != null && source.PreferredBackends.Count > 0
+            ? CopyReadOnlyList(source.PreferredBackends)
+            : Array.Empty<RenderBackendType>();
+        string[] extraBlacklist = source.AdditionalBlacklistedRenderers != null && source.AdditionalBlacklistedRenderers.Count > 0
+            ? CopyReadOnlyList(source.AdditionalBlacklistedRenderers)
+            : Array.Empty<string>();
+
+        return new MacPlatformOptions
+        {
+            PreferredBackends = preferred,
+            EnableVulkan = source.EnableVulkan,
+            EnableDriverBlacklist = source.EnableDriverBlacklist,
+            AdditionalBlacklistedRenderers = extraBlacklist,
+            TargetFps = source.TargetFps,
+            FrameRateMode = source.FrameRateMode,
+            PerformanceMode = source.PerformanceMode,
+            RenderOnDemand = source.RenderOnDemand,
+            EnablePerMonitorDpi = source.EnablePerMonitorDpi,
+            PreferWayland = source.PreferWayland
+        };
+    }
+
+    private static T[] CopyReadOnlyList<T>(IReadOnlyList<T> source)
+    {
+        var copy = new T[source.Count];
+        for (int i = 0; i < source.Count; i++)
+            copy[i] = source[i];
+        return copy;
     }
 
     private static IPlatformWindow? ResolveOwnerWindow(MacWindowRoot owner)

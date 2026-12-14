@@ -19,6 +19,7 @@ public class MacAlertDialog : MacElement
     private bool _stackedButtons = true;
     private bool _useLocalizedPrimaryDefault;
     private string _lastSyncedPrimaryText = string.Empty;
+    private bool _dismissedRaised;
 
     private MacPushButton? _primaryButton;
     private MacPushButton? _secondaryButton;
@@ -160,6 +161,7 @@ public class MacAlertDialog : MacElement
         _destructiveButton = null;
         _useLocalizedPrimaryDefault = false;
         _lastSyncedPrimaryText = string.Empty;
+        _dismissedRaised = false;
 
         if (!string.IsNullOrWhiteSpace(primaryText))
         {
@@ -170,7 +172,7 @@ public class MacAlertDialog : MacElement
             _primaryButton.Clicked += () =>
             {
                 PrimaryClicked?.Invoke();
-                Dismissed?.Invoke();
+                RaiseDismissedOnce();
             };
             AddChild(_primaryButton);
 
@@ -190,7 +192,7 @@ public class MacAlertDialog : MacElement
             _destructiveButton.Clicked += () =>
             {
                 DestructiveClicked?.Invoke();
-                Dismissed?.Invoke();
+                RaiseDismissedOnce();
             };
             AddChild(_destructiveButton);
         }
@@ -204,13 +206,78 @@ public class MacAlertDialog : MacElement
             _secondaryButton.Clicked += () =>
             {
                 SecondaryClicked?.Invoke();
-                Dismissed?.Invoke();
+                RaiseDismissedOnce();
             };
             AddChild(_secondaryButton);
         }
 
         InvalidateMeasure();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Requests dismissal of this alert dialog, guaranteeing <see cref="Dismissed"/> is raised at most once per presentation.
+    /// </summary>
+    public void RequestDismiss()
+    {
+        RaiseDismissedOnce();
+    }
+
+    /// <summary>
+    /// Dismisses this alert dialog in response to an Escape / cancel request, invoking the secondary button
+    /// when available and guaranteeing <see cref="Dismissed"/> is raised at most once per presentation.
+    /// </summary>
+    public void TriggerEscapeDismiss()
+    {
+        if (_dismissedRaised)
+            return;
+
+        if (_secondaryButton != null && _secondaryButton.IsEffectivelyEnabled)
+        {
+            _secondaryButton.Click();
+            RaiseDismissedOnce();
+            return;
+        }
+
+        RaiseDismissedOnce();
+    }
+
+    internal void ResetDismissState()
+    {
+        _dismissedRaised = false;
+    }
+
+    private void RaiseDismissedOnce()
+    {
+        if (_dismissedRaised)
+            return;
+
+        _dismissedRaised = true;
+        Dismissed?.Invoke();
+    }
+
+    public override void OnKeyDown(MacKeyEventArgs e)
+    {
+        if (e == null || e.Handled || !IsEffectivelyEnabled)
+            return;
+
+        if (e.Key == MacKey.Enter)
+        {
+            if (_primaryButton != null && _primaryButton.IsEffectivelyEnabled)
+            {
+                e.Handled = true;
+                _primaryButton.Click();
+                RaiseDismissedOnce();
+            }
+
+            return;
+        }
+
+        if (e.Key == MacKey.Escape)
+        {
+            e.Handled = true;
+            TriggerEscapeDismiss();
+        }
     }
 
     private void SyncLocalizedPrimaryButton()

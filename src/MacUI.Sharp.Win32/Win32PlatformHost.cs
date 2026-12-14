@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -17,6 +19,33 @@ public sealed class Win32PlatformHost : IPlatformHost
     private const double ImmediateWakeThresholdSeconds = 0.0005;
     private const uint IdleWaitMs = 250;
     private const double HighResTimerHoldMs = 250.0;
+    private const double MonitorRefreshCacheTtlSeconds = 2.0;
+    private const uint WmNull = 0x0000;
+
+    private static readonly object ActiveHostLock = new();
+    private static WeakReference<Win32PlatformHost>? s_activeHost;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MONITORINFOEXW
+    {
+        public uint cbSize;
+        public Win32Native.RECT rcMonitor;
+        public Win32Native.RECT rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string? szDevice;
+    }
+
+    [DllImport(Win32Native.Kernel32)]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport(Win32Native.User32, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostThreadMessageW(uint idThread, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport(Win32Native.User32, CharSet = CharSet.Unicode, EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfoExW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
 
     private readonly ConcurrentQueue<Action> _uiQueue = new();
     private readonly object _windowsLock = new();
@@ -24,13 +53,18 @@ public sealed class Win32PlatformHost : IPlatformHost
     private readonly List<Win32Window> _windows = new();
     private readonly List<Win32Window> _pendingDisposeWindows = new();
     private readonly List<Win32Window> _renderSnapshot = new();
+    private readonly Dictionary<IntPtr, int> _monitorRefreshHzCache = new();
+    private long _monitorCacheLastResetTicks;
     private Win32Window? _mainWindow;
     private MacPerformanceMode _performanceMode = MacPerformanceMode.Balanced;
     private MacFrameRateLimitMode _frameRateMode = MacFrameRateLimitMode.AutoVSync;
     private int _configuredTargetFps;
+    private int _effectiveDisplayHz = 60;
     private int _targetFps = 60;
-    private bool _exitRequested;
-    private bool _disposed;
+    private volatile int _uiManagedThreadId;
+    private volatile uint _uiNativeThreadId;
+    private volatile bool _exitRequested;
+    private volatile bool _disposed;
 
     static Win32PlatformHost()
     {
@@ -56,10 +90,54 @@ public sealed class Win32PlatformHost : IPlatformHost
         DetectedRefreshRateHz = Win32Native.QueryPrimaryMonitorRefreshRate();
         lock (_policyLock)
         {
+            _effectiveDisplayHz = DetectedRefreshRateHz > 0 ? DetectedRefreshRateHz : 60;
             _performanceMode = MacConfig.PerformanceMode;
             _frameRateMode = MacConfig.FrameRateMode;
             _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
             UpdateEffectiveTargetFpsLocked();
+        }
+    }
+
+    internal static int ActiveUiManagedThreadId
+    {
+        get
+        {
+            Win32PlatformHost? active = GetActiveHost();
+            if (active != null && !active._disposed && active._uiManagedThreadId != 0)
+                return active._uiManagedThreadId;
+
+            return MacDispatcher.UiThreadId ?? 0;
+        }
+    }
+
+    internal static bool TryPostToActiveUiThread(Action action)
+    {
+        if (action == null)
+            return false;
+
+        Win32PlatformHost? active = GetActiveHost();
+        if (active != null && !active._disposed)
+        {
+            active.PostToUiThread(action);
+            return true;
+        }
+
+        if (MacDispatcher.CurrentHost is Win32PlatformHost boundHost && !boundHost._disposed)
+        {
+            boundHost.PostToUiThread(action);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static Win32PlatformHost? GetActiveHost()
+    {
+        lock (ActiveHostLock)
+        {
+            if (s_activeHost != null && s_activeHost.TryGetTarget(out Win32PlatformHost? target))
+                return target;
+            return null;
         }
     }
 
@@ -118,28 +196,60 @@ public sealed class Win32PlatformHost : IPlatformHost
         if (!PlatformInfo.IsWindows)
             throw new PlatformNotSupportedException("Win32PlatformHost can only create windows on Windows.");
 
-        var effectiveOptions = platformOptions ?? new MacPlatformOptions
+        bool isFirstWindow;
+        lock (_windowsLock)
+            isFirstWindow = _windows.Count == 0 && _mainWindow == null;
+
+        MacPlatformOptions effectiveOptions;
+        if (platformOptions != null)
         {
-            PerformanceMode = MacConfig.PerformanceMode,
-            FrameRateMode = MacConfig.FrameRateMode,
-            TargetFps = MacConfig.TargetFps,
-            RenderOnDemand = MacConfig.RenderOnDemand
-        };
-
-        DetectedRefreshRateHz = Win32Native.QueryPrimaryMonitorRefreshRate();
-
-        int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(effectiveOptions.TargetFps);
-        MacFrameRateLimitMode effectiveMode =
-            effectiveOptions.FrameRateMode == MacFrameRateLimitMode.AutoVSync && normalizedFps > 0
-                ? MacFrameRateLimitMode.FixedCap
-                : effectiveOptions.FrameRateMode;
-
-        lock (_policyLock)
+            effectiveOptions = platformOptions;
+        }
+        else if (!isFirstWindow)
         {
-            _performanceMode = effectiveOptions.PerformanceMode;
-            _frameRateMode = effectiveMode;
-            _configuredTargetFps = normalizedFps;
-            UpdateEffectiveTargetFpsLocked();
+            GetActivePolicy(
+                out MacPerformanceMode activePerf,
+                out MacFrameRateLimitMode activeFpsMode,
+                out int activeConfiguredFps);
+            effectiveOptions = new MacPlatformOptions
+            {
+                PerformanceMode = activePerf,
+                FrameRateMode = activeFpsMode,
+                TargetFps = activeConfiguredFps,
+                RenderOnDemand = MacConfig.RenderOnDemand
+            };
+        }
+        else
+        {
+            effectiveOptions = new MacPlatformOptions
+            {
+                PerformanceMode = MacConfig.PerformanceMode,
+                FrameRateMode = MacConfig.FrameRateMode,
+                TargetFps = MacConfig.TargetFps,
+                RenderOnDemand = MacConfig.RenderOnDemand
+            };
+        }
+
+        // Only apply initial host-wide policy for the first (primary) window so creating secondary
+        // dialogs/windows never clobbers the live host performance or frame-rate settings.
+        if (isFirstWindow)
+        {
+            DetectedRefreshRateHz = Win32Native.QueryPrimaryMonitorRefreshRate();
+
+            int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(effectiveOptions.TargetFps);
+            MacFrameRateLimitMode effectiveMode =
+                effectiveOptions.FrameRateMode == MacFrameRateLimitMode.AutoVSync && normalizedFps > 0
+                    ? MacFrameRateLimitMode.FixedCap
+                    : effectiveOptions.FrameRateMode;
+
+            lock (_policyLock)
+            {
+                _effectiveDisplayHz = DetectedRefreshRateHz > 0 ? DetectedRefreshRateHz : 60;
+                _performanceMode = effectiveOptions.PerformanceMode;
+                _frameRateMode = effectiveMode;
+                _configuredTargetFps = normalizedFps;
+                UpdateEffectiveTargetFpsLocked();
+            }
         }
 
         if (effectiveOptions.EnablePerMonitorDpi)
@@ -171,6 +281,32 @@ public sealed class Win32PlatformHost : IPlatformHost
 
         _mainWindow = win32Main;
         _exitRequested = false;
+        _uiManagedThreadId = Thread.CurrentThread.ManagedThreadId;
+        _uiNativeThreadId = PlatformInfo.IsWindows ? GetCurrentThreadId() : 0u;
+
+        WeakReference<Win32PlatformHost>? previousActiveHost;
+        lock (ActiveHostLock)
+        {
+            previousActiveHost = s_activeHost;
+            s_activeHost = new WeakReference<Win32PlatformHost>(this);
+        }
+
+        // Ensure COM STA is initialized on the Win32 UI thread for Shell dialogs, UI Automation,
+        // ITaskbarList3, and OLE drag-and-drop. Track S_OK (0) / S_FALSE (1) so CoUninitialize()
+        // is strictly paired only when this call incremented the thread's COM refcount.
+        bool comInitialized = false;
+        if (PlatformInfo.IsWindows)
+        {
+            try
+            {
+                int hr = Win32Native.CoInitializeEx(IntPtr.Zero, Win32Native.COINIT_APARTMENTTHREADED);
+                comInitialized = hr == 0 || hr == 1;
+            }
+            catch
+            {
+                comInitialized = false;
+            }
+        }
 
         using IDisposable uiSyncContext = MacDispatcher.InstallSynchronizationContext(this);
 
@@ -256,14 +392,19 @@ public sealed class Win32PlatformHost : IPlatformHost
                     out MacFrameRateLimitMode fpsMode,
                     out int configuredFps);
 
+                long nowTicks = Stopwatch.GetTimestamp();
+                double? minWakeDelaySec = GetMinRemainingWakeDelaySeconds(
+                    nowTicks,
+                    out bool hasImmediateContinuous,
+                    out int activeDisplayHz);
+
+                UpdateEffectiveDisplayHzIfChanged(activeDisplayHz);
+
                 double frameIntervalMs = MacPerformancePolicy.GetEffectiveFrameIntervalMs(
                     perfMode,
                     fpsMode,
                     configuredFps,
-                    DetectedRefreshRateHz);
-
-                long nowTicks = Stopwatch.GetTimestamp();
-                double? minWakeDelaySec = GetMinRemainingWakeDelaySeconds(nowTicks, out bool hasImmediateContinuous);
+                    activeDisplayHz);
 
                 if (minWakeDelaySec.HasValue && minWakeDelaySec.Value <= ImmediateWakeThresholdSeconds)
                 {
@@ -281,7 +422,8 @@ public sealed class Win32PlatformHost : IPlatformHost
 
                         double? afterTimedDelaySec = GetMinRemainingWakeDelaySeconds(
                             Stopwatch.GetTimestamp(),
-                            out bool transitionedToContinuous);
+                            out bool transitionedToContinuous,
+                            out _);
                         if (transitionedToContinuous &&
                             afterTimedDelaySec.HasValue &&
                             afterTimedDelaySec.Value <= ImmediateWakeThresholdSeconds)
@@ -327,7 +469,8 @@ public sealed class Win32PlatformHost : IPlatformHost
                         {
                             double? afterDelaySec = GetMinRemainingWakeDelaySeconds(
                                 Stopwatch.GetTimestamp(),
-                                out bool stillContinuous);
+                                out bool stillContinuous,
+                                out _);
                             if (stillContinuous &&
                                 afterDelaySec.HasValue &&
                                 afterDelaySec.Value <= ImmediateWakeThresholdSeconds)
@@ -409,14 +552,60 @@ public sealed class Win32PlatformHost : IPlatformHost
             win32Main.Closed -= OnMainWindowClosed;
             DrainUiQueue();
             DisposePendingClosedWindows();
+
+            _uiNativeThreadId = 0u;
+            _uiManagedThreadId = 0;
+
+            lock (ActiveHostLock)
+            {
+                if (s_activeHost != null && s_activeHost.TryGetTarget(out Win32PlatformHost? current) && ReferenceEquals(current, this))
+                    s_activeHost = previousActiveHost;
+            }
+
+            if (comInitialized)
+            {
+                try
+                {
+                    Win32Native.CoUninitialize();
+                }
+                catch
+                {
+                    // Ignore COM teardown errors during shutdown.
+                }
+            }
         }
     }
 
     public void RequestExit()
     {
         _exitRequested = true;
-        if (PlatformInfo.IsWindows)
+        if (!PlatformInfo.IsWindows)
+            return;
+
+        int uiManagedId = _uiManagedThreadId;
+        uint uiNativeId = _uiNativeThreadId;
+
+        if (uiManagedId != 0 && Thread.CurrentThread.ManagedThreadId == uiManagedId)
+        {
             Win32Native.PostQuitMessage(0);
+            return;
+        }
+
+        // Never call PostQuitMessage on a background thread (it only targets the caller thread's queue).
+        // Enqueue PostQuitMessage onto the UI thread and wake the UI message pump safely.
+        PostToUiThread(() => Win32Native.PostQuitMessage(0));
+
+        if (uiNativeId != 0u)
+        {
+            try
+            {
+                PostThreadMessageW(uiNativeId, WmNull, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch
+            {
+                // Ignore wake failures if the UI thread has already exited.
+            }
+        }
     }
 
     public void PostToUiThread(Action action)
@@ -448,8 +637,25 @@ public sealed class Win32PlatformHost : IPlatformHost
             }
         }
 
+        bool postedWake = false;
         if (wakeHwnd != IntPtr.Zero)
-            Win32Native.PostMessageW(wakeHwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
+            postedWake = Win32Native.PostMessageW(wakeHwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
+
+        if (!postedWake && PlatformInfo.IsWindows)
+        {
+            uint uiNativeId = _uiNativeThreadId;
+            if (uiNativeId != 0u)
+            {
+                try
+                {
+                    PostThreadMessageW(uiNativeId, WmNull, IntPtr.Zero, IntPtr.Zero);
+                }
+                catch
+                {
+                    // Ignore wake failures if the UI thread has already exited.
+                }
+            }
+        }
     }
 
     public void Dispose()
@@ -458,6 +664,12 @@ public sealed class Win32PlatformHost : IPlatformHost
             return;
 
         _disposed = true;
+        lock (ActiveHostLock)
+        {
+            if (s_activeHost != null && s_activeHost.TryGetTarget(out Win32PlatformHost? current) && ReferenceEquals(current, this))
+                s_activeHost = null;
+        }
+
         List<Win32Window> toDispose;
         lock (_windowsLock)
         {
@@ -475,6 +687,7 @@ public sealed class Win32PlatformHost : IPlatformHost
         }
 
         _renderSnapshot.Clear();
+        _monitorRefreshHzCache.Clear();
         for (int i = 0; i < toDispose.Count; i++)
             toDispose[i].Dispose();
 
@@ -483,8 +696,7 @@ public sealed class Win32PlatformHost : IPlatformHost
 
     private void OnMainWindowClosed()
     {
-        _exitRequested = true;
-        Win32Native.PostQuitMessage(0);
+        RequestExit();
     }
 
     private void HandleWindowClosed(Win32Window window)
@@ -566,6 +778,19 @@ public sealed class Win32PlatformHost : IPlatformHost
         }
     }
 
+    private void UpdateEffectiveDisplayHzIfChanged(int displayHz)
+    {
+        int safeHz = MathHelper.Clamp(displayHz > 0 ? displayHz : 60, 30, 1000);
+        lock (_policyLock)
+        {
+            if (_effectiveDisplayHz == safeHz)
+                return;
+
+            _effectiveDisplayHz = safeHz;
+            UpdateEffectiveTargetFpsLocked();
+        }
+    }
+
     private void UpdateEffectiveTargetFpsLocked()
     {
         if (_frameRateMode == MacFrameRateLimitMode.Unlimited)
@@ -580,7 +805,9 @@ public sealed class Win32PlatformHost : IPlatformHost
             return;
         }
 
-        int displayHz = DetectedRefreshRateHz > 0 ? DetectedRefreshRateHz : 60;
+        int displayHz = _effectiveDisplayHz > 0
+            ? _effectiveDisplayHz
+            : (DetectedRefreshRateHz > 0 ? DetectedRefreshRateHz : 60);
         _targetFps = _performanceMode == MacPerformanceMode.PowerSaver
             ? Math.Min(displayHz, 60)
             : displayHz;
@@ -692,10 +919,15 @@ public sealed class Win32PlatformHost : IPlatformHost
         return remaining <= ImmediateWakeThresholdSeconds ? 0.0 : remaining;
     }
 
-    private double? GetMinRemainingWakeDelaySeconds(long nowTicks, out bool hasImmediateContinuous)
+    private double? GetMinRemainingWakeDelaySeconds(
+        long nowTicks,
+        out bool hasImmediateContinuous,
+        out int activeDisplayHz)
     {
         hasImmediateContinuous = false;
         double? minDelay = null;
+        int maxContinuousHz = 0;
+        int maxVisibleHz = 0;
         FillRenderSnapshot();
         try
         {
@@ -705,22 +937,90 @@ public sealed class Win32PlatformHost : IPlatformHost
                 if (w.IsClosed || !w.CanRender)
                     continue;
 
+                int windowHz = QueryWindowRefreshRateHz(w, nowTicks);
+                if (windowHz > maxVisibleHz)
+                    maxVisibleHz = windowHz;
+
                 double? delay = ComputeRemainingWakeDelaySeconds(w, nowTicks, out bool isContinuous);
                 if (!delay.HasValue)
                     continue;
 
                 if (isContinuous)
+                {
                     hasImmediateContinuous = true;
+                    if (windowHz > maxContinuousHz)
+                        maxContinuousHz = windowHz;
+                }
 
                 if (!minDelay.HasValue || delay.Value < minDelay.Value)
                     minDelay = delay.Value;
             }
 
+            activeDisplayHz = maxContinuousHz > 0
+                ? maxContinuousHz
+                : (maxVisibleHz > 0 ? maxVisibleHz : (DetectedRefreshRateHz > 0 ? DetectedRefreshRateHz : 60));
             return minDelay;
         }
         finally
         {
             _renderSnapshot.Clear();
+        }
+    }
+
+    private int QueryWindowRefreshRateHz(Win32Window window, long nowTicks)
+    {
+        int fallbackHz = DetectedRefreshRateHz > 0 ? DetectedRefreshRateHz : 60;
+        if (!PlatformInfo.IsWindows)
+            return fallbackHz;
+
+        IntPtr hwnd = window.NativeHandle;
+        if (hwnd == IntPtr.Zero)
+            return fallbackHz;
+
+        if (_monitorCacheLastResetTicks == 0 ||
+            (nowTicks - _monitorCacheLastResetTicks) / (double)Stopwatch.Frequency >= MonitorRefreshCacheTtlSeconds)
+        {
+            _monitorRefreshHzCache.Clear();
+            _monitorCacheLastResetTicks = nowTicks;
+        }
+
+        try
+        {
+            IntPtr hMonitor = Win32Native.MonitorFromWindow(hwnd, Win32Native.MONITOR_DEFAULTTONEAREST);
+            if (hMonitor == IntPtr.Zero)
+                return fallbackHz;
+
+            if (_monitorRefreshHzCache.TryGetValue(hMonitor, out int cachedHz))
+                return cachedHz;
+
+            int resolvedHz = fallbackHz;
+            var monitorInfo = new MONITORINFOEXW
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFOEXW)),
+                szDevice = string.Empty
+            };
+
+            if (GetMonitorInfoExW(hMonitor, ref monitorInfo) &&
+                !string.IsNullOrEmpty(monitorInfo.szDevice))
+            {
+                var devMode = new Win32Native.DEVMODEW
+                {
+                    dmSize = (ushort)Marshal.SizeOf(typeof(Win32Native.DEVMODEW))
+                };
+
+                if (Win32Native.EnumDisplaySettingsW(monitorInfo.szDevice, Win32Native.ENUM_CURRENT_SETTINGS, ref devMode) &&
+                    devMode.dmDisplayFrequency > 1)
+                {
+                    resolvedHz = MathHelper.Clamp((int)devMode.dmDisplayFrequency, 30, 1000);
+                }
+            }
+
+            _monitorRefreshHzCache[hMonitor] = resolvedHz;
+            return resolvedHz;
+        }
+        catch
+        {
+            return fallbackHz;
         }
     }
 

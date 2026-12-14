@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
 
@@ -205,6 +206,12 @@ public static class MacBindableExtensions
             {
                 syncing = false;
             }
+
+            string currentSource = getter(source) ?? string.Empty;
+            if (!string.Equals(textField.Text, currentSource, StringComparison.Ordinal))
+            {
+                SyncToControl();
+            }
         };
 
         textField.TextChanged += onControlChanged;
@@ -262,6 +269,12 @@ public static class MacBindableExtensions
             finally
             {
                 syncing = false;
+            }
+
+            string currentSource = getter(source) ?? string.Empty;
+            if (!string.Equals(textArea.Text, currentSource, StringComparison.Ordinal))
+            {
+                SyncToControl();
             }
         };
 
@@ -321,6 +334,11 @@ public static class MacBindableExtensions
             {
                 syncing = false;
             }
+
+            if (checkBox.IsChecked != getter(source))
+            {
+                SyncToControl();
+            }
         };
 
         checkBox.CheckedChanged += onChanged;
@@ -379,6 +397,11 @@ public static class MacBindableExtensions
             {
                 syncing = false;
             }
+
+            if (toggleSwitch.IsOn != getter(source))
+            {
+                SyncToControl();
+            }
         };
 
         toggleSwitch.Toggled += onToggled;
@@ -436,6 +459,11 @@ public static class MacBindableExtensions
             finally
             {
                 syncing = false;
+            }
+
+            if (!MathHelper.Approximately(slider.Value, getter(source)))
+            {
+                SyncToControl();
             }
         };
 

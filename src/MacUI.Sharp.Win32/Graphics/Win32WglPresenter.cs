@@ -30,6 +30,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
     private volatile int _desiredPerformanceMode;
     private MacPerformanceMode _appliedPerformanceMode;
     private SkiaMacCanvas? _activeCanvas;
+    private bool _needsSurfaceReset;
     private bool _disposed;
 
     private Win32WglPresenter(
@@ -63,9 +64,11 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
     public RenderBackendType BackendType => RenderBackendType.Wgl;
     public string RendererDescription { get; }
-    public bool SupportsPreservedBackBuffer => !_disposed && _surfaceHost.SupportsPreservedBackBuffer;
-    public bool IsRetainedGpuLayerActive => !_disposed && _surfaceHost.IsRetainedGpuLayerActive;
-    public long GpuResourceCacheBytes => _disposed ? 0L : _surfaceHost.GpuResourceCacheBytes;
+    public bool NeedsSurfaceReset => _needsSurfaceReset || (!_disposed && _surfaceHost.IsGpuContextLost);
+    public bool IsContextLost => NeedsSurfaceReset;
+    public bool SupportsPreservedBackBuffer => !_disposed && !NeedsSurfaceReset && _surfaceHost.SupportsPreservedBackBuffer;
+    public bool IsRetainedGpuLayerActive => !_disposed && !NeedsSurfaceReset && _surfaceHost.IsRetainedGpuLayerActive;
+    public long GpuResourceCacheBytes => _disposed || NeedsSurfaceReset ? 0L : _surfaceHost.GpuResourceCacheBytes;
 
     public static (Win32WglPresenter? Presenter, string Description, string? FailureReason) TryCreate(
         IntPtr hwnd,
@@ -86,6 +89,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
         IntPtr hdc = IntPtr.Zero;
         IntPtr hglrc = IntPtr.Zero;
+        bool contextMadeCurrent = false;
         GRGlInterface? glInterface = null;
         SkiaSurfaceHost? surfaceHost = null;
 
@@ -121,6 +125,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
             if (!Win32Native.wglMakeCurrent(hdc, hglrc))
                 return Cleanup("wglMakeCurrent failed.");
+            contextMadeCurrent = true;
 
             IntPtr rendererPtr = Win32Native.glGetString(Win32Native.GL_RENDERER);
             string renderer = rendererPtr != IntPtr.Zero ? (Marshal.PtrToStringAnsi(rendererPtr) ?? "OpenGL") : "OpenGL";
@@ -145,7 +150,8 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
                 safeH,
                 samples: 0,
                 stencilBits: 8,
-                enableRetainedLayer: true);
+                enableRetainedLayer: true,
+                requiresPerPixelAlpha: false);
             if (surfaceHost == null)
                 return Cleanup("SkiaSurfaceHost.TryCreateGl failed for WGL context.");
 
@@ -161,7 +167,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
                 options.PerformanceMode,
                 initialFpsMode,
                 normalizedFps,
-                Win32Native.QueryPrimaryMonitorRefreshRate());
+                Win32Native.QueryMonitorRefreshRate(hwnd));
             TryApplySwapInterval(wglSwapInterval, initialVsync);
 
             IntPtr versionPtr = Win32Native.glGetString(Win32Native.GL_VERSION);
@@ -190,16 +196,29 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
         (Win32WglPresenter?, string, string?) Cleanup(string reason)
         {
-            surfaceHost?.Dispose();
+            bool windowAlive = hwnd != IntPtr.Zero && Win32Native.IsWindow(hwnd);
+            bool madeCurrent = false;
+            if (surfaceHost != null)
+            {
+                madeCurrent = windowAlive &&
+                              hdc != IntPtr.Zero &&
+                              hglrc != IntPtr.Zero &&
+                              Win32Native.wglMakeCurrent(hdc, hglrc);
+                if (!madeCurrent)
+                    surfaceHost.AbandonGpuContext();
+                surfaceHost.Dispose();
+            }
+
             glInterface?.Dispose();
 
             if (hglrc != IntPtr.Zero)
             {
-                Win32Native.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero);
+                if (madeCurrent || (surfaceHost == null && contextMadeCurrent))
+                    Win32Native.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero);
                 Win32Native.wglDeleteContext(hglrc);
             }
 
-            if (hdc != IntPtr.Zero)
+            if (hdc != IntPtr.Zero && windowAlive)
                 Win32Native.ReleaseDC(hwnd, hdc);
 
             return (null, string.Empty, reason);
@@ -208,14 +227,18 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
     public IMacCanvas? BeginFrame(int pixelWidth, int pixelHeight, float dpiScale)
     {
-        if (_disposed)
+        if (_disposed || NeedsSurfaceReset)
             return null;
 
         int safeW = Math.Max(1, pixelWidth);
         int safeH = Math.Max(1, pixelHeight);
 
         if (!Win32Native.wglMakeCurrent(_hdc, _hglrc))
+        {
+            if (_hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+                MarkContextLost();
             return null;
+        }
 
         ApplyPendingContextStateOnCurrentThread();
 
@@ -223,10 +246,22 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
         {
             _width = safeW;
             _height = safeH;
-            _surfaceHost.Resize(safeW, safeH, 0);
+            try
+            {
+                _surfaceHost.Resize(safeW, safeH, 0);
+            }
+            catch
+            {
+                MarkContextLost();
+                return null;
+            }
         }
 
-        Win32Native.glViewport(0, 0, safeW, safeH);
+        if (_surfaceHost.IsGpuContextLost)
+        {
+            MarkContextLost();
+            return null;
+        }
 
         _activeCanvas = _surfaceHost.BorrowCanvas();
         SKCanvas nativeCanvas = _activeCanvas.NativeCanvas;
@@ -251,9 +286,22 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
             _activeCanvas = null;
         }
 
+        if (NeedsSurfaceReset)
+            return;
+
+        if (!Win32Native.wglMakeCurrent(_hdc, _hglrc))
+        {
+            if (_hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+                MarkContextLost();
+            return;
+        }
+
         _surfaceHost.Flush();
-        Win32Native.glFlush();
-        Win32Native.SwapBuffers(_hdc);
+        if (!Win32Native.SwapBuffers(_hdc))
+        {
+            if (_hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+                MarkContextLost();
+        }
     }
 
     public void ApplyPerformanceMode(MacPerformanceMode mode)
@@ -262,13 +310,15 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
             return;
 
         _desiredPerformanceMode = (int)mode;
-        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (Environment.CurrentManagedThreadId != _ownerThreadId || NeedsSurfaceReset)
             return;
 
         if (_appliedPerformanceMode == mode)
             return;
 
-        Win32Native.wglMakeCurrent(_hdc, _hglrc);
+        if (!Win32Native.wglMakeCurrent(_hdc, _hglrc))
+            return;
+
         _surfaceHost.ApplyPerformanceMode(mode);
         _appliedPerformanceMode = mode;
     }
@@ -279,7 +329,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
             return;
 
         _desiredVsyncEnabled = enabled;
-        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (Environment.CurrentManagedThreadId != _ownerThreadId || NeedsSurfaceReset)
             return;
 
         if (_appliedVsyncEnabled == enabled)
@@ -300,7 +350,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
     public void PurgeIdleResources()
     {
-        if (_disposed || Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (_disposed || NeedsSurfaceReset || Environment.CurrentManagedThreadId != _ownerThreadId)
             return;
 
         if (Win32Native.wglMakeCurrent(_hdc, _hglrc))
@@ -326,7 +376,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
     public void Resize(int pixelWidth, int pixelHeight)
     {
-        if (_disposed)
+        if (_disposed || NeedsSurfaceReset)
             return;
 
         int safeW = Math.Max(1, pixelWidth);
@@ -334,15 +384,34 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
         if (safeW == _width && safeH == _height)
             return;
 
-        _width = safeW;
-        _height = safeH;
         if (Win32Native.wglMakeCurrent(_hdc, _hglrc))
-            _surfaceHost.Resize(safeW, safeH, 0);
+        {
+            try
+            {
+                _surfaceHost.Resize(safeW, safeH, 0);
+                _width = safeW;
+                _height = safeH;
+            }
+            catch
+            {
+                MarkContextLost();
+            }
+        }
+    }
+
+    private void MarkContextLost()
+    {
+        if (_needsSurfaceReset)
+            return;
+
+        _needsSurfaceReset = true;
+        if (!_disposed)
+            _surfaceHost.AbandonGpuContext();
     }
 
     internal SKImage? TryCaptureGpuRasterSnapshot(int pixelWidth, int pixelHeight, Action<IMacCanvas> renderAction)
     {
-        if (_disposed || renderAction == null || pixelWidth <= 0 || pixelHeight <= 0)
+        if (_disposed || NeedsSurfaceReset || renderAction == null || pixelWidth <= 0 || pixelHeight <= 0)
             return null;
 
         GRContext? grContext = _surfaceHost.GrContext;
@@ -394,12 +463,30 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
         _disposed = true;
         _activeCanvas = null;
-        Win32Native.wglMakeCurrent(_hdc, _hglrc);
+
+        bool windowAlive = _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd);
+        bool madeCurrent = windowAlive &&
+                           !_needsSurfaceReset &&
+                           _hdc != IntPtr.Zero &&
+                           _hglrc != IntPtr.Zero &&
+                           Win32Native.wglMakeCurrent(_hdc, _hglrc);
+        if (!madeCurrent)
+        {
+            // Abandon Skia's GPU context before disposing so Skia never issues GL delete commands
+            // against another open window's active WGL context.
+            _surfaceHost.AbandonGpuContext();
+        }
+
         _surfaceHost.Dispose();
         _glInterface.Dispose();
-        Win32Native.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero);
-        Win32Native.wglDeleteContext(_hglrc);
-        if (_hdc != IntPtr.Zero)
+
+        if (madeCurrent)
+            Win32Native.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero);
+
+        if (_hglrc != IntPtr.Zero)
+            Win32Native.wglDeleteContext(_hglrc);
+
+        if (_hdc != IntPtr.Zero && windowAlive)
             Win32Native.ReleaseDC(_hwnd, _hdc);
     }
 

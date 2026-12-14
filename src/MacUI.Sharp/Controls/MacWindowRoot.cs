@@ -473,6 +473,9 @@ public class MacWindowRoot : MacElement
     {
         if (overlay == null) throw new ArgumentNullException(nameof(overlay));
 
+        PopupLayer.DismissAllLightDismiss();
+        PointerRouter.CancelCapture();
+
         // Immediately cancel any fading-out overlay before presenting a new one.
         CancelExitingOverlay();
 
@@ -490,13 +493,23 @@ public class MacWindowRoot : MacElement
 
         if (overlay is MacAlertDialog alert)
         {
-            Action onDismiss = DismissOverlay;
+            alert.ResetDismissState();
+            Action onDismiss = () =>
+            {
+                if (ReferenceEquals(_activeOverlay, alert))
+                    DismissOverlay();
+            };
             alert.Dismissed += onDismiss;
             _detachOverlayDismiss = () => alert.Dismissed -= onDismiss;
         }
         else if (overlay is MacSheet sheet)
         {
-            Action onDismiss = DismissOverlay;
+            sheet.ResetDismissState();
+            Action onDismiss = () =>
+            {
+                if (ReferenceEquals(_activeOverlay, sheet))
+                    DismissOverlay();
+            };
             sheet.DismissRequested += onDismiss;
             _detachOverlayDismiss = () => sheet.DismissRequested -= onDismiss;
         }
@@ -518,6 +531,7 @@ public class MacWindowRoot : MacElement
         }
 
         FocusManager.ClearFocus();
+        FocusManager.ValidateFocus(this);
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -529,6 +543,9 @@ public class MacWindowRoot : MacElement
     {
         if (_activeOverlay == null)
             return;
+
+        PopupLayer.DismissAllLightDismiss();
+        PointerRouter.CancelCapture();
 
         _detachOverlayDismiss?.Invoke();
         _detachOverlayDismiss = null;
@@ -557,8 +574,38 @@ public class MacWindowRoot : MacElement
         }
 
         FocusManager.ClearFocus();
+        FocusManager.ValidateFocus(this);
         InvalidateMeasure();
         InvalidateVisual();
+    }
+
+    private void RequestDismissActiveOverlay(bool fromEscape)
+    {
+        MacElement? overlay = _activeOverlay;
+        if (overlay == null)
+            return;
+
+        if (overlay is MacAlertDialog alert)
+        {
+            if (fromEscape)
+                alert.TriggerEscapeDismiss();
+            else
+                alert.RequestDismiss();
+
+            if (ReferenceEquals(_activeOverlay, overlay))
+                DismissOverlay();
+        }
+        else if (overlay is MacSheet sheet)
+        {
+            sheet.RequestDismiss();
+
+            if (ReferenceEquals(_activeOverlay, overlay))
+                DismissOverlay();
+        }
+        else
+        {
+            DismissOverlay();
+        }
     }
 
     /// <summary>
@@ -683,6 +730,22 @@ public class MacWindowRoot : MacElement
     }
 
     /// <summary>
+    /// Detaches this window root from its currently attached <see cref="IPlatformWindow"/> (if any),
+    /// unsubscribing all event and capability handlers and clearing window callbacks.
+    /// Safe to call multiple times.
+    /// </summary>
+    public void DetachPlatformWindow()
+    {
+        Action? detach = _detachWindowHandlers;
+        _detachWindowHandlers = null;
+        detach?.Invoke();
+
+        _attachedWindow = null;
+        _lastReportedImeRect = null;
+        PointerRouter.CancelCapture();
+    }
+
+    /// <summary>
     /// Binds this window root to a native desktop <see cref="IPlatformWindow"/> (Win32 or Linux X11),
     /// connecting render frames, custom chrome hit-testing, traffic lights, pointer/keyboard input, and cursor updates.
     /// </summary>
@@ -690,8 +753,7 @@ public class MacWindowRoot : MacElement
     {
         if (window == null) throw new ArgumentNullException(nameof(window));
 
-        _detachWindowHandlers?.Invoke();
-        _detachWindowHandlers = null;
+        DetachPlatformWindow();
 
         _attachedWindow = window;
         _lastReportedImeRect = null;
@@ -740,6 +802,26 @@ public class MacWindowRoot : MacElement
             perfWin.NextWakeDelayProvider = GetNextAnimationWakeDelaySeconds;
             perfWin.ApplyPerformanceMode(MacConfig.PerformanceMode);
             perfWin.ApplyFrameRatePolicy(MacConfig.FrameRateMode, MacConfig.TargetFps);
+        }
+
+        if (window is IImeCompositionCapability imeCap)
+        {
+            imeCap.SupportsInlineImeCompositionProvider = () =>
+            {
+                FocusManager.ValidateFocus(this);
+                return FocusManager.FocusedElement?.SupportsInlineImeComposition == true;
+            };
+        }
+
+        Action? onCaptureLost = null;
+        if (window is IPointerCaptureLossCapability captureCap)
+        {
+            onCaptureLost = () =>
+            {
+                PointerRouter.CancelCapture();
+                InvalidateVisual();
+            };
+            captureCap.PointerCaptureLost += onCaptureLost;
         }
 
         Action<IMacCanvas, MacSize, float> onRenderFrame = (canvas, size, _) =>
@@ -793,21 +875,35 @@ public class MacWindowRoot : MacElement
         Action<MacPointerEventArgs> onMove = e => PointerRouter.RouteMove(this, e);
         Action<MacPointerEventArgs> onPress = e =>
         {
-            if (PopupLayer.HasOpenPopups)
+            bool clickedPopupContent = false;
+            if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
             {
                 MacElement? popupHit = PopupLayer.HitTest(e.Position);
-                if (popupHit == null)
+                clickedPopupContent = popupHit != null && !ReferenceEquals(popupHit, PopupLayer);
+                if (!clickedPopupContent)
                 {
-                    PopupLayer.OnPointerPressed(e);
-                    if (e.Handled)
+                    // Click landed outside all open popup contents (null or PopupLayer light-dismiss backdrop).
+                    // Dismiss light-dismiss popups FIRST and consume the click cleanly without dismissing _activeOverlay.
+                    if (PopupLayer.HandlePointerPressed(e.Position))
+                    {
+                        PointerRouter.CancelCapture();
+                        e.Handled = true;
+                        SyncImeCaretRect();
                         return;
+                    }
+                }
+                else
+                {
+                    // Click landed inside a lower nested popup; dismiss light-dismiss popups stacked above it
+                    // before RoutePress runs (in case the clicked item sets e.Handled = true).
+                    PopupLayer.TrimLightDismissPopupsAbove(e.Position);
                 }
             }
 
-            if (_activeOverlay != null && !_activeOverlay.Bounds.Contains(e.Position))
+            if (!clickedPopupContent && _activeOverlay != null && !_activeOverlay.Bounds.Contains(e.Position))
             {
                 if (DismissOverlayOnBackdropClick && _activeOverlay is not MacAlertDialog)
-                    DismissOverlay();
+                    RequestDismissActiveOverlay(fromEscape: false);
                 e.Handled = true;
                 return;
             }
@@ -824,18 +920,29 @@ public class MacWindowRoot : MacElement
             HandleKeyDown(e);
             SyncImeCaretRect();
         };
-        Action<MacKeyEventArgs> onKeyUp = e => FocusManager.FocusedElement?.OnKeyUp(e);
+        Action<MacKeyEventArgs> onKeyUp = e =>
+        {
+            if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
+                FocusManager.FocusedElement?.OnKeyUp(e);
+        };
         Action<MacTextInputEventArgs> onTextInput = e =>
         {
-            FocusManager.FocusedElement?.OnTextInput(e);
+            if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
+                FocusManager.FocusedElement?.OnTextInput(e);
             SyncImeCaretRect();
         };
         Action<MacImeCompositionEventArgs> onImeComposition = e =>
         {
-            FocusManager.FocusedElement?.OnImeComposition(e);
+            if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
+                FocusManager.FocusedElement?.OnImeComposition(e);
             SyncImeCaretRect();
         };
-        Action<bool> onActivation = active => IsWindowActive = active;
+        Action<bool> onActivation = active =>
+        {
+            IsWindowActive = active;
+            if (!active)
+                PointerRouter.CancelCapture();
+        };
         Action<MacWindowClosingEventArgs> onClosing = e => Closing?.Invoke(e);
         Action<MacFileDropEventArgs> onFilesDropped = HandleFilesDropped;
         Action<MacThemeMode> onSystemThemeChanged = mode =>
@@ -843,6 +950,7 @@ public class MacWindowRoot : MacElement
             if (MacConfig.FollowSystemTheme)
                 MacConfig.SetDarkMode(mode == MacThemeMode.Dark);
         };
+        Action onClosed = DetachPlatformWindow;
 
         window.RenderFrame += onRenderFrame;
         window.Resized += onResized;
@@ -859,6 +967,7 @@ public class MacWindowRoot : MacElement
         window.Closing += onClosing;
         window.FilesDropped += onFilesDropped;
         window.SystemThemeChanged += onSystemThemeChanged;
+        window.Closed += onClosed;
 
         _detachWindowHandlers = () =>
         {
@@ -873,6 +982,10 @@ public class MacWindowRoot : MacElement
             window.HasPendingRenderCallback = null;
             if (window is IPerformanceWindowCapability detachPerfWin)
                 detachPerfWin.NextWakeDelayProvider = null;
+            if (window is IImeCompositionCapability detachImeCap)
+                detachImeCap.SupportsInlineImeCompositionProvider = null;
+            if (window is IPointerCaptureLossCapability detachCaptureCap && onCaptureLost != null)
+                detachCaptureCap.PointerCaptureLost -= onCaptureLost;
             window.AccessibilityProvider = null;
             window.RenderFrame -= onRenderFrame;
             window.Resized -= onResized;
@@ -889,6 +1002,7 @@ public class MacWindowRoot : MacElement
             window.Closing -= onClosing;
             window.FilesDropped -= onFilesDropped;
             window.SystemThemeChanged -= onSystemThemeChanged;
+            window.Closed -= onClosed;
 
             if (ReferenceEquals(_attachedWindow, window))
                 _attachedWindow = null;
@@ -1003,6 +1117,8 @@ public class MacWindowRoot : MacElement
 
         if (hadLayoutPass || resized)
             _dirtyTracker.MarkFullDirty();
+
+        FocusManager.ValidateFocus(this);
 
         MacRect viewportRect = new(0f, 0f, viewportSize.Width, viewportSize.Height);
         MacRect? rawDirty = _dirtyTracker.ConsumeDirtyRect(viewportSize);
@@ -1418,6 +1534,12 @@ public class MacWindowRoot : MacElement
         if (window == null)
             return;
 
+        if (!FocusManager.ValidateFocus(this))
+        {
+            _lastReportedImeRect = null;
+            return;
+        }
+
         MacRect? caretRect = FocusManager.FocusedElement?.GetImeCaretRect();
         if (!caretRect.HasValue)
         {
@@ -1588,8 +1710,17 @@ public class MacWindowRoot : MacElement
                 return;
         }
 
+        FocusManager.ValidateFocus(this);
+
+        MacElement? focused = FocusManager.FocusedElement;
+        if (focused != null && IsFocusedElementInActiveInputScope(focused))
+        {
+            focused.OnKeyDown(e);
+            FocusManager.ValidateFocus(this);
+        }
+
         bool hasCommandModifier = (e.Modifiers & (MacKeyModifiers.Control | MacKeyModifiers.Alt | MacKeyModifiers.Meta)) != 0;
-        if (e.Key == MacKey.Tab && !hasCommandModifier)
+        if (!e.Handled && e.Key == MacKey.Tab && !hasCommandModifier)
         {
             MacElement focusScope = _activeOverlay ?? (MacElement)this;
             bool shift = (e.Modifiers & MacKeyModifiers.Shift) != 0;
@@ -1601,19 +1732,14 @@ public class MacWindowRoot : MacElement
             return;
         }
 
-        FocusManager.FocusedElement?.OnKeyDown(e);
-
-        if (FocusManager.FocusedElement != null && !FocusManager.FocusedElement.IsFocused)
-        {
-            FocusManager.ClearFocus();
-        }
-
         if (!e.Handled && _activeOverlay != null)
         {
-            _activeOverlay.OnKeyDown(e);
+            if (!ReferenceEquals(focused, _activeOverlay))
+                _activeOverlay.OnKeyDown(e);
+
             if (!e.Handled && e.Key == MacKey.Escape)
             {
-                DismissOverlay();
+                RequestDismissActiveOverlay(fromEscape: true);
                 e.Handled = true;
             }
         }
@@ -1629,10 +1755,37 @@ public class MacWindowRoot : MacElement
         }
     }
 
+    private bool IsFocusedElementInActiveInputScope(MacElement? element)
+    {
+        if (element == null)
+            return false;
+
+        if (_activeOverlay == null)
+            return true;
+
+        return IsDescendantOrSelf(element, _activeOverlay) || IsDescendantOrSelf(element, PopupLayer);
+    }
+
+    private static bool IsDescendantOrSelf(MacElement? element, MacElement ancestor)
+    {
+        MacElement? current = element;
+        while (current != null)
+        {
+            if (ReferenceEquals(current, ancestor))
+                return true;
+            current = current.Parent;
+        }
+
+        return false;
+    }
+
     private static bool IsTextInputFocused(MacElement? element)
     {
         if (element == null)
             return false;
+
+        if (element.IsAcceptingTextInput)
+            return true;
 
         if (element is MacKeyRecorder recorder)
             return recorder.IsRecording;
@@ -1666,7 +1819,7 @@ public class MacWindowRoot : MacElement
             if (bottom) return MacHitTestResult.ResizeBottom;
         }
 
-        if (_activeOverlay == null && TitleBar.IsPointInDraggableCaption(point))
+        if (_activeOverlay == null && !PopupLayer.HasOpenPopups && TitleBar.IsPointInDraggableCaption(point))
             return MacHitTestResult.Caption;
 
         return MacHitTestResult.Client;

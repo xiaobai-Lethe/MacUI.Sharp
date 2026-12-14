@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -825,6 +826,16 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// </summary>
     public const int DefaultMaxEntries = 64;
 
+    /// <summary>
+    /// Maximum number of evicted unleased filters retained per filter category in the
+    /// deferred-retirement grace queue before oldest retired instances are deterministically disposed.
+    /// </summary>
+    public const int DefaultMaxDeferredRetirements = 64;
+
+    private const long DeferredRetirementGraceMs = 2000;
+    private static readonly long DeferredRetirementGraceTicks =
+        Math.Max(1L, (Stopwatch.Frequency * DeferredRetirementGraceMs) / 1000L);
+
     private const float MinBlurImageSigma = 0.5f;
     private const float MaxBlurImageSigma = 80f;
     private const float BlurImageQuantizationScale = 2f;
@@ -842,8 +853,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
     private readonly object _sync = new();
     private readonly Dictionary<BlurImageFilterKey, LinkedListNode<ImageFilterEntry>> _imageFilterEntries = new();
     private readonly LinkedList<ImageFilterEntry> _imageFilterLru = new();
+    private readonly Queue<RetiredImageFilter> _retiredImageFilters = new();
     private readonly Dictionary<int, LinkedListNode<MaskFilterEntry>> _maskFilterEntries = new();
     private readonly LinkedList<MaskFilterEntry> _maskFilterLru = new();
+    private readonly Queue<RetiredMaskFilter> _retiredMaskFilters = new();
     private readonly int _maxEntries;
     private readonly bool _isSharedInstance;
     private long _cacheHits;
@@ -918,10 +931,27 @@ public sealed class SkiaBlurFilterCache : IDisposable
     public long CacheMisses => Interlocked.Read(ref _cacheMisses);
 
     /// <summary>
+    /// Gets the total number of evicted unleased filters currently awaiting deferred disposal.
+    /// </summary>
+    public int DeferredRetirementCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _retiredImageFilters.Count + _retiredMaskFilters.Count;
+            }
+        }
+    }
+
+    /// <summary>
     /// Retrieves or builds a cached Gaussian blur <see cref="SKImageFilter"/> quantized to 0.5px sigma steps
     /// (clamped to <c>0.5..80</c>). When <paramref name="downsampled"/> is <see langword="true"/>, builds a
     /// half-resolution downsampled blur chain (<c>Scale(0.5) -&gt; Blur(sigma * 0.5) -&gt; Scale(2.0)</c>)
     /// for ~4x fewer fragment samples with translation-invariant backdrop alignment.
+    /// Prefer <see cref="WithBlurImageFilter"/> to hold a deterministic cache lease across concurrent LRU
+    /// evictions; filters returned here are safeguarded by a bounded deferred-retirement grace queue to avoid
+    /// immediate use-after-dispose during active draws.
     /// Callers MUST NOT dispose the returned filter.
     /// </summary>
     public SKImageFilter? GetOrCreateBlurImageFilter(float sigma, bool downsampled)
@@ -958,6 +988,9 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// <summary>
     /// Retrieves or builds a cached Gaussian <see cref="SKMaskFilter"/> quantized to 0.25px sigma steps
     /// (clamped to <c>0.25..80</c>).
+    /// Prefer <see cref="WithMaskBlurFilter"/> to hold a deterministic cache lease across concurrent LRU
+    /// evictions; filters returned here are safeguarded by a bounded deferred-retirement grace queue to avoid
+    /// immediate use-after-dispose during active draws.
     /// Callers MUST NOT dispose the returned filter.
     /// </summary>
     public SKMaskFilter? GetOrCreateMaskBlurFilter(float sigma)
@@ -972,6 +1005,30 @@ public sealed class SkiaBlurFilterCache : IDisposable
             qSigma,
             acquireLease: false);
         return entry?.Filter;
+    }
+
+    /// <summary>
+    /// Disposes all evicted unleased blur filters currently held in the deferred-retirement grace queues.
+    /// Safe to invoke when idle between frames to promptly reclaim native handles.
+    /// </summary>
+    public int TrimRetired()
+    {
+        List<SKImageFilter>? imageFiltersToDispose = null;
+        List<SKMaskFilter>? maskFiltersToDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || (_retiredImageFilters.Count == 0 && _retiredMaskFilters.Count == 0))
+            {
+                return 0;
+            }
+
+            DrainAllRetiredLocked(ref imageFiltersToDispose, ref maskFiltersToDispose);
+        }
+
+        DisposeImageFilters(imageFiltersToDispose);
+        DisposeMaskFilters(maskFiltersToDispose);
+        return (imageFiltersToDispose?.Count ?? 0) + (maskFiltersToDispose?.Count ?? 0);
     }
 
     /// <summary>
@@ -1095,6 +1152,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
                 {
                     existingNode.Value.ActiveLeases++;
                 }
+                else
+                {
+                    existingNode.Value.AccessedWithoutLease = true;
+                }
 
                 Interlocked.Increment(ref _cacheHits);
                 return existingNode.Value;
@@ -1126,6 +1187,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
                 {
                     racedNode.Value.ActiveLeases++;
                 }
+                else
+                {
+                    racedNode.Value.AccessedWithoutLease = true;
+                }
 
                 resultEntry = racedNode.Value;
             }
@@ -1133,26 +1198,24 @@ public sealed class SkiaBlurFilterCache : IDisposable
             {
                 var entry = new ImageFilterEntry(key, built)
                 {
-                    ActiveLeases = acquireLease ? 1 : 0
+                    ActiveLeases = acquireLease ? 1 : 0,
+                    AccessedWithoutLease = !acquireLease
                 };
                 var node = new LinkedListNode<ImageFilterEntry>(entry);
                 _imageFilterLru.AddFirst(node);
                 _imageFilterEntries[key] = node;
                 resultEntry = entry;
 
+                long nowTicks = Stopwatch.GetTimestamp();
                 while (_imageFilterEntries.Count > _maxEntries && _imageFilterLru.Last is not null)
                 {
                     LinkedListNode<ImageFilterEntry> oldest = _imageFilterLru.Last;
                     _imageFilterLru.RemoveLast();
                     _imageFilterEntries.Remove(oldest.Value.Key);
-
-                    SKImageFilter? toDispose = MarkImageEntryEvictedLocked(oldest.Value);
-                    if (toDispose is not null)
-                    {
-                        evicted ??= new List<SKImageFilter>();
-                        evicted.Add(toDispose);
-                    }
+                    RetireImageEntryLocked(oldest.Value, nowTicks, allowDefer: true, ref evicted);
                 }
+
+                DrainExpiredImageFiltersLocked(nowTicks, ref evicted);
             }
         }
 
@@ -1181,6 +1244,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
                 if (acquireLease)
                 {
                     existingNode.Value.ActiveLeases++;
+                }
+                else
+                {
+                    existingNode.Value.AccessedWithoutLease = true;
                 }
 
                 Interlocked.Increment(ref _cacheHits);
@@ -1213,6 +1280,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
                 {
                     racedNode.Value.ActiveLeases++;
                 }
+                else
+                {
+                    racedNode.Value.AccessedWithoutLease = true;
+                }
 
                 resultEntry = racedNode.Value;
             }
@@ -1220,26 +1291,24 @@ public sealed class SkiaBlurFilterCache : IDisposable
             {
                 var entry = new MaskFilterEntry(sigmaQuarterPx, built)
                 {
-                    ActiveLeases = acquireLease ? 1 : 0
+                    ActiveLeases = acquireLease ? 1 : 0,
+                    AccessedWithoutLease = !acquireLease
                 };
                 var node = new LinkedListNode<MaskFilterEntry>(entry);
                 _maskFilterLru.AddFirst(node);
                 _maskFilterEntries[sigmaQuarterPx] = node;
                 resultEntry = entry;
 
+                long nowTicks = Stopwatch.GetTimestamp();
                 while (_maskFilterEntries.Count > _maxEntries && _maskFilterLru.Last is not null)
                 {
                     LinkedListNode<MaskFilterEntry> oldest = _maskFilterLru.Last;
                     _maskFilterLru.RemoveLast();
                     _maskFilterEntries.Remove(oldest.Value.Key);
-
-                    SKMaskFilter? toDispose = MarkMaskEntryEvictedLocked(oldest.Value);
-                    if (toDispose is not null)
-                    {
-                        evicted ??= new List<SKMaskFilter>();
-                        evicted.Add(toDispose);
-                    }
+                    RetireMaskEntryLocked(oldest.Value, nowTicks, allowDefer: true, ref evicted);
                 }
+
+                DrainExpiredMaskFiltersLocked(nowTicks, ref evicted);
             }
         }
 
@@ -1256,7 +1325,7 @@ public sealed class SkiaBlurFilterCache : IDisposable
 
     private void ReleaseImageFilterLease(ImageFilterEntry entry)
     {
-        SKImageFilter? toDispose = null;
+        List<SKImageFilter>? toDispose = null;
 
         lock (_sync)
         {
@@ -1268,16 +1337,24 @@ public sealed class SkiaBlurFilterCache : IDisposable
             if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
             {
                 entry.Disposed = true;
-                toDispose = entry.Filter;
+                if (!_disposed && entry.AccessedWithoutLease)
+                {
+                    EnqueueRetiredImageFilterLocked(entry.Filter, Stopwatch.GetTimestamp(), ref toDispose);
+                }
+                else
+                {
+                    toDispose ??= new List<SKImageFilter>(1);
+                    toDispose.Add(entry.Filter);
+                }
             }
         }
 
-        toDispose?.Dispose();
+        DisposeImageFilters(toDispose);
     }
 
     private void ReleaseMaskFilterLease(MaskFilterEntry entry)
     {
-        SKMaskFilter? toDispose = null;
+        List<SKMaskFilter>? toDispose = null;
 
         lock (_sync)
         {
@@ -1289,27 +1366,32 @@ public sealed class SkiaBlurFilterCache : IDisposable
             if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
             {
                 entry.Disposed = true;
-                toDispose = entry.Filter;
+                if (!_disposed && entry.AccessedWithoutLease)
+                {
+                    EnqueueRetiredMaskFilterLocked(entry.Filter, Stopwatch.GetTimestamp(), ref toDispose);
+                }
+                else
+                {
+                    toDispose ??= new List<SKMaskFilter>(1);
+                    toDispose.Add(entry.Filter);
+                }
             }
         }
 
-        toDispose?.Dispose();
+        DisposeMaskFilters(toDispose);
     }
 
     private void CollectAllForDisposalLocked(
         ref List<SKImageFilter>? imageFilters,
         ref List<SKMaskFilter>? maskFilters)
     {
+        long nowTicks = Stopwatch.GetTimestamp();
+
         if (_imageFilterLru.Count > 0)
         {
-            imageFilters = new List<SKImageFilter>(_imageFilterLru.Count);
             foreach (ImageFilterEntry entry in _imageFilterLru)
             {
-                SKImageFilter? f = MarkImageEntryEvictedLocked(entry);
-                if (f is not null)
-                {
-                    imageFilters.Add(f);
-                }
+                RetireImageEntryLocked(entry, nowTicks, allowDefer: false, ref imageFilters);
             }
 
             _imageFilterEntries.Clear();
@@ -1318,19 +1400,16 @@ public sealed class SkiaBlurFilterCache : IDisposable
 
         if (_maskFilterLru.Count > 0)
         {
-            maskFilters = new List<SKMaskFilter>(_maskFilterLru.Count);
             foreach (MaskFilterEntry entry in _maskFilterLru)
             {
-                SKMaskFilter? f = MarkMaskEntryEvictedLocked(entry);
-                if (f is not null)
-                {
-                    maskFilters.Add(f);
-                }
+                RetireMaskEntryLocked(entry, nowTicks, allowDefer: false, ref maskFilters);
             }
 
             _maskFilterEntries.Clear();
             _maskFilterLru.Clear();
         }
+
+        DrainAllRetiredLocked(ref imageFilters, ref maskFilters);
     }
 
     private static SKImageFilter? CreateBlurImageFilter(float qSigma, bool downsampled)
@@ -1402,28 +1481,101 @@ public sealed class SkiaBlurFilterCache : IDisposable
         }
     }
 
-    private static SKImageFilter? MarkImageEntryEvictedLocked(ImageFilterEntry entry)
+    private void RetireImageEntryLocked(
+        ImageFilterEntry entry,
+        long nowTicks,
+        bool allowDefer,
+        ref List<SKImageFilter>? toDispose)
     {
         entry.Evicted = true;
         if (entry.ActiveLeases == 0 && !entry.Disposed)
         {
             entry.Disposed = true;
-            return entry.Filter;
+            if (allowDefer && !_disposed && entry.AccessedWithoutLease)
+            {
+                EnqueueRetiredImageFilterLocked(entry.Filter, nowTicks, ref toDispose);
+            }
+            else
+            {
+                toDispose ??= new List<SKImageFilter>();
+                toDispose.Add(entry.Filter);
+            }
         }
-
-        return null;
     }
 
-    private static SKMaskFilter? MarkMaskEntryEvictedLocked(MaskFilterEntry entry)
+    private void RetireMaskEntryLocked(
+        MaskFilterEntry entry,
+        long nowTicks,
+        bool allowDefer,
+        ref List<SKMaskFilter>? toDispose)
     {
         entry.Evicted = true;
         if (entry.ActiveLeases == 0 && !entry.Disposed)
         {
             entry.Disposed = true;
-            return entry.Filter;
+            if (allowDefer && !_disposed && entry.AccessedWithoutLease)
+            {
+                EnqueueRetiredMaskFilterLocked(entry.Filter, nowTicks, ref toDispose);
+            }
+            else
+            {
+                toDispose ??= new List<SKMaskFilter>();
+                toDispose.Add(entry.Filter);
+            }
+        }
+    }
+
+    private void EnqueueRetiredImageFilterLocked(SKImageFilter filter, long nowTicks, ref List<SKImageFilter>? toDispose)
+    {
+        _retiredImageFilters.Enqueue(new RetiredImageFilter(filter, nowTicks));
+        DrainExpiredImageFiltersLocked(nowTicks, ref toDispose);
+    }
+
+    private void EnqueueRetiredMaskFilterLocked(SKMaskFilter filter, long nowTicks, ref List<SKMaskFilter>? toDispose)
+    {
+        _retiredMaskFilters.Enqueue(new RetiredMaskFilter(filter, nowTicks));
+        DrainExpiredMaskFiltersLocked(nowTicks, ref toDispose);
+    }
+
+    private void DrainExpiredImageFiltersLocked(long nowTicks, ref List<SKImageFilter>? toDispose)
+    {
+        while (_retiredImageFilters.Count > DefaultMaxDeferredRetirements ||
+               (_retiredImageFilters.Count > 0 && (nowTicks - _retiredImageFilters.Peek().RetiredAtTicks) >= DeferredRetirementGraceTicks))
+        {
+            RetiredImageFilter retired = _retiredImageFilters.Dequeue();
+            toDispose ??= new List<SKImageFilter>();
+            toDispose.Add(retired.Filter);
+        }
+    }
+
+    private void DrainExpiredMaskFiltersLocked(long nowTicks, ref List<SKMaskFilter>? toDispose)
+    {
+        while (_retiredMaskFilters.Count > DefaultMaxDeferredRetirements ||
+               (_retiredMaskFilters.Count > 0 && (nowTicks - _retiredMaskFilters.Peek().RetiredAtTicks) >= DeferredRetirementGraceTicks))
+        {
+            RetiredMaskFilter retired = _retiredMaskFilters.Dequeue();
+            toDispose ??= new List<SKMaskFilter>();
+            toDispose.Add(retired.Filter);
+        }
+    }
+
+    private void DrainAllRetiredLocked(
+        ref List<SKImageFilter>? imageFilters,
+        ref List<SKMaskFilter>? maskFilters)
+    {
+        while (_retiredImageFilters.Count > 0)
+        {
+            RetiredImageFilter retired = _retiredImageFilters.Dequeue();
+            imageFilters ??= new List<SKImageFilter>();
+            imageFilters.Add(retired.Filter);
         }
 
-        return null;
+        while (_retiredMaskFilters.Count > 0)
+        {
+            RetiredMaskFilter retired = _retiredMaskFilters.Dequeue();
+            maskFilters ??= new List<SKMaskFilter>();
+            maskFilters.Add(retired.Filter);
+        }
     }
 
     private static void DisposeImageFilters(List<SKImageFilter>? filters)
@@ -1529,6 +1681,30 @@ public sealed class SkiaBlurFilterCache : IDisposable
         }
     }
 
+    private readonly struct RetiredImageFilter
+    {
+        public RetiredImageFilter(SKImageFilter filter, long retiredAtTicks)
+        {
+            Filter = filter;
+            RetiredAtTicks = retiredAtTicks;
+        }
+
+        public SKImageFilter Filter { get; }
+        public long RetiredAtTicks { get; }
+    }
+
+    private readonly struct RetiredMaskFilter
+    {
+        public RetiredMaskFilter(SKMaskFilter filter, long retiredAtTicks)
+        {
+            Filter = filter;
+            RetiredAtTicks = retiredAtTicks;
+        }
+
+        public SKMaskFilter Filter { get; }
+        public long RetiredAtTicks { get; }
+    }
+
     internal sealed class ImageFilterEntry
     {
         public ImageFilterEntry(BlurImageFilterKey key, SKImageFilter filter)
@@ -1540,6 +1716,7 @@ public sealed class SkiaBlurFilterCache : IDisposable
         public BlurImageFilterKey Key { get; }
         public SKImageFilter Filter { get; }
         public int ActiveLeases { get; set; }
+        public bool AccessedWithoutLease { get; set; }
         public bool Evicted { get; set; }
         public bool Disposed { get; set; }
     }
@@ -1555,6 +1732,7 @@ public sealed class SkiaBlurFilterCache : IDisposable
         public int Key { get; }
         public SKMaskFilter Filter { get; }
         public int ActiveLeases { get; set; }
+        public bool AccessedWithoutLease { get; set; }
         public bool Evicted { get; set; }
         public bool Disposed { get; set; }
     }
@@ -1574,6 +1752,17 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     public const int DefaultMaxEntries = 64;
 
     /// <summary>
+    /// Default total decoded RGBA byte budget across cached shadow bitmaps (32 MB) so HiDPI/4K
+    /// shadow bitmaps stay sharp without unbounded RAM growth.
+    /// </summary>
+    public const long DefaultMaxCacheBytes = 32L * 1024L * 1024L;
+
+    /// <summary>
+    /// Maximum HiDPI rasterization scale factor supported by cached shadow bitmaps (quantized in 0.25x steps).
+    /// </summary>
+    public const float MaxRasterScale = 3f;
+
+    /// <summary>
     /// Maximum element width (in DIPs) eligible for shadow bitmap caching.
     /// </summary>
     public const float MaxCacheableWidthDip = 1024f;
@@ -1590,6 +1779,10 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
     private const float MaxCacheableSpreadDip = 128f;
     private const int MaxTextureDimensionPx = 2048;
+    private const long MaxSingleTexturePixels = 2048L * 1024L;
+    private const int MinRasterScaleQuarter = 4;
+    private const int MaxRasterScaleQuarter = 12;
+    private const float RasterScaleQuantizationStep = 0.25f;
     private const float HalfPxScale = 2f;
     private const float HalfPxStep = 0.5f;
     private const float GeometryEpsilon = 0.001f;
@@ -1598,7 +1791,9 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     private readonly Dictionary<ShadowCacheKey, LinkedListNode<ShadowEntry>> _entries = new();
     private readonly LinkedList<ShadowEntry> _lruList = new();
     private readonly int _maxEntries;
+    private readonly long _maxCacheBytes;
     private readonly bool _isSharedInstance;
+    private long _totalBytes;
     private long _cacheHits;
     private long _cacheMisses;
     private bool _disposed;
@@ -1606,24 +1801,38 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     /// <summary>
     /// Gets the process-wide shared <see cref="SkiaShadowBitmapCache"/> instance.
     /// </summary>
-    public static SkiaShadowBitmapCache Shared { get; } = new(DefaultMaxEntries, isSharedInstance: true);
+    public static SkiaShadowBitmapCache Shared { get; } = new(DefaultMaxEntries, DefaultMaxCacheBytes, isSharedInstance: true);
 
     /// <summary>
     /// Initializes a new isolated <see cref="SkiaShadowBitmapCache"/> with the specified capacity bound.
     /// </summary>
     public SkiaShadowBitmapCache(int maxEntries = DefaultMaxEntries)
-        : this(maxEntries, isSharedInstance: false)
+        : this(maxEntries, DefaultMaxCacheBytes, isSharedInstance: false)
     {
     }
 
-    private SkiaShadowBitmapCache(int maxEntries, bool isSharedInstance)
+    /// <summary>
+    /// Initializes a new isolated <see cref="SkiaShadowBitmapCache"/> with custom entry-count and byte-budget bounds.
+    /// </summary>
+    public SkiaShadowBitmapCache(int maxEntries, long maxCacheBytes)
+        : this(maxEntries, maxCacheBytes, isSharedInstance: false)
+    {
+    }
+
+    private SkiaShadowBitmapCache(int maxEntries, long maxCacheBytes, bool isSharedInstance)
     {
         if (maxEntries <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(maxEntries), "Maximum cache entries must be at least 1.");
         }
 
+        if (maxCacheBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxCacheBytes), "Maximum cache byte budget must be at least 1.");
+        }
+
         _maxEntries = maxEntries;
+        _maxCacheBytes = maxCacheBytes;
         _isSharedInstance = isSharedInstance;
     }
 
@@ -1631,6 +1840,11 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     /// Gets the maximum number of shadow bitmaps retained before LRU eviction occurs.
     /// </summary>
     public int MaxEntries => _maxEntries;
+
+    /// <summary>
+    /// Gets the maximum total pixel byte budget retained across cached shadow bitmaps.
+    /// </summary>
+    public long MaxCacheBytes => _maxCacheBytes;
 
     /// <summary>
     /// Gets the number of shadow bitmaps currently stored in the cache.
@@ -1647,6 +1861,20 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     }
 
     /// <summary>
+    /// Gets the total estimated pixel memory (in bytes) currently retained by cached shadow bitmaps.
+    /// </summary>
+    public long CachedBytes
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _totalBytes;
+            }
+        }
+    }
+
+    /// <summary>
     /// Gets the cumulative number of shadow bitmap cache hits.
     /// </summary>
     public long CacheHits => Interlocked.Read(ref _cacheHits);
@@ -1657,9 +1885,9 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     public long CacheMisses => Interlocked.Read(ref _cacheMisses);
 
     /// <summary>
-    /// Retrieves or renders a cached outer shadow <see cref="SKImage"/> for the given geometry and shadow style,
-    /// invoking <paramref name="drawAction"/> with the borrowed image and its uniform DIP padding while protected
-    /// by a reference-counted lease (so concurrent LRU eviction never disposes the image mid-draw).
+    /// Retrieves or renders a cached outer shadow <see cref="SKImage"/> at 1.0x scale for the given geometry and
+    /// shadow style, invoking <paramref name="drawAction"/> with the borrowed image and its uniform DIP padding
+    /// while protected by a reference-counted lease (so concurrent LRU eviction never disposes the image mid-draw).
     /// Returns <see langword="false"/> if the shadow is ineligible for bitmap caching (for example inset shadows,
     /// zero blur, or dimensions exceeding <see cref="MaxCacheableWidthDip"/> x <see cref="MaxCacheableHeightDip"/>).
     /// Callers MUST NOT dispose the supplied <see cref="SKImage"/>.
@@ -1669,6 +1897,22 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         MacCornerRadius radius,
         MacBoxShadow shadow,
         bool squircle,
+        Action<SKImage, float> drawAction) =>
+        WithShadowBitmap(rect, radius, shadow, squircle, rasterScale: 1f, drawAction);
+
+    /// <summary>
+    /// Retrieves or renders a HiDPI-aware cached outer shadow <see cref="SKImage"/> rasterized at
+    /// <paramref name="rasterScale"/> (quantized to 0.25x increments within <c>[1.0, 3.0]</c>),
+    /// invoking <paramref name="drawAction"/> with the borrowed image and its uniform DIP padding
+    /// while protected by a reference-counted lease.
+    /// Callers MUST NOT dispose the supplied <see cref="SKImage"/>.
+    /// </summary>
+    public bool WithShadowBitmap(
+        SKRect rect,
+        MacCornerRadius radius,
+        MacBoxShadow shadow,
+        bool squircle,
+        float rasterScale,
         Action<SKImage, float> drawAction)
     {
         if (drawAction is null)
@@ -1676,7 +1920,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             throw new ArgumentNullException(nameof(drawAction));
         }
 
-        using ShadowBitmapLease lease = TryAcquireShadowBitmap(rect, radius, shadow, squircle);
+        using ShadowBitmapLease lease = TryAcquireShadowBitmap(rect, radius, shadow, squircle, rasterScale);
         if (!lease.IsValid)
         {
             return false;
@@ -1686,13 +1930,30 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         return true;
     }
 
+    internal static float QuantizeRasterScale(float rasterScale, out int scaleQuarter)
+    {
+        if (float.IsNaN(rasterScale) || float.IsInfinity(rasterScale) || rasterScale <= 1f)
+        {
+            scaleQuarter = MinRasterScaleQuarter;
+            return 1f;
+        }
+
+        float clamped = MathHelper.Clamp(rasterScale, 1f, MaxRasterScale);
+        scaleQuarter = MathHelper.Clamp(
+            (int)Math.Round(clamped * 4.0, MidpointRounding.AwayFromZero),
+            MinRasterScaleQuarter,
+            MaxRasterScaleQuarter);
+        return scaleQuarter * RasterScaleQuantizationStep;
+    }
+
     internal ShadowBitmapLease TryAcquireShadowBitmap(
         SKRect rect,
         MacCornerRadius radius,
         MacBoxShadow shadow,
-        bool squircle)
+        bool squircle,
+        float rasterScale = 1f)
     {
-        if (!TryBuildKey(rect, radius, shadow, squircle, out ShadowCacheKey key, out ShadowRenderSpec spec))
+        if (!TryBuildKey(rect, radius, shadow, squircle, rasterScale, out ShadowCacheKey key, out ShadowRenderSpec spec))
         {
             return default;
         }
@@ -1718,6 +1979,13 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             return default;
         }
 
+        long byteSize = (long)rendered.Width * rendered.Height * 4L;
+        SKRect sourceRect = SKRect.Create(
+            0f,
+            0f,
+            Math.Min(rendered.Width, spec.LogicalWidthDip * spec.RasterScale),
+            Math.Min(rendered.Height, spec.LogicalHeightDip * spec.RasterScale));
+
         List<SKImage>? evictedImages = null;
         SKImage? duplicateToDispose = null;
         ShadowEntry? resultEntry = null;
@@ -1737,20 +2005,23 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             }
             else
             {
-                var entry = new ShadowEntry(key, rendered, spec.PaddingPx)
+                var entry = new ShadowEntry(key, rendered, spec.PaddingDip, spec.RasterScale, sourceRect, byteSize)
                 {
                     ActiveLeases = 1
                 };
                 var node = new LinkedListNode<ShadowEntry>(entry);
                 _lruList.AddFirst(node);
                 _entries[key] = node;
+                _totalBytes += byteSize;
                 resultEntry = entry;
 
-                while (_entries.Count > _maxEntries && _lruList.Last is not null)
+                while ((_entries.Count > _maxEntries || (_totalBytes > _maxCacheBytes && _entries.Count > 1)) &&
+                       _lruList.Last is not null)
                 {
                     LinkedListNode<ShadowEntry> oldest = _lruList.Last;
                     _lruList.RemoveLast();
                     _entries.Remove(oldest.Value.Key);
+                    _totalBytes = Math.Max(0L, _totalBytes - oldest.Value.ByteSize);
 
                     SKImage? toDispose = MarkEntryEvictedLocked(oldest.Value);
                     if (toDispose is not null)
@@ -1799,6 +2070,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
             _entries.Clear();
             _lruList.Clear();
+            _totalBytes = 0L;
         }
 
         DisposeImages(toDispose);
@@ -1849,6 +2121,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
             _entries.Clear();
             _lruList.Clear();
+            _totalBytes = 0L;
         }
 
         DisposeImages(toDispose);
@@ -1880,6 +2153,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         MacCornerRadius radius,
         MacBoxShadow shadow,
         bool squircle,
+        float rasterScale,
         out ShadowCacheKey key,
         out ShadowRenderSpec spec)
     {
@@ -1937,10 +2211,34 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             return false;
         }
 
-        int pad = (int)Math.Ceiling((qSigma * 3f) + Math.Max(0f, qSpread) + 2f);
-        int texWidth = widthBucket + (pad * 2);
-        int texHeight = heightBucket + (pad * 2);
-        if (texWidth <= 0 || texHeight <= 0 || texWidth > MaxTextureDimensionPx || texHeight > MaxTextureDimensionPx)
+        int padDip = (int)Math.Ceiling((qSigma * 3f) + Math.Max(0f, qSpread) + 2f);
+        int logicalWidthDip = widthBucket + (padDip * 2);
+        int logicalHeightDip = heightBucket + (padDip * 2);
+        if (logicalWidthDip <= 0 || logicalHeightDip <= 0 ||
+            logicalWidthDip > MaxTextureDimensionPx || logicalHeightDip > MaxTextureDimensionPx)
+        {
+            return false;
+        }
+
+        float qRasterScale = QuantizeRasterScale(rasterScale, out int scaleQuarter);
+        int texWidthPx = Math.Max(1, (int)Math.Ceiling(logicalWidthDip * qRasterScale));
+        int texHeightPx = Math.Max(1, (int)Math.Ceiling(logicalHeightDip * qRasterScale));
+
+        // Keep 4K/HiDPI shadow textures crisp while gracefully stepping down scale on oversized panels
+        // so single textures never exceed pixel/memory caps.
+        while (scaleQuarter > MinRasterScaleQuarter &&
+               (texWidthPx > MaxTextureDimensionPx ||
+                texHeightPx > MaxTextureDimensionPx ||
+                ((long)texWidthPx * texHeightPx) > MaxSingleTexturePixels))
+        {
+            scaleQuarter--;
+            qRasterScale = scaleQuarter * RasterScaleQuantizationStep;
+            texWidthPx = Math.Max(1, (int)Math.Ceiling(logicalWidthDip * qRasterScale));
+            texHeightPx = Math.Max(1, (int)Math.Ceiling(logicalHeightDip * qRasterScale));
+        }
+
+        if (texWidthPx <= 0 || texHeightPx <= 0 ||
+            texWidthPx > MaxTextureDimensionPx || texHeightPx > MaxTextureDimensionPx)
         {
             return false;
         }
@@ -1966,12 +2264,16 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             sigmaHalfPx,
             spreadHalfPx,
             argb,
-            squircle);
+            squircle,
+            scaleQuarter);
 
         spec = new ShadowRenderSpec(
-            texWidth,
-            texHeight,
-            pad,
+            texWidthPx,
+            texHeightPx,
+            padDip,
+            logicalWidthDip,
+            logicalHeightDip,
+            qRasterScale,
             shapeWidth,
             shapeHeight,
             new MacCornerRadius(
@@ -1989,7 +2291,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
     private static SKImage? RenderShadowBitmap(ShadowRenderSpec spec)
     {
-        var imageInfo = new SKImageInfo(spec.TextureWidth, spec.TextureHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+        var imageInfo = new SKImageInfo(spec.TextureWidthPx, spec.TextureHeightPx, SKColorType.Bgra8888, SKAlphaType.Premul);
         using SKSurface? surface = SKSurface.Create(imageInfo);
         if (surface is null)
         {
@@ -1998,6 +2300,11 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
         SKCanvas canvas = surface.Canvas;
         canvas.Clear(SKColors.Transparent);
+
+        if (spec.RasterScale > 1.001f)
+        {
+            canvas.Scale(spec.RasterScale, spec.RasterScale);
+        }
 
         using SkiaBlurFilterCache.MaskFilterLease maskLease = SkiaBlurFilterCache.Shared.AcquireMaskBlurFilter(spec.Sigma);
         using var paint = new SKPaint
@@ -2009,8 +2316,8 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         };
 
         SKRect shapeRect = SKRect.Create(
-            spec.PaddingPx - spec.Spread,
-            spec.PaddingPx - spec.Spread,
+            spec.PaddingDip - spec.Spread,
+            spec.PaddingDip - spec.Spread,
             spec.ShapeWidth,
             spec.ShapeHeight);
 
@@ -2120,6 +2427,8 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         public bool IsValid => _entry is not null;
         public SKImage? Image => _entry?.Image;
         public float PaddingDip => _entry?.PaddingDip ?? 0f;
+        public float RasterScale => _entry?.RasterScale ?? 1f;
+        public SKRect SourceRect => _entry is not null ? _entry.SourceRect : SKRect.Empty;
 
         public void Dispose()
         {
@@ -2133,9 +2442,12 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     private readonly struct ShadowRenderSpec
     {
         public ShadowRenderSpec(
-            int textureWidth,
-            int textureHeight,
-            int paddingPx,
+            int textureWidthPx,
+            int textureHeightPx,
+            int paddingDip,
+            int logicalWidthDip,
+            int logicalHeightDip,
+            float rasterScale,
             float shapeWidth,
             float shapeHeight,
             MacCornerRadius radius,
@@ -2144,9 +2456,12 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             SKColor color,
             bool squircle)
         {
-            TextureWidth = textureWidth;
-            TextureHeight = textureHeight;
-            PaddingPx = paddingPx;
+            TextureWidthPx = textureWidthPx;
+            TextureHeightPx = textureHeightPx;
+            PaddingDip = paddingDip;
+            LogicalWidthDip = logicalWidthDip;
+            LogicalHeightDip = logicalHeightDip;
+            RasterScale = rasterScale;
             ShapeWidth = shapeWidth;
             ShapeHeight = shapeHeight;
             Radius = radius;
@@ -2156,9 +2471,12 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             Squircle = squircle;
         }
 
-        public int TextureWidth { get; }
-        public int TextureHeight { get; }
-        public int PaddingPx { get; }
+        public int TextureWidthPx { get; }
+        public int TextureHeightPx { get; }
+        public int PaddingDip { get; }
+        public int LogicalWidthDip { get; }
+        public int LogicalHeightDip { get; }
+        public float RasterScale { get; }
         public float ShapeWidth { get; }
         public float ShapeHeight { get; }
         public MacCornerRadius Radius { get; }
@@ -2180,7 +2498,8 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             int sigmaHalfPx,
             int spreadHalfPx,
             uint argbColor,
-            bool squircle)
+            bool squircle,
+            int rasterScaleQuarter)
         {
             WidthBucket = widthBucket;
             HeightBucket = heightBucket;
@@ -2192,6 +2511,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             SpreadHalfPx = spreadHalfPx;
             ArgbColor = argbColor;
             Squircle = squircle;
+            RasterScaleQuarter = rasterScaleQuarter;
         }
 
         public int WidthBucket { get; }
@@ -2204,6 +2524,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         public int SpreadHalfPx { get; }
         public uint ArgbColor { get; }
         public bool Squircle { get; }
+        public int RasterScaleQuarter { get; }
 
         public bool Equals(ShadowCacheKey other) =>
             WidthBucket == other.WidthBucket &&
@@ -2215,7 +2536,8 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             SigmaHalfPx == other.SigmaHalfPx &&
             SpreadHalfPx == other.SpreadHalfPx &&
             ArgbColor == other.ArgbColor &&
-            Squircle == other.Squircle;
+            Squircle == other.Squircle &&
+            RasterScaleQuarter == other.RasterScaleQuarter;
 
         public override bool Equals(object? obj) => obj is ShadowCacheKey other && Equals(other);
 
@@ -2234,6 +2556,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
                 hash = (hash * 31) + SpreadHalfPx;
                 hash = (hash * 31) + (int)ArgbColor;
                 hash = (hash * 31) + (Squircle ? 1 : 0);
+                hash = (hash * 31) + RasterScaleQuarter;
                 return hash;
             }
         }
@@ -2241,16 +2564,28 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
     internal sealed class ShadowEntry
     {
-        public ShadowEntry(ShadowCacheKey key, SKImage image, float paddingDip)
+        public ShadowEntry(
+            ShadowCacheKey key,
+            SKImage image,
+            float paddingDip,
+            float rasterScale,
+            SKRect sourceRect,
+            long byteSize)
         {
             Key = key;
             Image = image;
             PaddingDip = paddingDip;
+            RasterScale = rasterScale;
+            SourceRect = sourceRect;
+            ByteSize = byteSize;
         }
 
         public ShadowCacheKey Key { get; }
         public SKImage Image { get; }
         public float PaddingDip { get; }
+        public float RasterScale { get; }
+        public SKRect SourceRect { get; }
+        public long ByteSize { get; }
         public int ActiveLeases { get; set; }
         public bool Evicted { get; set; }
         public bool Disposed { get; set; }

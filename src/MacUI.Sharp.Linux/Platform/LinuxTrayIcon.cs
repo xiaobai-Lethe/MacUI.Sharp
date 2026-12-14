@@ -7,8 +7,11 @@ namespace MacUI.Sharp.Linux;
 
 /// <summary>
 /// Linux desktop system tray / notification area adapter implementing <see cref="IMacTrayIconBackend"/>.
-/// Tracks tray visibility, tooltip, and menu state safely across headless and minimal X11 sessions,
+/// Tracks tray visibility, tooltip, and menu state safely across headless and minimal sessions,
 /// and forwards desktop toast notifications to <c>notify-send</c> when available on a graphical Linux desktop.
+/// Honestly reports <see cref="IsSupported"/> as <see langword="false"/> until native <c>StatusNotifierItem</c>
+/// (D-Bus) or XEmbed <c>_NET_SYSTEM_TRAY</c> registration is implemented, preventing apps from hiding their
+/// main window to a non-existent tray icon.
 /// </summary>
 public sealed class LinuxTrayIcon : IMacTrayIconBackend
 {
@@ -27,10 +30,14 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
     public LinuxTrayIcon(IntPtr ownerWindowHandle = default)
     {
         _ownerWindowHandle = ownerWindowHandle;
-        IsSupported = DetectLinuxDesktopSupport();
     }
 
-    public bool IsSupported { get; }
+    /// <summary>
+    /// Gets a value indicating whether a native Linux desktop tray icon is supported.
+    /// Returns <see langword="false"/> because native <c>StatusNotifierItem</c> (D-Bus) and
+    /// XEmbed <c>_NET_SYSTEM_TRAY</c> icon registration are not yet implemented.
+    /// </summary>
+    public bool IsSupported => false;
 
     public bool IsVisible => _isVisible && !_disposed;
 
@@ -108,7 +115,7 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
         LastNotificationTitle = safeTitle;
         LastNotificationMessage = safeMessage;
 
-        if (!PlatformInfo.IsLinux || !IsSupported)
+        if (!PlatformInfo.IsLinux || !HasLinuxDesktopSession())
             return;
 
         string? notifySend = ResolveNotifySendPath();
@@ -188,7 +195,7 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
             _menuItems.Add(menuItems[i]);
     }
 
-    private static bool DetectLinuxDesktopSupport()
+    private static bool HasLinuxDesktopSession()
     {
         if (!PlatformInfo.IsLinux)
             return false;

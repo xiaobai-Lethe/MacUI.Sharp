@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. V0.2-RC or v0.2.0-rc.1)"
+        description: "Release tag to build and publish (e.g. V0.4-RC or v0.4.0-rc.1)"
         required: true
         type: string
 
@@ -27,18 +27,14 @@ env:
   DOTNET_NOLOGO: "true"
 
 jobs:
-  release:
-    name: Build, Test, Pack & Release (All 5 TFMs)
-    runs-on: windows-latest
-    env:
-      HAS_NUGET_API_KEY: ${{ secrets.NUGET_API_KEY != '' }}
+  prepare:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
-
       - name: Resolve release metadata
         id: meta
         shell: pwsh
@@ -48,7 +44,7 @@ jobs:
             $tag = "${{ github.ref_name }}".Trim()
           }
           if (-not $tag.StartsWith("v", [System.StringComparison]::OrdinalIgnoreCase)) {
-            Write-Error "Release tag '$tag' must start with 'v' or 'V' (e.g. V0.1-RC or v0.1.0-rc.1)."
+            Write-Error "Release tag '$tag' must start with 'v' or 'V' (e.g. V0.4-RC or v0.4.0-rc.1)."
             exit 1
           }
 
@@ -65,7 +61,7 @@ jobs:
           if ($core -match '^\d+\.\d+$') {
             $core = "$core.0"
           } elseif ($core -notmatch '^\d+\.\d+\.\d+$') {
-            Write-Error "Release tag '$tag' does not have a valid semantic version core (e.g. V0.1-RC, v0.1.0-rc.1, or v1.0.0)."
+            Write-Error "Release tag '$tag' does not have a valid semantic version core (e.g. V0.4-RC, v0.4.0-rc.1, or v1.0.0)."
             exit 1
           }
 
@@ -93,6 +89,17 @@ jobs:
           Write-Host "Release Tag     : $tag"
           Write-Host "Package Version : $version"
           Write-Host "Prerelease      : $isPrerelease"
+
+  build-windows:
+    name: Build, Test & Package (Windows — All 5 TFMs)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
 
       - name: Setup .NET 8 / 9 / 10 SDKs
         uses: actions/setup-dotnet@v6
@@ -126,7 +133,7 @@ jobs:
           dotnet build MacUI.Sharp.sln -c Release `
             -p:TreatWarningsAsErrors=true `
             -p:ContinuousIntegrationBuild=true `
-            -p:Version=${{ steps.meta.outputs.version }}
+            -p:Version=${{ needs.prepare.outputs.version }}
 
       - name: Run full 5-TFM xUnit v3 test suite
         shell: pwsh
@@ -142,24 +149,24 @@ jobs:
             "src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj"
           )
           foreach ($proj in $projects) {
-            dotnet pack $proj -c Release --no-build -p:Version=${{ steps.meta.outputs.version }} -o ./nupkgs
+            dotnet pack $proj -c Release --no-build -p:Version=${{ needs.prepare.outputs.version }} -o ./nupkgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:Version=${{ steps.meta.outputs.version }} -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:Version=${{ needs.prepare.outputs.version }} -o ./nupkgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem ./nupkgs
 
       - name: Upload release NuGet artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: release-nupkgs-${{ steps.meta.outputs.tag }}
+          name: release-nupkgs-${{ needs.prepare.outputs.tag }}
           path: ./nupkgs/*
           retention-days: 30
 
       - name: Build & package per-.NET-version Windows x64 Demo bundles (.zip & GitHub Packages)
         shell: pwsh
         run: |
-          $version = "${{ steps.meta.outputs.version }}"
+          $version = "${{ needs.prepare.outputs.version }}"
           New-Item -ItemType Directory -Path "./demo-publish","./demo-zips","./demo-nupkgs" -Force | Out-Null
 
           $targets = @(
@@ -177,7 +184,7 @@ jobs:
             $pubDir = Join-Path (Get-Location) "demo-publish/$tfm"
             New-Item -ItemType Directory -Path $pubDir -Force | Out-Null
 
-            Write-Host "=== Packaging Demo for $label ($tfm) ==="
+            Write-Host "=== Packaging Windows Demo for $label ($tfm) ==="
             if ($tfm -eq "net48") {
               dotnet build samples/MacUI.Sharp.Demo/MacUI.Sharp.Demo.csproj -c Release -f net48 `
                 -p:Version=$version `
@@ -217,12 +224,32 @@ jobs:
               }
             }
 
-            # Verify the standalone Demo executable launches cleanly.
-            & (Join-Path $pubDir "MacUI.Sharp.Demo.exe") --help | Out-Null
+            # Verify the standalone Demo executable launches cleanly (--help) AND renders a real headless Skia/HarfBuzz PNG (--screenshot).
+            $demoExe = Join-Path $pubDir "MacUI.Sharp.Demo.exe"
+            & $demoExe --help | Out-Null
             if ($LASTEXITCODE -ne 0) {
-              Write-Error "Demo smoke test failed for $tfm (exit $LASTEXITCODE)"
+              Write-Error "Demo --help smoke test failed for $tfm (exit $LASTEXITCODE)"
               exit $LASTEXITCODE
             }
+
+            $smokePng = Join-Path ([System.IO.Path]::GetTempPath()) "macui-demo-win-smoke-$tfm.png"
+            if (Test-Path $smokePng) { Remove-Item -Force $smokePng }
+            & $demoExe --screenshot $smokePng --theme light --style glass
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Demo headless --screenshot smoke test failed for $tfm (exit $LASTEXITCODE)"
+              exit $LASTEXITCODE
+            }
+            if (-not (Test-Path $smokePng) -or (Get-Item $smokePng).Length -le 1024) {
+              Write-Error "Demo headless --screenshot produced missing or empty PNG for $tfm at $smokePng"
+              exit 1
+            }
+            $pngHeader = [System.IO.File]::ReadAllBytes($smokePng)[0..7]
+            if ($pngHeader[0] -ne 0x89 -or $pngHeader[1] -ne 0x50 -or $pngHeader[2] -ne 0x4E -or $pngHeader[3] -ne 0x47) {
+              Write-Error "Demo headless --screenshot output for $tfm is not a valid PNG file."
+              exit 1
+            }
+            Write-Host "Verified Windows $tfm Demo screenshot smoke PNG: $((Get-Item $smokePng).Length) bytes"
+            Remove-Item -Force $smokePng
 
             $zipPath = Join-Path (Get-Location) "demo-zips/MacUI.Sharp.Demo-win-x64-$tfm.zip"
             Compress-Archive -Path (Join-Path $pubDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
@@ -237,25 +264,251 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-          Write-Host "=== Release Demo Zips ==="
+          Write-Host "=== Release Windows Demo Zips ==="
           Get-ChildItem ./demo-zips | Select-Object Name, Length
           Write-Host "=== GitHub Packages Demo Nupkgs ==="
           Get-ChildItem ./demo-nupkgs | Select-Object Name, Length
 
-      - name: Upload Demo bundle artifacts
+      - name: Upload Windows Demo bundle artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: release-demos-${{ steps.meta.outputs.tag }}
+          name: release-demos-win-${{ needs.prepare.outputs.tag }}
           path: |
             demo-zips/*.zip
             demo-nupkgs/*.nupkg
           retention-days: 30
 
+  build-linux:
+    name: Build, Test & Package (Linux — net8.0–net11.0)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup .NET 8 / 9 / 10 SDKs
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+
+      - name: Setup .NET 11 SDK (GA)
+        id: setup-dotnet-11-ga
+        continue-on-error: true
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Setup .NET 11 SDK (Preview fallback)
+        if: steps.setup-dotnet-11-ga.outcome != 'success'
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
+
+      - name: Display .NET SDK environment
+        shell: bash
+        run: dotnet --info
+
+      - name: Build solution (Release, zero warnings)
+        shell: bash
+        run: |
+          dotnet build MacUI.Sharp.sln -c Release \
+            -p:TreatWarningsAsErrors=true \
+            -p:ContinuousIntegrationBuild=true \
+            -p:Version=${{ needs.prepare.outputs.version }}
+
+      - name: Run Linux xUnit v3 test suite (net8.0–net11.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tfm in net8.0 net9.0 net10.0 net11.0; do
+            echo "::group::Testing MacUI.Sharp.Tests ($tfm)"
+            dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build --framework "$tfm"
+            echo "::endgroup::"
+          done
+
+      - name: Pack local NuGet packages & verify Linux template E2E (macui-app & macui-mvvm)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+
+          for proj in \
+            src/MacUI.Sharp/MacUI.Sharp.csproj \
+            src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj \
+            src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj \
+            src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj; do
+            dotnet pack "$proj" -c Release --no-build -p:Version="$VERSION" -o ./nupkgs
+          done
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:Version="$VERSION" -o ./nupkgs
+
+          local_feed="$(cd ./nupkgs && pwd)"
+          pkg_path="$(ls -1 "$local_feed"/MacUI.Sharp.Templates.*.nupkg | head -n 1)"
+          tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/macui-tpl-release.XXXXXX")"
+          pkg_cache="$tmp_dir/nuget-cache"
+          mkdir -p "$pkg_cache"
+
+          cleanup() {
+            dotnet new uninstall MacUI.Sharp.Templates >/dev/null 2>&1 || true
+            rm -rf "$tmp_dir"
+          }
+          trap cleanup EXIT
+
+          cat > "$tmp_dir/NuGet.Config" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="local-ci" value="$local_feed" />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+            </packageSources>
+            <packageSourceMapping>
+              <packageSource key="local-ci">
+                <package pattern="MacUI.Sharp" />
+                <package pattern="MacUI.Sharp.*" />
+              </packageSource>
+              <packageSource key="nuget.org">
+                <package pattern="*" />
+              </packageSource>
+            </packageSourceMapping>
+          </configuration>
+          EOF
+
+          dotnet new install "$pkg_path" --force
+
+          NUGET_PACKAGES="$pkg_cache" dotnet new macui-app -o "$tmp_dir/AppSmoke" -f net10.0 --lang zh-CN
+          NUGET_PACKAGES="$pkg_cache" dotnet build "$tmp_dir/AppSmoke/AppSmoke.csproj" -c Release
+
+          NUGET_PACKAGES="$pkg_cache" dotnet new macui-mvvm -o "$tmp_dir/MvvmSmoke" -f net10.0 --lang en-US
+          NUGET_PACKAGES="$pkg_cache" dotnet build "$tmp_dir/MvvmSmoke/MvvmSmoke.csproj" -c Release
+
+      - name: Build & package per-.NET-version Linux x64 Demo bundles (.tar.gz)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          mkdir -p ./demo-publish-linux ./demo-tarballs
+
+          for tfm in net8.0 net9.0 net10.0 net11.0; do
+            pub_dir="$(pwd)/demo-publish-linux/$tfm"
+            rm -rf "$pub_dir"
+            mkdir -p "$pub_dir"
+
+            echo "=== Packaging Linux x64 Demo for $tfm ==="
+            dotnet publish samples/MacUI.Sharp.Demo/MacUI.Sharp.Demo.csproj -c Release -f "$tfm" \
+              -r linux-x64 --self-contained false \
+              -p:Version="$VERSION" \
+              -p:ContinuousIntegrationBuild=true \
+              -o "$pub_dir"
+
+            find "$pub_dir" -type f \( -name '*.pdb' -o -name '*.xml' \) -delete
+
+            for required in MacUI.Sharp.Demo libSkiaSharp.so libHarfBuzzSharp.so; do
+              if [ ! -f "$pub_dir/$required" ]; then
+                echo "::error::Missing required Linux $tfm Demo file: $required"
+                exit 1
+              fi
+            done
+
+            chmod +x "$pub_dir/MacUI.Sharp.Demo"
+
+            # Verify --help AND headless --screenshot smoke test (proving Skia + HarfBuzz native .so loading).
+            "$pub_dir/MacUI.Sharp.Demo" --help >/dev/null
+
+            smoke_png="/tmp/macui-demo-linux-smoke-$tfm.png"
+            rm -f "$smoke_png"
+            "$pub_dir/MacUI.Sharp.Demo" --screenshot "$smoke_png" --theme light --style glass
+
+            if [ ! -s "$smoke_png" ]; then
+              echo "::error::Linux Demo --screenshot produced missing or empty PNG for $tfm"
+              exit 1
+            fi
+            png_size="$(stat -c%s "$smoke_png")"
+            if [ "$png_size" -le 1024 ]; then
+              echo "::error::Linux Demo --screenshot produced unexpectedly small PNG ($png_size bytes) for $tfm"
+              exit 1
+            fi
+            png_magic="$(od -An -tx1 -N4 "$smoke_png" | tr -d ' \n')"
+            if [ "$png_magic" != "89504e47" ]; then
+              echo "::error::Linux Demo --screenshot output for $tfm is not a valid PNG (magic=$png_magic)"
+              exit 1
+            fi
+            echo "Verified Linux $tfm Demo screenshot smoke PNG: ${png_size} bytes"
+            rm -f "$smoke_png"
+
+            tarball="./demo-tarballs/MacUI.Sharp.Demo-linux-x64-$tfm.tar.gz"
+            tar -czf "$tarball" -C "$pub_dir" .
+          done
+
+          echo "=== Release Linux Demo Tarballs ==="
+          ls -lh ./demo-tarballs
+
+      - name: Upload Linux Demo bundle artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-demos-linux-${{ needs.prepare.outputs.tag }}
+          path: ./demo-tarballs/*.tar.gz
+          retention-days: 30
+
+  release:
+    name: Create GitHub Release & Publish Packages
+    needs: [prepare, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    env:
+      HAS_NUGET_API_KEY: ${{ secrets.NUGET_API_KEY != '' }}
+    steps:
+      - name: Checkout release tag (for CHANGELOG.md)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup .NET 10 SDK (for dotnet nuget push)
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download release NuGet packages
+        uses: actions/download-artifact@v7
+        with:
+          name: release-nupkgs-${{ needs.prepare.outputs.tag }}
+          path: ./nupkgs
+
+      - name: Download Windows Demo bundles & GitHub Packages
+        uses: actions/download-artifact@v7
+        with:
+          name: release-demos-win-${{ needs.prepare.outputs.tag }}
+          path: .
+
+      - name: Download Linux Demo bundles
+        uses: actions/download-artifact@v7
+        with:
+          name: release-demos-linux-${{ needs.prepare.outputs.tag }}
+          path: ./demo-tarballs
+
+      - name: Verify downloaded release assets
+        shell: pwsh
+        run: |
+          Write-Host "=== NuGet Packages ==="
+          Get-ChildItem ./nupkgs | Select-Object Name, Length
+          Write-Host "=== Windows Demo Zips ==="
+          Get-ChildItem ./demo-zips | Select-Object Name, Length
+          Write-Host "=== Windows GitHub Packages Demo Nupkgs ==="
+          Get-ChildItem ./demo-nupkgs | Select-Object Name, Length
+          Write-Host "=== Linux Demo Tarballs ==="
+          Get-ChildItem ./demo-tarballs | Select-Object Name, Length
+
       - name: Prepare release notes from CHANGELOG.md
         shell: pwsh
         run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $version = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $version = "${{ needs.prepare.outputs.version }}"
           $notes = ""
 
           if (Test-Path "CHANGELOG.md") {
@@ -304,17 +557,17 @@ jobs:
             "dotnet new install MacUI.Sharp.Templates::$version",
             $fence,
             "",
-            "### 各 .NET 版本演示程序下载（GitHub Packages & Release Assets）",
+            "### 各 .NET 版本演示程序下载（Windows / Linux Release Assets & GitHub Packages）",
             "",
-            "| .NET 版本 | GitHub Release 绿色解压包 | GitHub Packages 包名 |",
-            "| :--- | :--- | :--- |",
-            "| `.NET Framework 4.8` | `MacUI.Sharp.Demo-win-x64-net48.zip` | `MacUI.Sharp.Demo.Net48` |",
-            "| `.NET 8.0` | `MacUI.Sharp.Demo-win-x64-net8.0.zip` | `MacUI.Sharp.Demo.Net8` |",
-            "| `.NET 9.0` | `MacUI.Sharp.Demo-win-x64-net9.0.zip` | `MacUI.Sharp.Demo.Net9` |",
-            "| `.NET 10.0` | `MacUI.Sharp.Demo-win-x64-net10.0.zip` | `MacUI.Sharp.Demo.Net10` |",
-            "| `.NET 11.0` | `MacUI.Sharp.Demo-win-x64-net11.0.zip` | `MacUI.Sharp.Demo.Net11` |",
+            "| .NET 版本 | Windows x64 绿色解压包 | Linux x64 解压包 | GitHub Packages 包名 |",
+            "| :--- | :--- | :--- | :--- |",
+            '| `.NET Framework 4.8` | `MacUI.Sharp.Demo-win-x64-net48.zip` | — | `MacUI.Sharp.Demo.Net48` |',
+            '| `.NET 8.0` | `MacUI.Sharp.Demo-win-x64-net8.0.zip` | `MacUI.Sharp.Demo-linux-x64-net8.0.tar.gz` | `MacUI.Sharp.Demo.Net8` |',
+            '| `.NET 9.0` | `MacUI.Sharp.Demo-win-x64-net9.0.zip` | `MacUI.Sharp.Demo-linux-x64-net9.0.tar.gz` | `MacUI.Sharp.Demo.Net9` |',
+            '| `.NET 10.0` | `MacUI.Sharp.Demo-win-x64-net10.0.zip` | `MacUI.Sharp.Demo-linux-x64-net10.0.tar.gz` | `MacUI.Sharp.Demo.Net10` |',
+            '| `.NET 11.0` | `MacUI.Sharp.Demo-win-x64-net11.0.zip` | `MacUI.Sharp.Demo-linux-x64-net11.0.tar.gz` | `MacUI.Sharp.Demo.Net11` |',
             "",
-            "> 解压后双击 `MacUI.Sharp.Demo.exe` 即可直接体验（含 ANGLE Direct3D 11 硬件加速、全部 125 控件与窗口动效）；亦可前往仓库 **[Packages](https://github.com/xiaobai-Lethe/MacUI.Sharp/packages)** 页面获取对应 .NET 版本的演示包。"
+            '> Windows 解压后双击 `MacUI.Sharp.Demo.exe`、Linux 解压后运行 `./MacUI.Sharp.Demo` 即可直接体验（含硬件加速渲染API、全部 125 控件与窗口动效）；亦可前往仓库 **[Packages](https://github.com/xiaobai-Lethe/MacUI.Sharp/packages)** 页面获取对应 .NET 版本的演示包。'
           )
 
           $finalNotes = "$notes`n" + ($installLines -join "`n")
@@ -322,25 +575,55 @@ jobs:
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "release-notes.md"), $finalNotes, $utf8NoBom)
           Write-Host "Prepared release notes ($(($finalNotes).Length) chars)."
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: MacUI.Sharp ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
-          body_path: release-notes.md
-          generate_release_notes: true
-          files: |
-            nupkgs/*.nupkg
-            nupkgs/*.snupkg
-            demo-zips/*.zip
+      - name: Create or update GitHub Release (via gh CLI)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $isPrerelease = "${{ needs.prepare.outputs.is_prerelease }}" -eq "true"
+
+          $assets = [System.Collections.Generic.List[string]]::new()
+          foreach ($item in (Get-ChildItem -Path ./nupkgs -Include *.nupkg,*.snupkg -File -Recurse)) {
+            $assets.Add($item.FullName)
+          }
+          foreach ($item in (Get-ChildItem -Path ./demo-zips -Filter *.zip -File)) {
+            $assets.Add($item.FullName)
+          }
+          foreach ($item in (Get-ChildItem -Path ./demo-tarballs -Filter *.tar.gz -File)) {
+            $assets.Add($item.FullName)
+          }
+
+          if ($assets.Count -eq 0) {
+            Write-Error "No release assets found to attach to GitHub Release '$tag'."
+            exit 1
+          }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release '$tag' already exists; updating release notes and replacing $($assets.Count) assets..."
+            $editArgs = @("release", "edit", $tag, "--title", "MacUI.Sharp $tag", "--notes-file", "release-notes.md")
+            if ($isPrerelease) { $editArgs += "--prerelease" } else { $editArgs += "--prerelease=false" }
+            & gh @editArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            & gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "Creating GitHub Release '$tag' with $($assets.Count) assets..."
+            $createArgs = @("release", "create", $tag, "--title", "MacUI.Sharp $tag", "--notes-file", "release-notes.md")
+            if ($isPrerelease) { $createArgs += "--prerelease" }
+            & gh @createArgs @assets
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Publish per-.NET-version Demo packages to GitHub Packages
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $version = "${{ steps.meta.outputs.version }}"
+          $version = "${{ needs.prepare.outputs.version }}"
           $owner = "${{ github.repository_owner }}"
           $sourceUrl = "https://nuget.pkg.github.com/$owner/index.json"
 
@@ -386,7 +669,7 @@ jobs:
             Write-Error "Failed to acquire NuGet API key via Trusted Publishing or NUGET_API_KEY secret."
             exit 1
           }
-          $version = "${{ steps.meta.outputs.version }}"
+          $version = "${{ needs.prepare.outputs.version }}"
           $packages = @(
             "nupkgs/MacUI.Sharp.$version.nupkg",
             "nupkgs/MacUI.Sharp.Skia.$version.nupkg",

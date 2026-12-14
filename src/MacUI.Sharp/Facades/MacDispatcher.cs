@@ -21,6 +21,13 @@ public static class MacDispatcher
 
     private static IPlatformHost? _host;
     private static int? _uiThreadId;
+    private static MacUiSynchronizationContext? _activeSyncContext;
+
+    /// <summary>
+    /// Raised when an unhandled exception escapes an internal background timer callback
+    /// (such as a <see cref="Debounce"/> timer invocation) instead of crashing the ThreadPool process.
+    /// </summary>
+    public static event Action<Exception>? UnhandledException;
 
     /// <summary>
     /// Gets the currently bound desktop platform host, or <see langword="null"/> in headless mode.
@@ -98,34 +105,43 @@ public static class MacDispatcher
             throw new ArgumentNullException(nameof(host));
 
         int currentThreadId = Thread.CurrentThread.ManagedThreadId;
+        var uiContext = new MacUiSynchronizationContext(host, currentThreadId);
         IPlatformHost? previousHost;
         int? previousThreadId;
+        MacUiSynchronizationContext? previousUiContext;
 
         lock (Sync)
         {
             previousHost = _host;
             previousThreadId = _uiThreadId;
+            previousUiContext = _activeSyncContext;
             _host = host;
             _uiThreadId = currentThreadId;
+            _activeSyncContext = uiContext;
         }
 
         SynchronizationContext? previousContext = SynchronizationContext.Current;
-        var uiContext = new MacUiSynchronizationContext(host, currentThreadId);
         SynchronizationContext.SetSynchronizationContext(uiContext);
 
-        return new UiSyncContextScope(host, previousHost, previousThreadId, previousContext);
+        return new UiSyncContextScope(host, uiContext, previousHost, previousThreadId, previousUiContext, previousContext);
     }
 
     /// <summary>
-    /// Unbinds the active <see cref="IPlatformHost"/>, returning the dispatcher to inline headless execution.
+    /// Unbinds the active <see cref="IPlatformHost"/>, returning the dispatcher to inline headless execution
+    /// and cancelling any pending synchronous UI wait on the active <see cref="MacUiSynchronizationContext"/>.
     /// </summary>
     public static void Unbind()
     {
+        MacUiSynchronizationContext? activeToCancel;
         lock (Sync)
         {
+            activeToCancel = _activeSyncContext;
+            _activeSyncContext = null;
             _host = null;
             _uiThreadId = null;
         }
+
+        activeToCancel?.Shutdown();
     }
 
     /// <summary>
@@ -547,7 +563,42 @@ public static class MacDispatcher
         entry.DisposeTimer();
 
         if (shouldRun)
-            Post(entry.Action);
+        {
+            try
+            {
+                Post(() =>
+                {
+                    try
+                    {
+                        entry.Action();
+                    }
+                    catch (Exception ex)
+                    {
+                        ReportUnhandledException(ex);
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                ReportUnhandledException(ex);
+            }
+        }
+    }
+
+    private static void ReportUnhandledException(Exception ex)
+    {
+        Action<Exception>? handler = UnhandledException;
+        if (handler == null)
+            return;
+
+        try
+        {
+            handler(ex);
+        }
+        catch
+        {
+            // Never allow an observer exception to crash a ThreadPool timer thread.
+        }
     }
 
     private sealed class DebounceEntry
@@ -580,20 +631,26 @@ public static class MacDispatcher
     private sealed class UiSyncContextScope : IDisposable
     {
         private readonly IPlatformHost _installedHost;
+        private readonly MacUiSynchronizationContext _installedUiContext;
         private readonly IPlatformHost? _previousHost;
         private readonly int? _previousThreadId;
+        private readonly MacUiSynchronizationContext? _previousUiContext;
         private readonly SynchronizationContext? _previousContext;
         private int _disposed;
 
         public UiSyncContextScope(
             IPlatformHost installedHost,
+            MacUiSynchronizationContext installedUiContext,
             IPlatformHost? previousHost,
             int? previousThreadId,
+            MacUiSynchronizationContext? previousUiContext,
             SynchronizationContext? previousContext)
         {
             _installedHost = installedHost;
+            _installedUiContext = installedUiContext;
             _previousHost = previousHost;
             _previousThreadId = previousThreadId;
+            _previousUiContext = previousUiContext;
             _previousContext = previousContext;
         }
 
@@ -602,9 +659,13 @@ public static class MacDispatcher
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
 
+            _installedUiContext.Shutdown();
             SynchronizationContext.SetSynchronizationContext(_previousContext);
             lock (Sync)
             {
+                if (ReferenceEquals(_activeSyncContext, _installedUiContext))
+                    _activeSyncContext = _previousUiContext;
+
                 if (ReferenceEquals(_host, _installedHost))
                 {
                     _host = _previousHost;
@@ -623,19 +684,61 @@ public sealed class MacUiSynchronizationContext : SynchronizationContext
 {
     private readonly IPlatformHost _host;
     private readonly int _uiThreadId;
+    private readonly CancellationTokenSource _shutdownCts;
+    private int _isShutDown;
 
     public MacUiSynchronizationContext(IPlatformHost host, int uiThreadId)
+        : this(host, uiThreadId, new CancellationTokenSource())
+    {
+    }
+
+    private MacUiSynchronizationContext(IPlatformHost host, int uiThreadId, CancellationTokenSource shutdownCts)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _uiThreadId = uiThreadId;
+        _shutdownCts = shutdownCts ?? throw new ArgumentNullException(nameof(shutdownCts));
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether this synchronization context has been shut down because the UI host exited.
+    /// </summary>
+    public bool IsShutDown => Volatile.Read(ref _isShutDown) != 0 || _shutdownCts.IsCancellationRequested;
+
+    /// <summary>
+    /// Signals that the owning UI message loop has exited, immediately unblocking any background threads waiting
+    /// inside <see cref="Send"/> with an <see cref="OperationCanceledException"/>.
+    /// </summary>
+    public void Shutdown()
+    {
+        if (Interlocked.Exchange(ref _isShutDown, 1) != 0)
+            return;
+
+        try
+        {
+            _shutdownCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     public override void Post(SendOrPostCallback d, object? state)
     {
-        if (d == null)
+        if (d == null || IsShutDown)
             return;
 
-        _host.PostToUiThread(() => d(state));
+        try
+        {
+            _host.PostToUiThread(() =>
+            {
+                if (!IsShutDown)
+                    d(state);
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+            // Host already disposed during shutdown
+        }
     }
 
     public override void Send(SendOrPostCallback d, object? state)
@@ -643,35 +746,74 @@ public sealed class MacUiSynchronizationContext : SynchronizationContext
         if (d == null)
             return;
 
+        if (IsShutDown)
+            throw new OperationCanceledException("The UI synchronization context has been shut down.");
+
         if (Thread.CurrentThread.ManagedThreadId == _uiThreadId)
         {
             d(state);
             return;
         }
 
+        CancellationToken ct;
+        try
+        {
+            ct = _shutdownCts.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            throw new OperationCanceledException("The UI synchronization context has been shut down.");
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        bool executed = false;
         Exception? captured = null;
         using var done = new ManualResetEventSlim(false);
-        _host.PostToUiThread(() =>
+        try
         {
-            try
+            _host.PostToUiThread(() =>
             {
-                d(state);
-            }
-            catch (Exception ex)
-            {
-                captured = ex;
-            }
-            finally
-            {
-                done.Set();
-            }
-        });
+                try
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        d(state);
+                        executed = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    captured = ex;
+                    executed = true;
+                }
+                finally
+                {
+                    try
+                    {
+                        done.Set();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Waiter already exited via shutdown cancellation and disposed the event.
+                    }
+                }
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+            throw new OperationCanceledException("The UI host was disposed before the Send callback could be queued.");
+        }
 
-        done.Wait();
+        done.Wait(ct);
+
         if (captured != null)
             throw new InvalidOperationException("An exception occurred while executing a synchronous UI Send callback.", captured);
+
+        if (!executed && ct.IsCancellationRequested)
+            throw new OperationCanceledException(ct);
     }
 
     public override SynchronizationContext CreateCopy() =>
-        new MacUiSynchronizationContext(_host, _uiThreadId);
+        new MacUiSynchronizationContext(_host, _uiThreadId, _shutdownCts);
 }

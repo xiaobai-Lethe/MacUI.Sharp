@@ -66,7 +66,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp 实验性神奇最小化效果" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.3-RC4 · 窗口动效精准定位与多版本演示包</span>
+        <span class="macui-badge">V0.4-RC · 跨平台稳定性与清晰度全面升级</span>
         <h3 class="macui-card-title">仿 macOS 神奇最小化效果与专业新控件</h3>
         <p class="macui-card-desc">
           窗口最小化或从任务栏恢复时沿 S 形曲线流畅吸入与展开，可在 Demo 设置中一键开关并随时预览，同时新增代码编辑器、属性面板与系统托盘等组件。

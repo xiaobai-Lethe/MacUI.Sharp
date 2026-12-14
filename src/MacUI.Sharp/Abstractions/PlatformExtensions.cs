@@ -339,3 +339,37 @@ public interface IMacTextShaper
     bool RequiresComplexShaping(string text);
     MacTextShapingResult Shape(string text, MacTextStyle style);
 }
+
+/// <summary>
+/// Optional capability implemented by native platform windows to notify <see cref="Controls.MacWindowRoot"/>
+/// when OS pointer capture or window focus is forcefully revoked (e.g., Alt+Tab, <c>WM_CAPTURECHANGED</c>,
+/// <c>WM_CANCELMODE</c>, or X11 <c>FocusOut</c>).
+/// </summary>
+public interface IPointerCaptureLossCapability
+{
+    event Action? PointerCaptureLost;
+}
+
+/// <summary>
+/// Optional capability implemented by native platform windows so <see cref="Controls.MacWindowRoot"/>
+/// can report whether the currently focused control renders inline IME pre-edit composition text.
+/// When <see langword="false"/>, the OS keeps its native composition popup visible so CJK input stays visible.
+/// </summary>
+public interface IImeCompositionCapability
+{
+    Func<bool>? SupportsInlineImeCompositionProvider { get; set; }
+}
+
+/// <summary>
+/// Optional action extension implemented alongside <see cref="IMacAccessibilityProvider"/> so OS screen readers
+/// (such as Windows UI Automation Invoke/Toggle/Value/RangeValue patterns and SetFocus) can act on live controls.
+/// </summary>
+public interface IMacAccessibilityActionProvider
+{
+    bool FocusAccessibilityNode(int runtimeId);
+    bool InvokeAccessibilityNode(int runtimeId);
+    bool ToggleAccessibilityNode(int runtimeId);
+    bool SetAccessibilityNodeValue(int runtimeId, string value);
+    bool TryGetAccessibilityNodeRange(int runtimeId, out double value, out double min, out double max);
+    bool SetAccessibilityNodeRangeValue(int runtimeId, double value);
+}

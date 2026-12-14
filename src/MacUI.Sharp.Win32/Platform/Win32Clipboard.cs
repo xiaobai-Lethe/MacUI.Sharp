@@ -7,8 +7,8 @@ namespace MacUI.Sharp.Win32;
 
 /// <summary>
 /// Native Windows Win32 clipboard implementation backed by <c>user32.dll</c> and <c>kernel32.dll</c>
-/// (<c>CF_UNICODETEXT</c>), with retry handling for transient clipboard locks and an automatic
-/// thread-safe in-memory fallback for headless or non-Windows execution.
+/// (<c>CF_UNICODETEXT</c>), with retry handling for transient clipboard locks and an in-memory
+/// fallback used exclusively on non-Windows hosts.
 /// </summary>
 public sealed class Win32Clipboard : IMacClipboard
 {
@@ -18,7 +18,6 @@ public sealed class Win32Clipboard : IMacClipboard
     private readonly object _sync = new();
     private readonly IntPtr _ownerHwnd;
     private readonly InMemoryClipboard _fallback = new();
-    private bool _usingFallback;
 
     /// <summary>
     /// Initializes a new <see cref="Win32Clipboard"/> not bound to a specific window handle.
@@ -41,7 +40,7 @@ public sealed class Win32Clipboard : IMacClipboard
     {
         lock (_sync)
         {
-            if (!PlatformInfo.IsWindows || _usingFallback)
+            if (!PlatformInfo.IsWindows)
                 return _fallback.GetText();
 
             try
@@ -50,7 +49,7 @@ public sealed class Win32Clipboard : IMacClipboard
                     return null;
 
                 if (!TryOpenClipboard())
-                    return _fallback.GetText();
+                    return null;
 
                 try
                 {
@@ -86,7 +85,7 @@ public sealed class Win32Clipboard : IMacClipboard
             }
             catch
             {
-                return _fallback.GetText();
+                return null;
             }
         }
     }
@@ -98,41 +97,32 @@ public sealed class Win32Clipboard : IMacClipboard
 
         lock (_sync)
         {
-            _fallback.SetText(safeText);
-
             if (!PlatformInfo.IsWindows)
+            {
+                _fallback.SetText(safeText);
                 return;
+            }
 
             try
             {
                 if (!TryOpenClipboard())
-                {
-                    _usingFallback = true;
                     return;
-                }
 
                 try
                 {
                     if (!Win32Native.EmptyClipboard())
-                    {
-                        _usingFallback = true;
                         return;
-                    }
 
                     int charCount = safeText.Length + 1;
                     ulong byteCount = (ulong)charCount * sizeof(char);
                     IntPtr hGlobal = Win32Native.GlobalAlloc(Win32Native.GMEM_MOVEABLE, new UIntPtr(byteCount));
                     if (hGlobal == IntPtr.Zero)
-                    {
-                        _usingFallback = true;
                         return;
-                    }
 
                     IntPtr lockedPtr = Win32Native.GlobalLock(hGlobal);
                     if (lockedPtr == IntPtr.Zero)
                     {
                         Win32Native.GlobalFree(hGlobal);
-                        _usingFallback = true;
                         return;
                     }
 
@@ -153,11 +143,7 @@ public sealed class Win32Clipboard : IMacClipboard
                     {
                         // OS did not take ownership of hGlobal; free it to prevent native memory leaks.
                         Win32Native.GlobalFree(hGlobal);
-                        _usingFallback = true;
-                        return;
                     }
-
-                    _usingFallback = false;
                 }
                 finally
                 {
@@ -166,7 +152,7 @@ public sealed class Win32Clipboard : IMacClipboard
             }
             catch
             {
-                _usingFallback = true;
+                // Transient Windows clipboard lock or IPC error; fail gracefully for this call only.
             }
         }
     }
@@ -176,19 +162,16 @@ public sealed class Win32Clipboard : IMacClipboard
     {
         lock (_sync)
         {
-            if (!PlatformInfo.IsWindows || _usingFallback)
+            if (!PlatformInfo.IsWindows)
                 return _fallback.ContainsText();
 
             try
             {
-                if (!Win32Native.IsClipboardFormatAvailable(Win32Native.CF_UNICODETEXT))
-                    return false;
-
-                return !string.IsNullOrEmpty(GetText());
+                return Win32Native.IsClipboardFormatAvailable(Win32Native.CF_UNICODETEXT);
             }
             catch
             {
-                return _fallback.ContainsText();
+                return false;
             }
         }
     }
@@ -198,23 +181,20 @@ public sealed class Win32Clipboard : IMacClipboard
     {
         lock (_sync)
         {
-            _fallback.Clear();
-
             if (!PlatformInfo.IsWindows)
+            {
+                _fallback.Clear();
                 return;
+            }
 
             try
             {
                 if (!TryOpenClipboard())
-                {
-                    _usingFallback = true;
                     return;
-                }
 
                 try
                 {
                     Win32Native.EmptyClipboard();
-                    _usingFallback = false;
                 }
                 finally
                 {
@@ -223,7 +203,7 @@ public sealed class Win32Clipboard : IMacClipboard
             }
             catch
             {
-                _usingFallback = true;
+                // Transient Windows clipboard lock or IPC error; fail gracefully for this call only.
             }
         }
     }

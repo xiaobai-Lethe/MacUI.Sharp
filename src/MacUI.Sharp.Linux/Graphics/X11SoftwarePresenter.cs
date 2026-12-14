@@ -4,6 +4,7 @@ using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
+using SkiaSharp;
 
 namespace MacUI.Sharp.Linux;
 
@@ -108,13 +109,11 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter, IRetainedSurfaceCa
         _lastDpiScale = dpiScale > 0f && !float.IsNaN(dpiScale) && !float.IsInfinity(dpiScale) ? dpiScale : 1f;
         _pendingDirtyDipRect = null;
 
-        if (_activeCanvas != null)
-        {
-            _activeCanvas.Restore();
-            _activeCanvas = null;
-        }
-
         _activeCanvas = _surfaceHost.BorrowCanvas();
+        SKCanvas nativeCanvas = _activeCanvas.NativeCanvas;
+        if (nativeCanvas.SaveCount > 1)
+            nativeCanvas.RestoreToCount(1);
+        nativeCanvas.ResetMatrix();
         _activeCanvas.Save();
         if (Math.Abs(_lastDpiScale - 1f) > 0.001f)
             _activeCanvas.Scale(_lastDpiScale, _lastDpiScale);
@@ -179,22 +178,58 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter, IRetainedSurfaceCa
         if (safeW == _width && safeH == _height)
             return;
 
-        _width = safeW;
-        _height = safeH;
-        _forceFullPresent = true;
-        _pendingDirtyDipRect = null;
+        int rowBytes = checked(safeW * 4);
+        int requiredBytes = checked(rowBytes * safeH);
 
-        ReleaseCachedXImage();
-        EnsureNativeBuffer(safeW * safeH * 4);
+        IntPtr oldBuffer = _nativePixelBuffer;
+        bool needNewBuffer = requiredBytes > _nativeBufferCapacity || oldBuffer == IntPtr.Zero;
+        // Allocate the replacement pixel buffer BEFORE rebinding or disposing the previous SKSurface
+        // so the old direct-mapped SKSurface never references freed unmanaged memory.
+        IntPtr targetBuffer = needNewBuffer ? Marshal.AllocHGlobal(requiredBytes) : oldBuffer;
+        bool adoptedNewBuffer = false;
 
-        if (_isDirectBuffer && _surfaceHost.RebindSoftwareDirect(_nativePixelBuffer, safeW, safeH, safeW * 4))
+        try
         {
-            RebuildCachedXImage();
-            return;
+            ReleaseCachedXImage();
+
+            if (_isDirectBuffer && _surfaceHost.RebindSoftwareDirect(targetBuffer, safeW, safeH, rowBytes))
+            {
+                if (needNewBuffer)
+                {
+                    _nativePixelBuffer = targetBuffer;
+                    _nativeBufferCapacity = requiredBytes;
+                    adoptedNewBuffer = true;
+                }
+            }
+            else
+            {
+                _isDirectBuffer = false;
+                _surfaceHost.Resize(safeW, safeH, 0);
+                if (needNewBuffer)
+                {
+                    _nativePixelBuffer = targetBuffer;
+                    _nativeBufferCapacity = requiredBytes;
+                    adoptedNewBuffer = true;
+                }
+            }
+
+            _width = safeW;
+            _height = safeH;
+            _forceFullPresent = true;
+            _pendingDirtyDipRect = null;
+        }
+        catch
+        {
+            if (needNewBuffer && !adoptedNewBuffer && targetBuffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(targetBuffer);
+            throw;
+        }
+        finally
+        {
+            if (needNewBuffer && adoptedNewBuffer && oldBuffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(oldBuffer);
         }
 
-        _isDirectBuffer = false;
-        _surfaceHost.Resize(safeW, safeH, 0);
         RebuildCachedXImage();
     }
 
@@ -311,10 +346,14 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter, IRetainedSurfaceCa
         if (requiredBytes <= _nativeBufferCapacity && _nativePixelBuffer != IntPtr.Zero)
             return;
 
-        if (_nativePixelBuffer != IntPtr.Zero)
-            Marshal.FreeHGlobal(_nativePixelBuffer);
+        IntPtr newBuffer = Marshal.AllocHGlobal(requiredBytes);
+        IntPtr oldBuffer = _nativePixelBuffer;
 
-        _nativePixelBuffer = Marshal.AllocHGlobal(requiredBytes);
+        ReleaseCachedXImage();
+        _nativePixelBuffer = newBuffer;
         _nativeBufferCapacity = requiredBytes;
+
+        if (oldBuffer != IntPtr.Zero)
+            Marshal.FreeHGlobal(oldBuffer);
     }
 }

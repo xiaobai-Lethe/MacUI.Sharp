@@ -4,6 +4,60 @@
 
 ---
 
+## [V0.4-RC] - 2026-12-14
+
+**MacUI.Sharp** 全链路稳定性、渲染清晰度与跨平台细节深度修复版（对应 NuGet 包版本 `0.4.0-rc.1`），全面清零全仓审计发现的 **P0 / P1 / P2** 缺陷，大幅提升多窗口、多显示器、高刷屏、中文排版与 Linux 桌面体验，并新增 Linux x64 演示程序自动发布。
+
+### 问题修复（Fixes）
+- **核心框架与交互**：
+  - 修复 `MacWindowRoot.HandleKeyDown` 提前拦截 `Tab` 键导致 `MacTextArea`、`MacCodeEditor`、`MacDataGrid` 与 `MacKeyRecorder` 无法响应 Tab 缩进/切换单元格的问题；
+  - 修复禁用父容器（`IsEnabled = false`）不拦截子控件鼠标/滚轮/光标事件且不统一变灰的问题（新增 `MacElement.IsEffectivelyEnabled` 并在 `EffectiveOpacity` 中单次应用禁用透明度）；
+  - 修复 `MacDataGrid` 按 `F2` 无法进入内联编辑的问题（由 Win32 原始键码 `0x71` 修正为跨平台枚举 `MacKey.F2`）；
+  - 修复隐藏/移除控件后焦点残留与 Alt+Tab 丢失捕获导致滑块/滚动条卡死拖拽态的问题（新增 `FocusManager.ValidateFocus`、`PointerRouter.CancelCapture` 与 `IPointerCaptureLossCapability`）；
+  - 修复弹窗（`MacPopupLayer`）、模态层（`MacSheet` / `MacAlertDialog`）与自定义标题栏的命中冲突，杜绝孤儿弹窗与误拖窗口；
+  - 修复 `MacAlertDialog` / `MacSheet` 通过 `Escape` 或点击遮罩关闭时遗漏 `Dismissed` / `onCancel` 回调的问题，并补齐 `MacAlertDialog` 回车确认默认按钮；
+  - 修复打开子窗口重置全局帧率/性能策略以及关闭窗口未自动解绑 `MacWindowRoot` 15+ 事件句柄泄漏的问题（新增 `DetachPlatformWindow()` 并在 `MacWindowManager.Open` 中优先注册窗口）；
+  - 修复 `MacUiSynchronizationContext.Send` 在宿主退出后永久死锁及防抖定时器未捕获异常风险；
+  - 修复 Windows 输入法预编辑文字在 7 个编辑控件（`MacCommandPalette`、`MacDataGrid`、`MacAutoCompleteBox`、`MacEditableComboBox`、`MacTagInput`、`MacPropertyGrid`、`MacNumericUpDown`）中不可见的问题（新增 `IImeCompositionCapability` 按控件能力动态切换内联/系统组合框）；
+  - 修复 5 个文本编辑控件删除/移动越过 Emoji 与扩展汉字时拆断 UTF-16 代理对的问题；修复嵌套滚动容器到顶/底后吞掉滚轮事件、`ArrangeOverride` 引起多余布局重排、忽略 `ReduceMotion` 及 MVVM 双向绑定值修正不同步问题。
+- **Skia 渲染API与字体引擎**：
+  - 修复 `SkiaTypefaceCache` 将 Emoji（`>= U+2E80`）误判为 CJK 导致中文主字体缓存被 `Segoe UI Emoji` 永久污染的严重缺陷，并为字符回退缓存增加 LRU 上限与原生 `SKTypeface` 实例去重池；
+  - 修复 `SkiaSurfaceHost` 持久 GPU 离屏层无条件使用 `SKPixelGeometry.Unknown` 导致普通不透明 GPU 窗口 ClearType 亚像素抗锯齿被静默关闭的问题（现仅在 Mica/Acrylic/透明窗体禁用 LCD 亚像素，不透明 GPU 窗口恢复原生 ClearType 锐利文字）；
+  - 修复 `SkiaSurfaceHost.Resize` 失败遗留已释放 `SKSurface` 与直接调用原生 `glViewport` 破坏 Skia 状态缓存的问题，新增 `AbandonGpuContext()` 与原子替换；
+  - 修复非零字距（`LetterSpacing != 0`）强制关闭 HarfBuzz 塑形及 `SkiaTextMeasurer.HitTestCaretIndex` 忽略 HarfBuzz/RTL 簇映射的问题；
+  - 为 `SkiaBlurFilterCache` 与 `SkiaImageCache` 非租约兼容接口增加延迟回收保护，避免并发 LRU 淘汰引发释放后使用（UAF）。
+- **Windows（Win32）后端**：
+  - 修复 `SetWindowIcon` 绘制到 `Unpremul` 画布并传入未初始化掩码内存导致窗口/任务栏图标空白或花屏的问题；
+  - 修复多窗口关闭时 GPU Presenter 释放晚于 `DestroyWindow` 且未校验 `MakeCurrent` 返回值可能串扰其他窗口 GL 上下文的问题；
+  - 修复 `Win32SoftwarePresenter.Resize` 异常路径先释放 DIB 再释放 `SKSurface` 的 UAF 问题；
+  - 修复 `Win32TrayIcon` 跨线程 `Dispose` 引发 `CallbackOnCollectedDelegate` 崩溃，以及 `HWND_MESSAGE` 在 `explorer.exe` 重启后托盘图标永久消失的问题（改用隐藏 `WS_POPUP` 并监听 `TaskbarCreated`）；
+  - 修复多显示器副屏最大化溢出、自动隐藏任务栏被挡住（增加 2px 边缘留隙）、子窗口未按父窗所在屏居中、`WM_DPICHANGED` 重复触发 `Resized` 与刷新率锁定主屏的问题；
+  - 修复 `Win32Clipboard` 偶发锁定后永久停留在内存回退态、`Win32PlatformHost.RequestExit()` 跨线程不安全、`Win32SystemThemeProvider` 持锁 `Join` 与关闭活跃句柄、以及 GPU Presenter 缺少 `EGL_CONTEXT_LOST` 恢复与运行时 `SetBackdrop` 动态切换 DirectComposition 的问题；
+  - 修复 `.NET Framework 4.8` 的 `MacUI.Sharp.Win32.targets` 仅挂在 `AfterBuild` 导致 `dotnet publish` 丢失 `x64\av_libglesv2.dll` 的问题。
+- **Linux（X11 / Wayland）后端**：
+  - 修复 `X11GlxEglPresenter` 关闭任意子窗口直接调用 `eglTerminate` 破坏进程内其余所有窗口的问题（改为按 `Display*` 引用计数共享 `EGLDisplay`），并补齐 `EGL_NATIVE_VISUAL_ID` 匹配与 UI 线程亲和；
+  - 修复 `X11SoftwarePresenter.Resize` 放大窗口时先释放旧像素缓冲再重绑 `SKSurface` 的堆 UAF 问题；
+  - 修复缺少 `XSetErrorHandler` 导致瞬态 X11 协议错误直接 `exit(1)` 杀掉进程的问题；
+  - 修复 `LinuxFileDialogProvider` 传入 Zenity 4.0+ 已移除参数 `--confirm-overwrite` 导致现代发行版保存对话框静默取消的问题，并修复 `ReadToEnd()` 阻塞超时与补齐 `--attach`；
+  - 修复 `WaylandWindow` 未绑定交互表面却误报 `WaylandEgl` 及无 `DISPLAY` 时静默启动无头窗口的问题；
+  - 修复 `X11Window` 中文窗口标题乱码（补齐 `_NET_WM_NAME` UTF-8）、`_NET_WM_STATE` 状态不同步、标题栏双击最大化被拖拽截断、长按按键发多余 `KeyUp`、多屏居中/最大化跨双屏中缝与 `Expose` 软件重绘残影；
+  - 修复 `X11GenieAnimator` 无合成器时闪黑框（检测 `_NET_WM_CM_S{n}`）、缺点击穿透（`ShapeInput`）与首帧黑闪；
+  - 修复 `X11Clipboard` 误吞 Xdnd 事件、不支持大文本 `INCR` 与吐出旧文本缓存，以及 `LinuxTrayIcon` 虚报 `IsSupported = true` 的问题。
+- **Demo 与项目模板**：
+  - 修复 Demo 顶部 `Ctrl+K` 快捷搜索未注册、`Reset` 重置按钮覆写 `MacTextRenderingMode.Auto` 并连发多条提示、`Program.cs` 传入 `feedbackHost: null` 导致静态 `MacMessage.*` 失效、`StatusChip` 中文裁切与最小化时长滑块下限不一致问题；
+  - 修复 `dotnet new` 模板 `.csproj` 版本号硬编码（打包时自动注入 `$(PackageVersion)`）与 `macui-mvvm` 子窗口关闭计数不归零、切语言不刷新初始标题与偏好设置深色开关缺反向绑定问题。
+
+### 新增与优化（Updates）
+- **Windows 原生体验增强**：窗口最大化/还原动画由 `SW_HIDE` 升级为 `DWMWA_CLOAK` 彻底消除任务栏闪烁与焦点丢失，且过渡期间不再冻结同进程其他窗口；文件夹选择框升级为 Vista+ COM `IFileOpenDialog`（`FOS_PICKFOLDERS`，支持长路径与非 `[STAThread]` 线程）；UI Automation 补齐 `Invoke`/`Toggle`/`Value`/`RangeValue` 控制模式与 `UiaDisconnectProvider` 安全断开。
+- **Linux 底层与渲染增强**：`LinuxPlatformHost` 引入统一非阻塞 `pipe` 唤醒 `poll([displayFd, wakeFd])` 消除延迟与双倍等待；`LinuxSystemThemeProvider` 升级为进程级共享轮询并切回 UI 线程通知；`X11Native.XVisualInfo` 修正 32 位 ABI 布局并支持 `NativeLibrary` / `libc` 动态加载；`SkiaShadowBitmapCache` 支持 HiDPI 分辨率自适应，神奇效果渲染器引入线程本地缓冲池消除高帧率每帧 GC 分配并修复 `GlassBlur` 透明度叠乘跳变。
+- **CI / Release 全平台发布升级**：新增 `ubuntu-latest` 发布流水线，发版前强制通过 Linux 全量单元测试与模板端到端校验，并自动附带 **`MacUI.Sharp.Demo-linux-x64-net8.0..net11.0.tar.gz`** 演示包；Demo 冒烟升级为离屏 `--screenshot` PNG 校验，消除 GitHub Actions Node 20 弃用警告，并全面硬化性能基准测试防共享 CI 虚拟机抖动。
+
+### 测试与验证
+- 新增 `V04AuditRegressionTests` 12 组全链路回归测试，覆盖全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`），共 **2,695 / 2,695 项测试 100% 通过**，0 警告 0 错误；
+- 本地实测通过 `MacUI.Sharp.Templates` 动态版本注入、`net48` 模板构建与 `dotnet publish` 携带 `x64\av_libglesv2.dll`，以及 `net48` / `net10.0` Demo 2560×1640 Retina 离屏渲染验证。
+
+---
+
 ## [V0.3-RC4] - 2026-12-14
 
 **MacUI.Sharp** 窗口最小化/还原坐标精准对齐修复与多 .NET 版本演示包发布版（对应 NuGet 包版本 `0.3.0-rc.4`），彻底修复神奇效果及全部最小化动画偏离应用程序位置/落向屏幕正中心的问题，并正式在 GitHub Packages 与 GitHub Releases 上线 `.NET Framework 4.8` 及 `.NET 8`–`.NET 11` 全部 5 个版本的开箱即用演示程序。
@@ -244,6 +298,7 @@
 
 ---
 
+[V0.4-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.4-RC
 [V0.3-RC4]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC4
 [V0.3-RC3]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC3
 [V0.3-RC2]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC2

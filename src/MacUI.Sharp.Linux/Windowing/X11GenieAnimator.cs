@@ -164,7 +164,8 @@ public static class X11GenieAnimator
         int durationMs,
         Action? onFirstFrameShown = null,
         int meshCols = 24,
-        int meshRows = 32)
+        int meshRows = 32,
+        int displayHz = 60)
     {
         if (!PlatformInfo.IsLinux ||
             display == IntPtr.Zero ||
@@ -191,6 +192,7 @@ public static class X11GenieAnimator
             pauseBetweenPhasesMs: 0,
             meshCols,
             meshRows,
+            displayHz,
             onFirstFrameShown,
             onCompleted: null);
     }
@@ -211,7 +213,8 @@ public static class X11GenieAnimator
         int durationMs,
         Action? onCompleted = null,
         int meshCols = 24,
-        int meshRows = 32)
+        int meshRows = 32,
+        int displayHz = 60)
     {
         if (!PlatformInfo.IsLinux ||
             display == IntPtr.Zero ||
@@ -238,6 +241,7 @@ public static class X11GenieAnimator
             pauseBetweenPhasesMs: 0,
             meshCols,
             meshRows,
+            displayHz,
             onFirstFrameShown: null,
             onCompleted);
     }
@@ -260,7 +264,8 @@ public static class X11GenieAnimator
         Action? onCompleted = null,
         int pauseMs = 120,
         int meshCols = 24,
-        int meshRows = 32)
+        int meshRows = 32,
+        int displayHz = 60)
     {
         if (!PlatformInfo.IsLinux ||
             display == IntPtr.Zero ||
@@ -286,6 +291,7 @@ public static class X11GenieAnimator
             pauseBetweenPhasesMs: MathHelper.Clamp(pauseMs, 0, 1000),
             meshCols,
             meshRows,
+            displayHz,
             onFirstFrameShown,
             onCompleted);
     }
@@ -295,7 +301,7 @@ public static class X11GenieAnimator
     /// blending <paramref name="fromSnapshot"/> into <paramref name="toSnapshot"/> across all
     /// <see cref="MacWindowMaximizeEffect"/> styles on a 32-bit ARGB X11 <c>override_redirect</c> overlay window.
     /// Gracefully invokes callbacks and returns as a no-op when not running on Linux or when a 32-bit ARGB
-    /// TrueColor visual is unavailable.
+    /// TrueColor visual or X11 compositor is unavailable.
     /// </summary>
     public static void PlayMaximizeTransition(
         IntPtr display,
@@ -310,7 +316,8 @@ public static class X11GenieAnimator
         bool isMaximizing,
         float normalCornerRadius = 12f,
         Action? onFirstFrameShown = null,
-        Action? onCompleted = null)
+        Action? onCompleted = null,
+        int displayHz = 60)
     {
         if (!PlatformInfo.IsLinux ||
             display == IntPtr.Zero ||
@@ -337,6 +344,7 @@ public static class X11GenieAnimator
             normalCornerRadius,
             playRoundTripPreview: false,
             pauseBetweenPhasesMs: 0,
+            displayHz,
             onFirstFrameShown,
             onCompleted);
     }
@@ -345,7 +353,7 @@ public static class X11GenieAnimator
     /// Plays a seamless round-trip maximize/expand + brief pause + restore-back live desktop preview
     /// across all <see cref="MacWindowMaximizeEffect"/> styles on a 32-bit ARGB X11 <c>override_redirect</c>
     /// overlay window. Gracefully invokes callbacks and returns as a no-op when not running on Linux or when
-    /// a 32-bit ARGB TrueColor visual is unavailable.
+    /// a 32-bit ARGB TrueColor visual or X11 compositor is unavailable.
     /// </summary>
     public static void PlayMaximizePreview(
         IntPtr display,
@@ -361,7 +369,8 @@ public static class X11GenieAnimator
         float normalCornerRadius = 12f,
         Action? onFirstFrameShown = null,
         Action? onCompleted = null,
-        int pauseMs = 140)
+        int pauseMs = 140,
+        int displayHz = 60)
     {
         if (!PlatformInfo.IsLinux ||
             display == IntPtr.Zero ||
@@ -387,6 +396,7 @@ public static class X11GenieAnimator
             normalCornerRadius,
             playRoundTripPreview: true,
             pauseBetweenPhasesMs: MathHelper.Clamp(pauseMs, 0, 1000),
+            displayHz,
             onFirstFrameShown,
             onCompleted);
     }
@@ -406,6 +416,7 @@ public static class X11GenieAnimator
         int pauseBetweenPhasesMs,
         int meshCols,
         int meshRows,
+        int displayHz,
         Action? onFirstFrameShown,
         Action? onCompleted)
     {
@@ -413,8 +424,10 @@ public static class X11GenieAnimator
         bool firstFrameNotified = false;
         bool completedNotified = false;
 
-        // Require a true 32-bit ARGB TrueColor visual; degrade cleanly to no-op if unavailable.
-        if (X11Native.XMatchVisualInfo(display, screen, 32, X11Native.TrueColor, out X11Native.XVisualInfo visualInfo) == 0 ||
+        // Require an active EWMH compositor (_NET_WM_CM_S{screen}) and a true 32-bit ARGB TrueColor visual;
+        // degrade cleanly to a no-op on non-composited WMs (e.g. i3/Openbox) so we never flash a black box.
+        if (!X11Native.IsCompositorRunning(display, screen) ||
+            X11Native.XMatchVisualInfo(display, screen, 32, X11Native.TrueColor, out X11Native.XVisualInfo visualInfo) == 0 ||
             visualInfo.visual == IntPtr.Zero)
         {
             if (!isPreview)
@@ -449,10 +462,12 @@ public static class X11GenieAnimator
         int clampedDurationMs = MathHelper.Clamp(durationMs <= 0 ? DefaultDurationMs : durationMs, MinDurationMs, MaxDurationMs);
         int safeCols = MathHelper.Clamp(meshCols, 4, 128);
         int safeRows = MathHelper.Clamp(meshRows, 4, 128);
-        const double frameIntervalMs = 1000.0 / 60.0;
+        int safeDisplayHz = MathHelper.Clamp(displayHz > 0 ? displayHz : 60, 24, 1000);
+        double frameIntervalMs = 1000.0 / safeDisplayHz;
 
         IntPtr colormap = IntPtr.Zero;
         IntPtr overlayWindow = IntPtr.Zero;
+        IntPtr bgPixmap = IntPtr.Zero;
         IntPtr gc = IntPtr.Zero;
         IntPtr nativePixelBuffer = IntPtr.Zero;
         IntPtr xImage = IntPtr.Zero;
@@ -495,6 +510,9 @@ public static class X11GenieAnimator
             if (overlayWindow == IntPtr.Zero)
                 return;
 
+            // Make the transient overlay window completely click-through (empty ShapeInput region).
+            X11Native.TrySetClickThroughInputShape(display, overlayWindow);
+
             gc = X11Native.XCreateGC(display, overlayWindow, UIntPtr.Zero, IntPtr.Zero);
             if (gc == IntPtr.Zero)
                 return;
@@ -520,15 +538,10 @@ public static class X11GenieAnimator
 
             frameBitmap = new SKBitmap(new SKImageInfo(overlayW, overlayH, SKColorType.Bgra8888, SKAlphaType.Premul));
 
-            XMapRaised(display, overlayWindow);
-
+            // Render frame 0 into a 32-bit background Pixmap BEFORE XMapRaised so the very first composited
+            // frame already contains frame 0 with zero uninitialized 1-frame flash.
             float initialProgress = playMinimizePhase ? 0f : 1f;
-            RenderAndPresentX11Frame(
-                display,
-                overlayWindow,
-                gc,
-                xImage,
-                nativePixelBuffer,
+            MacGenieEffectRenderer.RenderFrameToBitmap(
                 frameBitmap,
                 snapshot,
                 geometry,
@@ -536,8 +549,26 @@ public static class X11GenieAnimator
                 initialProgress,
                 safeCols,
                 safeRows,
-                overlayW,
-                overlayH);
+                drawShadow: true);
+            CopyBitmapToBuffer(frameBitmap, nativePixelBuffer, overlayW, overlayH);
+
+            bgPixmap = X11Native.XCreatePixmap(display, overlayWindow, (uint)overlayW, (uint)overlayH, 32);
+            if (bgPixmap != IntPtr.Zero)
+            {
+                X11Native.XPutImage(display, bgPixmap, gc, xImage, 0, 0, 0, 0, (uint)overlayW, (uint)overlayH);
+                X11Native.XSetWindowBackgroundPixmap(display, overlayWindow, bgPixmap);
+            }
+
+            XMapRaised(display, overlayWindow);
+            X11Native.XPutImage(display, overlayWindow, gc, xImage, 0, 0, 0, 0, (uint)overlayW, (uint)overlayH);
+            X11Native.XFlush(display);
+
+            if (bgPixmap != IntPtr.Zero)
+            {
+                X11Native.XSetWindowBackgroundPixmap(display, overlayWindow, IntPtr.Zero);
+                X11Native.XFreePixmap(display, bgPixmap);
+                bgPixmap = IntPtr.Zero;
+            }
 
             firstFrameNotified = true;
             onFirstFrameShown?.Invoke();
@@ -609,6 +640,9 @@ public static class X11GenieAnimator
             if (nativePixelBuffer != IntPtr.Zero)
                 Marshal.FreeHGlobal(nativePixelBuffer);
 
+            if (bgPixmap != IntPtr.Zero)
+                X11Native.XFreePixmap(display, bgPixmap);
+
             if (gc != IntPtr.Zero)
                 X11Native.XFreeGC(display, gc);
 
@@ -679,7 +713,7 @@ public static class X11GenieAnimator
 
             double remainingMs = nextFrameMs - sw.Elapsed.TotalMilliseconds;
             if (remainingMs > 1.5)
-                Thread.Sleep((int)Math.Min(16, Math.Floor(remainingMs)));
+                Thread.Sleep(MathHelper.Clamp((int)Math.Floor(remainingMs - 0.5), 1, 33));
             else if (remainingMs > 0.25)
                 Thread.Yield();
 
@@ -811,6 +845,7 @@ public static class X11GenieAnimator
         float normalCornerRadius,
         bool playRoundTripPreview,
         int pauseBetweenPhasesMs,
+        int displayHz,
         Action? onFirstFrameShown,
         Action? onCompleted)
     {
@@ -825,8 +860,10 @@ public static class X11GenieAnimator
             return;
         }
 
-        // Require a true 32-bit ARGB TrueColor visual; degrade cleanly to no-op if unavailable.
-        if (X11Native.XMatchVisualInfo(display, screen, 32, X11Native.TrueColor, out X11Native.XVisualInfo visualInfo) == 0 ||
+        // Require an active EWMH compositor (_NET_WM_CM_S{screen}) and a true 32-bit ARGB TrueColor visual;
+        // degrade cleanly to a no-op on non-composited WMs so we never flash a black box.
+        if (!X11Native.IsCompositorRunning(display, screen) ||
+            X11Native.XMatchVisualInfo(display, screen, 32, X11Native.TrueColor, out X11Native.XVisualInfo visualInfo) == 0 ||
             visualInfo.visual == IntPtr.Zero)
         {
             if (!playRoundTripPreview)
@@ -858,10 +895,12 @@ public static class X11GenieAnimator
             MinDurationMs,
             MaxDurationMs);
         float safeCornerRadius = IsFinite(normalCornerRadius) ? Math.Max(0f, normalCornerRadius) : 12f;
-        const double frameIntervalMs = 1000.0 / 60.0;
+        int safeDisplayHz = MathHelper.Clamp(displayHz > 0 ? displayHz : 60, 24, 1000);
+        double frameIntervalMs = 1000.0 / safeDisplayHz;
 
         IntPtr colormap = IntPtr.Zero;
         IntPtr overlayWindow = IntPtr.Zero;
+        IntPtr bgPixmap = IntPtr.Zero;
         IntPtr gc = IntPtr.Zero;
         IntPtr nativePixelBuffer = IntPtr.Zero;
         IntPtr xImage = IntPtr.Zero;
@@ -913,6 +952,9 @@ public static class X11GenieAnimator
             if (overlayWindow == IntPtr.Zero)
                 return;
 
+            // Make the transient overlay window completely click-through (empty ShapeInput region).
+            X11Native.TrySetClickThroughInputShape(display, overlayWindow);
+
             gc = X11Native.XCreateGC(display, overlayWindow, UIntPtr.Zero, IntPtr.Zero);
             if (gc == IntPtr.Zero)
                 return;
@@ -942,29 +984,40 @@ public static class X11GenieAnimator
             if (directSurface == null)
                 return;
 
+            // Render frame 0 into nativePixelBuffer and upload onto a 32-bit background Pixmap BEFORE
+            // XMapRaised so the overlay maps with frame 0 already painted (zero 1-frame flash).
             directSurface.Canvas.Clear(SKColors.Transparent);
-            SKRect? prevDirtyRect = null;
-
-            XMapRaised(display, overlayWindow);
-
-            prevDirtyRect = RenderAndPresentMaximizeX11FrameDirect(
-                display,
-                overlayWindow,
-                gc,
-                xImage,
-                directSurface,
-                prevDirtyRect,
+            SKRect? prevDirtyRect = MacWindowMaximizeRenderer.RenderFrameToCanvas(
+                directSurface.Canvas,
                 fromSnapshot,
                 toSnapshot,
-                fromBlurred,
-                toBlurred,
                 geometry,
                 effect,
                 progress: 0f,
                 isMaximizing,
                 safeCornerRadius,
-                overlayW,
-                overlayH);
+                drawShadow: true,
+                fromBlurredSnapshot: fromBlurred,
+                toBlurredSnapshot: toBlurred);
+            directSurface.Flush();
+
+            bgPixmap = X11Native.XCreatePixmap(display, overlayWindow, (uint)overlayW, (uint)overlayH, 32);
+            if (bgPixmap != IntPtr.Zero)
+            {
+                X11Native.XPutImage(display, bgPixmap, gc, xImage, 0, 0, 0, 0, (uint)overlayW, (uint)overlayH);
+                X11Native.XSetWindowBackgroundPixmap(display, overlayWindow, bgPixmap);
+            }
+
+            XMapRaised(display, overlayWindow);
+            X11Native.XPutImage(display, overlayWindow, gc, xImage, 0, 0, 0, 0, (uint)overlayW, (uint)overlayH);
+            X11Native.XFlush(display);
+
+            if (bgPixmap != IntPtr.Zero)
+            {
+                X11Native.XSetWindowBackgroundPixmap(display, overlayWindow, IntPtr.Zero);
+                X11Native.XFreePixmap(display, bgPixmap);
+                bgPixmap = IntPtr.Zero;
+            }
 
             firstFrameNotified = true;
             onFirstFrameShown?.Invoke();
@@ -1047,6 +1100,9 @@ public static class X11GenieAnimator
             if (nativePixelBuffer != IntPtr.Zero)
                 Marshal.FreeHGlobal(nativePixelBuffer);
 
+            if (bgPixmap != IntPtr.Zero)
+                X11Native.XFreePixmap(display, bgPixmap);
+
             if (gc != IntPtr.Zero)
                 X11Native.XFreeGC(display, gc);
 
@@ -1122,7 +1178,7 @@ public static class X11GenieAnimator
 
             double remainingMs = nextFrameMs - sw.Elapsed.TotalMilliseconds;
             if (remainingMs > 1.5)
-                Thread.Sleep((int)Math.Min(16, Math.Floor(remainingMs)));
+                Thread.Sleep(MathHelper.Clamp((int)Math.Floor(remainingMs - 0.5), 1, 33));
             else if (remainingMs > 0.25)
                 Thread.Yield();
 

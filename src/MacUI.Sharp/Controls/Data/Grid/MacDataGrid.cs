@@ -74,6 +74,7 @@ public class MacDataGrid : MacElement
     private float[] _columnWidthsScratch = Array.Empty<float>();
     private string[] _summaryCache = Array.Empty<string>();
     private bool _summaryDirty = true;
+    private bool _suppressChildLayoutInvalidation;
 
     public event Action? SelectionChanged;
     public event Action<string, MacSortDirection>? SortChanged;
@@ -406,6 +407,29 @@ public class MacDataGrid : MacElement
     /// Returns <see langword="true"/> when an inline cell editor is active.
     /// </summary>
     public bool IsEditing => _editingRowIndex >= 0 && !string.IsNullOrEmpty(_editingColumnKey);
+
+    public override bool IsAcceptingTextInput => IsEnabled && IsEditing;
+
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
 
     /// <summary>
     /// Diagnostic count of rows rendered during the most recent <see cref="OnRender"/> pass,
@@ -1032,7 +1056,7 @@ public class MacDataGrid : MacElement
         {
             float beforeX = _scrollOffsetX;
             ScrollOffsetX = _scrollOffsetX - horizontalDelta * 40f;
-            if (!MathHelper.Approximately(beforeX, _scrollOffsetX) || Math.Abs(horizontalDelta) > 0.001f)
+            if (!MathHelper.Approximately(beforeX, _scrollOffsetX))
                 handled = true;
         }
 
@@ -1042,9 +1066,11 @@ public class MacDataGrid : MacElement
             float step = Math.Max(30f, _rowHeight * 1.5f);
             float beforeY = _scrollOffsetY;
             ScrollOffsetY = _scrollOffsetY - e.DeltaY * step;
-            _scrollBar.WakeOverlay();
-            if (!MathHelper.Approximately(beforeY, _scrollOffsetY) || Math.Abs(e.DeltaY) > 0.001f)
+            if (!MathHelper.Approximately(beforeY, _scrollOffsetY))
+            {
+                _scrollBar.WakeOverlay();
                 handled = true;
+            }
         }
 
         if (handled)
@@ -1157,9 +1183,8 @@ public class MacDataGrid : MacElement
                 }
                 break;
 
-            default:
-                // Support VK_F2 (0x71 = 113) if cast into MacKey by a platform host or test
-                if ((int)e.Key == 0x71 && TryBeginEditPrimarySelectedRow())
+            case MacKey.F2:
+                if (TryBeginEditPrimarySelectedRow())
                 {
                     e.Handled = true;
                 }
@@ -1264,8 +1289,16 @@ public class MacDataGrid : MacElement
 
     protected override void ArrangeOverride(MacRect bounds)
     {
-        ClampScrollOffsets();
-        SyncScrollBarLayout();
+        _suppressChildLayoutInvalidation = true;
+        try
+        {
+            ClampScrollOffsets();
+            SyncScrollBarLayout();
+        }
+        finally
+        {
+            _suppressChildLayoutInvalidation = false;
+        }
     }
 
     protected override void RenderChildren(IMacCanvas canvas)
@@ -2093,8 +2126,10 @@ public class MacDataGrid : MacElement
                 }
                 else if (_editCaretIndex > 0 && _editingText.Length > 0)
                 {
-                    int removeAt = _editCaretIndex - 1;
-                    ApplyEditReplacement(_editingText.Remove(removeAt, 1), removeAt);
+                    int removeAt = MacInputHelpers.StepPreviousCodePoint(_editingText, _editCaretIndex);
+                    int removeLen = _editCaretIndex - removeAt;
+                    if (removeLen > 0)
+                        ApplyEditReplacement(_editingText.Remove(removeAt, removeLen), removeAt);
                 }
                 e.Handled = true;
                 break;
@@ -2106,7 +2141,10 @@ public class MacDataGrid : MacElement
                 }
                 else if (_editCaretIndex < _editingText.Length)
                 {
-                    ApplyEditReplacement(_editingText.Remove(_editCaretIndex, 1), _editCaretIndex);
+                    int nextIndex = MacInputHelpers.StepNextCodePoint(_editingText, _editCaretIndex);
+                    int removeLen = nextIndex - _editCaretIndex;
+                    if (removeLen > 0)
+                        ApplyEditReplacement(_editingText.Remove(_editCaretIndex, removeLen), _editCaretIndex);
                 }
                 e.Handled = true;
                 break;
@@ -2114,7 +2152,7 @@ public class MacDataGrid : MacElement
             case MacKey.Left:
                 if (shift)
                 {
-                    _editSelection = _editSelection.ExtendTo(Math.Max(0, _editSelection.Caret - 1));
+                    _editSelection = _editSelection.ExtendTo(MacInputHelpers.StepPreviousCodePoint(_editingText, _editSelection.Caret));
                     _editCaretIndex = _editSelection.Caret;
                 }
                 else if (!_editSelection.IsEmpty)
@@ -2124,7 +2162,7 @@ public class MacDataGrid : MacElement
                 }
                 else
                 {
-                    _editCaretIndex = Math.Max(0, _editCaretIndex - 1);
+                    _editCaretIndex = MacInputHelpers.StepPreviousCodePoint(_editingText, _editCaretIndex);
                     _editSelection = MacTextSelection.CaretAt(_editCaretIndex);
                 }
                 ResetCaretBlink();
@@ -2135,7 +2173,7 @@ public class MacDataGrid : MacElement
             case MacKey.Right:
                 if (shift)
                 {
-                    _editSelection = _editSelection.ExtendTo(Math.Min(_editingText.Length, _editSelection.Caret + 1));
+                    _editSelection = _editSelection.ExtendTo(MacInputHelpers.StepNextCodePoint(_editingText, _editSelection.Caret));
                     _editCaretIndex = _editSelection.Caret;
                 }
                 else if (!_editSelection.IsEmpty)
@@ -2145,7 +2183,7 @@ public class MacDataGrid : MacElement
                 }
                 else
                 {
-                    _editCaretIndex = Math.Min(_editingText.Length, _editCaretIndex + 1);
+                    _editCaretIndex = MacInputHelpers.StepNextCodePoint(_editingText, _editCaretIndex);
                     _editSelection = MacTextSelection.CaretAt(_editCaretIndex);
                 }
                 ResetCaretBlink();
@@ -2639,11 +2677,14 @@ public class MacDataGrid : MacElement
 
         if (!body.IsEmpty)
         {
-            _scrollBar.Arrange(new MacRect(
+            var barRect = new MacRect(
                 body.Right - 11f,
                 body.Top + 3f,
                 10f,
-                Math.Max(0f, body.Height - 6f)));
+                Math.Max(0f, body.Height - 6f));
+            if (_scrollBar.IsVisible && _scrollBar.IsMeasureDirty)
+                _scrollBar.Measure(barRect.Size);
+            _scrollBar.Arrange(barRect);
         }
     }
 

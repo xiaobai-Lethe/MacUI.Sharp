@@ -13,10 +13,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp" Version="0.3.0-rc.4" />
-    <PackageReference Include="MacUI.Sharp.Skia" Version="0.3.0-rc.4" />
-    <PackageReference Include="MacUI.Sharp.Win32" Version="0.3.0-rc.4" />
-    <PackageReference Include="MacUI.Sharp.Linux" Version="0.3.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp" Version="0.4.0-rc.1" />
+    <PackageReference Include="MacUI.Sharp.Skia" Version="0.4.0-rc.1" />
+    <PackageReference Include="MacUI.Sharp.Win32" Version="0.4.0-rc.1" />
+    <PackageReference Include="MacUI.Sharp.Linux" Version="0.4.0-rc.1" />
   </ItemGroup>
 
   <!-- Allow building net48 cleanly on both Windows and Linux without requiring the local .NET Framework 4.8 Targeting Pack -->

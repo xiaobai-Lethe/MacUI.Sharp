@@ -20,6 +20,69 @@ public static class MacGenieEffectRenderer
     // Fast SIMD bilinear sampling (avoids expensive per-frame CPU mipmap generation during 60-144 fps animation).
     private static readonly SKSamplingOptions FastSmoothSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
 
+    [ThreadStatic]
+    private static GenieScratchBuffers? s_scratch;
+
+    private sealed class GenieScratchBuffers
+    {
+        private int _cols;
+        private int _rows;
+        private float _texWidth = -1f;
+        private float _texHeight = -1f;
+        private bool _texCoordsValid;
+
+        public SKPoint[] Positions = Array.Empty<SKPoint>();
+        public SKPoint[] TexCoords = Array.Empty<SKPoint>();
+        public ushort[] Indices = Array.Empty<ushort>();
+
+        public readonly SKPath SilhouettePath = new();
+        public readonly SKPaint MeshPaint = new()
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+        public readonly SKPaint ShadowPaint = new()
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+
+        public void EnsureBuffers(int cols, int rows, float texWidth, float texHeight)
+        {
+            if (_cols != cols || _rows != rows)
+            {
+                int vertexCount = (cols + 1) * (rows + 1);
+                Positions = new SKPoint[vertexCount];
+                TexCoords = new SKPoint[vertexCount];
+                Indices = BuildGridIndices(cols, rows);
+                _cols = cols;
+                _rows = rows;
+                _texCoordsValid = false;
+            }
+
+            if (!_texCoordsValid || _texWidth != texWidth || _texHeight != texHeight)
+            {
+                int stride = cols + 1;
+                float invCols = 1f / cols;
+                float invRows = 1f / rows;
+
+                for (int r = 0; r <= rows; r++)
+                {
+                    float ty = (r * invRows) * texHeight;
+                    int rowOffset = r * stride;
+                    for (int c = 0; c <= cols; c++)
+                    {
+                        TexCoords[rowOffset + c] = new SKPoint((c * invCols) * texWidth, ty);
+                    }
+                }
+
+                _texWidth = texWidth;
+                _texHeight = texHeight;
+                _texCoordsValid = true;
+            }
+        }
+    }
+
     /// <summary>
     /// Renders a single warped transition frame of <paramref name="snapshot"/> onto <paramref name="canvas"/>
     /// in local coordinates relative to <see cref="MacGenieGeometry.OverlayBounds"/>.
@@ -49,6 +112,19 @@ public static class MacGenieEffectRenderer
             return;
         }
 
+        float p = Clamp01(progress);
+        float opacity = MacGenieMeshCalculator.EvaluateOpacity(effect, p);
+        if (opacity <= 0.001f)
+        {
+            return;
+        }
+
+        byte alphaByte = (byte)MathHelper.Clamp((int)Math.Round(opacity * 255f), 0, 255);
+        if (alphaByte == 0)
+        {
+            return;
+        }
+
         bool needsTessellation = effect == MacWindowMinimizeEffect.Genie ||
                                  effect == MacWindowMinimizeEffect.Suck ||
                                  effect == MacWindowMinimizeEffect.FlipCollapse;
@@ -60,41 +136,23 @@ public static class MacGenieEffectRenderer
             ? MathHelper.Clamp(rows, 1, MaxMeshDimension)
             : 1;
 
-        MacGenieMeshCalculator.BuildTriangleMesh(
-            geometry,
-            effect,
-            progress,
-            effectiveCols,
-            effectiveRows,
-            snapshot.Width,
-            snapshot.Height,
-            out MacPoint[] positions,
-            out MacPoint[] texCoords,
-            out ushort[] indices,
-            out float opacity);
+        GenieScratchBuffers scratch = s_scratch ??= new GenieScratchBuffers();
+        scratch.EnsureBuffers(effectiveCols, effectiveRows, snapshot.Width, snapshot.Height);
 
-        if (positions.Length == 0 || indices.Length == 0 || opacity <= 0.001f)
+        SKPoint[] skPositions = scratch.Positions;
+        SKPoint[] skTexCoords = scratch.TexCoords;
+        ushort[] indices = scratch.Indices;
+
+        if (skPositions.Length == 0 || indices.Length == 0)
         {
             return;
         }
 
-        var skPositions = new SKPoint[positions.Length];
-        var skTexCoords = new SKPoint[texCoords.Length];
-        for (int i = 0; i < positions.Length; i++)
-        {
-            skPositions[i] = new SKPoint(positions[i].X, positions[i].Y);
-            skTexCoords[i] = new SKPoint(texCoords[i].X, texCoords[i].Y);
-        }
+        FillPositions(geometry, effect, p, effectiveCols, effectiveRows, skPositions);
 
         if (drawShadow)
         {
-            DrawWarpedDropShadow(canvas, skPositions, effectiveCols, effectiveRows, progress, opacity);
-        }
-
-        byte alphaByte = (byte)MathHelper.Clamp((int)Math.Round(opacity * 255f), 0, 255);
-        if (alphaByte == 0)
-        {
-            return;
+            DrawWarpedDropShadow(canvas, scratch, skPositions, effectiveCols, effectiveRows, p, opacity);
         }
 
         using SKShader? imageShader = SKShader.CreateImage(
@@ -120,15 +178,18 @@ public static class MacGenieEffectRenderer
             return;
         }
 
-        using var paint = new SKPaint
+        SKPaint paint = scratch.MeshPaint;
+        paint.Color = new SKColor(255, 255, 255, alphaByte);
+        paint.Shader = imageShader;
+        try
         {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill,
-            Color = new SKColor(255, 255, 255, alphaByte),
-            Shader = imageShader
-        };
-
-        canvas.DrawVertices(vertices, SKBlendMode.Modulate, paint);
+            canvas.DrawVertices(vertices, SKBlendMode.Modulate, paint);
+        }
+        finally
+        {
+            // Clear shader immediately so thread-local scratch paint never pins snapshot SKImage memory.
+            paint.Shader = null;
+        }
     }
 
     /// <summary>
@@ -252,13 +313,14 @@ public static class MacGenieEffectRenderer
 
     private static void DrawWarpedDropShadow(
         SKCanvas canvas,
+        GenieScratchBuffers scratch,
         SKPoint[] positions,
         int cols,
         int rows,
         float progress,
         float opacity)
     {
-        float p = float.IsNaN(progress) ? 0f : MathHelper.Clamp(progress, 0f, 1f);
+        float p = Clamp01(progress);
         float shadowFade = MathHelper.Lerp(1f, 0.35f, p);
         float alphaBase = 48f * opacity * shadowFade;
         float shadowOffsetY = MathHelper.Lerp(4.0f, 1.2f, p);
@@ -269,12 +331,9 @@ public static class MacGenieEffectRenderer
         }
 
         // Fast zero-blur 2-layer soft silhouette shadow (eliminates ~15 ms/frame CPU Gaussian MaskFilter stall).
-        using SKPath silhouette = BuildSilhouettePath(positions, cols, rows);
-        using var shadowPaint = new SKPaint
-        {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
+        SKPath silhouette = scratch.SilhouettePath;
+        FillSilhouettePath(silhouette, positions, cols, rows);
+        SKPaint shadowPaint = scratch.ShadowPaint;
 
         byte outerAlpha = (byte)MathHelper.Clamp((int)Math.Round(alphaBase * 0.42f), 0, 255);
         byte innerAlpha = (byte)MathHelper.Clamp((int)Math.Round(alphaBase * 0.68f), 0, 255);
@@ -298,9 +357,9 @@ public static class MacGenieEffectRenderer
         }
     }
 
-    private static SKPath BuildSilhouettePath(SKPoint[] positions, int cols, int rows)
+    private static void FillSilhouettePath(SKPath path, SKPoint[] positions, int cols, int rows)
     {
-        var path = new SKPath();
+        path.Rewind();
         int stride = cols + 1;
 
         // Top edge: left -> right
@@ -329,7 +388,391 @@ public static class MacGenieEffectRenderer
         }
 
         path.Close();
-        return path;
+    }
+
+    private static void FillPositions(
+        MacGenieGeometry geometry,
+        MacWindowMinimizeEffect effect,
+        float p,
+        int cols,
+        int rows,
+        SKPoint[] positions)
+    {
+        if (effect == MacWindowMinimizeEffect.Suck)
+        {
+            FillSuckPositions(geometry, p, cols, rows, positions);
+            return;
+        }
+
+        if (effect == MacWindowMinimizeEffect.FadeSlide)
+        {
+            MacRect rect = EvaluateFadeSlideRect(geometry.SourceRectLocal, geometry.TargetRectLocal, geometry.Edge, p);
+            FillRectPositions(rect, cols, rows, positions);
+            return;
+        }
+
+        if (effect == MacWindowMinimizeEffect.FlipCollapse)
+        {
+            FillFlipCollapsePositions(geometry, p, cols, rows, positions);
+            return;
+        }
+
+        if (effect != MacWindowMinimizeEffect.Genie)
+        {
+            MacRect rect = effect == MacWindowMinimizeEffect.Scale
+                ? MacGenieMeshCalculator.EvaluateScaleRect(geometry.SourceRectLocal, geometry.TargetRectLocal, p)
+                : geometry.SourceRectLocal;
+
+            FillRectPositions(rect, cols, rows, positions);
+            return;
+        }
+
+        int stride = cols + 1;
+        float invCols = 1f / cols;
+        float invRows = 1f / rows;
+        MacRect src = geometry.SourceRectLocal;
+        MacRect dst = geometry.TargetRectLocal;
+
+        switch (geometry.Edge)
+        {
+            case MacDockEdge.Top:
+                for (int r = 0; r <= rows; r++)
+                {
+                    float v = r * invRows;
+                    MacGenieMeshCalculator.EvaluateRowBounds(
+                        1f - v,
+                        p,
+                        src.Left,
+                        src.Right,
+                        -src.Bottom,
+                        -src.Top,
+                        dst.Left,
+                        dst.Right,
+                        -dst.Bottom,
+                        -dst.Top,
+                        out float negY,
+                        out float leftX,
+                        out float rightX);
+
+                    float y = -negY;
+                    int rowOffset = r * stride;
+
+                    for (int c = 0; c <= cols; c++)
+                    {
+                        float u = c * invCols;
+                        positions[rowOffset + c] = new SKPoint(LerpExact(leftX, rightX, u), y);
+                    }
+                }
+                break;
+
+            case MacDockEdge.Right:
+                for (int c = 0; c <= cols; c++)
+                {
+                    float u = c * invCols;
+                    MacGenieMeshCalculator.EvaluateRowBounds(
+                        u,
+                        p,
+                        src.Top,
+                        src.Bottom,
+                        src.Left,
+                        src.Right,
+                        dst.Top,
+                        dst.Bottom,
+                        dst.Left,
+                        dst.Right,
+                        out float colX,
+                        out float topY,
+                        out float bottomY);
+
+                    for (int r = 0; r <= rows; r++)
+                    {
+                        float v = r * invRows;
+                        positions[r * stride + c] = new SKPoint(colX, LerpExact(topY, bottomY, v));
+                    }
+                }
+                break;
+
+            case MacDockEdge.Left:
+                for (int c = 0; c <= cols; c++)
+                {
+                    float u = c * invCols;
+                    MacGenieMeshCalculator.EvaluateRowBounds(
+                        1f - u,
+                        p,
+                        src.Top,
+                        src.Bottom,
+                        -src.Right,
+                        -src.Left,
+                        dst.Top,
+                        dst.Bottom,
+                        -dst.Right,
+                        -dst.Left,
+                        out float negColX,
+                        out float topY,
+                        out float bottomY);
+
+                    float colX = -negColX;
+
+                    for (int r = 0; r <= rows; r++)
+                    {
+                        float v = r * invRows;
+                        positions[r * stride + c] = new SKPoint(colX, LerpExact(topY, bottomY, v));
+                    }
+                }
+                break;
+
+            case MacDockEdge.Bottom:
+            default:
+                for (int r = 0; r <= rows; r++)
+                {
+                    float v = r * invRows;
+                    MacGenieMeshCalculator.EvaluateRowBounds(
+                        v,
+                        p,
+                        src.Left,
+                        src.Right,
+                        src.Top,
+                        src.Bottom,
+                        dst.Left,
+                        dst.Right,
+                        dst.Top,
+                        dst.Bottom,
+                        out float rowY,
+                        out float leftX,
+                        out float rightX);
+
+                    int rowOffset = r * stride;
+
+                    for (int c = 0; c <= cols; c++)
+                    {
+                        float u = c * invCols;
+                        positions[rowOffset + c] = new SKPoint(LerpExact(leftX, rightX, u), rowY);
+                    }
+                }
+                break;
+        }
+    }
+
+    private static void FillRectPositions(MacRect rect, int cols, int rows, SKPoint[] positions)
+    {
+        int stride = cols + 1;
+        float invCols = 1f / cols;
+        float invRows = 1f / rows;
+
+        for (int r = 0; r <= rows; r++)
+        {
+            float v = r * invRows;
+            float y = LerpExact(rect.Top, rect.Bottom, v);
+            int rowOffset = r * stride;
+
+            for (int c = 0; c <= cols; c++)
+            {
+                float u = c * invCols;
+                positions[rowOffset + c] = new SKPoint(LerpExact(rect.Left, rect.Right, u), y);
+            }
+        }
+    }
+
+    private static MacRect EvaluateFadeSlideRect(MacRect src, MacRect dst, MacDockEdge edge, float progress)
+    {
+        float eased = EaseInOutCubic(Clamp01(progress));
+        float scale = LerpExact(1f, 0.86f, eased);
+        float w = src.Width * scale;
+        float h = src.Height * scale;
+        float shift = Math.Min(120f, Math.Max(48f, Math.Min(src.Width, src.Height) * 0.22f)) * eased;
+
+        float dx = edge switch
+        {
+            MacDockEdge.Left => -shift,
+            MacDockEdge.Right => shift,
+            _ => (dst.CenterX - src.CenterX) * 0.14f * eased
+        };
+        float dy = edge switch
+        {
+            MacDockEdge.Top => -shift,
+            MacDockEdge.Bottom => shift,
+            _ => (dst.CenterY - src.CenterY) * 0.14f * eased
+        };
+
+        float cx = src.CenterX + dx;
+        float cy = src.CenterY + dy;
+        return new MacRect(cx - w * 0.5f, cy - h * 0.5f, Math.Max(1f, w), Math.Max(1f, h));
+    }
+
+    private static void FillSuckPositions(
+        MacGenieGeometry geometry,
+        float p,
+        int cols,
+        int rows,
+        SKPoint[] positions)
+    {
+        MacRect src = geometry.SourceRectLocal;
+        MacRect dst = geometry.TargetRectLocal;
+        float anchorX = dst.CenterX;
+        float anchorY = dst.CenterY;
+        int stride = cols + 1;
+        float invCols = 1f / cols;
+        float invRows = 1f / rows;
+
+        float maxDist = 1f;
+        float d0 = Distance(src.Left, src.Top, anchorX, anchorY);
+        if (d0 > maxDist) maxDist = d0;
+        float d1 = Distance(src.Right, src.Top, anchorX, anchorY);
+        if (d1 > maxDist) maxDist = d1;
+        float d2 = Distance(src.Left, src.Bottom, anchorX, anchorY);
+        if (d2 > maxDist) maxDist = d2;
+        float d3 = Distance(src.Right, src.Bottom, anchorX, anchorY);
+        if (d3 > maxDist) maxDist = d3;
+
+        for (int r = 0; r <= rows; r++)
+        {
+            float v = r * invRows;
+            float sy = LerpExact(src.Top, src.Bottom, v);
+            int rowOffset = r * stride;
+
+            for (int c = 0; c <= cols; c++)
+            {
+                float u = c * invCols;
+                float sx = LerpExact(src.Left, src.Right, u);
+
+                float dx = sx - anchorX;
+                float dy = sy - anchorY;
+                float distNorm = Clamp01((float)Math.Sqrt(dx * dx + dy * dy) / maxDist);
+
+                float delay = distNorm * 0.34f;
+                float localT = EaseInOutCubic(Clamp01((p - delay) / Math.Max(0.01f, 1f - delay)));
+
+                float swirl = (float)Math.Sin(Math.PI * localT) * 0.14f * distNorm;
+                float targetX = LerpExact(dst.Left, dst.Right, u);
+                float targetY = LerpExact(dst.Top, dst.Bottom, v);
+
+                float x = LerpExact(sx, targetX, localT) - dy * swirl;
+                float y = LerpExact(sy, targetY, localT) + dx * swirl * 0.35f;
+
+                positions[rowOffset + c] = new SKPoint(x, y);
+            }
+        }
+    }
+
+    private static void FillFlipCollapsePositions(
+        MacGenieGeometry geometry,
+        float p,
+        int cols,
+        int rows,
+        SKPoint[] positions)
+    {
+        MacRect src = geometry.SourceRectLocal;
+        MacRect dst = geometry.TargetRectLocal;
+        float eased = EaseInOutCubic(p);
+
+        float cx = LerpExact(src.CenterX, dst.CenterX, eased * 0.75f);
+        float cy = LerpExact(src.CenterY, dst.CenterY, eased * 0.75f);
+        float halfW = Math.Max(1f, src.Width * 0.5f * (float)Math.Cos(eased * Math.PI * 0.485));
+        float halfH = Math.Max(1f, LerpExact(src.Height * 0.5f, Math.Max(dst.Height * 0.5f, src.Height * 0.22f), eased));
+        float tilt = (float)Math.Sin(eased * Math.PI * 0.5) * halfH * 0.16f;
+
+        int stride = cols + 1;
+        float invCols = 1f / cols;
+        float invRows = 1f / rows;
+
+        for (int r = 0; r <= rows; r++)
+        {
+            float v = r * invRows;
+            int rowOffset = r * stride;
+
+            for (int c = 0; c <= cols; c++)
+            {
+                float u = c * invCols;
+                float x = LerpExact(cx - halfW, cx + halfW, u);
+                float colTilt = LerpExact(-tilt, tilt, u);
+                float colTop = (cy - halfH) - colTilt;
+                float colBottom = (cy + halfH) + colTilt;
+                float y = LerpExact(colTop, colBottom, v);
+
+                positions[rowOffset + c] = new SKPoint(x, y);
+            }
+        }
+    }
+
+    private static ushort[] BuildGridIndices(int cols, int rows)
+    {
+        int stride = cols + 1;
+        var indices = new ushort[cols * rows * 6];
+        int write = 0;
+
+        for (int r = 0; r < rows; r++)
+        {
+            int topRow = r * stride;
+            int bottomRow = topRow + stride;
+
+            for (int c = 0; c < cols; c++)
+            {
+                ushort i00 = (ushort)(topRow + c);
+                ushort i10 = (ushort)(topRow + c + 1);
+                ushort i01 = (ushort)(bottomRow + c);
+                ushort i11 = (ushort)(bottomRow + c + 1);
+
+                indices[write++] = i00;
+                indices[write++] = i10;
+                indices[write++] = i11;
+
+                indices[write++] = i00;
+                indices[write++] = i11;
+                indices[write++] = i01;
+            }
+        }
+
+        return indices;
+    }
+
+    private static float Distance(float x, float y, float ax, float ay)
+    {
+        float dx = x - ax;
+        float dy = y - ay;
+        return (float)Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    private static float EaseInOutCubic(float t)
+    {
+        float c = Clamp01(t);
+        if (c < 0.5f)
+        {
+            return 4f * c * c * c;
+        }
+
+        float f = -2f * c + 2f;
+        return 1f - (f * f * f) * 0.5f;
+    }
+
+    private static float LerpExact(float a, float b, float t)
+    {
+        float c = Clamp01(t);
+        if (c <= 0f)
+        {
+            return a;
+        }
+
+        if (c >= 1f)
+        {
+            return b;
+        }
+
+        return MathHelper.Lerp(a, b, c);
+    }
+
+    private static float Clamp01(float value)
+    {
+        if (float.IsNaN(value) || value <= 0f)
+        {
+            return 0f;
+        }
+
+        if (value >= 1f)
+        {
+            return 1f;
+        }
+
+        return value;
     }
 }
 
@@ -343,6 +786,54 @@ public static class MacWindowMaximizeRenderer
 {
     private const float MaxGlassBlurSigma = 14f;
     private static readonly SKSamplingOptions FastSmoothSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
+    private static readonly float[] SheenGradientStops = { 0f, 0.30f, 0.50f, 0.70f, 1f };
+
+    [ThreadStatic]
+    private static MaximizeScratchBuffers? s_scratch;
+
+    private sealed class MaximizeScratchBuffers
+    {
+        public readonly SKPaint ImagePaint = new()
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+
+        public readonly SKPaint LayerPaint = new()
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            BlendMode = SKBlendMode.SrcOver
+        };
+
+        public readonly SKPaint VeilPaint = new()
+        {
+            IsAntialias = false,
+            Style = SKPaintStyle.Fill
+        };
+
+        public readonly SKPaint ShadowPaint = new()
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+
+        public readonly SKPaint SheenPaint = new()
+        {
+            IsAntialias = false,
+            Style = SKPaintStyle.Fill,
+            BlendMode = SKBlendMode.Screen
+        };
+
+        public readonly SKPaint RimPaint = new()
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke
+        };
+
+        public readonly SKRoundRect ClipRoundRect = new();
+        public readonly SKColor[] SheenColors = new SKColor[5];
+    }
 
     /// <summary>
     /// Pre-computes a downscaled Gaussian-blurred <see cref="SKImage"/> once before a
@@ -405,6 +896,8 @@ public static class MacWindowMaximizeRenderer
         if (fromSnapshot is null)
             throw new ArgumentNullException(nameof(fromSnapshot));
 
+        MaximizeScratchBuffers scratch = s_scratch ??= new MaximizeScratchBuffers();
+
         MacWindowMaximizeFrame frame = MacWindowMaximizeCalculator.Evaluate(
             geometry.FromRectLocal,
             geometry.ToRectLocal,
@@ -423,6 +916,7 @@ public static class MacWindowMaximizeRenderer
         {
             return RenderDualRectCrossFade(
                 canvas,
+                scratch,
                 fromSnapshot,
                 toSnapshot!,
                 fromMac,
@@ -435,22 +929,22 @@ public static class MacWindowMaximizeRenderer
 
         SKRect dest = ToSkRectSafe(frame.CurrentRect);
         float r = MathHelper.Clamp(frame.CornerRadius, 0f, Math.Min(dest.Width, dest.Height) * 0.5f);
-        float clampedP = MathHelper.Clamp(progress, 0f, 1f);
+        float clampedP = Clamp01(progress);
         float shadowMargin = 0f;
 
         // 1. Fast zero-blur 3-ring soft floating elevation shadow (fades out cleanly as window docks flush to fullscreen)
         if (drawShadow)
         {
             float shadowWeight = isMaximizing ? (1f - clampedP) : clampedP;
-            shadowMargin = DrawFastLayeredShadow(canvas, dest, r, shadowWeight);
+            shadowMargin = DrawFastLayeredShadow(canvas, scratch, dest, r, shadowWeight);
         }
 
         // 2. Clip to dynamically morphing rounded rectangle (or square at fullscreen)
         canvas.Save();
         if (r > 0.5f)
         {
-            using var rrect = new SKRoundRect(dest, r, r);
-            canvas.ClipRoundRect(rrect, SKClipOperation.Intersect, antialias: true);
+            scratch.ClipRoundRect.SetRect(dest, r, r);
+            canvas.ClipRoundRect(scratch.ClipRoundRect, SKClipOperation.Intersect, antialias: true);
         }
         else
         {
@@ -458,7 +952,7 @@ public static class MacWindowMaximizeRenderer
         }
 
         float blurBlend = frame.BlurSigma > 0.25f
-            ? MathHelper.Clamp(frame.BlurSigma / MaxGlassBlurSigma, 0f, 1f)
+            ? Clamp01(frame.BlurSigma / MaxGlassBlurSigma)
             : 0f;
         bool hasPreBlurred = blurBlend > 0.01f &&
                              fromBlurredSnapshot != null &&
@@ -486,8 +980,8 @@ public static class MacWindowMaximizeRenderer
                 else
                 {
                     if (needBase)
-                        DrawSnapshotLayer(canvas, fromSnapshot, dest, 1f, fallbackBlurFilter);
-                    DrawSnapshotLayer(canvas, toSnapshot, dest, frame.ToOpacity, fallbackBlurFilter);
+                        DrawSnapshotLayer(canvas, scratch, fromSnapshot, dest, 1f, fallbackBlurFilter);
+                    DrawSnapshotLayer(canvas, scratch, toSnapshot, dest, frame.ToOpacity, fallbackBlurFilter);
                 }
             }
             else if (hasPreBlurred)
@@ -496,7 +990,7 @@ public static class MacWindowMaximizeRenderer
             }
             else
             {
-                DrawSnapshotLayer(canvas, fromSnapshot, dest, 1f, fallbackBlurFilter);
+                DrawSnapshotLayer(canvas, scratch, fromSnapshot, dest, 1f, fallbackBlurFilter);
             }
 
             // 2b. Subtle frosted luminous veil at peak GlassBlur depth-of-field
@@ -505,12 +999,8 @@ public static class MacWindowMaximizeRenderer
                 byte veilAlpha = (byte)MathHelper.Clamp((int)Math.Round(blurBlend * 34f), 0, 255);
                 if (veilAlpha > 0)
                 {
-                    using var veilPaint = new SKPaint
-                    {
-                        IsAntialias = false,
-                        Style = SKPaintStyle.Fill,
-                        Color = new SKColor(235, 246, 255, veilAlpha)
-                    };
+                    SKPaint veilPaint = scratch.VeilPaint;
+                    veilPaint.Color = new SKColor(235, 246, 255, veilAlpha);
                     canvas.DrawRect(dest, veilPaint);
                 }
             }
@@ -518,7 +1008,7 @@ public static class MacWindowMaximizeRenderer
             // 2c. Diagonal macOS 26 Liquid Glass optical light sheen sweeping across surface during LiquidExpand
             if (frame.SheenProgress >= 0f && frame.SheenProgress <= 1f)
             {
-                DrawLiquidGlassSheen(canvas, dest, frame.SheenProgress);
+                DrawLiquidGlassSheen(canvas, scratch, dest, frame.SheenProgress);
             }
         }
         finally
@@ -531,7 +1021,7 @@ public static class MacWindowMaximizeRenderer
         float rimPad = 0f;
         if (frame.SpecularRimOpacity > 0.01f)
         {
-            rimPad = DrawLiquidSpecularRim(canvas, dest, r, frame.SpecularRimOpacity, isStrongBloom: effect == MacWindowMaximizeEffect.LiquidExpand);
+            rimPad = DrawLiquidSpecularRim(canvas, scratch, dest, r, frame.SpecularRimOpacity, isStrongBloom: effect == MacWindowMaximizeEffect.LiquidExpand);
         }
 
         float pad = Math.Max(shadowMargin, rimPad) + 4f;
@@ -540,6 +1030,7 @@ public static class MacWindowMaximizeRenderer
 
     private static SKRect RenderDualRectCrossFade(
         SKCanvas canvas,
+        MaximizeScratchBuffers scratch,
         SKImage fromSnapshot,
         SKImage toSnapshot,
         MacRect fromMac,
@@ -559,17 +1050,17 @@ public static class MacWindowMaximizeRenderer
         if (frame.FromOpacity > 0.005f)
         {
             if (drawShadow && isMaximizing)
-                maxShadowMargin = Math.Max(maxShadowMargin, DrawFastLayeredShadow(canvas, fromSk, fromR, frame.FromOpacity));
+                maxShadowMargin = Math.Max(maxShadowMargin, DrawFastLayeredShadow(canvas, scratch, fromSk, fromR, frame.FromOpacity));
 
-            DrawClippedSnapshot(canvas, fromSnapshot, fromSk, fromR, frame.FromOpacity);
+            DrawClippedSnapshot(canvas, scratch, fromSnapshot, fromSk, fromR, frame.FromOpacity);
         }
 
         if (frame.ToOpacity > 0.005f)
         {
             if (drawShadow && !isMaximizing)
-                maxShadowMargin = Math.Max(maxShadowMargin, DrawFastLayeredShadow(canvas, toSk, toR, frame.ToOpacity));
+                maxShadowMargin = Math.Max(maxShadowMargin, DrawFastLayeredShadow(canvas, scratch, toSk, toR, frame.ToOpacity));
 
-            DrawClippedSnapshot(canvas, toSnapshot, toSk, toR, frame.ToOpacity);
+            DrawClippedSnapshot(canvas, scratch, toSnapshot, toSk, toR, frame.ToOpacity);
         }
 
         SKRect union = SKRect.Union(fromSk, toSk);
@@ -577,9 +1068,15 @@ public static class MacWindowMaximizeRenderer
         return new SKRect(union.Left - pad, union.Top - pad, union.Right + pad, union.Bottom + pad + maxShadowMargin * 0.45f);
     }
 
-    private static void DrawClippedSnapshot(SKCanvas canvas, SKImage snapshot, SKRect dest, float radius, float opacity)
+    private static void DrawClippedSnapshot(
+        SKCanvas canvas,
+        MaximizeScratchBuffers scratch,
+        SKImage snapshot,
+        SKRect dest,
+        float radius,
+        float opacity)
     {
-        byte alpha = (byte)MathHelper.Clamp((int)Math.Round(opacity * 255f), 0, 255);
+        byte alpha = (byte)MathHelper.Clamp((int)Math.Round(Clamp01(opacity) * 255f), 0, 255);
         if (alpha == 0)
             return;
 
@@ -588,20 +1085,18 @@ public static class MacWindowMaximizeRenderer
         {
             if (radius > 0.5f)
             {
-                using var rrect = new SKRoundRect(dest, radius, radius);
-                canvas.ClipRoundRect(rrect, SKClipOperation.Intersect, antialias: true);
+                scratch.ClipRoundRect.SetRect(dest, radius, radius);
+                canvas.ClipRoundRect(scratch.ClipRoundRect, SKClipOperation.Intersect, antialias: true);
             }
             else
             {
                 canvas.ClipRect(dest, SKClipOperation.Intersect, antialias: true);
             }
 
-            using var paint = new SKPaint
-            {
-                IsAntialias = true,
-                Color = new SKColor(255, 255, 255, alpha)
-            };
-            canvas.DrawImage(snapshot, dest, FastSmoothSampling, paint);
+            SKPaint imagePaint = scratch.ImagePaint;
+            imagePaint.ImageFilter = null;
+            imagePaint.Color = new SKColor(255, 255, 255, alpha);
+            canvas.DrawImage(snapshot, dest, FastSmoothSampling, imagePaint);
         }
         finally
         {
@@ -611,25 +1106,31 @@ public static class MacWindowMaximizeRenderer
 
     private static void DrawSnapshotLayer(
         SKCanvas canvas,
+        MaximizeScratchBuffers scratch,
         SKImage snapshot,
         SKRect dest,
         float opacity,
         SKImageFilter? imageFilter)
     {
-        if (opacity <= 0.005f)
+        float clampedOpacity = Clamp01(opacity);
+        if (clampedOpacity <= 0.005f)
             return;
 
-        byte alpha = (byte)MathHelper.Clamp((int)Math.Round(opacity * 255f), 0, 255);
+        byte alpha = (byte)MathHelper.Clamp((int)Math.Round(clampedOpacity * 255f), 0, 255);
         if (alpha == 0)
             return;
 
-        using var paint = new SKPaint
+        SKPaint paint = scratch.ImagePaint;
+        paint.Color = new SKColor(255, 255, 255, alpha);
+        paint.ImageFilter = imageFilter;
+        try
         {
-            IsAntialias = true,
-            Color = new SKColor(255, 255, 255, alpha),
-            ImageFilter = imageFilter
-        };
-        canvas.DrawImage(snapshot, dest, FastSmoothSampling, paint);
+            canvas.DrawImage(snapshot, dest, FastSmoothSampling, paint);
+        }
+        finally
+        {
+            paint.ImageFilter = null;
+        }
     }
 
     private static void DrawBlendedCrispAndBlurred(
@@ -640,41 +1141,90 @@ public static class MacWindowMaximizeRenderer
         float layerOpacity,
         float blurBlend)
     {
-        if (layerOpacity <= 0.005f)
+        float clampedOpacity = Clamp01(layerOpacity);
+        if (clampedOpacity <= 0.005f)
             return;
 
-        // Draw crisp base at full layerOpacity, then SrcOver pre-blurred snapshot by layerOpacity * blurBlend
-        // so combined alpha never drops below layerOpacity (zero see-through hollowing at peak blur).
-        byte aCrisp = (byte)MathHelper.Clamp((int)Math.Round(layerOpacity * 255f), 0, 255);
-        if (aCrisp > 0)
+        byte layerAlpha = (byte)MathHelper.Clamp((int)Math.Round(clampedOpacity * 255f), 0, 255);
+        if (layerAlpha == 0)
+            return;
+
+        float clampedBlur = Clamp01(blurBlend);
+        MaximizeScratchBuffers scratch = s_scratch ??= new MaximizeScratchBuffers();
+        SKPaint imagePaint = scratch.ImagePaint;
+        imagePaint.ImageFilter = null;
+
+        // Pure crisp fast path (no SaveLayer allocation).
+        if (clampedBlur <= 0.001f)
         {
-            using var paint = new SKPaint
-            {
-                IsAntialias = true,
-                Color = new SKColor(255, 255, 255, aCrisp)
-            };
-            canvas.DrawImage(crisp, dest, FastSmoothSampling, paint);
+            imagePaint.Color = new SKColor(255, 255, 255, layerAlpha);
+            canvas.DrawImage(crisp, dest, FastSmoothSampling, imagePaint);
+            return;
         }
 
-        float blurWeight = layerOpacity * MathHelper.Clamp(blurBlend, 0f, 1f);
-        if (blurWeight > 0.005f)
+        // Pure blurred fast path (no SaveLayer allocation).
+        if (clampedBlur >= 0.999f)
         {
-            byte aBlur = (byte)MathHelper.Clamp((int)Math.Round(blurWeight * 255f), 0, 255);
-            if (aBlur > 0)
-            {
-                using var paint = new SKPaint
-                {
-                    IsAntialias = true,
-                    Color = new SKColor(255, 255, 255, aBlur)
-                };
-                canvas.DrawImage(blurred, dest, FastSmoothSampling, paint);
-            }
+            imagePaint.Color = new SKColor(255, 255, 255, layerAlpha);
+            canvas.DrawImage(blurred, dest, FastSmoothSampling, imagePaint);
+            return;
+        }
+
+        byte blurAlpha = (byte)MathHelper.Clamp((int)Math.Round(clampedBlur * 255f), 0, 255);
+        if (blurAlpha == 0)
+        {
+            imagePaint.Color = new SKColor(255, 255, 255, layerAlpha);
+            canvas.DrawImage(crisp, dest, FastSmoothSampling, imagePaint);
+            return;
+        }
+
+        if (blurAlpha == 255)
+        {
+            imagePaint.Color = new SKColor(255, 255, 255, layerAlpha);
+            canvas.DrawImage(blurred, dest, FastSmoothSampling, imagePaint);
+            return;
+        }
+
+        // Fully opaque layer fast path: crisp (1.0) + blurred SrcOver (blurBlend) yields exact
+        // linear blend (1 - blurBlend) * crisp + blurBlend * blurred at alpha 1.0 without SaveLayer.
+        if (layerAlpha == 255)
+        {
+            imagePaint.Color = SKColors.White;
+            canvas.DrawImage(crisp, dest, FastSmoothSampling, imagePaint);
+
+            imagePaint.Color = new SKColor(255, 255, 255, blurAlpha);
+            canvas.DrawImage(blurred, dest, FastSmoothSampling, imagePaint);
+            return;
+        }
+
+        // Translucent cross-fade path: wrap crisp (alpha 1.0) + blurred SrcOver (alpha blurBlend)
+        // inside a single outer SaveLayer at layerOpacity so combined alpha equals layerOpacity
+        // exactly, eliminating the a + a*b*(1 - a) > a opacity bulge during fades.
+        SKPaint layerPaint = scratch.LayerPaint;
+        layerPaint.Color = new SKColor(255, 255, 255, layerAlpha);
+        canvas.SaveLayer(dest, layerPaint);
+        try
+        {
+            imagePaint.Color = SKColors.White;
+            canvas.DrawImage(crisp, dest, FastSmoothSampling, imagePaint);
+
+            imagePaint.Color = new SKColor(255, 255, 255, blurAlpha);
+            canvas.DrawImage(blurred, dest, FastSmoothSampling, imagePaint);
+        }
+        finally
+        {
+            canvas.Restore();
         }
     }
 
-    private static float DrawFastLayeredShadow(SKCanvas canvas, SKRect dest, float radius, float weight)
+    private static float DrawFastLayeredShadow(
+        SKCanvas canvas,
+        MaximizeScratchBuffers scratch,
+        SKRect dest,
+        float radius,
+        float weight)
     {
-        float w = MathHelper.Clamp(weight, 0f, 1f);
+        float w = Clamp01(weight);
         if (w <= 0.03f)
             return 0f;
 
@@ -682,11 +1232,7 @@ public static class MacWindowMaximizeRenderer
         float maxExpand = 14f * (0.4f + 0.6f * w);
         float baseDy = 6f * (0.35f + 0.65f * w);
 
-        using var shadowPaint = new SKPaint
-        {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
+        SKPaint shadowPaint = scratch.ShadowPaint;
 
         DrawShadowRing(canvas, dest, radius, maxExpand, baseDy, 14f * w, shadowPaint);
         DrawShadowRing(canvas, dest, radius, maxExpand * 0.55f, baseDy, 22f * w, shadowPaint);
@@ -717,9 +1263,13 @@ public static class MacWindowMaximizeRenderer
             canvas.DrawRect(sr, shadowPaint);
     }
 
-    private static void DrawLiquidGlassSheen(SKCanvas canvas, SKRect dest, float progress)
+    private static void DrawLiquidGlassSheen(
+        SKCanvas canvas,
+        MaximizeScratchBuffers scratch,
+        SKRect dest,
+        float progress)
     {
-        float bell = (float)Math.Sin(Math.PI * MathHelper.Clamp(progress, 0f, 1f));
+        float bell = (float)Math.Sin(Math.PI * Clamp01(progress));
         if (bell <= 0.02f)
             return;
 
@@ -731,38 +1281,46 @@ public static class MacWindowMaximizeRenderer
         byte peakAlpha = (byte)MathHelper.Clamp((int)Math.Round(bell * 92f), 0, 255);
         byte tintAlpha = (byte)MathHelper.Clamp((int)Math.Round(bell * 54f), 0, 255);
 
+        SKColor[] sheenColors = scratch.SheenColors;
+        sheenColors[0] = new SKColor(180, 240, 255, 0);
+        sheenColors[1] = new SKColor(120, 235, 255, tintAlpha);
+        sheenColors[2] = new SKColor(255, 255, 255, peakAlpha);
+        sheenColors[3] = new SKColor(120, 235, 255, tintAlpha);
+        sheenColors[4] = new SKColor(180, 240, 255, 0);
+
         using SKShader? sheenShader = SKShader.CreateLinearGradient(
             new SKPoint(cx - bandSpan, cy - bandSpan * 0.55f),
             new SKPoint(cx + bandSpan, cy + bandSpan * 0.55f),
-            new[]
-            {
-                new SKColor(180, 240, 255, 0),
-                new SKColor(120, 235, 255, tintAlpha),
-                new SKColor(255, 255, 255, peakAlpha),
-                new SKColor(120, 235, 255, tintAlpha),
-                new SKColor(180, 240, 255, 0)
-            },
-            new[] { 0f, 0.30f, 0.50f, 0.70f, 1f },
+            sheenColors,
+            SheenGradientStops,
             SKShaderTileMode.Clamp);
 
         if (sheenShader is null)
             return;
 
-        using var paint = new SKPaint
+        SKPaint paint = scratch.SheenPaint;
+        paint.Shader = sheenShader;
+        try
         {
-            IsAntialias = false,
-            Style = SKPaintStyle.Fill,
-            Shader = sheenShader,
-            BlendMode = SKBlendMode.Screen
-        };
-
-        canvas.DrawRect(dest, paint);
+            canvas.DrawRect(dest, paint);
+        }
+        finally
+        {
+            paint.Shader = null;
+        }
     }
 
-    private static float DrawLiquidSpecularRim(SKCanvas canvas, SKRect dest, float radius, float rimOpacity, bool isStrongBloom)
+    private static float DrawLiquidSpecularRim(
+        SKCanvas canvas,
+        MaximizeScratchBuffers scratch,
+        SKRect dest,
+        float radius,
+        float rimOpacity,
+        bool isStrongBloom)
     {
-        float clamped = MathHelper.Clamp(rimOpacity, 0f, 1f);
+        float clamped = Clamp01(rimOpacity);
         float maxPad = 0f;
+        SKPaint rimPaint = scratch.RimPaint;
 
         // Outer soft luminous cyan-sky halo
         if (isStrongBloom)
@@ -770,20 +1328,15 @@ public static class MacWindowMaximizeRenderer
             byte haloAlpha = (byte)MathHelper.Clamp((int)Math.Round(clamped * 115f), 0, 255);
             if (haloAlpha > 0)
             {
-                using var haloPaint = new SKPaint
-                {
-                    IsAntialias = true,
-                    Style = SKPaintStyle.Stroke,
-                    StrokeWidth = 7.0f,
-                    Color = new SKColor(92, 224, 255, haloAlpha)
-                };
+                rimPaint.StrokeWidth = 7.0f;
+                rimPaint.Color = new SKColor(92, 224, 255, haloAlpha);
                 SKRect haloRect = dest;
                 haloRect.Inflate(-2.5f, -2.5f);
                 float hr = Math.Max(0f, radius - 2.5f);
                 if (hr > 0.5f)
-                    canvas.DrawRoundRect(haloRect, hr, hr, haloPaint);
+                    canvas.DrawRoundRect(haloRect, hr, hr, rimPaint);
                 else
-                    canvas.DrawRect(haloRect, haloPaint);
+                    canvas.DrawRect(haloRect, rimPaint);
                 maxPad = 4f;
             }
         }
@@ -792,15 +1345,10 @@ public static class MacWindowMaximizeRenderer
         byte innerAlpha = (byte)MathHelper.Clamp((int)Math.Round(clamped * (isStrongBloom ? 235f : 175f)), 0, 255);
         if (innerAlpha > 0)
         {
-            using var rimPaint = new SKPaint
-            {
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = isStrongBloom ? 2.6f : 1.8f,
-                Color = isStrongBloom
-                    ? new SKColor(225, 252, 255, innerAlpha)
-                    : new SKColor(150, 235, 240, innerAlpha)
-            };
+            rimPaint.StrokeWidth = isStrongBloom ? 2.6f : 1.8f;
+            rimPaint.Color = isStrongBloom
+                ? new SKColor(225, 252, 255, innerAlpha)
+                : new SKColor(150, 235, 240, innerAlpha);
             SKRect inset = dest;
             inset.Inflate(-1.5f, -1.5f);
             float ir = Math.Max(0f, radius - 1.5f);
@@ -812,6 +1360,15 @@ public static class MacWindowMaximizeRenderer
         }
 
         return maxPad;
+    }
+
+    private static float Clamp01(float value)
+    {
+        if (float.IsNaN(value) || value <= 0f)
+            return 0f;
+        if (value >= 1f)
+            return 1f;
+        return value;
     }
 
     private static SKRect ToSkRectSafe(MacRect rect) =>

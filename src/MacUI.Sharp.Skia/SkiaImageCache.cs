@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MacUI.Sharp.Primitives;
 using SkiaSharp;
 
@@ -14,9 +15,20 @@ public sealed class SkiaImageCache : IDisposable
     /// </summary>
     public const int DefaultMaxEntries = 128;
 
+    /// <summary>
+    /// Maximum number of unleased evicted images held in the deferred-retirement grace queue
+    /// before oldest retired entries are deterministically disposed.
+    /// </summary>
+    public const int DefaultMaxDeferredRetirements = 16;
+
+    private const long DeferredRetirementGraceMs = 2000;
+    private static readonly long DeferredRetirementGraceTicks =
+        Math.Max(1L, (Stopwatch.Frequency * DeferredRetirementGraceMs) / 1000L);
+
     private readonly object _sync = new();
     private readonly Dictionary<Guid, LinkedListNode<CacheEntry>> _entries = new();
     private readonly LinkedList<CacheEntry> _lruList = new();
+    private readonly Queue<RetiredImage> _retiredImages = new();
     private readonly int _maxEntries;
     private readonly bool _isSharedInstance;
     private bool _disposed;
@@ -65,8 +77,26 @@ public sealed class SkiaImageCache : IDisposable
     }
 
     /// <summary>
+    /// Gets the number of evicted images currently awaiting deferred disposal in the unleased grace queue.
+    /// </summary>
+    public int DeferredRetirementCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _retiredImages.Count;
+            }
+        }
+    }
+
+    /// <summary>
     /// Retrieves a cached <see cref="SKImage"/> for <paramref name="source"/> or decodes and caches it on demand.
     /// Returns <see langword="null"/> if the source cannot be decoded.
+    /// Prefer <see cref="WithDecodedImage(MacImageSource, Action{SKImage})"/> to hold a deterministic cache lease
+    /// across concurrent LRU evictions; images retrieved via <see cref="GetOrDecode"/> are protected by a bounded
+    /// deferred-retirement grace queue so active draws never suffer immediate use-after-dispose.
+    /// Callers MUST NOT dispose the returned image.
     /// </summary>
     public SKImage? GetOrDecode(MacImageSource source)
     {
@@ -77,6 +107,56 @@ public sealed class SkiaImageCache : IDisposable
 
         CacheEntry? entry = GetOrCreateEntry(source, acquireLease: false);
         return entry?.Image;
+    }
+
+    /// <summary>
+    /// Executes <paramref name="action"/> with a lease-protected decoded <see cref="SKImage"/>
+    /// so concurrent LRU evictions never dispose the image while it is actively being used.
+    /// Returns <see langword="false"/> if <paramref name="source"/> cannot be decoded.
+    /// Callers MUST NOT dispose the supplied image.
+    /// </summary>
+    public bool WithDecodedImage(MacImageSource source, Action<SKImage> action)
+    {
+        if (source is null)
+        {
+            throw new ArgumentNullException(nameof(source));
+        }
+
+        if (action is null)
+        {
+            throw new ArgumentNullException(nameof(action));
+        }
+
+        using CacheLease lease = Acquire(source);
+        SKImage? image = lease.Image;
+        if (image is null)
+        {
+            return false;
+        }
+
+        action(image);
+        return true;
+    }
+
+    /// <summary>
+    /// Executes <paramref name="func"/> with a lease-protected decoded <see cref="SKImage"/> (or
+    /// <see langword="null"/> if decoding fails) and returns the computed result.
+    /// Callers MUST NOT dispose the supplied image.
+    /// </summary>
+    public TResult WithDecodedImage<TResult>(MacImageSource source, Func<SKImage?, TResult> func)
+    {
+        if (source is null)
+        {
+            throw new ArgumentNullException(nameof(source));
+        }
+
+        if (func is null)
+        {
+            throw new ArgumentNullException(nameof(func));
+        }
+
+        using CacheLease lease = Acquire(source);
+        return func(lease.Image);
     }
 
     /// <summary>
@@ -95,11 +175,33 @@ public sealed class SkiaImageCache : IDisposable
     }
 
     /// <summary>
+    /// Disposes all evicted images currently held in the deferred-retirement grace queue.
+    /// Safe to invoke when idle between frames to promptly reclaim native memory.
+    /// </summary>
+    public int TrimRetired()
+    {
+        List<SKImage>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || _retiredImages.Count == 0)
+            {
+                return 0;
+            }
+
+            DrainAllRetiredLocked(ref toDispose);
+        }
+
+        DisposeImages(toDispose);
+        return toDispose?.Count ?? 0;
+    }
+
+    /// <summary>
     /// Removes and releases the cached image associated with <paramref name="cacheId"/>, if present.
     /// </summary>
     public bool Remove(Guid cacheId)
     {
-        SKImage? toDispose = null;
+        List<SKImage>? toDispose = null;
         bool removed = false;
 
         lock (_sync)
@@ -113,17 +215,17 @@ public sealed class SkiaImageCache : IDisposable
             {
                 _entries.Remove(cacheId);
                 _lruList.Remove(node);
-                toDispose = MarkEntryEvictedLocked(node.Value);
+                RetireEvictedEntryLocked(node.Value, Stopwatch.GetTimestamp(), allowDefer: true, ref toDispose);
                 removed = true;
             }
         }
 
-        toDispose?.Dispose();
+        DisposeImages(toDispose);
         return removed;
     }
 
     /// <summary>
-    /// Evicts and releases all images currently held in the cache.
+    /// Evicts and releases all images currently held in the cache, including any deferred retirements.
     /// </summary>
     public void Clear()
     {
@@ -131,32 +233,23 @@ public sealed class SkiaImageCache : IDisposable
 
         lock (_sync)
         {
-            if (_disposed || _entries.Count == 0)
+            if (_disposed || (_entries.Count == 0 && _retiredImages.Count == 0))
             {
                 return;
             }
 
-            toDispose = new List<SKImage>(_entries.Count);
+            long nowTicks = Stopwatch.GetTimestamp();
             foreach (CacheEntry entry in _lruList)
             {
-                SKImage? img = MarkEntryEvictedLocked(entry);
-                if (img is not null)
-                {
-                    toDispose.Add(img);
-                }
+                RetireEvictedEntryLocked(entry, nowTicks, allowDefer: false, ref toDispose);
             }
 
             _entries.Clear();
             _lruList.Clear();
+            DrainAllRetiredLocked(ref toDispose);
         }
 
-        if (toDispose is not null)
-        {
-            for (int i = 0; i < toDispose.Count; i++)
-            {
-                toDispose[i].Dispose();
-            }
-        }
+        DisposeImages(toDispose);
     }
 
     /// <summary>
@@ -180,30 +273,18 @@ public sealed class SkiaImageCache : IDisposable
             }
 
             _disposed = true;
-            if (_lruList.Count > 0)
+            long nowTicks = Stopwatch.GetTimestamp();
+            foreach (CacheEntry entry in _lruList)
             {
-                toDispose = new List<SKImage>(_lruList.Count);
-                foreach (CacheEntry entry in _lruList)
-                {
-                    SKImage? img = MarkEntryEvictedLocked(entry);
-                    if (img is not null)
-                    {
-                        toDispose.Add(img);
-                    }
-                }
+                RetireEvictedEntryLocked(entry, nowTicks, allowDefer: false, ref toDispose);
             }
 
             _entries.Clear();
             _lruList.Clear();
+            DrainAllRetiredLocked(ref toDispose);
         }
 
-        if (toDispose is not null)
-        {
-            for (int i = 0; i < toDispose.Count; i++)
-            {
-                toDispose[i].Dispose();
-            }
-        }
+        DisposeImages(toDispose);
     }
 
     private CacheEntry? GetOrCreateEntry(MacImageSource source, bool acquireLease)
@@ -220,6 +301,10 @@ public sealed class SkiaImageCache : IDisposable
                 if (acquireLease)
                 {
                     existingNode.Value.ActiveLeases++;
+                }
+                else
+                {
+                    existingNode.Value.AccessedWithoutLease = true;
                 }
 
                 return existingNode.Value;
@@ -252,6 +337,10 @@ public sealed class SkiaImageCache : IDisposable
                 {
                     racedNode.Value.ActiveLeases++;
                 }
+                else
+                {
+                    racedNode.Value.AccessedWithoutLease = true;
+                }
 
                 resultEntry = racedNode.Value;
             }
@@ -259,38 +348,29 @@ public sealed class SkiaImageCache : IDisposable
             {
                 var entry = new CacheEntry(key, decoded)
                 {
-                    ActiveLeases = acquireLease ? 1 : 0
+                    ActiveLeases = acquireLease ? 1 : 0,
+                    AccessedWithoutLease = !acquireLease
                 };
                 var node = new LinkedListNode<CacheEntry>(entry);
                 _lruList.AddFirst(node);
                 _entries[key] = node;
                 resultEntry = entry;
 
+                long nowTicks = Stopwatch.GetTimestamp();
                 while (_entries.Count > _maxEntries && _lruList.Last is not null)
                 {
                     LinkedListNode<CacheEntry> oldest = _lruList.Last;
                     _lruList.RemoveLast();
                     _entries.Remove(oldest.Value.Key);
-
-                    SKImage? disposer = MarkEntryEvictedLocked(oldest.Value);
-                    if (disposer is not null)
-                    {
-                        evictedImages ??= new List<SKImage>();
-                        evictedImages.Add(disposer);
-                    }
+                    RetireEvictedEntryLocked(oldest.Value, nowTicks, allowDefer: true, ref evictedImages);
                 }
+
+                DrainExpiredRetiredLocked(nowTicks, ref evictedImages);
             }
         }
 
         duplicateToDispose?.Dispose();
-
-        if (evictedImages is not null)
-        {
-            for (int i = 0; i < evictedImages.Count; i++)
-            {
-                evictedImages[i].Dispose();
-            }
-        }
+        DisposeImages(evictedImages);
 
         if (resultEntry is null)
         {
@@ -302,7 +382,7 @@ public sealed class SkiaImageCache : IDisposable
 
     private void ReleaseLease(CacheEntry entry)
     {
-        SKImage? toDispose = null;
+        List<SKImage>? toDispose = null;
 
         lock (_sync)
         {
@@ -314,11 +394,19 @@ public sealed class SkiaImageCache : IDisposable
             if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
             {
                 entry.Disposed = true;
-                toDispose = entry.Image;
+                if (!_disposed && entry.AccessedWithoutLease)
+                {
+                    EnqueueRetiredLocked(entry.Image, Stopwatch.GetTimestamp(), ref toDispose);
+                }
+                else
+                {
+                    toDispose ??= new List<SKImage>(1);
+                    toDispose.Add(entry.Image);
+                }
             }
         }
 
-        toDispose?.Dispose();
+        DisposeImages(toDispose);
     }
 
     private void PromoteToMostRecentLocked(LinkedListNode<CacheEntry> node)
@@ -330,16 +418,66 @@ public sealed class SkiaImageCache : IDisposable
         }
     }
 
-    private static SKImage? MarkEntryEvictedLocked(CacheEntry entry)
+    private void RetireEvictedEntryLocked(
+        CacheEntry entry,
+        long nowTicks,
+        bool allowDefer,
+        ref List<SKImage>? toDispose)
     {
         entry.Evicted = true;
         if (entry.ActiveLeases == 0 && !entry.Disposed)
         {
             entry.Disposed = true;
-            return entry.Image;
+            if (allowDefer && !_disposed && entry.AccessedWithoutLease)
+            {
+                EnqueueRetiredLocked(entry.Image, nowTicks, ref toDispose);
+            }
+            else
+            {
+                toDispose ??= new List<SKImage>();
+                toDispose.Add(entry.Image);
+            }
+        }
+    }
+
+    private void EnqueueRetiredLocked(SKImage image, long nowTicks, ref List<SKImage>? toDispose)
+    {
+        _retiredImages.Enqueue(new RetiredImage(image, nowTicks));
+        DrainExpiredRetiredLocked(nowTicks, ref toDispose);
+    }
+
+    private void DrainExpiredRetiredLocked(long nowTicks, ref List<SKImage>? toDispose)
+    {
+        while (_retiredImages.Count > DefaultMaxDeferredRetirements ||
+               (_retiredImages.Count > 0 && (nowTicks - _retiredImages.Peek().RetiredAtTicks) >= DeferredRetirementGraceTicks))
+        {
+            RetiredImage retired = _retiredImages.Dequeue();
+            toDispose ??= new List<SKImage>();
+            toDispose.Add(retired.Image);
+        }
+    }
+
+    private void DrainAllRetiredLocked(ref List<SKImage>? toDispose)
+    {
+        while (_retiredImages.Count > 0)
+        {
+            RetiredImage retired = _retiredImages.Dequeue();
+            toDispose ??= new List<SKImage>();
+            toDispose.Add(retired.Image);
+        }
+    }
+
+    private static void DisposeImages(List<SKImage>? images)
+    {
+        if (images is null)
+        {
+            return;
         }
 
-        return null;
+        for (int i = 0; i < images.Count; i++)
+        {
+            images[i].Dispose();
+        }
     }
 
     private void ThrowIfDisposedLocked()
@@ -386,6 +524,18 @@ public sealed class SkiaImageCache : IDisposable
         return null;
     }
 
+    private readonly struct RetiredImage
+    {
+        public RetiredImage(SKImage image, long retiredAtTicks)
+        {
+            Image = image;
+            RetiredAtTicks = retiredAtTicks;
+        }
+
+        public SKImage Image { get; }
+        public long RetiredAtTicks { get; }
+    }
+
     internal sealed class CacheEntry
     {
         public CacheEntry(Guid key, SKImage image)
@@ -397,6 +547,7 @@ public sealed class SkiaImageCache : IDisposable
         public Guid Key { get; }
         public SKImage Image { get; }
         public int ActiveLeases { get; set; }
+        public bool AccessedWithoutLease { get; set; }
         public bool Evicted { get; set; }
         public bool Disposed { get; set; }
     }

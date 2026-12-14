@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Platform;
@@ -13,6 +14,7 @@ namespace MacUI.Sharp.Linux;
 public static class X11Native
 {
     public const string LibX11 = "libX11.so.6";
+    public const string LibXext = "libXext.so.6";
     public const string LibGl = "libGL.so.1";
     public const string LibEgl = "libEGL.so.1";
     public const string LibXrandr = "libXrandr.so.2";
@@ -63,7 +65,10 @@ public static class X11Native
     public const int FocusOut = 10;
     public const int Expose = 12;
     public const int DestroyNotify = 17;
+    public const int UnmapNotify = 18;
+    public const int MapNotify = 19;
     public const int ConfigureNotify = 22;
+    public const int PropertyNotify = 28;
     public const int SelectionClear = 29;
     public const int SelectionRequest = 30;
     public const int SelectionNotify = 31;
@@ -75,11 +80,22 @@ public static class X11Native
     public const int XA_CARDINAL = 6;
     public const int XA_STRING = 31;
 
-    // X11 Modifier Masks
+    // X11 Modifier & Button Masks
     public const uint ShiftMask = 1u << 0;
     public const uint ControlMask = 1u << 2;
     public const uint Mod1Mask = 1u << 3; // Alt
     public const uint Mod4Mask = 1u << 6; // Super / Meta
+    public const uint Button1Mask = 1u << 8;
+    public const uint Button2Mask = 1u << 9;
+    public const uint Button3Mask = 1u << 10;
+
+    // XShape extension constants
+    public const int ShapeSet = 0;
+    public const int ShapeBounding = 0;
+    public const int ShapeClip = 1;
+    public const int ShapeInput = 2;
+    public const int Unsorted = 0;
+    public const int YXBanded = 3;
 
     // Property Modes
     public const int PropModeReplace = 0;
@@ -199,6 +215,7 @@ public static class X11Native
     public const ulong XK_asciitilde = 0x007E;
 
     // XIM (X Input Method) constants
+    public const long XIMPreeditPosition = 0x0004L;
     public const long XIMPreeditNothing = 0x0008L;
     public const long XIMStatusNothing = 0x0400L;
     public const string XNInputStyle = "inputStyle";
@@ -206,6 +223,7 @@ public static class X11Native
     public const string XNFocusWindow = "focusWindow";
     public const string XNPreeditAttributes = "preeditAttributes";
     public const string XNSpotLocation = "spotLocation";
+    public const string XNFontSet = "fontSet";
 
     // Xutf8LookupString status_return values
     public const int XBufferOverflow = -1;
@@ -218,6 +236,25 @@ public static class X11Native
     public const short POLLIN = 0x0001;
 
     private static volatile bool s_pollUnavailable;
+    private static volatile bool s_xshapeUnavailable;
+    private static volatile bool s_xrandrMonitorsUnavailable;
+
+    private enum DynamicLoaderKind
+    {
+        None = 0,
+        NativeLibrary = 1,
+        LibC = 2,
+        LibDl = 3
+    }
+
+    private sealed class LoadedLibraryEntry
+    {
+        public DynamicLoaderKind Kind;
+        public int RefCount;
+    }
+
+    private static readonly object s_dlLock = new();
+    private static readonly Dictionary<IntPtr, LoadedLibraryEntry> s_loadedLibraries = new();
 
     [StructLayout(LayoutKind.Sequential)]
     public struct PollFd
@@ -235,11 +272,51 @@ public static class X11Native
         public int screen;
         public int depth;
         public int c_class;
-        public ulong red_mask;
-        public ulong green_mask;
-        public ulong blue_mask;
+        public UIntPtr red_mask;
+        public UIntPtr green_mask;
+        public UIntPtr blue_mask;
         public int colormap_size;
         public int bits_per_rgb;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XRectangle
+    {
+        public short x;
+        public short y;
+        public ushort width;
+        public ushort height;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XErrorEvent
+    {
+        public int type;
+        public IntPtr display;
+        public IntPtr resourceid;
+        public IntPtr serial;
+        public byte error_code;
+        public byte request_code;
+        public byte minor_code;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate int XErrorHandlerDelegate(IntPtr display, ref XErrorEvent errorEvent);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XRRMonitorInfo
+    {
+        public IntPtr name;
+        public int primary;
+        public int automatic;
+        public int noutput;
+        public int x;
+        public int y;
+        public int width;
+        public int height;
+        public int mwidth;
+        public int mheight;
+        public IntPtr outputs;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -485,6 +562,19 @@ public static class X11Native
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct XPropertyEvent
+    {
+        public int type;
+        public IntPtr serial;
+        public int send_event;
+        public IntPtr display;
+        public IntPtr window;
+        public IntPtr atom;
+        public IntPtr time;
+        public int state;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct XSelectionClearEvent
     {
         public int type;
@@ -546,6 +636,7 @@ public static class X11Native
         [FieldOffset(0)] public XFocusChangeEvent FocusChangeEvent;
         [FieldOffset(0)] public XExposeEvent ExposeEvent;
         [FieldOffset(0)] public XConfigureEvent ConfigureEvent;
+        [FieldOffset(0)] public XPropertyEvent PropertyEvent;
         [FieldOffset(0)] public XClientMessageEvent ClientMessageEvent;
         [FieldOffset(0)] public XSelectionClearEvent SelectionClearEvent;
         [FieldOffset(0)] public XSelectionRequestEvent SelectionRequestEvent;
@@ -553,15 +644,224 @@ public static class X11Native
         [FieldOffset(0)] public XEventPad Pad;
     }
 
-    // libdl.so.2
-    [DllImport(LibDl, CharSet = CharSet.Ansi)]
-    public static extern IntPtr dlopen(string filename, int flags);
+    // Dynamic shared-library loader: prefers .NET 8+ NativeLibrary, falling back to libc (glibc 2.34+ / musl) then libdl.so.2.
+    [DllImport(LibC, EntryPoint = "dlopen", CharSet = CharSet.Ansi)]
+    private static extern IntPtr libc_dlopen(string filename, int flags);
 
-    [DllImport(LibDl, CharSet = CharSet.Ansi)]
-    public static extern IntPtr dlsym(IntPtr handle, string symbol);
+    [DllImport(LibC, EntryPoint = "dlsym", CharSet = CharSet.Ansi)]
+    private static extern IntPtr libc_dlsym(IntPtr handle, string symbol);
 
-    [DllImport(LibDl)]
-    public static extern int dlclose(IntPtr handle);
+    [DllImport(LibC, EntryPoint = "dlclose")]
+    private static extern int libc_dlclose(IntPtr handle);
+
+    [DllImport(LibDl, EntryPoint = "dlopen", CharSet = CharSet.Ansi)]
+    private static extern IntPtr libdl_dlopen(string filename, int flags);
+
+    [DllImport(LibDl, EntryPoint = "dlsym", CharSet = CharSet.Ansi)]
+    private static extern IntPtr libdl_dlsym(IntPtr handle, string symbol);
+
+    [DllImport(LibDl, EntryPoint = "dlclose")]
+    private static extern int libdl_dlclose(IntPtr handle);
+
+    /// <summary>
+    /// Dynamically loads a Linux shared library using <c>NativeLibrary.TryLoad</c> on .NET 8+ first
+    /// (supporting musl/Alpine and glibc 2.34+ without requiring <c>libdl.so.2</c>), then falling back
+    /// to <c>libc</c> and <c>libdl.so.2</c>.
+    /// </summary>
+    public static IntPtr dlopen(string filename, int flags)
+    {
+        if (string.IsNullOrEmpty(filename))
+            return IntPtr.Zero;
+
+#if NET8_0_OR_GREATER
+        try
+        {
+            if (NativeLibrary.TryLoad(filename, out IntPtr nlHandle) && nlHandle != IntPtr.Zero)
+            {
+                TrackLibraryHandle(nlHandle, DynamicLoaderKind.NativeLibrary);
+                return nlHandle;
+            }
+        }
+        catch
+        {
+            // Fall through to libc / libdl fallback.
+        }
+#endif
+
+        try
+        {
+            IntPtr libcHandle = libc_dlopen(filename, flags);
+            if (libcHandle != IntPtr.Zero)
+            {
+                TrackLibraryHandle(libcHandle, DynamicLoaderKind.LibC);
+                return libcHandle;
+            }
+        }
+        catch
+        {
+            // Older glibc (< 2.34) exports dlopen in libdl.so.2 instead of libc.
+        }
+
+        try
+        {
+            IntPtr libdlHandle = libdl_dlopen(filename, flags);
+            if (libdlHandle != IntPtr.Zero)
+            {
+                TrackLibraryHandle(libdlHandle, DynamicLoaderKind.LibDl);
+                return libdlHandle;
+            }
+        }
+        catch
+        {
+            // Library unavailable on host.
+        }
+
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// Resolves an exported symbol from a native library handle returned by <see cref="dlopen"/>.
+    /// </summary>
+    public static IntPtr dlsym(IntPtr handle, string symbol)
+    {
+        if (handle == IntPtr.Zero || string.IsNullOrEmpty(symbol))
+            return IntPtr.Zero;
+
+        DynamicLoaderKind kind = GetTrackedLibraryKind(handle);
+
+#if NET8_0_OR_GREATER
+        if (kind == DynamicLoaderKind.NativeLibrary || kind == DynamicLoaderKind.None)
+        {
+            try
+            {
+                if (NativeLibrary.TryGetExport(handle, symbol, out IntPtr nlAddress))
+                    return nlAddress;
+            }
+            catch
+            {
+                if (kind == DynamicLoaderKind.NativeLibrary)
+                    return IntPtr.Zero;
+            }
+
+            if (kind == DynamicLoaderKind.NativeLibrary)
+                return IntPtr.Zero;
+        }
+#endif
+
+        if (kind == DynamicLoaderKind.LibC || kind == DynamicLoaderKind.None)
+        {
+            try
+            {
+                return libc_dlsym(handle, symbol);
+            }
+            catch
+            {
+                if (kind == DynamicLoaderKind.LibC)
+                    return IntPtr.Zero;
+            }
+        }
+
+        try
+        {
+            return libdl_dlsym(handle, symbol);
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
+    }
+
+    /// <summary>
+    /// Closes a native library handle previously opened by <see cref="dlopen"/>.
+    /// </summary>
+    public static int dlclose(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
+            return 0;
+
+        DynamicLoaderKind kind = ReleaseTrackedLibraryHandle(handle);
+
+#if NET8_0_OR_GREATER
+        if (kind == DynamicLoaderKind.NativeLibrary)
+        {
+            try
+            {
+                NativeLibrary.Free(handle);
+                return 0;
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+#endif
+
+        if (kind == DynamicLoaderKind.LibC || kind == DynamicLoaderKind.None)
+        {
+            try
+            {
+                return libc_dlclose(handle);
+            }
+            catch
+            {
+                if (kind == DynamicLoaderKind.LibC)
+                    return -1;
+            }
+        }
+
+        try
+        {
+            return libdl_dlclose(handle);
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    private static void TrackLibraryHandle(IntPtr handle, DynamicLoaderKind kind)
+    {
+        lock (s_dlLock)
+        {
+            if (s_loadedLibraries.TryGetValue(handle, out LoadedLibraryEntry? entry))
+            {
+                entry.RefCount++;
+            }
+            else
+            {
+                s_loadedLibraries[handle] = new LoadedLibraryEntry
+                {
+                    Kind = kind,
+                    RefCount = 1
+                };
+            }
+        }
+    }
+
+    private static DynamicLoaderKind GetTrackedLibraryKind(IntPtr handle)
+    {
+        lock (s_dlLock)
+        {
+            return s_loadedLibraries.TryGetValue(handle, out LoadedLibraryEntry? entry)
+                ? entry.Kind
+                : DynamicLoaderKind.None;
+        }
+    }
+
+    private static DynamicLoaderKind ReleaseTrackedLibraryHandle(IntPtr handle)
+    {
+        lock (s_dlLock)
+        {
+            if (!s_loadedLibraries.TryGetValue(handle, out LoadedLibraryEntry? entry))
+                return DynamicLoaderKind.None;
+
+            DynamicLoaderKind kind = entry.Kind;
+            entry.RefCount--;
+            if (entry.RefCount <= 0)
+                s_loadedLibraries.Remove(handle);
+            return kind;
+        }
+    }
 
     // libX11.so.6
     [DllImport(LibX11)]
@@ -593,6 +893,22 @@ public static class X11Native
 
     [DllImport(LibX11)]
     public static extern int XMatchVisualInfo(IntPtr display, int screen, int depth, int c_class, out XVisualInfo vinfoReturn);
+
+    [DllImport(LibX11)]
+    public static extern IntPtr XVisualIDFromVisual(IntPtr visual);
+
+    [DllImport(LibX11)]
+    public static extern IntPtr XSetErrorHandler(XErrorHandlerDelegate? handler);
+
+    [DllImport(LibX11)]
+    public static extern IntPtr XSetErrorHandler(IntPtr handler);
+
+    [DllImport(LibX11)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XkbSetDetectableAutoRepeat(
+        IntPtr display,
+        [MarshalAs(UnmanagedType.Bool)] bool detectable,
+        [MarshalAs(UnmanagedType.Bool)] out bool supportedReturn);
 
     [DllImport(LibX11)]
     public static extern IntPtr XCreateColormap(IntPtr display, IntPtr window, IntPtr visual, int alloc);
@@ -743,6 +1059,18 @@ public static class X11Native
     [DllImport(LibX11)]
     public static extern int XNextEvent(IntPtr display, out XEvent eventReturn);
 
+    [DllImport(LibX11)]
+    public static extern int XPeekEvent(IntPtr display, out XEvent eventReturn);
+
+    [DllImport(LibX11)]
+    public static extern IntPtr XCreatePixmap(IntPtr display, IntPtr drawable, uint width, uint height, uint depth);
+
+    [DllImport(LibX11)]
+    public static extern int XFreePixmap(IntPtr display, IntPtr pixmap);
+
+    [DllImport(LibX11)]
+    public static extern int XSetWindowBackgroundPixmap(IntPtr display, IntPtr window, IntPtr backgroundPixmap);
+
     [DllImport(LibC, EntryPoint = "poll", SetLastError = true)]
     public static extern int poll(ref PollFd fds, UIntPtr nfds, int timeout);
 
@@ -806,7 +1134,7 @@ public static class X11Native
     [DllImport(LibX11, EntryPoint = "XCloseIM")]
     public static extern int XCloseIM(IntPtr im);
 
-    [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XCreateIC")]
+    [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XCreateIC", CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr XCreateIC(
         IntPtr im,
         string name1,
@@ -817,14 +1145,50 @@ public static class X11Native
         IntPtr value3,
         IntPtr terminator);
 
+    [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XCreateIC", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XCreateIC(
+        IntPtr im,
+        string name1,
+        IntPtr value1,
+        string name2,
+        IntPtr value2,
+        string name3,
+        IntPtr value3,
+        string name4,
+        IntPtr value4,
+        IntPtr terminator);
+
     [DllImport(LibX11, EntryPoint = "XDestroyIC")]
     public static extern void XDestroyIC(IntPtr ic);
+
+    [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XCreateFontSet")]
+    public static extern IntPtr XCreateFontSet(
+        IntPtr display,
+        string baseFontNameList,
+        out IntPtr missingCharsetListReturn,
+        out int missingCharsetCountReturn,
+        out IntPtr defStringReturn);
+
+    [DllImport(LibX11, EntryPoint = "XFreeFontSet")]
+    public static extern void XFreeFontSet(IntPtr display, IntPtr fontSet);
+
+    [DllImport(LibX11, EntryPoint = "XFreeStringList")]
+    public static extern void XFreeStringList(IntPtr list);
 
     [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XVaCreateNestedList", CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr XVaCreateNestedList(
         int unused,
         string name1,
         IntPtr value1,
+        IntPtr terminator);
+
+    [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XVaCreateNestedList", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XVaCreateNestedList(
+        int unused,
+        string name1,
+        IntPtr value1,
+        string name2,
+        IntPtr value2,
         IntPtr terminator);
 
     [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XSetICValues", CallingConvention = CallingConvention.Cdecl)]
@@ -918,6 +1282,33 @@ public static class X11Native
 
     [DllImport(LibEgl)]
     public static extern int eglChooseConfig(IntPtr display, int[] attribList, [Out] IntPtr[] configs, int configSize, out int numConfig);
+
+    [DllImport(LibEgl)]
+    public static extern int eglGetConfigAttrib(IntPtr display, IntPtr config, int attribute, out int value);
+
+    // libXext.so.6 (optional XShape extension)
+    [DllImport(LibXext)]
+    public static extern void XShapeCombineRectangles(
+        IntPtr display,
+        IntPtr dest,
+        int destKind,
+        int xOff,
+        int yOff,
+        IntPtr rectangles,
+        int nRects,
+        int op,
+        int ordering);
+
+    // libXrandr.so.2 (optional XRandR 1.5+ monitor enumeration)
+    [DllImport(LibXrandr)]
+    public static extern IntPtr XRRGetMonitors(
+        IntPtr display,
+        IntPtr window,
+        [MarshalAs(UnmanagedType.Bool)] bool getActive,
+        out int nmonitors);
+
+    [DllImport(LibXrandr)]
+    public static extern void XRRFreeMonitors(IntPtr monitors);
 
     [DllImport(LibEgl)]
     public static extern IntPtr eglCreateWindowSurface(IntPtr display, IntPtr config, IntPtr nativeWindow, int[]? attribList);
@@ -1186,5 +1577,180 @@ public static class X11Native
         }
 
         return 60;
+    }
+
+    /// <summary>
+    /// Writes a UTF-8 string property (such as <c>_NET_WM_NAME</c> or <c>_NET_WM_ICON_NAME</c>) onto an X11 window.
+    /// </summary>
+    public static bool TrySetUtf8Property(
+        IntPtr display,
+        IntPtr window,
+        IntPtr propertyAtom,
+        IntPtr utf8TypeAtom,
+        string? value)
+    {
+        if (!PlatformInfo.IsLinux ||
+            display == IntPtr.Zero ||
+            window == IntPtr.Zero ||
+            propertyAtom == IntPtr.Zero ||
+            utf8TypeAtom == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        byte[] bytes = string.IsNullOrEmpty(value) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(value!);
+        IntPtr mem = IntPtr.Zero;
+        try
+        {
+            if (bytes.Length > 0)
+            {
+                mem = Marshal.AllocHGlobal(bytes.Length);
+                Marshal.Copy(bytes, 0, mem, bytes.Length);
+            }
+
+            XChangeProperty(
+                display,
+                window,
+                propertyAtom,
+                utf8TypeAtom,
+                8,
+                PropModeReplace,
+                mem,
+                bytes.Length);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (mem != IntPtr.Zero)
+                Marshal.FreeHGlobal(mem);
+        }
+    }
+
+    /// <summary>
+    /// Checks whether an EWMH compositing manager owns <c>_NET_WM_CM_S{screen}</c> on the specified X11 display.
+    /// </summary>
+    public static bool IsCompositorRunning(IntPtr display, int screen)
+    {
+        if (!PlatformInfo.IsLinux || display == IntPtr.Zero || screen < 0)
+            return false;
+
+        try
+        {
+            string atomName = "_NET_WM_CM_S" + screen.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            IntPtr cmAtom = XInternAtom(display, atomName, false);
+            if (cmAtom == IntPtr.Zero)
+                return false;
+
+            return XGetSelectionOwner(display, cmAtom) != IntPtr.Zero;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Applies an empty <c>ShapeInput</c> region via <c>libXext.so.6</c> so an overlay window is click-through.
+    /// Safely returns <see langword="false"/> if <c>libXext.so.6</c> is unavailable.
+    /// </summary>
+    public static bool TrySetClickThroughInputShape(IntPtr display, IntPtr window)
+    {
+        if (!PlatformInfo.IsLinux || s_xshapeUnavailable || display == IntPtr.Zero || window == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            XShapeCombineRectangles(display, window, ShapeInput, 0, 0, IntPtr.Zero, 0, ShapeSet, YXBanded);
+            return true;
+        }
+        catch (DllNotFoundException)
+        {
+            s_xshapeUnavailable = true;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_xshapeUnavailable = true;
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Enumerates active per-monitor geometry bounds via XRandR 1.5 (<c>XRRGetMonitors</c>).
+    /// Safely returns <see langword="false"/> when <c>libXrandr.so.2</c> or XRandR 1.5 is unavailable.
+    /// </summary>
+    public static bool TryQueryMonitors(
+        IntPtr display,
+        IntPtr rootWindow,
+        out MacRect[] monitors,
+        out int primaryIndex)
+    {
+        monitors = Array.Empty<MacRect>();
+        primaryIndex = -1;
+
+        if (!PlatformInfo.IsLinux || s_xrandrMonitorsUnavailable || display == IntPtr.Zero || rootWindow == IntPtr.Zero)
+            return false;
+
+        IntPtr ptr = IntPtr.Zero;
+        try
+        {
+            ptr = XRRGetMonitors(display, rootWindow, getActive: true, out int count);
+            if (ptr == IntPtr.Zero || count <= 0)
+                return false;
+
+            int safeCount = Math.Min(count, 64);
+            int stride = Marshal.SizeOf(typeof(XRRMonitorInfo));
+            var list = new List<MacRect>(safeCount);
+            int resolvedPrimary = -1;
+
+            for (int i = 0; i < safeCount; i++)
+            {
+                IntPtr itemPtr = IntPtr.Add(ptr, i * stride);
+                XRRMonitorInfo info = Marshal.PtrToStructure<XRRMonitorInfo>(itemPtr);
+                if (info.width <= 0 || info.height <= 0)
+                    continue;
+
+                if (info.primary != 0 && resolvedPrimary < 0)
+                    resolvedPrimary = list.Count;
+
+                list.Add(new MacRect(info.x, info.y, info.width, info.height));
+            }
+
+            if (list.Count == 0)
+                return false;
+
+            monitors = list.ToArray();
+            primaryIndex = resolvedPrimary >= 0 ? resolvedPrimary : 0;
+            return true;
+        }
+        catch (DllNotFoundException)
+        {
+            s_xrandrMonitorsUnavailable = true;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_xrandrMonitorsUnavailable = true;
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (ptr != IntPtr.Zero)
+            {
+                try { XRRFreeMonitors(ptr); } catch { }
+            }
+        }
     }
 }

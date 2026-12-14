@@ -9,19 +9,159 @@
     Avalonia.Angle.Windows.Natives does not ship a .NET Framework MSBuild targets file, so NuGet on net48 AnyCPU
     only copies win-x86/native/av_libglesv2.dll to the output root (which fails LoadLibraryW in 64-bit processes).
     Mirror SkiaSharp.NativeAssets.Win32 by staging x64\, x86\, and arm64\ architecture-specific av_libglesv2.dll
-    copies so Win32AngleEglPresenter always resolves the exact architecture match on .NET Framework 4.8.
+    copies through ContentWithTargetPath, ComputeFilesToPublish, and FileWrites so dotnet build, dotnet publish,
+    and dotnet clean all work cleanly on .NET Framework 4.8.
   -->
-  <Target Name="_MacUICopyAngleNativesNet48"
-          BeforeTargets="CopyFilesToOutputDirectory"
+
+  <Target Name="_MacUIStageAngleNativesAssignTargetPathsNet48"
+          AfterTargets="AssignTargetPaths"
+          BeforeTargets="GetCopyToOutputDirectoryItems;_GetCopyToOutputDirectoryItemsFromThisProject;GetCopyToPublishDirectoryItems;DefaultCopyToPublishDirectoryMetadata"
           Condition="'$(ShouldIncludeNativeMacUIAngle)' != 'False' AND '$(TargetFrameworkIdentifier)' == '.NETFramework'">
-    <ItemGroup>
-      <_MacUIAngleCopyLocal Include="@(ReferenceCopyLocalPaths)"
-                            Condition="'%(Filename)%(Extension)' == 'av_libglesv2.dll'" />
+
+    <!-- 1. Prefer explicit GeneratePathProperty when present -->
+    <PropertyGroup Condition="'$(_MacUIAngleRuntimesDir)' == '' AND '$(PkgAvalonia_Angle_Windows_Natives)' != '' AND (Exists('$(PkgAvalonia_Angle_Windows_Natives)\runtimes\win-x64\native\av_libglesv2.dll') OR Exists('$(PkgAvalonia_Angle_Windows_Natives)\runtimes\win-x86\native\av_libglesv2.dll'))">
+      <_MacUIAngleRuntimesDir>$(PkgAvalonia_Angle_Windows_Natives)\runtimes</_MacUIAngleRuntimesDir>
+    </PropertyGroup>
+
+    <!-- 2. Discover from NuGet-resolved ReferenceCopyLocalPaths / NativeCopyLocalItems -->
+    <ItemGroup Condition="'$(_MacUIAngleRuntimesDir)' == ''">
+      <_MacUIAngleCandidate Include="@(ReferenceCopyLocalPaths)"
+                            Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'av_libglesv2.dll'" />
+      <_MacUIAngleCandidate Include="@(NativeCopyLocalItems)"
+                            Condition="'%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'av_libglesv2.dll'" />
     </ItemGroup>
 
-    <PropertyGroup Condition="'@(_MacUIAngleCopyLocal)' != ''">
-      <_MacUIAngleFirstDir>%(_MacUIAngleCopyLocal.RootDir)%(_MacUIAngleCopyLocal.Directory)</_MacUIAngleFirstDir>
-      <_MacUIAngleRuntimesDir>$([System.IO.Path]::GetFullPath('$(_MacUIAngleFirstDir)..\..'))</_MacUIAngleRuntimesDir>
+    <PropertyGroup Condition="'$(_MacUIAngleRuntimesDir)' == '' AND '@(_MacUIAngleCandidate)' != ''">
+      <_MacUIAngleCandidateList>@(_MacUIAngleCandidate->'%(FullPath)')</_MacUIAngleCandidateList>
+      <_MacUIAngleFirstFile>$(_MacUIAngleCandidateList.Split('%3B')[0])</_MacUIAngleFirstFile>
+      <_MacUIAngleFirstDir Condition="'$(_MacUIAngleFirstFile)' != ''">$([System.IO.Path]::GetDirectoryName('$(_MacUIAngleFirstFile)'))</_MacUIAngleFirstDir>
+      <_MacUIAngleMaybeRuntimes Condition="'$(_MacUIAngleFirstDir)' != ''">$([System.IO.Path]::GetFullPath('$(_MacUIAngleFirstDir)\..\..'))</_MacUIAngleMaybeRuntimes>
+      <_MacUIAngleRuntimesDir Condition="'$(_MacUIAngleMaybeRuntimes)' != '' AND (Exists('$(_MacUIAngleMaybeRuntimes)\win-x64\native\av_libglesv2.dll') OR Exists('$(_MacUIAngleMaybeRuntimes)\win-x86\native\av_libglesv2.dll'))">$(_MacUIAngleMaybeRuntimes)</_MacUIAngleRuntimesDir>
+    </PropertyGroup>
+
+    <!-- 3. Fallback to NuGetPackageRoot cache when AssignTargetPaths runs before ReferenceCopyLocalPaths -->
+    <ItemGroup Condition="'$(_MacUIAngleRuntimesDir)' == '' AND '$(NuGetPackageRoot)' != ''">
+      <_MacUIAngleNuGetFallback Include="$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))avalonia.angle.windows.natives\*\runtimes\win-x64\native\av_libglesv2.dll" />
+      <_MacUIAngleNuGetFallback Include="$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))avalonia.angle.windows.natives\*\runtimes\win-x86\native\av_libglesv2.dll"
+                                Condition="'@(_MacUIAngleNuGetFallback)' == ''" />
+    </ItemGroup>
+
+    <PropertyGroup Condition="'$(_MacUIAngleRuntimesDir)' == '' AND '@(_MacUIAngleNuGetFallback)' != ''">
+      <_MacUIAngleFallbackList>@(_MacUIAngleNuGetFallback->'%(FullPath)')</_MacUIAngleFallbackList>
+      <_MacUIAngleFallbackFile>$(_MacUIAngleFallbackList.Split('%3B')[0])</_MacUIAngleFallbackFile>
+      <_MacUIAngleFallbackDir Condition="'$(_MacUIAngleFallbackFile)' != ''">$([System.IO.Path]::GetDirectoryName('$(_MacUIAngleFallbackFile)'))</_MacUIAngleFallbackDir>
+      <_MacUIAngleRuntimesDir Condition="'$(_MacUIAngleFallbackDir)' != ''">$([System.IO.Path]::GetFullPath('$(_MacUIAngleFallbackDir)\..\..'))</_MacUIAngleRuntimesDir>
+    </PropertyGroup>
+
+    <!-- Guard against duplicate TargetPath entries when already staged via ContentWithTargetPath or None -->
+    <PropertyGroup Condition="'$(_MacUIAngleRuntimesDir)' != ''">
+      <_MacUIHasX64Content>@(ContentWithTargetPath->AnyHaveMetadataValue('TargetPath', 'x64\av_libglesv2.dll'))</_MacUIHasX64Content>
+      <_MacUIHasX86Content>@(ContentWithTargetPath->AnyHaveMetadataValue('TargetPath', 'x86\av_libglesv2.dll'))</_MacUIHasX86Content>
+      <_MacUIHasArm64Content>@(ContentWithTargetPath->AnyHaveMetadataValue('TargetPath', 'arm64\av_libglesv2.dll'))</_MacUIHasArm64Content>
+      <_MacUIHasX64None>@(_NoneWithTargetPath->AnyHaveMetadataValue('TargetPath', 'x64\av_libglesv2.dll'))</_MacUIHasX64None>
+      <_MacUIHasX86None>@(_NoneWithTargetPath->AnyHaveMetadataValue('TargetPath', 'x86\av_libglesv2.dll'))</_MacUIHasX86None>
+      <_MacUIHasArm64None>@(_NoneWithTargetPath->AnyHaveMetadataValue('TargetPath', 'arm64\av_libglesv2.dll'))</_MacUIHasArm64None>
+      <_MacUIAngleStagedInContent>true</_MacUIAngleStagedInContent>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(_MacUIAngleRuntimesDir)' != ''">
+      <ContentWithTargetPath Include="$(_MacUIAngleRuntimesDir)\win-x64\native\av_libglesv2.dll"
+                             Condition="'$(_MacUIHasX64Content)' != 'true' AND '$(_MacUIHasX64None)' != 'true' AND Exists('$(_MacUIAngleRuntimesDir)\win-x64\native\av_libglesv2.dll')">
+        <TargetPath>x64\av_libglesv2.dll</TargetPath>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <Pack>false</Pack>
+      </ContentWithTargetPath>
+      <ContentWithTargetPath Include="$(_MacUIAngleRuntimesDir)\win-x86\native\av_libglesv2.dll"
+                             Condition="'$(_MacUIHasX86Content)' != 'true' AND '$(_MacUIHasX86None)' != 'true' AND Exists('$(_MacUIAngleRuntimesDir)\win-x86\native\av_libglesv2.dll')">
+        <TargetPath>x86\av_libglesv2.dll</TargetPath>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <Pack>false</Pack>
+      </ContentWithTargetPath>
+      <ContentWithTargetPath Include="$(_MacUIAngleRuntimesDir)\win-arm64\native\av_libglesv2.dll"
+                             Condition="'$(_MacUIHasArm64Content)' != 'true' AND '$(_MacUIHasArm64None)' != 'true' AND Exists('$(_MacUIAngleRuntimesDir)\win-arm64\native\av_libglesv2.dll')">
+        <TargetPath>arm64\av_libglesv2.dll</TargetPath>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <Pack>false</Pack>
+      </ContentWithTargetPath>
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Ensure dotnet publish on net48 always includes x64\, x86\, and arm64\ av_libglesv2.dll
+    even when ReferenceCopyLocalPaths was only resolved after AssignTargetPaths.
+  -->
+  <Target Name="_MacUIEnsureAngleNativesPublishNet48"
+          AfterTargets="ComputeResolvedFilesToPublishList"
+          BeforeTargets="ComputeFilesToPublish"
+          Condition="'$(ShouldIncludeNativeMacUIAngle)' != 'False' AND '$(TargetFrameworkIdentifier)' == '.NETFramework'">
+
+    <ItemGroup Condition="'$(_MacUIAngleRuntimesDir)' == ''">
+      <_MacUIAnglePublishCandidate Include="@(ReferenceCopyLocalPaths)"
+                                   Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'av_libglesv2.dll'" />
+      <_MacUIAnglePublishCandidate Include="@(NativeCopyLocalItems)"
+                                   Condition="'%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'av_libglesv2.dll'" />
+    </ItemGroup>
+
+    <PropertyGroup Condition="'$(_MacUIAngleRuntimesDir)' == '' AND '@(_MacUIAnglePublishCandidate)' != ''">
+      <_MacUIAnglePublishList>@(_MacUIAnglePublishCandidate->'%(FullPath)')</_MacUIAnglePublishList>
+      <_MacUIAnglePublishFirstFile>$(_MacUIAnglePublishList.Split('%3B')[0])</_MacUIAnglePublishFirstFile>
+      <_MacUIAnglePublishFirstDir Condition="'$(_MacUIAnglePublishFirstFile)' != ''">$([System.IO.Path]::GetDirectoryName('$(_MacUIAnglePublishFirstFile)'))</_MacUIAnglePublishFirstDir>
+      <_MacUIAnglePublishMaybeRuntimes Condition="'$(_MacUIAnglePublishFirstDir)' != ''">$([System.IO.Path]::GetFullPath('$(_MacUIAnglePublishFirstDir)\..\..'))</_MacUIAnglePublishMaybeRuntimes>
+      <_MacUIAngleRuntimesDir Condition="'$(_MacUIAnglePublishMaybeRuntimes)' != '' AND (Exists('$(_MacUIAnglePublishMaybeRuntimes)\win-x64\native\av_libglesv2.dll') OR Exists('$(_MacUIAnglePublishMaybeRuntimes)\win-x86\native\av_libglesv2.dll'))">$(_MacUIAnglePublishMaybeRuntimes)</_MacUIAngleRuntimesDir>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(_MacUIAngleRuntimesDir)' != ''">
+      <_MacUIHasX64Publish>@(ResolvedFileToPublish->AnyHaveMetadataValue('RelativePath', 'x64\av_libglesv2.dll'))</_MacUIHasX64Publish>
+      <_MacUIHasX86Publish>@(ResolvedFileToPublish->AnyHaveMetadataValue('RelativePath', 'x86\av_libglesv2.dll'))</_MacUIHasX86Publish>
+      <_MacUIHasArm64Publish>@(ResolvedFileToPublish->AnyHaveMetadataValue('RelativePath', 'arm64\av_libglesv2.dll'))</_MacUIHasArm64Publish>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(_MacUIAngleRuntimesDir)' != ''">
+      <ResolvedFileToPublish Include="$(_MacUIAngleRuntimesDir)\win-x64\native\av_libglesv2.dll"
+                             Condition="'$(_MacUIHasX64Publish)' != 'true' AND Exists('$(_MacUIAngleRuntimesDir)\win-x64\native\av_libglesv2.dll')">
+        <RelativePath>x64\av_libglesv2.dll</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(_MacUIAngleRuntimesDir)\win-x86\native\av_libglesv2.dll"
+                             Condition="'$(_MacUIHasX86Publish)' != 'true' AND Exists('$(_MacUIAngleRuntimesDir)\win-x86\native\av_libglesv2.dll')">
+        <RelativePath>x86\av_libglesv2.dll</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(_MacUIAngleRuntimesDir)\win-arm64\native\av_libglesv2.dll"
+                             Condition="'$(_MacUIHasArm64Publish)' != 'true' AND Exists('$(_MacUIAngleRuntimesDir)\win-arm64\native\av_libglesv2.dll')">
+        <RelativePath>arm64\av_libglesv2.dll</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Fallback copy + FileWrites registration for legacy non-SDK .NET Framework projects (packages.config)
+    where ReferenceCopyLocalPaths is populated only after AssignTargetPaths and NuGetPackageRoot is unset.
+  -->
+  <Target Name="_MacUICopyAngleNativesFallbackNet48"
+          BeforeTargets="CopyFilesToOutputDirectory"
+          Condition="'$(ShouldIncludeNativeMacUIAngle)' != 'False' AND '$(TargetFrameworkIdentifier)' == '.NETFramework' AND '$(_MacUIAngleStagedInContent)' != 'true'">
+
+    <ItemGroup Condition="'$(_MacUIAngleRuntimesDir)' == ''">
+      <_MacUIAngleCopyFallbackCandidate Include="@(ReferenceCopyLocalPaths)"
+                                        Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'av_libglesv2.dll'" />
+      <_MacUIAngleCopyFallbackCandidate Include="@(NativeCopyLocalItems)"
+                                        Condition="'%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'av_libglesv2.dll'" />
+    </ItemGroup>
+
+    <PropertyGroup Condition="'$(_MacUIAngleRuntimesDir)' == '' AND '@(_MacUIAngleCopyFallbackCandidate)' != ''">
+      <_MacUIAngleCopyFallbackList>@(_MacUIAngleCopyFallbackCandidate->'%(FullPath)')</_MacUIAngleCopyFallbackList>
+      <_MacUIAngleCopyFallbackFile>$(_MacUIAngleCopyFallbackList.Split('%3B')[0])</_MacUIAngleCopyFallbackFile>
+      <_MacUIAngleCopyFallbackDir Condition="'$(_MacUIAngleCopyFallbackFile)' != ''">$([System.IO.Path]::GetDirectoryName('$(_MacUIAngleCopyFallbackFile)'))</_MacUIAngleCopyFallbackDir>
+      <_MacUIAngleCopyMaybeRuntimes Condition="'$(_MacUIAngleCopyFallbackDir)' != ''">$([System.IO.Path]::GetFullPath('$(_MacUIAngleCopyFallbackDir)\..\..'))</_MacUIAngleCopyMaybeRuntimes>
+      <_MacUIAngleRuntimesDir Condition="'$(_MacUIAngleCopyMaybeRuntimes)' != '' AND (Exists('$(_MacUIAngleCopyMaybeRuntimes)\win-x64\native\av_libglesv2.dll') OR Exists('$(_MacUIAngleCopyMaybeRuntimes)\win-x86\native\av_libglesv2.dll'))">$(_MacUIAngleCopyMaybeRuntimes)</_MacUIAngleRuntimesDir>
     </PropertyGroup>
 
     <ItemGroup Condition="'$(_MacUIAngleRuntimesDir)' != ''">
@@ -42,7 +182,9 @@
     <Copy SourceFiles="@(_MacUIAngleArchFiles)"
           DestinationFiles="@(_MacUIAngleArchFiles->'$(OutDir)%(ArchDir)\av_libglesv2.dll')"
           SkipUnchangedFiles="true"
-          Condition="'@(_MacUIAngleArchFiles)' != ''" />
+          Condition="'@(_MacUIAngleArchFiles)' != ''">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
   </Target>
 
 </Project>

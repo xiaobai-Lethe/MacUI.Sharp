@@ -609,6 +609,23 @@ public static class MacModal
         footerGrid.Rows.Add(MacGridLength.Auto);
         footerGrid.Columns.Add(MacGridLength.Star(1f));
 
+        bool resolved = false;
+        void ResolveConfirm()
+        {
+            if (resolved)
+                return;
+            resolved = true;
+            onConfirm?.Invoke();
+        }
+
+        void ResolveCancel()
+        {
+            if (resolved)
+                return;
+            resolved = true;
+            onCancel?.Invoke();
+        }
+
         bool hasConfirmAction = onConfirm != null || !string.IsNullOrWhiteSpace(confirmText);
         if (hasConfirmAction)
         {
@@ -620,7 +637,7 @@ public static class MacModal
                 MacButtonVariant.Secondary);
             cancelBtn.Clicked += () =>
             {
-                onCancel?.Invoke();
+                ResolveCancel();
                 sheet.RequestDismiss();
             };
 
@@ -629,7 +646,7 @@ public static class MacModal
                 MacButtonVariant.Primary);
             confirmBtn.Clicked += () =>
             {
-                onConfirm?.Invoke();
+                ResolveConfirm();
                 sheet.RequestDismiss();
             };
 
@@ -645,7 +662,7 @@ public static class MacModal
                 MacButtonVariant.Primary);
             doneBtn.Clicked += () =>
             {
-                onCancel?.Invoke();
+                ResolveCancel();
                 sheet.RequestDismiss();
             };
 
@@ -654,6 +671,7 @@ public static class MacModal
 
         sheet.Footer = footerGrid;
         root.ShowOverlay(sheet);
+        sheet.DismissRequested += ResolveCancel;
         return true;
     }
 

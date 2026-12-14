@@ -86,7 +86,9 @@ public static class Win32Native
     public const uint WM_SETCURSOR = 0x0020;
     public const uint WM_GETMINMAXINFO = 0x0024;
     public const uint WM_GETOBJECT = 0x003D;
+    public const uint WM_WINDOWPOSCHANGED = 0x0047;
     public const uint WM_CONTEXTMENU = 0x007B;
+    public const uint WM_DISPLAYCHANGE = 0x007E;
     public const uint WM_SETICON = 0x0080;
     public const uint WM_NCCALCSIZE = 0x0083;
     public const uint WM_NCHITTEST = 0x0084;
@@ -198,6 +200,7 @@ public static class Win32Native
     // DWM Attributes
     public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_CLOAK = 13;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
@@ -252,7 +255,9 @@ public static class Win32Native
     public const byte AC_SRC_ALPHA = 0x01;
 
     // AppBar / Taskbar Constants (shell32)
+    public const uint ABM_GETSTATE = 0x00000004;
     public const uint ABM_GETTASKBARPOS = 0x00000005;
+    public const uint ABS_AUTOHIDE = 0x00000001;
     public const uint ABE_LEFT = 0;
     public const uint ABE_TOP = 1;
     public const uint ABE_RIGHT = 2;
@@ -382,6 +387,11 @@ public static class Win32Native
 
     public const int WHEEL_DELTA = 120;
 
+    // Mouse button state flags (WM_MOUSEMOVE wParam)
+    public const int MK_LBUTTON = 0x0001;
+    public const int MK_RBUTTON = 0x0002;
+    public const int MK_MBUTTON = 0x0010;
+
     public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     public delegate int BrowseCallbackProc(IntPtr hwnd, uint uMsg, IntPtr lParam, IntPtr lpData);
 
@@ -509,6 +519,17 @@ public static class Win32Native
         public RECT rcMonitor;
         public RECT rcWork;
         public uint dwFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct MONITORINFOEXW
+    {
+        public uint cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string? szDevice;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -990,9 +1011,16 @@ public static class Win32Native
     [DllImport(User32)]
     public static extern IntPtr MonitorFromRect(ref RECT lprc, uint dwFlags);
 
+    [DllImport(User32)]
+    public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
     [DllImport(User32, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport(User32, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
 
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1268,6 +1296,30 @@ public static class Win32Native
     [DllImport("shcore.dll")]
     private static extern int SetProcessDpiAwareness(int awareness);
 
+    // UIAUTOMATIONCORE (Accessibility Provider Lifecycle)
+    [DllImport(UiAutomationCore)]
+    public static extern int UiaDisconnectProvider(
+        [MarshalAs(UnmanagedType.Interface)] IRawElementProviderSimple? pProvider);
+
+    /// <summary>
+    /// Safely disconnects a COM UI Automation provider from Windows UI Automation during window teardown
+    /// so screen readers never invoke callbacks on a destroyed window.
+    /// </summary>
+    public static void TryUiaDisconnectProvider(IRawElementProviderSimple? provider)
+    {
+        if (!PlatformInfo.IsWindows || provider == null)
+            return;
+
+        try
+        {
+            UiaDisconnectProvider(provider);
+        }
+        catch
+        {
+            // Ignore on legacy Windows builds where UiaDisconnectProvider is unavailable.
+        }
+    }
+
     public static void TryEnablePerMonitorDpiAwareness()
     {
         if (!PlatformInfo.IsWindows)
@@ -1368,6 +1420,53 @@ public static class Win32Native
         }
 
         return 60;
+    }
+
+    /// <summary>
+    /// Queries the active vertical refresh rate of the display monitor currently hosting <paramref name="hwnd"/>
+    /// via <c>MonitorFromWindow</c>, <c>GetMonitorInfoW</c> (<see cref="MONITORINFOEXW"/>), and
+    /// <c>EnumDisplaySettingsW</c>, clamped to <c>[30 .. 1000]</c> Hz.
+    /// Falls back cleanly to <see cref="QueryPrimaryMonitorRefreshRate"/> when <paramref name="hwnd"/> is null
+    /// or the target display cannot be queried.
+    /// </summary>
+    public static int QueryMonitorRefreshRate(IntPtr hwnd)
+    {
+        if (!PlatformInfo.IsWindows)
+            return 60;
+
+        if (hwnd != IntPtr.Zero)
+        {
+            try
+            {
+                IntPtr monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if (monitor != IntPtr.Zero)
+                {
+                    var monitorInfo = new MONITORINFOEXW
+                    {
+                        cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFOEXW))
+                    };
+                    if (GetMonitorInfoW(monitor, ref monitorInfo) &&
+                        !string.IsNullOrWhiteSpace(monitorInfo.szDevice))
+                    {
+                        var devMode = new DEVMODEW
+                        {
+                            dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW))
+                        };
+                        if (EnumDisplaySettingsW(monitorInfo.szDevice, ENUM_CURRENT_SETTINGS, ref devMode) &&
+                            devMode.dmDisplayFrequency > 1)
+                        {
+                            return MathHelper.Clamp((int)devMode.dmDisplayFrequency, 30, 1000);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to primary display refresh rate on unsupported or headless environments.
+            }
+        }
+
+        return QueryPrimaryMonitorRefreshRate();
     }
 
     public static void ApplyDwmWindowChrome(IntPtr hwnd, bool darkMode = false, bool roundedCorners = true)
@@ -1504,6 +1603,27 @@ public static class Win32Native
         catch
         {
             // DWM unavailable on legacy/headless environments.
+        }
+    }
+
+    /// <summary>
+    /// Cloaks or uncloaks <paramref name="hwnd"/> via <c>DWMWA_CLOAK (13)</c> so DWM hides the window's
+    /// visual surface without removing its taskbar button, reordering taskbar entries, or dropping focus.
+    /// Returns <see langword="true"/> when DWM accepted the cloak attribute.
+    /// </summary>
+    public static bool TrySetWindowCloaked(IntPtr hwnd, bool cloaked)
+    {
+        if (!PlatformInfo.IsWindows || hwnd == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            int value = cloaked ? 1 : 0;
+            return DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref value, sizeof(int)) == 0;
+        }
+        catch
+        {
+            return false;
         }
     }
 

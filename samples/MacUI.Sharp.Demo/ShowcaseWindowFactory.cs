@@ -470,7 +470,15 @@ public static class ShowcaseWindowFactory
             MacConfig.MaximizeEffectChanged += OnGlobalMaximizeEffectChanged;
             MacConfig.PerformanceModeChanged += OnGlobalPerformanceModeChanged;
             MacConfig.FrameRatePolicyChanged += OnGlobalFrameRatePolicyChanged;
+            MacLocalization.Current.LanguageChanged += OnGlobalLanguageChanged;
         }
+    }
+
+    private static void OnGlobalLanguageChanged(string languageCode)
+    {
+        List<TransitionSyncHub> hubs = SnapshotLiveTransitionHubs();
+        for (int i = 0; i < hubs.Count; i++)
+            hubs[i].NotifyLanguageChanged(languageCode);
     }
 
     private static void OnGlobalPerformanceModeChanged(MacPerformanceMode mode)
@@ -590,7 +598,7 @@ public static class ShowcaseWindowFactory
         root.TitleBar.Title = DemoStrings.Get("app.title");
         root.TitleBar.Subtitle = $"{runtimeLabel}  ·  {effectiveBackend}";
 
-        var spotlightButton = new MacPushButton("⌘K", initialStyle == MacVisualStyle.LiquidGlass ? MacButtonVariant.Glass : MacButtonVariant.Secondary, ControlSize.Small)
+        var spotlightButton = new MacPushButton("Ctrl+K", initialStyle == MacVisualStyle.LiquidGlass ? MacButtonVariant.Glass : MacButtonVariant.Secondary, ControlSize.Small)
         {
             Icon = MacIconGlyph.Search
         };
@@ -652,7 +660,7 @@ public static class ShowcaseWindowFactory
 
             sidebar
                 .AddItem(new MacSidebarItem(PageOverview, DemoStrings.Get("page.overview"), MacIconGlyph.Overview, Badge: "14", Section: sStudio))
-                .AddItem(new MacSidebarItem(PageProStudio, DemoStrings.Get("page.prostudio"), MacIconGlyph.Sparkles, Badge: "NEW", Section: sStudio))
+                .AddItem(new MacSidebarItem(PageProStudio, DemoStrings.Get("page.prostudio"), MacIconGlyph.Sparkles, Badge: DemoStrings.T("新", "NEW"), Section: sStudio))
                 .AddItem(new MacSidebarItem(PageButtons, DemoStrings.Get("page.buttons"), MacIconGlyph.Check, Section: sControls))
                 .AddItem(new MacSidebarItem(PageInputs, DemoStrings.Get("page.inputs"), MacIconGlyph.Search, Section: sControls))
                 .AddItem(new MacSidebarItem(PageMenus, DemoStrings.Get("page.menus"), MacIconGlyph.Settings, Badge: "⌘K", Section: sControls))
@@ -678,19 +686,19 @@ public static class ShowcaseWindowFactory
         root.Sidebar = sidebar;
 
         // --- Live Global Overlay Layering + Animated Page Transition Host ---
-        var scrollViewer = new MacScrollViewer();
         var pageTransitionHost = new MacTransitionContentControl
         {
             FollowGlobalConfig = true,
             Transition = MacPageTransitionKind.SlideVertical,
             DurationSeconds = 0.28
         };
-        var toastManager = new MacToastManager();
-        var notificationCenter = new MacNotificationCenter();
-        var inspectorDrawer = new MacDrawer(
-            DemoStrings.T("外观与设置", "Appearance & Settings"),
-            DemoStrings.T("性能帧率、窗口动画、外观与语言", "Performance, animations, theme & language"),
-            MacDrawerPlacement.Right);
+        var feedbackHost = new MacFeedbackHost(pageTransitionHost);
+        MacToastManager toastManager = feedbackHost.ToastManager;
+        MacNotificationCenter notificationCenter = feedbackHost.NotificationCenter;
+        MacDrawer inspectorDrawer = feedbackHost.Drawer;
+        inspectorDrawer.Title = DemoStrings.T("外观与设置", "Appearance & Settings");
+        inspectorDrawer.Subtitle = DemoStrings.T("性能帧率、窗口动画、外观与语言", "Performance, animations, theme & language");
+        inspectorDrawer.Placement = MacDrawerPlacement.Right;
         var tourOverlay = new MacTourOverlay();
         var commandPalette = new MacCommandPalette
         {
@@ -745,6 +753,7 @@ public static class ShowcaseWindowFactory
             currentPageIndex = newIndex;
 
             nextPageScroll.ScrollTo(0f);
+            contextRef?.SetActiveScrollViewer(nextPageScroll);
 
             if (ReferenceEquals(pageTransitionHost.Content, nextPageScroll))
             {
@@ -805,49 +814,70 @@ public static class ShowcaseWindowFactory
             pages[PageProStudio] = WrapPageScrollViewer(ProStudioPage.Build(ctx));
         }
 
+        bool isRefreshingLanguage = false;
+        string lastAppliedLanguage = DemoStrings.CurrentLanguage;
+
         void RefreshChromeForLanguage()
         {
-            MacTheme theme = root.Theme;
-            root.TitleBar.Title = DemoStrings.Get("app.title");
-            langToggleButton.Text = DemoStrings.Get("app.langButton");
-            settingsButton.Text = DemoStrings.Get("app.settingsButton");
-            styleToggleButton.Text = theme.IsLiquidGlass
-                ? DemoStrings.Get("theme.liquidGlass")
-                : DemoStrings.Get("theme.classic");
-            modeToggleButton.Text = theme.IsDark
-                ? DemoStrings.Get("theme.dark")
-                : DemoStrings.Get("theme.light");
+            if (isRefreshingLanguage)
+                return;
 
-            sidebarSearch.Placeholder = DemoStrings.Get("app.searchPlaceholder");
-            commandPalette.Placeholder = DemoStrings.Get("app.spotlightPlaceholder");
-
-            string activePage = currentPageId;
-            suppressSidebarNavigation = true;
+            isRefreshingLanguage = true;
             try
             {
-                PopulateSidebarItems();
-                sidebar.Select(activePage);
+                lastAppliedLanguage = DemoStrings.CurrentLanguage;
+
+                MacTheme theme = root.Theme;
+                root.TitleBar.Title = DemoStrings.Get("app.title");
+                langToggleButton.Text = DemoStrings.Get("app.langButton");
+                settingsButton.Text = DemoStrings.Get("app.settingsButton");
+                styleToggleButton.Text = theme.IsLiquidGlass
+                    ? DemoStrings.Get("theme.liquidGlass")
+                    : DemoStrings.Get("theme.classic");
+                modeToggleButton.Text = theme.IsDark
+                    ? DemoStrings.Get("theme.dark")
+                    : DemoStrings.Get("theme.light");
+
+                sidebarSearch.Placeholder = DemoStrings.Get("app.searchPlaceholder");
+                commandPalette.Placeholder = DemoStrings.Get("app.spotlightPlaceholder");
+
+                string activePage = currentPageId;
+                suppressSidebarNavigation = true;
+                try
+                {
+                    PopulateSidebarItems();
+                    sidebar.Select(activePage);
+                }
+                finally
+                {
+                    suppressSidebarNavigation = false;
+                }
+
+                accentFooter.InvalidateVisual();
+
+                if (contextRef != null)
+                {
+                    contextRef.RefreshTrayLocalization();
+                    BuildAllPages(contextRef);
+                    ShowPage(activePage, animate: false);
+                    SnapAllAnimations(root);
+                }
             }
             finally
             {
-                suppressSidebarNavigation = false;
-            }
-
-            accentFooter.InvalidateVisual();
-
-            if (contextRef != null)
-            {
-                contextRef.RefreshTrayLocalization();
-                BuildAllPages(contextRef);
-                ShowPage(activePage, animate: false);
-                SnapAllAnimations(root);
+                isRefreshingLanguage = false;
             }
         }
 
         void ToggleLanguage()
         {
+            if (isRefreshingLanguage)
+                return;
+
             MacLocalization.Current.ToggleChineseEnglish();
-            RefreshChromeForLanguage();
+            if (!string.Equals(lastAppliedLanguage, DemoStrings.CurrentLanguage, StringComparison.OrdinalIgnoreCase))
+                RefreshChromeForLanguage();
+
             toastManager.Show(
                 DemoStrings.T("已切换为简体中文", "Switched language to English"),
                 MacAlertSeverity.Info,
@@ -856,7 +886,7 @@ public static class ShowcaseWindowFactory
 
         var context = new DemoContext(
             root,
-            scrollViewer,
+            scrollViewer: null,
             toastManager,
             notificationCenter,
             inspectorDrawer,
@@ -867,9 +897,18 @@ public static class ShowcaseWindowFactory
             NavigateToPage,
             ToggleLanguage,
             () => syncingThemeControls,
-            performanceHud);
+            performanceHud,
+            feedbackHost);
         contextRef = context;
-        GetOrCreateTransitionHub(context).PageTransitionHost = pageTransitionHost;
+        TransitionSyncHub hub = GetOrCreateTransitionHub(context);
+        hub.PageTransitionHost = pageTransitionHost;
+        hub.LanguageChangedHandler = lang =>
+        {
+            if (isRefreshingLanguage || string.Equals(lastAppliedLanguage, lang, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            RefreshChromeForLanguage();
+        };
 
         spotlightButton.Clicked += () => context.OpenCommandPalette();
         langToggleButton.Clicked += ToggleLanguage;
@@ -894,6 +933,92 @@ public static class ShowcaseWindowFactory
         };
 
         // --- V0.2 Window-Scoped Global Hotkeys ---
+        void ToggleCommandPalette()
+        {
+            if (commandPalette.IsOpen)
+                commandPalette.Close();
+            else
+                context.OpenCommandPalette();
+        }
+
+        void ToggleInspectorDrawer()
+        {
+            if (commandPalette.IsOpen)
+                commandPalette.Close();
+
+            if (context.InspectorDrawer.IsOpen)
+                context.InspectorDrawer.Close();
+            else
+                context.OpenDrawer();
+        }
+
+        void RegisterPageHotkey(MacKey key, string pageId, string hotkeyId)
+        {
+            root.Hotkeys.Register(
+                key,
+                MacKeyModifiers.Control,
+                () =>
+                {
+                    if (commandPalette.IsOpen)
+                        commandPalette.Close();
+                    NavigateToPage(pageId);
+                },
+                id: hotkeyId);
+        }
+
+        root.Hotkeys.Register(
+            MacKey.K,
+            MacKeyModifiers.Control,
+            ToggleCommandPalette,
+            id: "demo-open-spotlight");
+
+        root.Hotkeys.Register(
+            MacKey.K,
+            MacKeyModifiers.Meta,
+            ToggleCommandPalette,
+            id: "demo-open-spotlight-meta");
+
+        root.Hotkeys.Register(
+            MacKey.Comma,
+            MacKeyModifiers.Control,
+            ToggleInspectorDrawer,
+            id: "demo-toggle-settings");
+
+        root.Hotkeys.Register(
+            MacKey.Comma,
+            MacKeyModifiers.Meta,
+            ToggleInspectorDrawer,
+            id: "demo-toggle-settings-meta");
+
+        root.Hotkeys.Register(
+            MacKey.G,
+            MacKeyModifiers.Control | MacKeyModifiers.Alt,
+            () =>
+            {
+                MacWindowMinimizeEffect next = MacConfig.MinimizeEffect == MacWindowMinimizeEffect.Genie
+                    ? MacWindowMinimizeEffect.None
+                    : MacWindowMinimizeEffect.Genie;
+                MacConfig.SetMinimizeEffect(next);
+                toastManager.Show(
+                    next == MacWindowMinimizeEffect.Genie
+                        ? DemoStrings.T("已通过快捷键开启神奇最小化效果（Ctrl+Alt+G）", "Genie minimize effect enabled (Ctrl+Alt+G)")
+                        : DemoStrings.T("已通过快捷键关闭神奇最小化效果（Ctrl+Alt+G）", "Genie minimize effect disabled (Ctrl+Alt+G)"),
+                    MacAlertSeverity.Info,
+                    2.2);
+            },
+            id: "demo-toggle-genie");
+
+        RegisterPageHotkey(MacKey.D1, PageOverview, "demo-nav-overview");
+        RegisterPageHotkey(MacKey.D2, PageButtons, "demo-nav-buttons");
+        RegisterPageHotkey(MacKey.D3, PageInputs, "demo-nav-inputs");
+        RegisterPageHotkey(MacKey.D4, PageMenus, "demo-nav-menus");
+        RegisterPageHotkey(MacKey.D5, PageSelectors, "demo-nav-selectors");
+        RegisterPageHotkey(MacKey.D6, PagePickers, "demo-nav-pickers");
+        RegisterPageHotkey(MacKey.D7, PageFeedback, "demo-nav-feedback");
+        RegisterPageHotkey(MacKey.D8, PageNavigation, "demo-nav-navigation");
+        RegisterPageHotkey(MacKey.D9, PageDataGrid, "demo-nav-datagrid");
+        RegisterPageHotkey(MacKey.D0, PageProStudio, "demo-nav-prostudio");
+
         root.Hotkeys.Register(
             MacKey.D,
             MacKeyModifiers.Control | MacKeyModifiers.Shift,
@@ -990,10 +1115,7 @@ public static class ShowcaseWindowFactory
 
         // Mount full-bleed overlay host as root.Content so animated page transitions + Toast, NotificationCenter, Drawer, Tour & Perf HUD work live
         var overlayHost = new TransitionOverlayHost(
-            pageTransitionHost,
-            inspectorDrawer,
-            notificationCenter,
-            toastManager,
+            feedbackHost,
             tourOverlay,
             performanceHud);
 
@@ -1062,8 +1184,11 @@ public static class ShowcaseWindowFactory
             try
             {
                 lastCtxMinimizeEffect = effect;
+                lastCtxMinimizeDurationMs = MathHelper.Clamp(durationMs, 120, 800);
                 if (ctx.MinimizeEffect != effect)
                     ctx.SetMinimizeEffect(effect, notifyToast: false);
+                if (ctx.MinimizeEffectDurationMs != lastCtxMinimizeDurationMs)
+                    ctx.SetMinimizeEffectDuration(lastCtxMinimizeDurationMs);
             }
             finally
             {
@@ -1090,6 +1215,7 @@ public static class ShowcaseWindowFactory
         var drawerBody = new MacStackPanel(MacOrientation.Vertical, 12f);
         bool syncingPerformanceControls = false;
         bool syncingWindowEffects = false;
+        bool syncingReset = false;
 
         // --- Section 0: Performance Mode, Animation Frame Rate & Real-Time HUD ---
         var perfHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
@@ -1478,6 +1604,9 @@ public static class ShowcaseWindowFactory
         followSystemSwitch.SnapAnimation();
         followSystemSwitch.Toggled += isOn =>
         {
+            if (syncingReset)
+                return;
+
             MacConfig.FollowSystemTheme = isOn;
             if (isOn)
             {
@@ -1535,6 +1664,9 @@ public static class ShowcaseWindowFactory
         backdropSegment.SnapAnimation();
         backdropSegment.SelectedIndexChanged += idx =>
         {
+            if (syncingReset)
+                return;
+
             MacWindowBackdropType nextBackdrop = SegmentIndexToBackdrop(idx);
             MacConfig.SetBackdrop(nextBackdrop);
             ctx.Root.SetBackdrop(nextBackdrop);
@@ -1568,26 +1700,32 @@ public static class ShowcaseWindowFactory
         var textRenderingSegment = new MacSegmentedControl(
             new[]
             {
-                DemoStrings.T("清晰 (ClearType)", "ClearType"),
-                DemoStrings.T("网格抗锯齿", "Grid-Fit"),
-                DemoStrings.T("柔和抗锯齿", "Smooth")
+                DemoStrings.T("自动", "Auto"),
+                "ClearType",
+                DemoStrings.T("网格", "Grid-Fit"),
+                DemoStrings.T("柔和", "Smooth")
             })
         {
             SelectedIndex = MacTextMetrics.TextRenderingMode switch
             {
-                MacTextRenderingMode.AntiAliasGridFit => 1,
-                MacTextRenderingMode.SmoothAntiAlias => 2,
+                MacTextRenderingMode.ClearTypeGridFit => 1,
+                MacTextRenderingMode.AntiAliasGridFit => 2,
+                MacTextRenderingMode.SmoothAntiAlias => 3,
                 _ => 0
             }
         };
         textRenderingSegment.SnapAnimation();
         textRenderingSegment.SelectedIndexChanged += idx =>
         {
+            if (syncingReset)
+                return;
+
             MacTextRenderingMode mode = idx switch
             {
-                1 => MacTextRenderingMode.AntiAliasGridFit,
-                2 => MacTextRenderingMode.SmoothAntiAlias,
-                _ => MacTextRenderingMode.ClearTypeGridFit
+                1 => MacTextRenderingMode.ClearTypeGridFit,
+                2 => MacTextRenderingMode.AntiAliasGridFit,
+                3 => MacTextRenderingMode.SmoothAntiAlias,
+                _ => MacTextRenderingMode.Auto
             };
             MacConfig.SetTextRenderingMode(mode);
             ctx.Root.InvalidateVisual();
@@ -1653,36 +1791,48 @@ public static class ShowcaseWindowFactory
         var resetBtn = new MacPushButton(DemoStrings.T("恢复默认", "Reset"), MacButtonVariant.Secondary, ControlSize.Regular);
         resetBtn.Clicked += () =>
         {
-            MacConfig.FollowSystemTheme = false;
-            followSystemSwitch.IsOn = false;
-            MacConfig.SetBackdrop(MacWindowBackdropType.None);
-            ctx.Root.SetBackdrop(MacWindowBackdropType.None);
-            backdropSegment.SelectedIndex = 0;
+            syncingReset = true;
+            try
+            {
+                MacConfig.FollowSystemTheme = false;
+                followSystemSwitch.IsOn = false;
+                MacConfig.SetBackdrop(MacWindowBackdropType.None);
+                ctx.Root.SetBackdrop(MacWindowBackdropType.None);
+                backdropSegment.SelectedIndex = 0;
 
-            ctx.Root.Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
-            MacConfig.SetTextRenderingMode(MacTextRenderingMode.Auto);
-            textRenderingSegment.SelectedIndex = 0;
-            MacConfig.SetMinimizeEffect(MacWindowMinimizeEffect.None, 360);
-            MacConfig.SetMaximizeEffect(MacWindowMaximizeEffect.SmoothMorph, 280);
-            MacConfig.SetPageTransition(MacPageTransitionKind.SlideVertical, 0.28);
-            SetEnableThemeTransition(ctx, true);
-            MacConfig.ReduceMotion = false;
-            MacConfig.SetPerformanceMode(MacPerformanceMode.Balanced);
-            MacConfig.SetFrameRateLimit(MacFrameRateLimitMode.AutoVSync, 0);
-            ctx.SetPerformanceHudVisible(false, notifyToast: false);
-            ctx.Root.InvalidateVisual();
+                ctx.Root.Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue);
+                MacConfig.SetTextRenderingMode(MacTextRenderingMode.Auto);
+                textRenderingSegment.SelectedIndex = 0;
+                MacConfig.SetMinimizeEffect(MacWindowMinimizeEffect.None, 360);
+                MacConfig.SetMaximizeEffect(MacWindowMaximizeEffect.SmoothMorph, 280);
+                MacConfig.SetPageTransition(MacPageTransitionKind.SlideVertical, 0.28);
+                SetEnableThemeTransition(ctx, true);
+                MacConfig.ReduceMotion = false;
+                MacConfig.SetPerformanceMode(MacPerformanceMode.Balanced);
+                MacConfig.SetFrameRateLimit(MacFrameRateLimitMode.AutoVSync, 0);
+                ctx.SetPerformanceHudVisible(false, notifyToast: false);
+                ctx.Root.InvalidateVisual();
+            }
+            finally
+            {
+                syncingReset = false;
+            }
+
             ctx.ToastManager.Show(
                 DemoStrings.T("已恢复默认外观与过渡动画设置。", "Restored default appearance and transition settings."),
                 MacAlertSeverity.Info,
                 2.4);
         };
 
-        ctx.InspectorDrawer.Content = drawerBody;
-        ctx.InspectorDrawer.Footer = new MacStackPanel(MacOrientation.Horizontal, 10f)
+        var drawerFooter = new MacStackPanel(MacOrientation.Horizontal, 10f)
         {
             HorizontalChildAlignment = MacHorizontalAlignment.End,
             VerticalChildAlignment = MacVerticalAlignment.Center
         }.AddRange(resetBtn, closeDrawerBtn);
+
+        ctx.InspectorDrawer.Content = drawerBody;
+        ctx.InspectorDrawer.Footer = drawerFooter;
+        ctx.SetInspectorDrawerDefaults(drawerBody, drawerFooter);
 
         ctx.RegisterThemeSync(theme =>
         {
@@ -1851,22 +2001,22 @@ public static class ShowcaseWindowFactory
 
         ctx.CommandPalette.SetItems(new[]
         {
-            new MacCommandPaletteItem("lang-toggle", DemoStrings.T("切换界面语言（中文 ↔ English）", "Switch Language (English ↔ 中文)"), appear, "⌘L", MacIconGlyph.Palette, () => ctx.ToggleLanguage()),
-            new MacCommandPaletteItem("nav-overview", DemoStrings.T("前往 首页概览", "Go to Overview"), nav, "⌘1", MacIconGlyph.Overview, () => ctx.NavigateToPage(PageOverview)),
-            new MacCommandPaletteItem("nav-prostudio", DemoStrings.T("前往 进阶控件与实验功能", "Go to Pro & Experimental"), nav, "⌘0", MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageProStudio)),
-            new MacCommandPaletteItem("nav-buttons", DemoStrings.T("前往 按钮与开关", "Go to Buttons & Toggles"), nav, "⌘2", MacIconGlyph.Check, () => ctx.NavigateToPage(PageButtons)),
-            new MacCommandPaletteItem("nav-inputs", DemoStrings.T("前往 输入与表单", "Go to Inputs & Forms"), nav, "⌘3", MacIconGlyph.Search, () => ctx.NavigateToPage(PageInputs)),
-            new MacCommandPaletteItem("nav-menus", DemoStrings.T("前往 菜单与弹窗", "Go to Menus & Popups"), nav, "⌘4", MacIconGlyph.Settings, () => ctx.NavigateToPage(PageMenus)),
-            new MacCommandPaletteItem("nav-selectors", DemoStrings.T("前往 下拉与标签", "Go to Select & Tags"), nav, "⌘5", MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageSelectors)),
-            new MacCommandPaletteItem("nav-pickers", DemoStrings.T("前往 日期时间与取色", "Go to Date, Time & Color"), nav, "⌘6", MacIconGlyph.Palette, () => ctx.NavigateToPage(PagePickers)),
-            new MacCommandPaletteItem("nav-feedback", DemoStrings.T("前往 提示与通知", "Go to Alerts & Notices"), nav, "⌘7", MacIconGlyph.Bell, () => ctx.NavigateToPage(PageFeedback)),
-            new MacCommandPaletteItem("nav-navigation", DemoStrings.T("前往 导航与文档", "Go to Navigation & Docs"), nav, "⌘8", MacIconGlyph.Info, () => ctx.NavigateToPage(PageNavigation)),
-            new MacCommandPaletteItem("nav-datagrid", DemoStrings.T("前往 表格与树列表", "Go to Tables & Trees"), nav, "⌘9", MacIconGlyph.Layers, () => ctx.NavigateToPage(PageDataGrid)),
+            new MacCommandPaletteItem("lang-toggle", DemoStrings.T("切换界面语言（中文 ↔ English）", "Switch Language (English ↔ 中文)"), appear, "Ctrl+Shift+L", MacIconGlyph.Palette, () => ctx.ToggleLanguage()),
+            new MacCommandPaletteItem("nav-overview", DemoStrings.T("前往 首页概览", "Go to Overview"), nav, "Ctrl+1", MacIconGlyph.Overview, () => ctx.NavigateToPage(PageOverview)),
+            new MacCommandPaletteItem("nav-prostudio", DemoStrings.T("前往 进阶控件与实验功能", "Go to Pro & Experimental"), nav, "Ctrl+0", MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageProStudio)),
+            new MacCommandPaletteItem("nav-buttons", DemoStrings.T("前往 按钮与开关", "Go to Buttons & Toggles"), nav, "Ctrl+2", MacIconGlyph.Check, () => ctx.NavigateToPage(PageButtons)),
+            new MacCommandPaletteItem("nav-inputs", DemoStrings.T("前往 输入与表单", "Go to Inputs & Forms"), nav, "Ctrl+3", MacIconGlyph.Search, () => ctx.NavigateToPage(PageInputs)),
+            new MacCommandPaletteItem("nav-menus", DemoStrings.T("前往 菜单与弹窗", "Go to Menus & Popups"), nav, "Ctrl+4", MacIconGlyph.Settings, () => ctx.NavigateToPage(PageMenus)),
+            new MacCommandPaletteItem("nav-selectors", DemoStrings.T("前往 下拉与标签", "Go to Select & Tags"), nav, "Ctrl+5", MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageSelectors)),
+            new MacCommandPaletteItem("nav-pickers", DemoStrings.T("前往 日期时间与取色", "Go to Date, Time & Color"), nav, "Ctrl+6", MacIconGlyph.Palette, () => ctx.NavigateToPage(PagePickers)),
+            new MacCommandPaletteItem("nav-feedback", DemoStrings.T("前往 提示与通知", "Go to Alerts & Notices"), nav, "Ctrl+7", MacIconGlyph.Bell, () => ctx.NavigateToPage(PageFeedback)),
+            new MacCommandPaletteItem("nav-navigation", DemoStrings.T("前往 导航与文档", "Go to Navigation & Docs"), nav, "Ctrl+8", MacIconGlyph.Info, () => ctx.NavigateToPage(PageNavigation)),
+            new MacCommandPaletteItem("nav-datagrid", DemoStrings.T("前往 表格与树列表", "Go to Tables & Trees"), nav, "Ctrl+9", MacIconGlyph.Layers, () => ctx.NavigateToPage(PageDataGrid)),
             new MacCommandPaletteItem("nav-charts", DemoStrings.T("前往 数据图表", "Go to Charts"), nav, null, MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageCharts)),
             new MacCommandPaletteItem("nav-workspace", DemoStrings.T("前往 工作区与消息", "Go to Workspace & Chat"), nav, null, MacIconGlyph.Folder, () => ctx.NavigateToPage(PageWorkspace)),
             new MacCommandPaletteItem("nav-layouts", DemoStrings.T("前往 布局与窗口", "Go to Layouts & Window"), nav, null, MacIconGlyph.Layers, () => ctx.NavigateToPage(PageLayouts)),
             new MacCommandPaletteItem("nav-glass", DemoStrings.T("前往 液态玻璃效果", "Go to Liquid Glass"), nav, null, MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageGlass)),
-            new MacCommandPaletteItem("exp-genie-toggle", DemoStrings.T("开启/关闭神奇最小化效果", "Toggle Genie Minimize Effect"), labs, "⌥⌘G", MacIconGlyph.Sparkles,
+            new MacCommandPaletteItem("exp-genie-toggle", DemoStrings.T("开启/关闭神奇最小化效果", "Toggle Genie Minimize Effect"), labs, "Ctrl+Alt+G", MacIconGlyph.Sparkles,
                 () => MacConfig.SetMinimizeEffect(MacConfig.MinimizeEffect == MacWindowMinimizeEffect.Genie ? MacWindowMinimizeEffect.None : MacWindowMinimizeEffect.Genie)),
             new MacCommandPaletteItem("exp-genie-preview", DemoStrings.T("预览最小化动画", "Preview Minimize Animation"), labs, null, MacIconGlyph.Sparkles,
                 () => PlayMinimizeEffectPreview(ctx)),
@@ -1876,11 +2026,11 @@ public static class ShowcaseWindowFactory
                 () => ctx.NavigateToPage(PageProStudio)),
             new MacCommandPaletteItem("exp-reduce-motion", DemoStrings.T("切换减弱动态效果", "Toggle Reduce Motion"), appear, null, MacIconGlyph.Sliders,
                 () => MacConfig.ReduceMotion = !MacConfig.ReduceMotion),
-            new MacCommandPaletteItem("theme-mode", DemoStrings.T("切换 浅色 / 深色模式", "Toggle Light / Dark Mode"), appear, "⌘D", MacIconGlyph.Moon,
+            new MacCommandPaletteItem("theme-mode", DemoStrings.T("切换 浅色 / 深色模式", "Toggle Light / Dark Mode"), appear, "Ctrl+Shift+D", MacIconGlyph.Moon,
                 () => ctx.Root.Theme = ctx.Root.Theme.WithMode(ctx.Root.Theme.IsDark ? MacThemeMode.Light : MacThemeMode.Dark)),
-            new MacCommandPaletteItem("theme-style", DemoStrings.T("切换 经典 / 液态玻璃风格", "Toggle Classic / Liquid Glass"), appear, "⌘G", MacIconGlyph.Sparkles,
+            new MacCommandPaletteItem("theme-style", DemoStrings.T("切换 经典 / 液态玻璃风格", "Toggle Classic / Liquid Glass"), appear, "Ctrl+Shift+G", MacIconGlyph.Sparkles,
                 () => ctx.Root.Theme = ctx.Root.Theme.WithStyle(ctx.Root.Theme.IsLiquidGlass ? MacVisualStyle.Classic : MacVisualStyle.LiquidGlass)),
-            new MacCommandPaletteItem("action-settings", DemoStrings.T("打开外观与设置", "Open Appearance & Settings"), overlays, "⌘,", MacIconGlyph.Settings,
+            new MacCommandPaletteItem("action-settings", DemoStrings.T("打开外观与设置", "Open Appearance & Settings"), overlays, "Ctrl+,", MacIconGlyph.Settings,
                 () => ctx.OpenDrawer()),
             new MacCommandPaletteItem("perf-hud-toggle", DemoStrings.T("开启/关闭实时性能监控浮窗", "Toggle Performance HUD Overlay"), labs, null, MacIconGlyph.Sliders,
                 () => ctx.SetPerformanceHudVisible(!ctx.IsPerformanceHudVisible, notifyToast: true)),
@@ -1893,11 +2043,11 @@ public static class ShowcaseWindowFactory
             new MacCommandPaletteItem("perf-fps-unlimited", DemoStrings.T("切换动画帧率无上限（关闭 VSync）", "Toggle Unlimited Frame Rate (VSync Off)"), labs, null, MacIconGlyph.Sparkles,
                 () => MacConfig.UnlockFrameRate = !MacConfig.UnlockFrameRate),
             new MacCommandPaletteItem("action-toast", DemoStrings.T("显示一条轻提示", "Show a Toast Message"), overlays, null, MacIconGlyph.Check,
-                () => ctx.ToastManager.Success(DemoStrings.T("已通过 ⌘K 快捷搜索执行操作！", "Action triggered from ⌘K Quick Search!"))),
+                () => ctx.ToastManager.Success(DemoStrings.T("已通过 Ctrl+K 快捷搜索执行操作！", "Action triggered from Ctrl+K Quick Search!"))),
             new MacCommandPaletteItem("action-notify", DemoStrings.T("发送一条通知横幅", "Send a Notification Banner"), overlays, null, MacIconGlyph.Bell,
                 () => ctx.NotificationCenter.Show(
                     DemoStrings.T("快捷搜索已触发", "Quick Search Action"),
-                    DemoStrings.T("这是通过 ⌘K 触发的右上角通知横幅。", "Notification banner opened via ⌘K."),
+                    DemoStrings.T("这是通过 Ctrl+K 触发的右上角通知横幅。", "Notification banner opened via Ctrl+K."),
                     MacAlertSeverity.Info)),
             new MacCommandPaletteItem("action-alert", DemoStrings.T("打开提示对话框", "Show Alert Dialog"), overlays, null, MacIconGlyph.Info,
                 () => ctx.ShowDemoAlert()),
@@ -2180,20 +2330,14 @@ public static class ShowcaseWindowFactory
         private readonly MacPerformanceHudOverlay _performanceHud;
 
         public TransitionOverlayHost(
-            MacTransitionContentControl pageHost,
-            MacDrawer drawer,
-            MacNotificationCenter notificationCenter,
-            MacToastManager toastManager,
+            MacFeedbackHost feedbackHost,
             MacTourOverlay tourOverlay,
             MacPerformanceHudOverlay performanceHud)
         {
-            _drawer = drawer;
+            _drawer = feedbackHost.Drawer;
             _performanceHud = performanceHud;
 
-            AddChild(pageHost);
-            AddChild(drawer);
-            AddChild(notificationCenter);
-            AddChild(toastManager);
+            AddChild(feedbackHost);
             AddChild(tourOverlay);
             AddChild(performanceHud);
 
@@ -2263,6 +2407,10 @@ public static class ShowcaseWindowFactory
         private readonly List<Action<MacFrameRateLimitMode, int>> _frameRatePolicyCallbacks = new();
 
         public MacTransitionContentControl? PageTransitionHost { get; set; }
+        public Action<string>? LanguageChangedHandler { get; set; }
+
+        public void NotifyLanguageChanged(string languageCode) =>
+            LanguageChangedHandler?.Invoke(languageCode);
 
         public void RegisterTransitionSync(Action<MacPageTransitionKind, double> callback)
         {

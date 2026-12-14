@@ -103,7 +103,7 @@ public static class ProStudioPage
                 description: DemoStrings.T(
                     "硬件加速 SaveLayer 合成、弹簧物理缓动曲线，并自动尊重减弱动态无障碍设置。",
                     "Hardware-accelerated SaveLayer compositing, spring easing curves, and Reduce Motion awareness."),
-                chipA: DemoStrings.T("GPU SaveLayer", "GPU SaveLayer"),
+                chipA: DemoStrings.T("GPU 离屏合成", "GPU SaveLayer"),
                 chipB: DemoStrings.T("苹果弹簧曲线", "Apple Spring Curves"),
                 presetIconName: nameof(MacSvgPresets.Bolt),
                 gradStart: MacColor.FromHex("#0F172A"),
@@ -437,7 +437,7 @@ public static class ProStudioPage
                 "tab-spring",
                 DemoStrings.T("弹簧曲线", "Spring"),
                 BuildMiniTabPane(
-                    "EaseOutBack",
+                    DemoStrings.T("弹性回弹", "EaseOutBack"),
                     MacTagColor.Purple,
                     DemoStrings.T("零卡顿 120fps 缓动与快速连点安全", "120fps Easing & Rapid-Click Safe"),
                     DemoStrings.T(
@@ -447,7 +447,7 @@ public static class ProStudioPage
                 "tab-a11y",
                 DemoStrings.T("无障碍", "A11y"),
                 BuildMiniTabPane(
-                    "ReduceMotion",
+                    DemoStrings.T("减弱动态", "ReduceMotion"),
                     MacTagColor.Green,
                     DemoStrings.T("自动遵循全局减弱动态与导出快照对齐", "Respects Reduce Motion & Snapshot Safety"),
                     DemoStrings.T(
@@ -462,7 +462,7 @@ public static class ProStudioPage
                     VerticalChildAlignment = MacVerticalAlignment.Center
                 }.AddRange(
                     new MacLabel(DemoStrings.T("标签页滑动联动", "Tab View Slide Sync"), MacTypographyRole.Headline),
-                    new MacTag("SlideHorizontal", MacTagColor.Purple)),
+                    new MacTag(DemoStrings.T("水平滑动", "SlideHorizontal"), MacTagColor.Purple)),
                 miniTabView),
             cornerRadius: 10f,
             useSubtleTint: true)
@@ -2636,22 +2636,22 @@ public static class ProStudioPage
 
         var srcFolder = new MacColumnItem("src", "src", DemoStrings.T("源码目录", "Source Code"), MacIconGlyph.Folder, isFolder: true)
             .AddChild(new MacColumnItem("core", "MacUI.Sharp", DemoStrings.T("核心控件库", "Core UI Library"), MacIconGlyph.Folder, isFolder: true)
-                .AddChild(new MacColumnItem("code-editor", "MacCodeEditor.cs", "C# Source", MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
+                .AddChild(new MacColumnItem("code-editor", "MacCodeEditor.cs", DemoStrings.T("C# 源码", "C# Source"), MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
                     .WithMetadata(kKind, DemoStrings.T("代码编辑器", "Code Editor"))
                     .WithMetadata(kSize, "94 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
-                .AddChild(new MacColumnItem("prop-grid", "MacPropertyGrid.cs", "C# Source", MacIconGlyph.Sliders, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
+                .AddChild(new MacColumnItem("prop-grid", "MacPropertyGrid.cs", DemoStrings.T("C# 源码", "C# Source"), MacIconGlyph.Sliders, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
                     .WithMetadata(kKind, DemoStrings.T("属性检查面板", "Property Inspector"))
                     .WithMetadata(kSize, "68 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
-                .AddChild(new MacColumnItem("svg-icon", "MacSvgIcon.cs", "C# Source", MacIconGlyph.Palette, isFolder: false, accentTag: MacColor.FromHex("#FF2D55"))
+                .AddChild(new MacColumnItem("svg-icon", "MacSvgIcon.cs", DemoStrings.T("C# 源码", "C# Source"), MacIconGlyph.Palette, isFolder: false, accentTag: MacColor.FromHex("#FF2D55"))
                     .WithMetadata(kKind, DemoStrings.T("矢量图标控件", "Vector Icon Control"))
                     .WithMetadata(kSize, "36 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
-                .AddChild(new MacColumnItem("transitions", "WindowTransitions.cs", "C# Source", MacIconGlyph.Layers, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
+                .AddChild(new MacColumnItem("transitions", "WindowTransitions.cs", DemoStrings.T("C# 源码", "C# Source"), MacIconGlyph.Layers, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
                     .WithMetadata(kKind, DemoStrings.T("窗口最小化动画", "Window Minimize Effects"))
                     .WithMetadata(kSize, "19 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
@@ -2662,7 +2662,7 @@ public static class ProStudioPage
                     .WithMetadata(kSize, "42 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-12"))
-                .AddChild(new MacColumnItem("sk-genie", "SkiaGenieOverlay.cs", "Animation", MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
+                .AddChild(new MacColumnItem("sk-genie", "SkiaGenieOverlay.cs", DemoStrings.T("动画", "Animation"), MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
                     .WithMetadata(kKind, DemoStrings.T("曲线动画绘制", "Curved Animation Layer"))
                     .WithMetadata(kSize, "24 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
@@ -2681,12 +2681,12 @@ public static class ProStudioPage
 
         var samplesFolder = new MacColumnItem("samples", "samples", DemoStrings.T("示例应用", "Demo Apps"), MacIconGlyph.Folder, isFolder: true)
             .AddChild(new MacColumnItem("demo", "MacUI.Sharp.Demo", DemoStrings.T("14 页示例应用", "14-Page Demo App"), MacIconGlyph.Folder, isFolder: true)
-                .AddChild(new MacColumnItem("pro-page", "ProStudioPage.cs", "Page 14", MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
+                .AddChild(new MacColumnItem("pro-page", "ProStudioPage.cs", DemoStrings.T("第 14 页", "Page 14"), MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
                     .WithMetadata(kKind, DemoStrings.T("进阶控件与实验功能", "Pro & Experimental"))
                     .WithMetadata(kSize, "34 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
-                .AddChild(new MacColumnItem("shell", "ShowcaseWindowFactory.cs", "Demo Shell", MacIconGlyph.Overview, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
+                .AddChild(new MacColumnItem("shell", "ShowcaseWindowFactory.cs", DemoStrings.T("示例主壳", "Demo Shell"), MacIconGlyph.Overview, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
                     .WithMetadata(kKind, DemoStrings.T("示例主窗口", "Main Demo Window"))
                     .WithMetadata(kSize, "54 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
@@ -2694,12 +2694,12 @@ public static class ProStudioPage
 
         var testsFolder = new MacColumnItem("tests", "tests", DemoStrings.T("自动化测试", "Unit Tests"), MacIconGlyph.Folder, isFolder: true)
             .AddChild(new MacColumnItem("unit-tests", "MacUI.Sharp.Tests", "xUnit", MacIconGlyph.Folder, isFolder: true)
-                .AddChild(new MacColumnItem("genie-tests", "GenieMeshCalculatorTests.cs", "xUnit Suite", MacIconGlyph.Check, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
+                .AddChild(new MacColumnItem("genie-tests", "GenieMeshCalculatorTests.cs", DemoStrings.T("xUnit 测试集", "xUnit Suite"), MacIconGlyph.Check, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
                     .WithMetadata(kKind, DemoStrings.T("动画计算测试", "Animation Math Tests"))
                     .WithMetadata(kSize, "16 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
                     .WithMetadata(kModified, "2026-12-13"))
-                .AddChild(new MacColumnItem("ctrl-tests", "ProControlsTests.cs", "xUnit Suite", MacIconGlyph.Check, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
+                .AddChild(new MacColumnItem("ctrl-tests", "ProControlsTests.cs", DemoStrings.T("xUnit 测试集", "xUnit Suite"), MacIconGlyph.Check, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
                     .WithMetadata(kKind, DemoStrings.T("控件交互测试", "Control Tests"))
                     .WithMetadata(kSize, "62 KB")
                     .WithMetadata(kTfms, "net48; net8–11")
@@ -2827,7 +2827,7 @@ public static class ProStudioPage
             .AddItem(new MacListItem("genie", DemoStrings.T("神奇最小化动画", "Genie Animation"), DemoStrings.T("柔和曲线收起与展开", "Smooth curved minimize"), "360ms", MacIconGlyph.Sparkles))
             .AddItem(new MacListItem("glass", DemoStrings.T("液态玻璃外观", "Liquid Glass"), DemoStrings.T("背景模糊与柔和亮边", "Soft blur & crisp rim"), "26.0", MacIconGlyph.Layers))
             .AddItem(new MacListItem("scroll", DemoStrings.T("横纵平滑滚动", "Smooth XY Scroll"), DemoStrings.T("支持横向与纵向拖曳", "Horizontal & vertical"), DemoStrings.T("流畅", "Smooth"), MacIconGlyph.Sliders))
-            .AddItem(new MacListItem("net48", DemoStrings.T("多版本兼容", ".NET Support"), "net48 – net11.0", "0 warn", MacIconGlyph.Check));
+            .AddItem(new MacListItem("net48", DemoStrings.T("多版本兼容", ".NET Support"), "net48 – net11.0", DemoStrings.T("0 警告", "0 warn"), MacIconGlyph.Check));
         middleList.SelectedIndex = 0;
 
         middleList.SelectionChanged += item =>
@@ -3272,11 +3272,11 @@ public static class ProStudioPage
             // 6. Top-right live progress badge
             string shortEffectTag = effectiveVisualEffect switch
             {
-                MacWindowMinimizeEffect.Scale => "Scale",
-                MacWindowMinimizeEffect.FadeSlide => "FadeSlide",
-                MacWindowMinimizeEffect.Suck => "Suck",
-                MacWindowMinimizeEffect.FlipCollapse => "Flip",
-                _ => "Genie"
+                MacWindowMinimizeEffect.Scale => DemoStrings.T("缩放", "Scale"),
+                MacWindowMinimizeEffect.FadeSlide => DemoStrings.T("轻滑", "FadeSlide"),
+                MacWindowMinimizeEffect.Suck => DemoStrings.T("旋涡", "Suck"),
+                MacWindowMinimizeEffect.FlipCollapse => DemoStrings.T("翻折", "Flip"),
+                _ => DemoStrings.T("神奇", "Genie")
             };
             string badgeText = string.Format(
                 CultureInfo.InvariantCulture,

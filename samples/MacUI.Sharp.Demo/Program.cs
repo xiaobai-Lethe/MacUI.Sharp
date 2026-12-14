@@ -558,7 +558,7 @@ public static class Program
 
             root.AttachPlatformWindow(window);
             context.BindPlatformWindow(window);
-            MacWindowManager.RegisterExistingWindow(root, window, feedbackHost: null, binding: null, isModal: false, owner: null, ownsWindow: false);
+            MacWindowManager.RegisterExistingWindow(root, window, feedbackHost: context.FeedbackHost, binding: null, isModal: false, owner: null, ownsWindow: false);
             ShowcaseWindowFactory.UpdateBackendSubtitle(root, activeBackendSummary);
 
             if (options.InitialMinimizeEffect != MacWindowMinimizeEffect.None)

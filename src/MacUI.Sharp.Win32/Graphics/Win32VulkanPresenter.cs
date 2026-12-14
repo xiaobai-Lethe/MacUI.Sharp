@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Skia;
@@ -15,6 +16,12 @@ namespace MacUI.Sharp.Win32;
 /// </summary>
 public sealed class Win32VulkanPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
+    private static readonly Lazy<(bool Supported, string Diagnostic)> CachedSkiaVulkanSupport =
+        new(CheckSkiaVulkanSwapchainSupport, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static readonly Lazy<Win32VulkanProbeResult> CachedProbeResult =
+        new(Win32VulkanProbe.ProbeDetailed, LazyThreadSafetyMode.ExecutionAndPublication);
+
     private readonly SkiaSurfaceHost _surfaceHost;
     private int _width;
     private int _height;
@@ -69,7 +76,15 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter, IRetainedSurfaceCa
         if (!PlatformInfo.IsWindows)
             return (null, string.Empty, "Win32 Vulkan presenter is only supported on Windows.");
 
-        Win32VulkanProbeResult probe = Win32VulkanProbe.ProbeDetailed();
+        // Short-circuit immediately before loading vulkan-1.dll or creating transient VkInstance objects
+        // when the host SkiaSharp runtime does not support WSI VkSwapchainKHR presentation.
+        if (!IsSkiaVulkanSwapchainSupported(out string skiaDiagnostic))
+        {
+            return (null, string.Empty,
+                $"{skiaDiagnostic}, continuing fallback to ANGLE/WGL/Software.");
+        }
+
+        Win32VulkanProbeResult probe = CachedProbeResult.Value;
         if (!probe.LoaderPresent)
             return (null, string.Empty, probe.Description);
 
@@ -104,12 +119,6 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter, IRetainedSurfaceCa
         {
             return (null, string.Empty,
                 $"{probe.Description}; {surfaceDiagnostic}, continuing fallback.");
-        }
-
-        if (!IsSkiaVulkanSwapchainSupported(out string skiaDiagnostic))
-        {
-            return (null, string.Empty,
-                $"{probe.Description}; {surfaceDiagnostic}; {skiaDiagnostic}, continuing fallback to ANGLE/WGL/Software.");
         }
 
         // Reserved for future native SkiaSharp builds shipping full SK_VULKAN WSI swapchain bindings.
@@ -198,6 +207,13 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter, IRetainedSurfaceCa
 
     private static bool IsSkiaVulkanSwapchainSupported(out string diagnostic)
     {
+        (bool supported, string cachedDiagnostic) = CachedSkiaVulkanSupport.Value;
+        diagnostic = cachedDiagnostic;
+        return supported;
+    }
+
+    private static (bool Supported, string Diagnostic) CheckSkiaVulkanSwapchainSupport()
+    {
         try
         {
             MethodInfo? createVulkan = typeof(GRContext).GetMethod(
@@ -206,17 +222,14 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter, IRetainedSurfaceCa
 
             if (createVulkan == null)
             {
-                diagnostic = "SkiaSharp runtime does not expose GRContext.CreateVulkan";
-                return false;
+                return (false, "SkiaSharp runtime does not expose GRContext.CreateVulkan");
             }
 
-            diagnostic = "SkiaSharp Win32 native asset uses GL/ANGLE/Software without WSI VkSwapchainKHR bridge";
-            return false;
+            return (false, "SkiaSharp Win32 native asset uses GL/ANGLE/Software without WSI VkSwapchainKHR bridge");
         }
         catch (Exception ex)
         {
-            diagnostic = $"Skia Vulkan capability check failed: {ex.Message}";
-            return false;
+            return (false, $"Skia Vulkan capability check failed: {ex.Message}");
         }
     }
 }

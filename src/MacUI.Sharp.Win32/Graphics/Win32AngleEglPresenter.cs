@@ -14,6 +14,11 @@ namespace MacUI.Sharp.Win32;
 public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
     private const int EGL_TRUE = 1;
+    private const int EGL_SUCCESS = 0x3000;
+    private const int EGL_BAD_CONTEXT = 0x3006;
+    private const int EGL_BAD_NATIVE_WINDOW = 0x300B;
+    private const int EGL_BAD_SURFACE = 0x300D;
+    private const int EGL_CONTEXT_LOST = 0x300E;
     private const int EGL_NONE = 0x3038;
     private const int EGL_RED_SIZE = 0x3024;
     private const int EGL_GREEN_SIZE = 0x3023;
@@ -82,9 +87,6 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate IntPtr GlGetStringDelegate(uint name);
 
-    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
-    private delegate void GlViewportDelegate(int x, int y, int width, int height);
-
     private readonly int _ownerThreadId;
     private readonly IntPtr _hwnd;
     private readonly IntPtr _hdc;
@@ -95,10 +97,10 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     private readonly EglMakeCurrentDelegate _eglMakeCurrent;
     private readonly EglSwapBuffersDelegate _eglSwapBuffers;
     private readonly EglSwapIntervalDelegate? _eglSwapInterval;
+    private readonly EglGetErrorDelegate? _eglGetError;
     private readonly EglDestroySurfaceDelegate _eglDestroySurface;
     private readonly EglDestroyContextDelegate _eglDestroyContext;
     private readonly EglTerminateDelegate _eglTerminate;
-    private readonly GlViewportDelegate? _glViewport;
     private readonly GRGlInterface _glInterface;
     private readonly SkiaSurfaceHost _surfaceHost;
 
@@ -109,6 +111,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     private volatile int _desiredPerformanceMode;
     private MacPerformanceMode _appliedPerformanceMode;
     private SkiaMacCanvas? _activeCanvas;
+    private bool _needsSurfaceReset;
     private bool _disposed;
 
     private Win32AngleEglPresenter(
@@ -121,12 +124,13 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         EglMakeCurrentDelegate eglMakeCurrent,
         EglSwapBuffersDelegate eglSwapBuffers,
         EglSwapIntervalDelegate? eglSwapInterval,
+        EglGetErrorDelegate? eglGetError,
+        bool isDirectCompositionActive,
         bool vsyncEnabled,
         MacPerformanceMode performanceMode,
         EglDestroySurfaceDelegate eglDestroySurface,
         EglDestroyContextDelegate eglDestroyContext,
         EglTerminateDelegate eglTerminate,
-        GlViewportDelegate? glViewport,
         GRGlInterface glInterface,
         SkiaSurfaceHost surfaceHost,
         int width,
@@ -143,6 +147,8 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         _eglMakeCurrent = eglMakeCurrent;
         _eglSwapBuffers = eglSwapBuffers;
         _eglSwapInterval = eglSwapInterval;
+        _eglGetError = eglGetError;
+        IsDirectCompositionActive = isDirectCompositionActive;
         _desiredVsyncEnabled = vsyncEnabled;
         _appliedVsyncEnabled = vsyncEnabled;
         _desiredPerformanceMode = (int)performanceMode;
@@ -150,7 +156,6 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         _eglDestroySurface = eglDestroySurface;
         _eglDestroyContext = eglDestroyContext;
         _eglTerminate = eglTerminate;
-        _glViewport = glViewport;
         _glInterface = glInterface;
         _surfaceHost = surfaceHost;
         _width = width;
@@ -160,9 +165,12 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
     public RenderBackendType BackendType => RenderBackendType.AngleEgl;
     public string RendererDescription { get; }
-    public bool SupportsPreservedBackBuffer => !_disposed && _surfaceHost.SupportsPreservedBackBuffer;
-    public bool IsRetainedGpuLayerActive => !_disposed && _surfaceHost.IsRetainedGpuLayerActive;
-    public long GpuResourceCacheBytes => _disposed ? 0L : _surfaceHost.GpuResourceCacheBytes;
+    public bool IsDirectCompositionActive { get; }
+    public bool NeedsSurfaceReset => _needsSurfaceReset || (!_disposed && _surfaceHost.IsGpuContextLost);
+    public bool IsContextLost => NeedsSurfaceReset;
+    public bool SupportsPreservedBackBuffer => !_disposed && !NeedsSurfaceReset && _surfaceHost.SupportsPreservedBackBuffer;
+    public bool IsRetainedGpuLayerActive => !_disposed && !NeedsSurfaceReset && _surfaceHost.IsRetainedGpuLayerActive;
+    public long GpuResourceCacheBytes => _disposed || NeedsSurfaceReset ? 0L : _surfaceHost.GpuResourceCacheBytes;
 
     public static (Win32AngleEglPresenter? Presenter, string Description, string? FailureReason) TryCreate(
         IntPtr hwnd,
@@ -190,6 +198,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         IntPtr display = IntPtr.Zero;
         IntPtr surface = IntPtr.Zero;
         IntPtr context = IntPtr.Zero;
+        bool contextMadeCurrent = false;
         GRGlInterface? glInterface = null;
         SkiaSurfaceHost? surfaceHost = null;
 
@@ -238,7 +247,6 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             eglDestroyContext = ResolveDelegate<EglDestroyContextDelegate>("eglDestroyContext");
             var eglGetError = ResolveDelegate<EglGetErrorDelegate>("eglGetError");
             var glGetString = ResolveDelegate<GlGetStringDelegate>("glGetString");
-            var glViewport = ResolveDelegate<GlViewportDelegate>("glViewport");
 
             if (eglInitialize == null || eglTerminate == null || eglBindApi == null ||
                 eglChooseConfig == null || eglCreateWindowSurface == null || eglCreateContext == null ||
@@ -366,6 +374,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                 int err = eglGetError != null ? eglGetError() : 0;
                 return Cleanup($"eglMakeCurrent failed (0x{err:X}).");
             }
+            contextMadeCurrent = true;
 
             string renderer = ReadGlString(glGetString, Win32Native.GL_RENDERER) ?? "ANGLE OpenGL ES";
             if (options.EnableDriverBlacklist &&
@@ -385,7 +394,8 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                 safeH,
                 samples: 0,
                 stencilBits: 8,
-                enableRetainedLayer: true);
+                enableRetainedLayer: true,
+                requiresPerPixelAlpha: preferDirectComposition);
             if (surfaceHost == null)
                 return Cleanup("SkiaSurfaceHost.TryCreateGl failed on ANGLE context.");
 
@@ -400,7 +410,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                 options.PerformanceMode,
                 initialFpsMode,
                 normalizedFps,
-                Win32Native.QueryPrimaryMonitorRefreshRate());
+                Win32Native.QueryMonitorRefreshRate(hwnd));
             eglSwapInterval?.Invoke(display, initialVsync ? 1 : 0);
 
             string dcompTag = usingDirectComposition ? " DirectComposition" : string.Empty;
@@ -415,12 +425,13 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                 eglMakeCurrent,
                 eglSwapBuffers,
                 eglSwapInterval,
+                eglGetError,
+                usingDirectComposition,
                 initialVsync,
                 options.PerformanceMode,
                 eglDestroySurface,
                 eglDestroyContext,
                 eglTerminate,
-                glViewport,
                 glInterface,
                 surfaceHost,
                 safeW,
@@ -436,12 +447,27 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
         (Win32AngleEglPresenter?, string, string?) Cleanup(string reason)
         {
-            surfaceHost?.Dispose();
+            bool windowAlive = hwnd != IntPtr.Zero && Win32Native.IsWindow(hwnd);
+            bool madeCurrent = false;
+            if (surfaceHost != null)
+            {
+                madeCurrent = windowAlive &&
+                              display != IntPtr.Zero &&
+                              surface != IntPtr.Zero &&
+                              context != IntPtr.Zero &&
+                              eglMakeCurrent != null &&
+                              eglMakeCurrent(display, surface, surface, context) != 0;
+                if (!madeCurrent)
+                    surfaceHost.AbandonGpuContext();
+                surfaceHost.Dispose();
+            }
+
             glInterface?.Dispose();
 
             if (display != IntPtr.Zero)
             {
-                eglMakeCurrent?.Invoke(display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (madeCurrent || (surfaceHost == null && contextMadeCurrent))
+                    eglMakeCurrent?.Invoke(display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
                 if (context != IntPtr.Zero)
                     eglDestroyContext?.Invoke(display, context);
                 if (surface != IntPtr.Zero)
@@ -449,7 +475,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                 eglTerminate?.Invoke(display);
             }
 
-            if (hdc != IntPtr.Zero)
+            if (hdc != IntPtr.Zero && windowAlive)
                 Win32Native.ReleaseDC(hwnd, hdc);
 
             if (module != IntPtr.Zero)
@@ -461,14 +487,17 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
     public IMacCanvas? BeginFrame(int pixelWidth, int pixelHeight, float dpiScale)
     {
-        if (_disposed)
+        if (_disposed || NeedsSurfaceReset)
             return null;
 
         int safeW = Math.Max(1, pixelWidth);
         int safeH = Math.Max(1, pixelHeight);
 
         if (_eglMakeCurrent(_display, _surface, _surface, _context) == 0)
+        {
+            CheckEglContextLoss();
             return null;
+        }
 
         ApplyPendingContextStateOnCurrentThread();
 
@@ -476,10 +505,22 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         {
             _width = safeW;
             _height = safeH;
-            _surfaceHost.Resize(safeW, safeH, 0);
+            try
+            {
+                _surfaceHost.Resize(safeW, safeH, 0);
+            }
+            catch
+            {
+                MarkContextLost();
+                return null;
+            }
         }
 
-        _glViewport?.Invoke(0, 0, safeW, safeH);
+        if (_surfaceHost.IsGpuContextLost)
+        {
+            MarkContextLost();
+            return null;
+        }
 
         _activeCanvas = _surfaceHost.BorrowCanvas();
         SKCanvas nativeCanvas = _activeCanvas.NativeCanvas;
@@ -504,8 +545,20 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             _activeCanvas = null;
         }
 
+        if (NeedsSurfaceReset)
+            return;
+
+        if (_eglMakeCurrent(_display, _surface, _surface, _context) == 0)
+        {
+            CheckEglContextLoss();
+            return;
+        }
+
         _surfaceHost.Flush();
-        _eglSwapBuffers(_display, _surface);
+        if (_eglSwapBuffers(_display, _surface) == 0)
+        {
+            CheckEglContextLoss(treatUnknownErrorAsLost: true);
+        }
     }
 
     public void ApplyPerformanceMode(MacPerformanceMode mode)
@@ -514,13 +567,18 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             return;
 
         _desiredPerformanceMode = (int)mode;
-        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (Environment.CurrentManagedThreadId != _ownerThreadId || NeedsSurfaceReset)
             return;
 
         if (_appliedPerformanceMode == mode)
             return;
 
-        _eglMakeCurrent(_display, _surface, _surface, _context);
+        if (_eglMakeCurrent(_display, _surface, _surface, _context) == 0)
+        {
+            CheckEglContextLoss();
+            return;
+        }
+
         _surfaceHost.ApplyPerformanceMode(mode);
         _appliedPerformanceMode = mode;
     }
@@ -531,7 +589,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             return;
 
         _desiredVsyncEnabled = enabled;
-        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (Environment.CurrentManagedThreadId != _ownerThreadId || NeedsSurfaceReset)
             return;
 
         if (_appliedVsyncEnabled == enabled)
@@ -548,15 +606,35 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             _eglSwapInterval(_display, enabled ? 1 : 0);
             _appliedVsyncEnabled = enabled;
         }
+        else
+        {
+            CheckEglContextLoss();
+        }
     }
 
     public void PurgeIdleResources()
     {
-        if (_disposed || Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (_disposed || NeedsSurfaceReset || Environment.CurrentManagedThreadId != _ownerThreadId)
             return;
 
         if (_eglMakeCurrent(_display, _surface, _surface, _context) != 0)
             _surfaceHost.PurgeIdleResources();
+        else
+            CheckEglContextLoss();
+    }
+
+    internal void SetRequiresPerPixelAlpha(bool requiresPerPixelAlpha)
+    {
+        if (_disposed || NeedsSurfaceReset || Environment.CurrentManagedThreadId != _ownerThreadId)
+            return;
+
+        if (_eglMakeCurrent(_display, _surface, _surface, _context) == 0)
+        {
+            CheckEglContextLoss();
+            return;
+        }
+
+        _surfaceHost.SetRequiresPerPixelAlpha(requiresPerPixelAlpha);
     }
 
     private void ApplyPendingContextStateOnCurrentThread()
@@ -578,7 +656,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
     public void Resize(int pixelWidth, int pixelHeight)
     {
-        if (_disposed)
+        if (_disposed || NeedsSurfaceReset)
             return;
 
         int safeW = Math.Max(1, pixelWidth);
@@ -586,10 +664,46 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         if (safeW == _width && safeH == _height)
             return;
 
-        _width = safeW;
-        _height = safeH;
         if (_eglMakeCurrent(_display, _surface, _surface, _context) != 0)
-            _surfaceHost.Resize(safeW, safeH, 0);
+        {
+            try
+            {
+                _surfaceHost.Resize(safeW, safeH, 0);
+                _width = safeW;
+                _height = safeH;
+            }
+            catch
+            {
+                MarkContextLost();
+            }
+        }
+        else
+        {
+            CheckEglContextLoss();
+        }
+    }
+
+    private void CheckEglContextLoss(bool treatUnknownErrorAsLost = false)
+    {
+        int err = _eglGetError != null ? _eglGetError() : 0;
+        if (err == EGL_CONTEXT_LOST ||
+            err == EGL_BAD_SURFACE ||
+            err == EGL_BAD_CONTEXT ||
+            err == EGL_BAD_NATIVE_WINDOW ||
+            (treatUnknownErrorAsLost && (err == 0 || err != EGL_SUCCESS)))
+        {
+            MarkContextLost();
+        }
+    }
+
+    private void MarkContextLost()
+    {
+        if (_needsSurfaceReset)
+            return;
+
+        _needsSurfaceReset = true;
+        if (!_disposed)
+            _surfaceHost.AbandonGpuContext();
     }
 
     /// <summary>
@@ -599,7 +713,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     /// </summary>
     internal SKImage? TryCaptureGpuRasterSnapshot(int pixelWidth, int pixelHeight, Action<IMacCanvas> renderAction)
     {
-        if (_disposed || renderAction == null || pixelWidth <= 0 || pixelHeight <= 0)
+        if (_disposed || NeedsSurfaceReset || renderAction == null || pixelWidth <= 0 || pixelHeight <= 0)
             return null;
 
         GRContext? grContext = _surfaceHost.GrContext;
@@ -651,14 +765,37 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
         _disposed = true;
         _activeCanvas = null;
-        _eglMakeCurrent(_display, _surface, _surface, _context);
+
+        bool windowAlive = _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd);
+        bool madeCurrent = windowAlive &&
+                           !_needsSurfaceReset &&
+                           _display != IntPtr.Zero &&
+                           _surface != IntPtr.Zero &&
+                           _context != IntPtr.Zero &&
+                           _eglMakeCurrent(_display, _surface, _surface, _context) != 0;
+        if (!madeCurrent)
+        {
+            // Abandon Skia's GPU context before disposing so Skia never issues GL delete commands
+            // against another open window's active GL context.
+            _surfaceHost.AbandonGpuContext();
+        }
+
         _surfaceHost.Dispose();
         _glInterface.Dispose();
-        _eglMakeCurrent(_display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-        _eglDestroyContext(_display, _context);
-        _eglDestroySurface(_display, _surface);
-        _eglTerminate(_display);
-        if (_hdc != IntPtr.Zero)
+
+        if (madeCurrent)
+            _eglMakeCurrent(_display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+        if (_display != IntPtr.Zero)
+        {
+            if (_context != IntPtr.Zero)
+                _eglDestroyContext(_display, _context);
+            if (_surface != IntPtr.Zero)
+                _eglDestroySurface(_display, _surface);
+            _eglTerminate(_display);
+        }
+
+        if (_hdc != IntPtr.Zero && windowAlive)
             Win32Native.ReleaseDC(_hwnd, _hdc);
         if (_angleModule != IntPtr.Zero)
             Win32Native.FreeLibrary(_angleModule);

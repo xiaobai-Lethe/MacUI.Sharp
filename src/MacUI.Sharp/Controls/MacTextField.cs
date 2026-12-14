@@ -64,6 +64,8 @@ public class MacTextField : MacElement
             _selection = MacTextSelection.CaretAt(_caretIndex);
             if (_text.Length == 0)
                 _scrollShift = 0f;
+            else
+                EnsureCaretVisible(GetTextContentRect().Width);
             ResetCaretBlink();
             InvalidateVisual();
             TextChanged?.Invoke(_text);
@@ -116,6 +118,7 @@ public class MacTextField : MacElement
 
             _caretIndex = clamped;
             _selection = collapsed;
+            EnsureCaretVisible(GetTextContentRect().Width);
             ResetCaretBlink();
             InvalidateVisual();
         }
@@ -132,6 +135,7 @@ public class MacTextField : MacElement
 
             _selection = clamped;
             _caretIndex = clamped.Caret;
+            EnsureCaretVisible(GetTextContentRect().Width);
             ResetCaretBlink();
             InvalidateVisual();
         }
@@ -157,6 +161,10 @@ public class MacTextField : MacElement
     /// Indicates whether a native IME composition session is currently active in this field.
     /// </summary>
     public bool IsImeComposing => _imeCompositionText.Length > 0;
+
+    public override bool SupportsInlineImeComposition => true;
+
+    public override bool IsAcceptingTextInput => IsEnabled;
 
     public override bool HasActiveAnimation => IsFocused && IsEnabled;
 
@@ -464,6 +472,7 @@ public class MacTextField : MacElement
             string composition = MacInputHelpers.SanitizeSingleLineText(e.CompositionText);
             _imeCompositionText = composition;
             _imeCursorIndex = MathHelper.Clamp(e.CursorIndex, 0, composition.Length);
+            EnsureCaretVisible(GetTextContentRect().Width);
             ResetCaretBlink();
             InvalidateVisual();
             e.Handled = true;
@@ -473,6 +482,7 @@ public class MacTextField : MacElement
         if (_imeCompositionText.Length > 0)
         {
             ClearImeCompositionState();
+            EnsureCaretVisible(GetTextContentRect().Width);
             ResetCaretBlink();
             InvalidateVisual();
         }
@@ -495,11 +505,12 @@ public class MacTextField : MacElement
         string combined = BuildCompositionDisplay(display, out _, out _, out int visualCaretIndex);
 
         float caretOffsetX = MacTextMetrics.MeasurePrefixWidth(combined, visualCaretIndex, style);
-        float scrollShift = caretOffsetX > textRect.Width - 4f
-            ? caretOffsetX - (textRect.Width - 4f)
+        float totalTextWidth = combined.Length > 0
+            ? MacTextMetrics.MeasureSingleLineWidth(combined, style)
             : 0f;
+        EnsureCaretVisibleCore(textRect.Width, caretOffsetX, totalTextWidth);
 
-        float caretX = MathHelper.Clamp(textRect.X + caretOffsetX - scrollShift, textRect.Left, textRect.Right);
+        float caretX = MathHelper.Clamp(textRect.X + caretOffsetX - _scrollShift, textRect.Left, textRect.Right);
         float caretH = Math.Min(textRect.Height - 8f, style.FontSize * 1.25f);
         float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
         return new MacRect(caretX, caretY, 1.5f, Math.Max(1f, caretH));
@@ -559,8 +570,10 @@ public class MacTextField : MacElement
                 }
                 else if (_caretIndex > 0 && _text.Length > 0)
                 {
-                    int removeAt = _caretIndex - 1;
-                    CommitInteractiveEdit(_text.Remove(removeAt, 1), removeAt);
+                    int removeAt = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
+                    int removeLen = _caretIndex - removeAt;
+                    if (removeLen > 0)
+                        CommitInteractiveEdit(_text.Remove(removeAt, removeLen), removeAt);
                 }
                 e.Handled = true;
                 break;
@@ -572,28 +585,31 @@ public class MacTextField : MacElement
                 }
                 else if (_caretIndex < _text.Length)
                 {
-                    CommitInteractiveEdit(_text.Remove(_caretIndex, 1), _caretIndex);
+                    int nextIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
+                    int removeLen = nextIndex - _caretIndex;
+                    if (removeLen > 0)
+                        CommitInteractiveEdit(_text.Remove(_caretIndex, removeLen), _caretIndex);
                 }
                 e.Handled = true;
                 break;
 
             case MacKey.Left:
                 if (shift)
-                    Selection = _selection.ExtendTo(Math.Max(0, _selection.Caret - 1));
+                    Selection = _selection.ExtendTo(MacInputHelpers.StepPreviousCodePoint(_text, _selection.Caret));
                 else if (!_selection.IsEmpty)
                     Selection = _selection.CollapseToStart();
                 else
-                    CaretIndex = Math.Max(0, _caretIndex - 1);
+                    CaretIndex = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
                 e.Handled = true;
                 break;
 
             case MacKey.Right:
                 if (shift)
-                    Selection = _selection.ExtendTo(Math.Min(_text.Length, _selection.Caret + 1));
+                    Selection = _selection.ExtendTo(MacInputHelpers.StepNextCodePoint(_text, _selection.Caret));
                 else if (!_selection.IsEmpty)
                     Selection = _selection.CollapseToEnd();
                 else
-                    CaretIndex = Math.Min(_text.Length, _caretIndex + 1);
+                    CaretIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
                 e.Handled = true;
                 break;
 
@@ -619,9 +635,7 @@ public class MacTextField : MacElement
                 break;
 
             case MacKey.Escape:
-                IsFocused = false;
-                OnFocusChanged(false);
-                InvalidateVisual();
+                MacInputHelpers.ClearFocusOnce(this);
                 e.Handled = true;
                 break;
         }
@@ -692,6 +706,12 @@ public class MacTextField : MacElement
         return new MacSize(w, h);
     }
 
+    protected override void ArrangeOverride(MacRect bounds)
+    {
+        base.ArrangeOverride(bounds);
+        EnsureCaretVisible(GetTextContentRect().Width);
+    }
+
     protected override void OnRender(IMacCanvas canvas)
     {
         MacTheme theme = EffectiveTheme;
@@ -759,10 +779,9 @@ public class MacTextField : MacElement
                 {
                     MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
                     float caretOffsetX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, visualCaretIndex, style);
-                    float scrollShift = caretOffsetX > textRect.Width - 4f
-                        ? caretOffsetX - (textRect.Width - 4f)
-                        : 0f;
-                    _scrollShift = scrollShift;
+                    float totalTextWidth = MacInputHelpers.MeasureLineWidth(canvas, combined, style);
+                    EnsureCaretVisibleCore(textRect.Width, caretOffsetX, totalTextWidth);
+                    float scrollShift = _scrollShift;
 
                     // Translucent macOS selection highlight behind selected characters (hidden while replacing with IME pre-edit)
                     if (!hasComposition && !_selection.IsEmpty)
@@ -790,7 +809,7 @@ public class MacTextField : MacElement
                     MacRect shiftedRect = new(
                         textRect.X - scrollShift,
                         textRect.Y,
-                        textRect.Width + scrollShift + 8f,
+                        Math.Max(textRect.Width + scrollShift, totalTextWidth) + 8f,
                         textRect.Height);
                     canvas.DrawText(combined, shiftedRect, style);
 
@@ -874,6 +893,54 @@ public class MacTextField : MacElement
     {
     }
 
+    /// <summary>
+    /// Adjusts persistent horizontal text scroll only when the caret moves outside the visible
+    /// viewport window, and clamps the scroll shift whenever the text shrinks.
+    /// </summary>
+    protected void EnsureCaretVisible(float viewportWidth)
+    {
+        if (viewportWidth <= 0f || float.IsNaN(viewportWidth) || float.IsInfinity(viewportWidth))
+            return;
+
+        string display = GetDisplayText();
+        string combined = BuildCompositionDisplay(display, out _, out _, out int visualCaretIndex);
+        if (combined.Length == 0)
+        {
+            _scrollShift = 0f;
+            return;
+        }
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
+        float caretOffsetX = MacTextMetrics.MeasurePrefixWidth(combined, visualCaretIndex, style);
+        float totalTextWidth = MacTextMetrics.MeasureSingleLineWidth(combined, style);
+        EnsureCaretVisibleCore(viewportWidth, caretOffsetX, totalTextWidth);
+    }
+
+    private void EnsureCaretVisibleCore(float viewportWidth, float caretOffsetX, float totalTextWidth)
+    {
+        if (viewportWidth <= 0f || float.IsNaN(viewportWidth) || float.IsInfinity(viewportWidth))
+            return;
+
+        float usableWidth = Math.Max(0f, viewportWidth - 4f);
+        float maxScroll = Math.Max(0f, totalTextWidth - usableWidth);
+
+        float shift = float.IsNaN(_scrollShift) || float.IsInfinity(_scrollShift)
+            ? 0f
+            : MathHelper.Clamp(_scrollShift, 0f, maxScroll);
+
+        if (caretOffsetX < shift)
+        {
+            shift = caretOffsetX;
+        }
+        else if (caretOffsetX > shift + usableWidth)
+        {
+            shift = caretOffsetX - usableWidth;
+        }
+
+        _scrollShift = MathHelper.Clamp(shift, 0f, maxScroll);
+    }
+
     private IMacClipboard ResolveClipboard() =>
         MacInputHelpers.ResolveClipboard(this, _fallbackClipboard);
 
@@ -948,6 +1015,8 @@ public class MacTextField : MacElement
         _selection = MacTextSelection.CaretAt(_caretIndex);
         if (_text.Length == 0)
             _scrollShift = 0f;
+        else
+            EnsureCaretVisible(GetTextContentRect().Width);
 
         ResetCaretBlink();
         InvalidateVisual();
@@ -966,6 +1035,8 @@ public class MacTextField : MacElement
         _selection = MacTextSelection.CaretAt(_caretIndex);
         if (_text.Length == 0)
             _scrollShift = 0f;
+        else
+            EnsureCaretVisible(GetTextContentRect().Width);
 
         ResetCaretBlink();
         InvalidateVisual();

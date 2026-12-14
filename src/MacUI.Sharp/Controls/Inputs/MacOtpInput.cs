@@ -386,9 +386,7 @@ public class MacOtpInput : MacElement
                 break;
 
             case MacKey.Escape:
-                IsFocused = false;
-                OnFocusChanged(false);
-                InvalidateVisual();
+                MacInputHelpers.ClearFocusOnce(this);
                 e.Handled = true;
                 break;
         }
@@ -403,6 +401,8 @@ public class MacOtpInput : MacElement
 
         InvalidateVisual();
     }
+
+    public override bool IsAcceptingTextInput => IsEnabled;
 
     public override bool HasActiveAnimation => (IsFocused && IsEnabled) || base.HasActiveAnimation;
 

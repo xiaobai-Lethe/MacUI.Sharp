@@ -590,29 +590,7 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         using IDisposable cfg1 = MacConfig.AttachWindow(root1, win1);
         using IDisposable cfg2 = MacConfig.AttachWindow(root2, win2);
 
-        // 1. Cancellable Window Closing
-        bool blockClose = true;
-        int closingCalls = 0;
-        int closedCalls = 0;
-
-        root1.Closing += e =>
-        {
-            closingCalls++;
-            if (blockClose)
-                e.Cancel = true;
-        };
-        win1.Closed += () => closedCalls++;
-
-        win1.Close();
-        Assert.Equal(1, closingCalls);
-        Assert.Equal(0, closedCalls);
-
-        blockClose = false;
-        win1.Close();
-        Assert.Equal(2, closingCalls);
-        Assert.Equal(1, closedCalls);
-
-        // 2. FollowSystemTheme reacting to SystemThemeChanged
+        // 1. FollowSystemTheme reacting to SystemThemeChanged while windows are open
         Assert.False(MacConfig.FollowSystemTheme);
         Assert.False(MacConfig.IsDark);
 
@@ -631,7 +609,7 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         Assert.False(root1.Theme.IsDark);
         Assert.False(root2.Theme.IsDark);
 
-        // 3. Backdrop sync across all attached windows + icon & taskbar progress forwarding
+        // 2. Backdrop sync across all attached windows + icon & taskbar progress forwarding
         var observedBackdrops = new List<MacWindowBackdropType>();
         Action<MacWindowBackdropType> onBackdrop = b => observedBackdrops.Add(b);
         MacConfig.BackdropChanged += onBackdrop;
@@ -658,6 +636,30 @@ public sealed class V02PlatformAndEngineTests : IDisposable
         root1.SetTaskbarProgress(MacTaskbarProgressState.Normal, 1.75);
         Assert.Equal(MacTaskbarProgressState.Normal, win1.LastTaskbarState);
         Assert.Equal(1.0, win1.LastTaskbarProgress, precision: 3);
+
+        // 3. Cancellable Window Closing (and verifying automatic DetachPlatformWindow on close)
+        bool blockClose = true;
+        int closingCalls = 0;
+        int closedCalls = 0;
+
+        root1.Closing += e =>
+        {
+            closingCalls++;
+            if (blockClose)
+                e.Cancel = true;
+        };
+        win1.Closed += () => closedCalls++;
+
+        win1.Close();
+        Assert.Equal(1, closingCalls);
+        Assert.Equal(0, closedCalls);
+        Assert.Same(win1, root1.AttachedWindow);
+
+        blockClose = false;
+        win1.Close();
+        Assert.Equal(2, closingCalls);
+        Assert.Equal(1, closedCalls);
+        Assert.Null(root1.AttachedWindow);
 
         // 4. Platform theme interpretation helpers (Win32 & Linux)
         Assert.Equal(MacThemeMode.Dark, Win32SystemThemeProvider.InterpretAppsUseLightThemeValue(0));

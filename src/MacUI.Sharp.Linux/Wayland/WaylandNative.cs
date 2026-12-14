@@ -24,7 +24,22 @@ public static class WaylandNative
     /// <summary><c>EGL_PLATFORM_WAYLAND_KHR</c> platform enum value.</summary>
     public const int EGL_PLATFORM_WAYLAND_KHR = 0x31D8;
 
+    /// <summary>
+    /// Indicates whether native Wayland interactive compositor surface presentation
+    /// (<c>wl_surface</c> / <c>xdg_wm_base</c> / <c>wl_seat</c>) is bound in this build.
+    /// Until full protocol bindings are implemented, <see cref="LinuxPlatformHost"/> prefers X11/XWayland
+    /// whenever <c>DISPLAY</c> is available and <see cref="WaylandWindow"/> operates as an offscreen Software surface.
+    /// </summary>
+    public static bool SupportsInteractiveSurfaceProtocol => false;
+
+    private const string LibC = "libc";
+    private const short POLLHUP = 0x0010;
+    private const short POLLERR = 0x0008;
+
     private static volatile bool s_pollUnavailable;
+
+    [DllImport(LibC, EntryPoint = "poll", SetLastError = true)]
+    private static unsafe extern int PollNative(X11Native.PollFd* fds, UIntPtr nfds, int timeout);
 
     // libwayland-client.so.0
     [DllImport(LibWaylandClient, CharSet = CharSet.Ansi, EntryPoint = "wl_display_connect")]
@@ -154,28 +169,130 @@ public static class WaylandNative
     /// </summary>
     public static bool TryWaitForDisplayEvent(IntPtr display, int timeoutMs)
     {
-        if (s_pollUnavailable || !PlatformInfo.IsLinux || display == IntPtr.Zero || timeoutMs <= 0)
+        return TryWaitForDisplayEvent(display, wakeReadFd: -1, timeoutMs, out _);
+    }
+
+    /// <summary>
+    /// Waits up to <paramref name="timeoutMs"/> milliseconds in a single POSIX <c>poll(2)</c> call
+    /// for either the Wayland display socket (<paramref name="display"/>) or a non-blocking wakeup pipe
+    /// read descriptor (<paramref name="wakeReadFd"/>) to become readable.
+    /// Returns <see langword="true"/> when <c>poll(2)</c> executed (including on timeout) or when Wayland
+    /// already had pending events ready to dispatch, so callers must not perform a second fallback sleep.
+    /// </summary>
+    public static bool TryWaitForDisplayEvent(IntPtr display, int wakeReadFd, int timeoutMs, out bool wakeSignaled)
+    {
+        wakeSignaled = false;
+        if (s_pollUnavailable || !PlatformInfo.IsLinux || timeoutMs <= 0)
             return false;
+
+        int displayFd = -1;
+        bool preparedRead = false;
 
         try
         {
-            int fd = wl_display_get_fd(display);
-            if (fd < 0)
+            if (display != IntPtr.Zero)
+            {
+                displayFd = wl_display_get_fd(display);
+                if (displayFd >= 0)
+                {
+                    try { wl_display_flush(display); } catch { }
+
+                    try
+                    {
+                        if (wl_display_prepare_read(display) == 0)
+                        {
+                            preparedRead = true;
+                        }
+                        else
+                        {
+                            // Wayland already has queued events ready for wl_display_dispatch_pending;
+                            // return immediately without sleeping.
+                            return true;
+                        }
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        // Older libwayland without wl_display_prepare_read; fall through to raw fd poll.
+                    }
+                }
+            }
+
+            if (displayFd < 0 && wakeReadFd < 0)
                 return false;
 
-            var pfd = new X11Native.PollFd
+            unsafe
             {
-                fd = fd,
-                events = X11Native.POLLIN,
-                revents = 0
-            };
+                X11Native.PollFd* fds = stackalloc X11Native.PollFd[2];
+                int count = 0;
+                int displayIdx = -1;
+                int wakeIdx = -1;
 
-            X11Native.poll(ref pfd, new UIntPtr(1u), timeoutMs);
+                if (displayFd >= 0)
+                {
+                    displayIdx = count;
+                    fds[count].fd = displayFd;
+                    fds[count].events = X11Native.POLLIN;
+                    fds[count].revents = 0;
+                    count++;
+                }
+
+                if (wakeReadFd >= 0)
+                {
+                    wakeIdx = count;
+                    fds[count].fd = wakeReadFd;
+                    fds[count].events = X11Native.POLLIN;
+                    fds[count].revents = 0;
+                    count++;
+                }
+
+                int pollResult = PollNative(fds, new UIntPtr((uint)count), timeoutMs);
+
+                if (preparedRead)
+                {
+                    preparedRead = false;
+                    if (pollResult > 0 && displayIdx >= 0 && (fds[displayIdx].revents & X11Native.POLLIN) != 0)
+                    {
+                        try { wl_display_read_events(display); } catch { }
+                    }
+                    else
+                    {
+                        try { wl_display_cancel_read(display); } catch { }
+                    }
+                }
+
+                if (pollResult > 0 && wakeIdx >= 0 && (fds[wakeIdx].revents & (X11Native.POLLIN | POLLHUP | POLLERR)) != 0)
+                    wakeSignaled = true;
+            }
+
             return true;
+        }
+        catch (DllNotFoundException)
+        {
+            if (preparedRead)
+            {
+                try { wl_display_cancel_read(display); } catch { }
+            }
+
+            s_pollUnavailable = true;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            if (preparedRead)
+            {
+                try { wl_display_cancel_read(display); } catch { }
+            }
+
+            s_pollUnavailable = true;
+            return false;
         }
         catch
         {
-            s_pollUnavailable = true;
+            if (preparedRead)
+            {
+                try { wl_display_cancel_read(display); } catch { }
+            }
+
             return false;
         }
     }

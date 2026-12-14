@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Threading;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Theme;
 
@@ -10,23 +11,28 @@ namespace MacUI.Sharp.Linux;
 
 /// <summary>
 /// Native Linux system appearance provider implementing <see cref="IMacSystemThemeProvider"/>.
-/// Detects dark mode via <c>GTK_THEME</c>, <c>gsettings get org.gnome.desktop.interface color-scheme</c>,
-/// and XDG Desktop Portal (<c>dbus-send</c> <c>org.freedesktop.portal.Settings</c> <c>color-scheme</c>),
-/// with bounded timeouts and safe fallback to <see cref="MacThemeMode.Light"/>.
+/// Detects dark mode via <c>GTK_THEME</c>, XDG Desktop Portal (<c>dbus-send</c>
+/// <c>org.freedesktop.portal.Settings</c> <c>color-scheme</c>), and <c>gsettings</c>
+/// (<c>org.gnome.desktop.interface</c>), using a single process-wide ref-counted watcher
+/// that marshals <c>SystemThemeChanged</c> notifications onto the UI thread and reads
+/// subprocess stdout asynchronously before <see cref="Process.WaitForExit(int)"/>.
 /// </summary>
 public sealed class LinuxSystemThemeProvider : IMacSystemThemeProvider
 {
     private const int DefaultCommandTimeoutMs = 500;
-    private const int DefaultPollIntervalMs = 2000;
+    private const int DefaultPollIntervalMs = 5000;
+    private const int StdoutDrainGraceMs = 250;
+
+    private static readonly object s_toolProbeSync = new();
+    private static bool s_toolsProbed;
+    private static string? s_dbusSendPath;
+    private static string? s_gsettingsPath;
 
     private readonly object _sync = new();
     private readonly int _pollIntervalMs;
     private readonly int _commandTimeoutMs;
 
-    private Timer? _watchTimer;
-    private Action<MacThemeMode>? _onThemeChanged;
-    private MacThemeMode _lastKnownMode = MacThemeMode.Light;
-    private int _pollInProgress;
+    private WatchSubscription? _subscription;
     private bool _disposed;
 
     public LinuxSystemThemeProvider(int pollIntervalMs = DefaultPollIntervalMs, int commandTimeoutMs = DefaultCommandTimeoutMs)
@@ -36,6 +42,11 @@ public sealed class LinuxSystemThemeProvider : IMacSystemThemeProvider
     }
 
     /// <summary>
+    /// Gets the number of active subscribers attached to the process-wide shared theme watcher.
+    /// </summary>
+    public static int ActiveSubscriberCount => SharedThemeWatcher.ActiveCount;
+
+    /// <summary>
     /// Gets a value indicating whether this provider is currently watching for system theme changes.
     /// </summary>
     public bool IsWatching
@@ -43,69 +54,14 @@ public sealed class LinuxSystemThemeProvider : IMacSystemThemeProvider
         get
         {
             lock (_sync)
-                return _watchTimer != null && !_disposed;
+                return _subscription != null && _subscription.IsActive && !_disposed;
         }
     }
 
     /// <inheritdoc />
     public MacThemeMode DetectSystemThemeMode()
     {
-        // 1. Fast path: explicit GTK_THEME environment variable (works across GTK / GNOME / XFCE / Sway / Hyprland).
-        string? gtkThemeEnv = Environment.GetEnvironmentVariable("GTK_THEME");
-        MacThemeMode? envMode = ParseGtkThemeMode(gtkThemeEnv);
-        if (envMode.HasValue)
-            return envMode.Value;
-
-        if (!PlatformInfo.IsLinux)
-            return MacThemeMode.Light;
-
-        // 2. XDG Desktop Portal via dbus-send (modern desktop-agnostic standard on GNOME, KDE, wlroots).
-        string? dbusPath = LinuxFileDialogProvider.FindExecutableInPath("dbus-send");
-        if (!string.IsNullOrEmpty(dbusPath))
-        {
-            string? portalOut = TryRunCommand(
-                dbusPath!,
-                new[]
-                {
-                    "--session",
-                    "--print-reply",
-                    "--dest=org.freedesktop.portal.Desktop",
-                    "/org/freedesktop/portal/desktop",
-                    "org.freedesktop.portal.Settings.Read",
-                    "string:org.freedesktop.appearance",
-                    "string:color-scheme"
-                },
-                _commandTimeoutMs);
-
-            MacThemeMode? portalMode = ParseDbusPortalColorScheme(portalOut);
-            if (portalMode.HasValue)
-                return portalMode.Value;
-        }
-
-        // 3. GNOME / GTK gsettings color-scheme & gtk-theme fallback.
-        string? gsettingsPath = LinuxFileDialogProvider.FindExecutableInPath("gsettings");
-        if (!string.IsNullOrEmpty(gsettingsPath))
-        {
-            string? schemeOut = TryRunCommand(
-                gsettingsPath!,
-                new[] { "get", "org.gnome.desktop.interface", "color-scheme" },
-                _commandTimeoutMs);
-
-            MacThemeMode? gsettingsMode = ParseGSettingsColorScheme(schemeOut);
-            if (gsettingsMode.HasValue)
-                return gsettingsMode.Value;
-
-            string? themeOut = TryRunCommand(
-                gsettingsPath!,
-                new[] { "get", "org.gnome.desktop.interface", "gtk-theme" },
-                _commandTimeoutMs);
-
-            MacThemeMode? gtkThemeMode = ParseGtkThemeMode(themeOut);
-            if (gtkThemeMode.HasValue)
-                return gtkThemeMode.Value;
-        }
-
-        return MacThemeMode.Light;
+        return DetectSystemThemeModeCore(_commandTimeoutMs);
     }
 
     /// <inheritdoc />
@@ -114,38 +70,62 @@ public sealed class LinuxSystemThemeProvider : IMacSystemThemeProvider
         if (onThemeChanged == null)
             throw new ArgumentNullException(nameof(onThemeChanged));
 
+        WatchSubscription? previous;
+        WatchSubscription next;
+
         lock (_sync)
         {
             if (_disposed)
                 return;
 
-            StopWatchingLocked();
-            _onThemeChanged = onThemeChanged;
-            _lastKnownMode = DetectSystemThemeMode();
-            _watchTimer = new Timer(OnPollTimerTick, null, _pollIntervalMs, _pollIntervalMs);
+            previous = _subscription;
+            if (previous != null)
+                previous.IsActive = false;
+
+            next = new WatchSubscription(onThemeChanged, _pollIntervalMs, _commandTimeoutMs);
+            _subscription = next;
         }
+
+        if (previous != null)
+            SharedThemeWatcher.Unregister(previous);
+
+        SharedThemeWatcher.Register(next);
     }
 
     /// <inheritdoc />
     public void StopWatching()
     {
+        WatchSubscription? previous;
         lock (_sync)
         {
-            StopWatchingLocked();
+            previous = _subscription;
+            _subscription = null;
+            if (previous != null)
+                previous.IsActive = false;
         }
+
+        if (previous != null)
+            SharedThemeWatcher.Unregister(previous);
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
+        WatchSubscription? previous;
         lock (_sync)
         {
             if (_disposed)
                 return;
 
             _disposed = true;
-            StopWatchingLocked();
+            previous = _subscription;
+            _subscription = null;
+            if (previous != null)
+                previous.IsActive = false;
         }
+
+        if (previous != null)
+            SharedThemeWatcher.Unregister(previous);
     }
 
     /// <summary>
@@ -233,61 +213,82 @@ public sealed class LinuxSystemThemeProvider : IMacSystemThemeProvider
         };
     }
 
-    private void OnPollTimerTick(object? state)
+    private static MacThemeMode DetectSystemThemeModeCore(int commandTimeoutMs)
     {
-        if (Interlocked.Exchange(ref _pollInProgress, 1) != 0)
-            return;
+        // 1. Fast path: explicit GTK_THEME environment variable (works across GTK / GNOME / XFCE / Sway / Hyprland).
+        string? gtkThemeEnv = Environment.GetEnvironmentVariable("GTK_THEME");
+        MacThemeMode? envMode = ParseGtkThemeMode(gtkThemeEnv);
+        if (envMode.HasValue)
+            return envMode.Value;
 
-        try
+        if (!PlatformInfo.IsLinux)
+            return MacThemeMode.Light;
+
+        EnsureToolsProbed();
+
+        // 2. XDG Desktop Portal via dbus-send (modern desktop-agnostic standard on GNOME, KDE, wlroots).
+        string? dbusPath = s_dbusSendPath;
+        if (!string.IsNullOrEmpty(dbusPath))
         {
-            Action<MacThemeMode>? callback;
-            MacThemeMode previous;
-            lock (_sync)
-            {
-                if (_disposed || _watchTimer == null || _onThemeChanged == null)
-                    return;
+            string? portalOut = TryRunCommand(
+                dbusPath!,
+                new[]
+                {
+                    "--session",
+                    "--print-reply",
+                    "--dest=org.freedesktop.portal.Desktop",
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.Settings.Read",
+                    "string:org.freedesktop.appearance",
+                    "string:color-scheme"
+                },
+                commandTimeoutMs);
 
-                callback = _onThemeChanged;
-                previous = _lastKnownMode;
-            }
-
-            MacThemeMode current = DetectSystemThemeMode();
-            if (current == previous)
-                return;
-
-            lock (_sync)
-            {
-                if (_disposed || _watchTimer == null)
-                    return;
-
-                _lastKnownMode = current;
-                callback = _onThemeChanged;
-            }
-
-            try
-            {
-                callback?.Invoke(current);
-            }
-            catch
-            {
-                // Never propagate listener exceptions onto ThreadPool timer threads.
-            }
+            MacThemeMode? portalMode = ParseDbusPortalColorScheme(portalOut);
+            if (portalMode.HasValue)
+                return portalMode.Value;
         }
-        finally
+
+        // 3. GNOME / GTK gsettings color-scheme & gtk-theme fallback.
+        string? gsettingsPath = s_gsettingsPath;
+        if (!string.IsNullOrEmpty(gsettingsPath))
         {
-            Interlocked.Exchange(ref _pollInProgress, 0);
+            string? schemeOut = TryRunCommand(
+                gsettingsPath!,
+                new[] { "get", "org.gnome.desktop.interface", "color-scheme" },
+                commandTimeoutMs);
+
+            MacThemeMode? gsettingsMode = ParseGSettingsColorScheme(schemeOut);
+            if (gsettingsMode.HasValue)
+                return gsettingsMode.Value;
+
+            string? themeOut = TryRunCommand(
+                gsettingsPath!,
+                new[] { "get", "org.gnome.desktop.interface", "gtk-theme" },
+                commandTimeoutMs);
+
+            MacThemeMode? gtkThemeMode = ParseGtkThemeMode(themeOut);
+            if (gtkThemeMode.HasValue)
+                return gtkThemeMode.Value;
         }
+
+        return MacThemeMode.Light;
     }
 
-    private void StopWatchingLocked()
+    private static void EnsureToolsProbed()
     {
-        if (_watchTimer != null)
-        {
-            _watchTimer.Dispose();
-            _watchTimer = null;
-        }
+        if (s_toolsProbed || !PlatformInfo.IsLinux)
+            return;
 
-        _onThemeChanged = null;
+        lock (s_toolProbeSync)
+        {
+            if (s_toolsProbed)
+                return;
+
+            s_dbusSendPath = LinuxFileDialogProvider.FindExecutableInPath("dbus-send");
+            s_gsettingsPath = LinuxFileDialogProvider.FindExecutableInPath("gsettings");
+            s_toolsProbed = true;
+        }
     }
 
     private static string? TryRunCommand(string fileName, IReadOnlyList<string> args, int timeoutMs)
@@ -321,21 +322,288 @@ public sealed class LinuxSystemThemeProvider : IMacSystemThemeProvider
             if (proc == null)
                 return null;
 
-            proc.ErrorDataReceived += (_, _) => { };
-            proc.BeginErrorReadLine();
+            var stdoutLock = new object();
+            var stdoutBuilder = new StringBuilder();
+            int completedDisposed = 0;
+            using var stdoutCompleted = new ManualResetEventSlim(false);
 
-            string output = proc.StandardOutput.ReadToEnd();
-            if (!proc.WaitForExit(timeoutMs))
+            try
             {
-                try { proc.Kill(); } catch { }
-                return null;
-            }
+                // Read BOTH stdout and stderr asynchronously BEFORE WaitForExit(timeoutMs) so a hung
+                // dbus-send / gsettings child can never deadlock ReadToEnd() past timeoutMs.
+                proc.OutputDataReceived += (_, e) =>
+                {
+                    if (e.Data == null)
+                    {
+                        if (Volatile.Read(ref completedDisposed) == 0)
+                        {
+                            try { stdoutCompleted.Set(); } catch (ObjectDisposedException) { }
+                        }
+                        return;
+                    }
 
-            return proc.ExitCode == 0 ? output : null;
+                    lock (stdoutLock)
+                    {
+                        if (stdoutBuilder.Length > 0)
+                            stdoutBuilder.Append('\n');
+                        stdoutBuilder.Append(e.Data);
+                    }
+                };
+                proc.ErrorDataReceived += (_, _) => { };
+
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+
+                if (!proc.WaitForExit(timeoutMs))
+                {
+                    try { proc.Kill(); } catch { }
+                    try { proc.CancelOutputRead(); } catch { }
+                    try { proc.CancelErrorRead(); } catch { }
+                    return null;
+                }
+
+                stdoutCompleted.Wait(StdoutDrainGraceMs);
+                if (proc.ExitCode != 0)
+                    return null;
+
+                lock (stdoutLock)
+                    return stdoutBuilder.ToString();
+            }
+            finally
+            {
+                Volatile.Write(ref completedDisposed, 1);
+            }
         }
         catch
         {
             return null;
+        }
+    }
+
+    private sealed class WatchSubscription
+    {
+        public WatchSubscription(Action<MacThemeMode> callback, int pollIntervalMs, int commandTimeoutMs)
+        {
+            Callback = callback;
+            PollIntervalMs = pollIntervalMs;
+            CommandTimeoutMs = commandTimeoutMs;
+            IsActive = true;
+        }
+
+        public Action<MacThemeMode> Callback { get; }
+        public int PollIntervalMs { get; }
+        public int CommandTimeoutMs { get; }
+        public volatile bool IsActive;
+    }
+
+    /// <summary>
+    /// Process-wide ref-counted theme watcher ensuring multiple open windows share a single
+    /// polling timer instead of spawning subprocesses per window, and marshaling notifications
+    /// cleanly onto the UI thread.
+    /// </summary>
+    private static class SharedThemeWatcher
+    {
+        private static readonly object s_sync = new();
+        private static readonly List<WatchSubscription> s_subscriptions = new();
+
+        private static Timer? s_timer;
+        private static int s_activeIntervalMs;
+        private static bool s_hasBaseline;
+        private static MacThemeMode s_lastKnownMode = MacThemeMode.Light;
+        private static int s_pollInProgress;
+
+        public static int ActiveCount
+        {
+            get
+            {
+                lock (s_sync)
+                    return s_subscriptions.Count;
+            }
+        }
+
+        public static void Register(WatchSubscription subscription)
+        {
+            bool needsBaseline;
+            lock (s_sync)
+            {
+                if (!subscription.IsActive)
+                    return;
+
+                needsBaseline = !s_hasBaseline;
+            }
+
+            MacThemeMode initialMode = needsBaseline
+                ? DetectSystemThemeModeCore(subscription.CommandTimeoutMs)
+                : MacThemeMode.Light;
+
+            lock (s_sync)
+            {
+                if (!subscription.IsActive)
+                    return;
+
+                if (!s_hasBaseline)
+                {
+                    s_lastKnownMode = initialMode;
+                    s_hasBaseline = true;
+                }
+
+                if (!s_subscriptions.Contains(subscription))
+                    s_subscriptions.Add(subscription);
+
+                UpdateTimerLocked();
+            }
+        }
+
+        public static void Unregister(WatchSubscription subscription)
+        {
+            subscription.IsActive = false;
+            lock (s_sync)
+            {
+                s_subscriptions.Remove(subscription);
+                UpdateTimerLocked();
+            }
+        }
+
+        private static void UpdateTimerLocked()
+        {
+            if (s_subscriptions.Count == 0)
+            {
+                if (s_timer != null)
+                {
+                    s_timer.Dispose();
+                    s_timer = null;
+                }
+
+                s_activeIntervalMs = 0;
+                s_hasBaseline = false;
+                return;
+            }
+
+            int minIntervalMs = int.MaxValue;
+            for (int i = 0; i < s_subscriptions.Count; i++)
+            {
+                int interval = s_subscriptions[i].PollIntervalMs;
+                if (interval < minIntervalMs)
+                    minIntervalMs = interval;
+            }
+
+            if (minIntervalMs < 250)
+                minIntervalMs = 250;
+
+            if (s_timer == null)
+            {
+                s_activeIntervalMs = minIntervalMs;
+                s_timer = new Timer(OnSharedPollTimerTick, null, minIntervalMs, minIntervalMs);
+            }
+            else if (minIntervalMs != s_activeIntervalMs)
+            {
+                s_activeIntervalMs = minIntervalMs;
+                try
+                {
+                    s_timer.Change(minIntervalMs, minIntervalMs);
+                }
+                catch (ObjectDisposedException)
+                {
+                    s_timer = new Timer(OnSharedPollTimerTick, null, minIntervalMs, minIntervalMs);
+                }
+            }
+        }
+
+        private static void OnSharedPollTimerTick(object? state)
+        {
+            if (Interlocked.Exchange(ref s_pollInProgress, 1) != 0)
+                return;
+
+            try
+            {
+                MacThemeMode previous;
+                int commandTimeoutMs = DefaultCommandTimeoutMs;
+
+                lock (s_sync)
+                {
+                    if (s_subscriptions.Count == 0)
+                        return;
+
+                    previous = s_lastKnownMode;
+                    for (int i = 0; i < s_subscriptions.Count; i++)
+                    {
+                        int timeout = s_subscriptions[i].CommandTimeoutMs;
+                        if (timeout > commandTimeoutMs)
+                            commandTimeoutMs = timeout;
+                    }
+                }
+
+                MacThemeMode current = DetectSystemThemeModeCore(commandTimeoutMs);
+                if (current == previous)
+                    return;
+
+                WatchSubscription[] snapshot;
+                lock (s_sync)
+                {
+                    if (s_subscriptions.Count == 0)
+                        return;
+
+                    s_lastKnownMode = current;
+                    snapshot = s_subscriptions.ToArray();
+                }
+
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    WatchSubscription sub = snapshot[i];
+                    if (sub.IsActive)
+                        DispatchToUiThread(sub, current);
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref s_pollInProgress, 0);
+            }
+        }
+
+        private static void DispatchToUiThread(WatchSubscription sub, MacThemeMode mode)
+        {
+            void InvokeSafe()
+            {
+                if (!sub.IsActive)
+                    return;
+
+                try
+                {
+                    sub.Callback(mode);
+                }
+                catch
+                {
+                    // Never propagate listener exceptions onto UI or ThreadPool threads.
+                }
+            }
+
+            if (MacDispatcher.IsBound)
+            {
+                try
+                {
+                    MacDispatcher.Post(InvokeSafe);
+                    return;
+                }
+                catch
+                {
+                    // Fall through if dispatcher was unbound concurrently.
+                }
+            }
+
+            LinuxPlatformHost? activeHost = LinuxPlatformHost.ActiveHost;
+            if (activeHost != null)
+            {
+                try
+                {
+                    activeHost.PostToUiThread(InvokeSafe);
+                    return;
+                }
+                catch
+                {
+                }
+            }
+
+            InvokeSafe();
         }
     }
 }

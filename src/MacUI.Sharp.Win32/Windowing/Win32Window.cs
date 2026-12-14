@@ -65,11 +65,17 @@ public static class Win32ImeHelper
 /// Native Win32 desktop window implementing borderless macOS-style custom chrome,
 /// Per-Monitor V2 DPI scaling, hardware/software presentation, and full pointer/keyboard routing.
 /// </summary>
-public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability, IDirtyRectPresentCapability
+public sealed class Win32Window :
+    IPlatformWindow,
+    IPerformanceWindowCapability,
+    IDirtyRectPresentCapability,
+    IPointerCaptureLossCapability,
+    IImeCompositionCapability
 {
     private const float DefaultResizeBorderDip = 6f;
     private const int ScMaximize = 0xF030;
     private const int CoENotInitialized = unchecked((int)0x800401F0);
+    private const int MaxConsecutiveGpuContextLosses = 3;
     private static readonly Guid ClsidTaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
     private static readonly Guid IidTaskbarList3 = new("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF");
 
@@ -89,14 +95,22 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     private readonly MacPlatformOptions _platformOptions;
     private readonly string _className;
     private readonly IntPtr _hInstance;
+    private readonly int _uiThreadId;
     private readonly Win32Native.WndProcDelegate _wndProcDelegate;
-    private readonly ISurfacePresenter _presenter;
     private readonly Stopwatch _clickWatch = Stopwatch.StartNew();
+    private readonly object _taskbarProgressSync = new();
+
+    private ISurfacePresenter? _presenter;
+    private bool _presenterDisposed = true;
+    private bool _isRecoveringPresenter;
+    private int _consecutiveContextLossCount;
 
     private IntPtr _hwnd;
     private int _pixelWidth;
     private int _pixelHeight;
     private float _dpiScale = 1f;
+    private int _detectedDisplayHz = 60;
+    private IntPtr _currentMonitorHandle;
     private MacWindowState _windowState = MacWindowState.Normal;
     private bool _isActive = true;
     private string _title;
@@ -113,9 +127,13 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     private bool _isClosed;
     private bool _disposed;
     private bool _inSizeMove;
+    private bool _inDpiChanged;
+    private bool _wmSizeDispatchedInDpiChanged;
     private bool _ownerDisabledByModal;
     private char _pendingHighSurrogate;
     private int _pressedButtonMask;
+    private bool _hasPointerCapture;
+    private bool _releasingCaptureInternally;
     private MacPointerButton _lastClickButton = MacPointerButton.None;
     private int _lastClickCount;
     private long _lastClickTimeMs;
@@ -145,12 +163,16 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     private IntPtr _taskbarList3Ptr;
     private bool _taskbarList3InitAttempted;
     private bool _comInitializedForTaskbar;
+    private bool _hasPendingTaskbarProgress;
+    private MacTaskbarProgressState _pendingTaskbarState;
+    private double _pendingTaskbarProgress;
     private Win32AccessibilityProvider? _uiaProvider;
 
     internal Win32Window(MacWindowOptions windowOptions, MacPlatformOptions platformOptions)
     {
         _windowOptions = windowOptions ?? throw new ArgumentNullException(nameof(windowOptions));
         _platformOptions = platformOptions ?? new MacPlatformOptions();
+        _uiThreadId = Environment.CurrentManagedThreadId;
         _title = windowOptions.Title ?? "MacUI.Sharp";
         _performanceMode = _platformOptions.PerformanceMode;
         _targetFps = MacPerformancePolicy.NormalizeTargetFps(_platformOptions.TargetFps);
@@ -179,24 +201,39 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         if (_windowOptions.Resizable)
             style |= Win32Native.WS_THICKFRAME | Win32Native.WS_MAXIMIZEBOX;
 
-        // Estimate initial DPI before creation so initial window size matches physical screen DPI.
-        _dpiScale = _platformOptions.EnablePerMonitorDpi ? Win32Native.QueryDpiScaleForWindow(IntPtr.Zero) : 1f;
+        IntPtr ownerHandle = _windowOptions.OwnerHandle != IntPtr.Zero && Win32Native.IsWindow(_windowOptions.OwnerHandle)
+            ? _windowOptions.OwnerHandle
+            : IntPtr.Zero;
+
+        // Estimate initial DPI from the owner window (when present) or primary screen before creation.
+        float estimatedDpi = _platformOptions.EnablePerMonitorDpi
+            ? Win32Native.QueryDpiScaleForWindow(ownerHandle)
+            : 1f;
+        _dpiScale = estimatedDpi;
         int initialW = Math.Max(1, (int)Math.Round(_windowOptions.Width * _dpiScale));
         int initialH = Math.Max(1, (int)Math.Round(_windowOptions.Height * _dpiScale));
 
         int x = 100;
         int y = 100;
+        bool hasCenterWorkArea = false;
+        Win32Native.RECT centerWorkArea = default;
         if (_windowOptions.StartCentered)
         {
-            int screenW = Win32Native.GetSystemMetrics(Win32Native.SM_CXSCREEN);
-            int screenH = Win32Native.GetSystemMetrics(Win32Native.SM_CYSCREEN);
-            x = Math.Max(0, (screenW - initialW) / 2);
-            y = Math.Max(0, (screenH - initialH) / 2);
+            hasCenterWorkArea = TryGetInitialCenterWorkArea(ownerHandle, out centerWorkArea);
+            if (hasCenterWorkArea)
+            {
+                x = centerWorkArea.Left + Math.Max(0, (centerWorkArea.Width - initialW) / 2);
+                y = centerWorkArea.Top + Math.Max(0, (centerWorkArea.Height - initialH) / 2);
+            }
+            else
+            {
+                int screenW = Win32Native.GetSystemMetrics(Win32Native.SM_CXSCREEN);
+                int screenH = Win32Native.GetSystemMetrics(Win32Native.SM_CYSCREEN);
+                x = Math.Max(0, (screenW - initialW) / 2);
+                y = Math.Max(0, (screenH - initialH) / 2);
+            }
         }
 
-        IntPtr ownerHandle = _windowOptions.OwnerHandle != IntPtr.Zero && Win32Native.IsWindow(_windowOptions.OwnerHandle)
-            ? _windowOptions.OwnerHandle
-            : IntPtr.Zero;
         uint exStyle = ownerHandle != IntPtr.Zero ? 0u : Win32Native.WS_EX_APPWINDOW;
 
         _hwnd = Win32Native.CreateWindowExW(
@@ -233,6 +270,32 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         }
 
         _dpiScale = _platformOptions.EnablePerMonitorDpi ? Win32Native.QueryDpiScaleForWindow(_hwnd) : 1f;
+        if (_platformOptions.EnablePerMonitorDpi && Math.Abs(_dpiScale - estimatedDpi) > 0.01f)
+        {
+            // Re-scale and re-center when created on a secondary monitor whose DPI differs from the initial estimate.
+            int adjustedW = Math.Max(1, (int)Math.Round(_windowOptions.Width * _dpiScale));
+            int adjustedH = Math.Max(1, (int)Math.Round(_windowOptions.Height * _dpiScale));
+            int adjustedX = x;
+            int adjustedY = y;
+            if (_windowOptions.StartCentered && hasCenterWorkArea)
+            {
+                adjustedX = centerWorkArea.Left + Math.Max(0, (centerWorkArea.Width - adjustedW) / 2);
+                adjustedY = centerWorkArea.Top + Math.Max(0, (centerWorkArea.Height - adjustedH) / 2);
+            }
+
+            Win32Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                adjustedX,
+                adjustedY,
+                adjustedW,
+                adjustedH,
+                Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+        }
+
+        _currentMonitorHandle = Win32Native.MonitorFromWindow(_hwnd, Win32Native.MONITOR_DEFAULTTONEAREST);
+        _detectedDisplayHz = Win32Native.QueryMonitorRefreshRate(_hwnd);
+
         if (_windowOptions.BorderlessCustomChrome)
         {
             Win32Native.ApplyDwmWindowChrome(_hwnd, darkMode: false, roundedCorners: true, _windowOptions.Backdrop);
@@ -247,8 +310,9 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
         }
 
-        if (_windowOptions.Backdrop != MacWindowBackdropType.None)
-            SetBackdrop(_windowOptions.Backdrop);
+        _backdrop = _windowOptions.Backdrop;
+        if (_backdrop != MacWindowBackdropType.None)
+            Win32Native.ApplyDwmBackdrop(_hwnd, _backdrop);
 
         if (_windowOptions.Icon != null)
             SetWindowIcon(_windowOptions.Icon);
@@ -260,9 +324,10 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             Math.Max(1, _pixelWidth),
             Math.Max(1, _pixelHeight),
             _platformOptions,
-            preferDirectComposition: _windowOptions.Backdrop != MacWindowBackdropType.None);
+            preferDirectComposition: _backdrop != MacWindowBackdropType.None);
 
         _presenter = presenter;
+        _presenterDisposed = false;
         BackendDiagnostics = diagnostics;
 
         if (_presenter is IRetainedSurfaceCapability retained)
@@ -295,11 +360,11 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         }
     }
 
-    public RenderBackendType ActiveBackend => _presenter.BackendType;
+    public RenderBackendType ActiveBackend => _presenter?.BackendType ?? RenderBackendType.Software;
 
-    public string RendererDescription => _presenter.RendererDescription;
+    public string RendererDescription => _presenter?.RendererDescription ?? string.Empty;
 
-    public BackendSelectionResult BackendDiagnostics { get; }
+    public BackendSelectionResult BackendDiagnostics { get; private set; }
 
     public IMacClipboard Clipboard { get; }
 
@@ -311,17 +376,21 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     public Func<bool>? HasPendingRenderCallback { get; set; }
 
+    public Func<bool>? SupportsInlineImeCompositionProvider { get; set; }
+
     public bool SupportsPreservedBackBuffer =>
+        !_disposed &&
+        !_presenterDisposed &&
         !_isCapturingSnapshot &&
         (_presenter is IRetainedSurfaceCapability cap
             ? cap.SupportsPreservedBackBuffer
             : ActiveBackend == RenderBackendType.Software);
 
     public bool IsRetainedGpuLayerActive =>
-        !_disposed && _presenter is IRetainedSurfaceCapability cap && cap.IsRetainedGpuLayerActive;
+        !_disposed && !_presenterDisposed && _presenter is IRetainedSurfaceCapability cap && cap.IsRetainedGpuLayerActive;
 
     public long GpuResourceCacheBytes =>
-        !_disposed && _presenter is IRetainedSurfaceCapability cap ? cap.GpuResourceCacheBytes : 0L;
+        !_disposed && !_presenterDisposed && _presenter is IRetainedSurfaceCapability cap ? cap.GpuResourceCacheBytes : 0L;
 
     public Func<double?>? NextWakeDelayProvider { get; set; }
 
@@ -356,8 +425,9 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     internal MacPerformanceMode PerformanceMode => _performanceMode;
     internal MacFrameRateLimitMode FrameRateMode => _frameRateMode;
     internal int ConfiguredTargetFps => _targetFps;
+    internal int DetectedDisplayHz => _detectedDisplayHz;
     internal long LastRenderTimestampTicks => _lastRenderTimestampTicks;
-    internal bool CanRender => !_disposed && !_isClosed && _isShown && _hwnd != IntPtr.Zero &&
+    internal bool CanRender => !_disposed && !_isClosed && !_presenterDisposed && _presenter != null && _isShown && _hwnd != IntPtr.Zero &&
                                _windowState != MacWindowState.Minimized && _pixelWidth > 0 && _pixelHeight > 0;
 
     internal bool HasPendingRender
@@ -414,7 +484,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     public void ApplyPerformanceMode(MacPerformanceMode mode)
     {
         _performanceMode = mode;
-        if (_disposed || _isClosed)
+        if (_disposed || _isClosed || _presenterDisposed)
             return;
 
         if (_presenter is IRetainedSurfaceCapability cap)
@@ -430,7 +500,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     {
         _frameRateMode = mode;
         _targetFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
-        if (_disposed || _isClosed)
+        if (_disposed || _isClosed || _presenterDisposed)
             return;
 
         if (_presenter is IRetainedSurfaceCapability cap)
@@ -441,7 +511,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     public void PurgeIdleResources()
     {
-        if (_disposed || _isClosed)
+        if (_disposed || _isClosed || _presenterDisposed)
             return;
 
         if (_presenter is IRetainedSurfaceCapability cap)
@@ -450,7 +520,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     public void SetFrameDirtyRect(MacRect? dirtyDipRect)
     {
-        if (_disposed || _isClosed)
+        if (_disposed || _isClosed || _presenterDisposed)
             return;
 
         if (_presenter is IDirtyRectPresentCapability dirtyPresent)
@@ -459,7 +529,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     private void ApplyResolvedVSync(IRetainedSurfaceCapability cap)
     {
-        int displayHz = Win32Native.QueryPrimaryMonitorRefreshRate();
+        int displayHz = _detectedDisplayHz > 0 ? _detectedDisplayHz : Win32Native.QueryMonitorRefreshRate(_hwnd);
         bool shouldVSync = MacPerformancePolicy.ShouldEnableVSync(
             _performanceMode,
             _frameRateMode,
@@ -475,6 +545,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     public event Action<MacPointerEventArgs>? PointerPressed;
     public event Action<MacPointerEventArgs>? PointerReleased;
     public event Action? PointerExited;
+    public event Action? PointerCaptureLost;
     public event Action<MacScrollEventArgs>? ScrollWheel;
     public event Action<MacKeyEventArgs>? KeyDown;
     public event Action<MacKeyEventArgs>? KeyUp;
@@ -521,7 +592,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     public void Minimize()
     {
-        if (_disposed || _hwnd == IntPtr.Zero)
+        if (_disposed || _hwnd == IntPtr.Zero || _isPlayingTransition)
             return;
 
         if (TryPlayAnimatedMinimize())
@@ -569,6 +640,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             : _minimizeEffect;
 
         _isPlayingTransition = true;
+        bool cloakedForPreview = false;
         bool hiddenForPreview = false;
 
         try
@@ -585,18 +657,35 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 {
                     if (!_disposed && _hwnd != IntPtr.Zero)
                     {
-                        Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
-                        hiddenForPreview = true;
+                        if (Win32Native.TrySetWindowCloaked(_hwnd, true))
+                        {
+                            cloakedForPreview = true;
+                        }
+                        else
+                        {
+                            Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
+                            hiddenForPreview = true;
+                        }
                     }
                 },
                 onCompleted: () =>
                 {
-                    if (!_disposed && _hwnd != IntPtr.Zero && hiddenForPreview)
+                    if (!_disposed && _hwnd != IntPtr.Zero && (cloakedForPreview || hiddenForPreview))
                     {
-                        Win32Native.ShowWindow(_hwnd, Win32Native.SW_SHOW);
-                        Win32Native.SetForegroundWindow(_hwnd);
-                        hiddenForPreview = false;
-                        RenderNow();
+                        if (cloakedForPreview)
+                        {
+                            RenderNow();
+                            Win32Native.TrySetWindowCloaked(_hwnd, false);
+                            cloakedForPreview = false;
+                        }
+
+                        if (hiddenForPreview)
+                        {
+                            Win32Native.ShowWindow(_hwnd, Win32Native.SW_SHOW);
+                            Win32Native.SetForegroundWindow(_hwnd);
+                            hiddenForPreview = false;
+                            RenderNow();
+                        }
                     }
                 },
                 pauseMs: 120,
@@ -606,13 +695,19 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         }
         finally
         {
+            if (cloakedForPreview && _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+            {
+                Win32Native.TrySetWindowCloaked(_hwnd, false);
+            }
+
             if (hiddenForPreview && !_disposed && _hwnd != IntPtr.Zero)
             {
                 Win32Native.ShowWindow(_hwnd, Win32Native.SW_SHOW);
                 Win32Native.SetForegroundWindow(_hwnd);
             }
 
-            Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
+            if (_hwnd != IntPtr.Zero)
+                Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
             _isPlayingTransition = false;
             Invalidate();
         }
@@ -672,6 +767,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         float cornerRadiusPx = 10f * _dpiScale;
 
         _isPlayingTransition = true;
+        bool cloakedForPreview = false;
         bool hiddenForPreview = false;
 
         try
@@ -682,21 +778,38 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             {
                 if (!_disposed && _hwnd != IntPtr.Zero)
                 {
-                    Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
-                    hiddenForPreview = true;
+                    if (Win32Native.TrySetWindowCloaked(_hwnd, true))
+                    {
+                        cloakedForPreview = true;
+                    }
+                    else
+                    {
+                        Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
+                        hiddenForPreview = true;
+                    }
                 }
             };
 
             Action onCompleted = () =>
             {
-                if (!_disposed && _hwnd != IntPtr.Zero && hiddenForPreview)
+                if (!_disposed && _hwnd != IntPtr.Zero && (cloakedForPreview || hiddenForPreview))
                 {
-                    Win32Native.ShowWindow(
-                        _hwnd,
-                        currentlyMaximized ? Win32Native.SW_SHOWMAXIMIZED : Win32Native.SW_SHOW);
-                    Win32Native.SetForegroundWindow(_hwnd);
-                    hiddenForPreview = false;
-                    RenderNow();
+                    if (cloakedForPreview)
+                    {
+                        RenderNow();
+                        Win32Native.TrySetWindowCloaked(_hwnd, false);
+                        cloakedForPreview = false;
+                    }
+
+                    if (hiddenForPreview)
+                    {
+                        Win32Native.ShowWindow(
+                            _hwnd,
+                            currentlyMaximized ? Win32Native.SW_SHOWMAXIMIZED : Win32Native.SW_SHOW);
+                        Win32Native.SetForegroundWindow(_hwnd);
+                        hiddenForPreview = false;
+                        RenderNow();
+                    }
                 }
             };
 
@@ -734,6 +847,11 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         }
         finally
         {
+            if (cloakedForPreview && _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+            {
+                Win32Native.TrySetWindowCloaked(_hwnd, false);
+            }
+
             if (hiddenForPreview && !_disposed && _hwnd != IntPtr.Zero)
             {
                 Win32Native.ShowWindow(
@@ -743,7 +861,8 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 RenderNow();
             }
 
-            Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
+            if (_hwnd != IntPtr.Zero)
+                Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
             _isPlayingTransition = false;
             Invalidate();
         }
@@ -751,14 +870,13 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     public void ToggleMaximize()
     {
-        if (_disposed || _hwnd == IntPtr.Zero || !_windowOptions.Resizable)
+        if (_disposed || _hwnd == IntPtr.Zero || !_windowOptions.Resizable || _isPlayingTransition)
             return;
 
         bool isMax = Win32Native.IsZoomed(_hwnd);
         if (_maximizeEffect == MacWindowMaximizeEffect.None ||
             MacConfig.ReduceMotion ||
             !MacConfig.AnimationEnabled ||
-            _isPlayingTransition ||
             !_isShown ||
             _windowState == MacWindowState.Minimized)
         {
@@ -885,25 +1003,106 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     /// <summary>
     /// Applies a Windows 11 DWM translucent system backdrop material (Mica, MicaAlt/Tabbed, Acrylic, or None)
-    /// and updates DWM client frame margins accordingly.
+    /// and updates DWM client frame margins and ANGLE DirectComposition surface mode accordingly.
     /// </summary>
     public void SetBackdrop(MacWindowBackdropType backdrop)
     {
+        MacWindowBackdropType previous = _backdrop;
         _backdrop = backdrop;
-        if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
             return;
 
         Win32Native.ApplyDwmBackdrop(_hwnd, backdrop);
+
+        bool needsTransparency = backdrop != MacWindowBackdropType.None;
+        bool hadTransparency = previous != MacWindowBackdropType.None;
+        if (!_presenterDisposed && _presenter is Win32AngleEglPresenter anglePresenter)
+        {
+            if (anglePresenter.IsDirectCompositionActive != needsTransparency &&
+                (hadTransparency != needsTransparency || !needsTransparency))
+            {
+                RecreatePresenter(preferDirectComposition: needsTransparency);
+            }
+            else
+            {
+                anglePresenter.SetRequiresPerPixelAlpha(needsTransparency);
+            }
+        }
+
+        if (previous != backdrop && !_presenterDisposed && _presenter is Win32SoftwarePresenter swPresenter)
+            swPresenter.MarkFullPresentRequired();
+
         Invalidate();
     }
 
     /// <summary>
     /// Updates the Windows shell taskbar button progress state and normalized value (<c>0.0..1.0</c>)
-    /// using the <c>ITaskbarList3</c> COM vtable interface. Safely ignored in headless or non-Explorer sessions.
+    /// using the <c>ITaskbarList3</c> COM vtable interface. Marshals automatically onto the window's
+    /// UI STA thread when invoked off-thread. Safely ignored in headless or non-Explorer sessions.
     /// </summary>
     public void SetTaskbarProgress(MacTaskbarProgressState state, double progress = 0.0)
     {
-        if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        if (Environment.CurrentManagedThreadId != _uiThreadId)
+        {
+            bool shouldPost;
+            lock (_taskbarProgressSync)
+            {
+                _pendingTaskbarState = state;
+                _pendingTaskbarProgress = progress;
+                shouldPost = !_hasPendingTaskbarProgress;
+                _hasPendingTaskbarProgress = true;
+            }
+
+            if (shouldPost)
+            {
+                IPlatformHost? host = MacDispatcher.CurrentHost;
+                if (host != null)
+                {
+                    host.PostToUiThread(ApplyPendingTaskbarProgressOnUiThread);
+                }
+                else
+                {
+                    IntPtr hwnd = _hwnd;
+                    if (hwnd != IntPtr.Zero)
+                        Win32Native.PostMessageW(hwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+            return;
+        }
+
+        lock (_taskbarProgressSync)
+        {
+            _hasPendingTaskbarProgress = false;
+        }
+
+        ApplyTaskbarProgressOnUiThread(state, progress);
+    }
+
+    private void ApplyPendingTaskbarProgressOnUiThread()
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || Environment.CurrentManagedThreadId != _uiThreadId)
+            return;
+
+        MacTaskbarProgressState state;
+        double progress;
+        lock (_taskbarProgressSync)
+        {
+            if (!_hasPendingTaskbarProgress)
+                return;
+            _hasPendingTaskbarProgress = false;
+            state = _pendingTaskbarState;
+            progress = _pendingTaskbarProgress;
+        }
+
+        ApplyTaskbarProgressOnUiThread(state, progress);
+    }
+
+    private void ApplyTaskbarProgressOnUiThread(MacTaskbarProgressState state, double progress)
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
             return;
 
         try
@@ -938,17 +1137,26 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     internal void RenderNow(bool fromWmPaint = false)
     {
-        if (_disposed || _isClosed || !_isShown || _hwnd == IntPtr.Zero)
+        ISurfacePresenter? presenter = _presenter;
+        if (_disposed || _isClosed || _presenterDisposed || presenter == null || !_isShown || _hwnd == IntPtr.Zero)
             return;
 
         if (_windowState == MacWindowState.Minimized || _pixelWidth <= 0 || _pixelHeight <= 0)
             return;
 
+        if (IsPresenterContextLost())
+        {
+            RecoverLostPresenter();
+            return;
+        }
+
         _needsRender = false;
-        IMacCanvas? canvas = _presenter.BeginFrame(_pixelWidth, _pixelHeight, _dpiScale);
+        IMacCanvas? canvas = presenter.BeginFrame(_pixelWidth, _pixelHeight, _dpiScale);
         if (canvas == null)
         {
             _lastRenderTimestampTicks = Stopwatch.GetTimestamp();
+            if (IsPresenterContextLost())
+                RecoverLostPresenter();
             return;
         }
 
@@ -961,10 +1169,142 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         finally
         {
             _isRendering = prevRendering;
-            _presenter.EndFrame();
+            if (!_presenterDisposed && ReferenceEquals(_presenter, presenter))
+                presenter.EndFrame();
             _lastRenderTimestampTicks = Stopwatch.GetTimestamp();
             if (!fromWmPaint && !_disposed && _hwnd != IntPtr.Zero)
                 Win32Native.ValidateRect(_hwnd, IntPtr.Zero);
+        }
+
+        if (IsPresenterContextLost())
+        {
+            RecoverLostPresenter();
+        }
+        else
+        {
+            _consecutiveContextLossCount = 0;
+        }
+    }
+
+    private bool IsPresenterContextLost() =>
+        !_presenterDisposed &&
+        _presenter switch
+        {
+            Win32AngleEglPresenter angle => angle.NeedsSurfaceReset,
+            Win32WglPresenter wgl => wgl.NeedsSurfaceReset,
+            _ => false
+        };
+
+    private void RecoverLostPresenter()
+    {
+        if (_isRecoveringPresenter || _disposed || _isClosed || _hwnd == IntPtr.Zero)
+            return;
+
+        _isRecoveringPresenter = true;
+        try
+        {
+            _consecutiveContextLossCount++;
+            bool forceSoftware = _consecutiveContextLossCount >= MaxConsecutiveGpuContextLosses;
+            RecreatePresenter(
+                preferDirectComposition: !forceSoftware && _backdrop != MacWindowBackdropType.None,
+                forceSoftwareFallback: forceSoftware);
+            Invalidate();
+        }
+        finally
+        {
+            _isRecoveringPresenter = false;
+        }
+    }
+
+    private void RecreatePresenter(bool preferDirectComposition, bool forceSoftwareFallback = false)
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero)
+            return;
+
+        DisposePresenterSafely();
+
+        int safeW = Math.Max(1, _pixelWidth);
+        int safeH = Math.Max(1, _pixelHeight);
+
+        ISurfacePresenter nextPresenter;
+        BackendSelectionResult nextDiagnostics;
+
+        if (forceSoftwareFallback)
+        {
+            var sw = new Win32SoftwarePresenter(_hwnd, safeW, safeH);
+            nextPresenter = sw;
+            nextDiagnostics = new BackendSelectionResult(
+                RenderBackendType.Software,
+                sw.RendererDescription,
+                new[] { new BackendAttemptRecord(RenderBackendType.Software, true, sw.RendererDescription) });
+        }
+        else
+        {
+            (nextPresenter, nextDiagnostics) = Win32PresenterFactory.CreatePresenter(
+                _hwnd,
+                safeW,
+                safeH,
+                _platformOptions,
+                preferDirectComposition: preferDirectComposition);
+        }
+
+        _presenter = nextPresenter;
+        _presenterDisposed = false;
+        BackendDiagnostics = nextDiagnostics;
+
+        if (_presenter is IRetainedSurfaceCapability retained)
+        {
+            retained.ApplyPerformanceMode(_performanceMode);
+            ApplyResolvedVSync(retained);
+        }
+    }
+
+    private void DisposePresenterSafely()
+    {
+        if (_presenterDisposed)
+            return;
+
+        _presenterDisposed = true;
+        ISurfacePresenter? presenter = _presenter;
+        if (presenter == null)
+            return;
+
+        try
+        {
+            presenter.Dispose();
+        }
+        catch
+        {
+            // Ignore GPU driver teardown errors during window destruction or recovery.
+        }
+    }
+
+    private void DisconnectUiaProvider()
+    {
+        Win32AccessibilityProvider? provider = _uiaProvider;
+        if (provider == null)
+            return;
+
+        _uiaProvider = null;
+        provider.Disconnect();
+    }
+
+    private void RefreshMonitorRefreshRate(bool forceQuery = false)
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        IntPtr monitor = Win32Native.MonitorFromWindow(_hwnd, Win32Native.MONITOR_DEFAULTTONEAREST);
+        if (!forceQuery && monitor != IntPtr.Zero && monitor == _currentMonitorHandle)
+            return;
+
+        _currentMonitorHandle = monitor;
+        int nextHz = Win32Native.QueryMonitorRefreshRate(_hwnd);
+        if (nextHz != _detectedDisplayHz)
+        {
+            _detectedDisplayHz = nextHz;
+            if (!_presenterDisposed && _presenter is IRetainedSurfaceCapability retained)
+                ApplyResolvedVSync(retained);
         }
     }
 
@@ -1020,12 +1360,14 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         }
 
         // Fast GPU offscreen capture (~2–4 ms even on Liquid Glass pages) with automatic CPU raster fallback.
-        SKImage? gpuCaptured = _presenter switch
-        {
-            Win32AngleEglPresenter angle => angle.TryCaptureGpuRasterSnapshot(safeW, safeH, RenderSnapshotContent),
-            Win32WglPresenter wgl => wgl.TryCaptureGpuRasterSnapshot(safeW, safeH, RenderSnapshotContent),
-            _ => null
-        };
+        SKImage? gpuCaptured = _presenterDisposed
+            ? null
+            : _presenter switch
+            {
+                Win32AngleEglPresenter angle => angle.TryCaptureGpuRasterSnapshot(safeW, safeH, RenderSnapshotContent),
+                Win32WglPresenter wgl => wgl.TryCaptureGpuRasterSnapshot(safeW, safeH, RenderSnapshotContent),
+                _ => null
+            };
         if (gpuCaptured != null)
             return gpuCaptured;
 
@@ -1052,9 +1394,9 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         _disposed = true;
         RestoreModalOwner();
         ReplaceMinimizedSnapshot(null);
+        DisconnectUiaProvider();
         ReleaseTaskbarList3();
-        _uiaProvider = null;
-        _presenter.Dispose();
+        DisposePresenterSafely();
 
         if (_hwnd != IntPtr.Zero)
         {
@@ -1132,7 +1474,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                             };
                             if (Win32Native.GetMonitorInfoW(monitor, ref monitorInfo))
                             {
-                                ncParams.rgrc0 = monitorInfo.rcWork;
+                                ncParams.rgrc0 = AdjustMaximizedRectForAutoHideTaskbar(monitorInfo.rcMonitor, monitorInfo.rcWork);
                                 Marshal.StructureToPtr(ncParams, lParam, false);
                             }
                         }
@@ -1150,7 +1492,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 break;
 
             case Win32Native.WM_GETMINMAXINFO:
-                HandleGetMinMaxInfo(lParam);
+                HandleGetMinMaxInfo(hWnd, lParam);
                 return IntPtr.Zero;
 
             case Win32Native.WM_ERASEBKGND:
@@ -1161,7 +1503,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 Win32Native.BeginPaint(hWnd, out var ps);
                 try
                 {
-                    if (_presenter is Win32SoftwarePresenter swPresenter)
+                    if (!_presenterDisposed && _presenter is Win32SoftwarePresenter swPresenter)
                         swPresenter.MarkFullPresentRequired();
                     RenderNow(fromWmPaint: true);
                 }
@@ -1177,16 +1519,18 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 int command = unchecked((int)(wParam.ToInt64() & 0xFFF0L));
                 if (command == Win32Native.SC_MINIMIZE)
                 {
-                    if (TryPlayAnimatedMinimize())
+                    if (_isPlayingTransition || TryPlayAnimatedMinimize())
                         return IntPtr.Zero;
                 }
                 else if (command == ScMaximize)
                 {
-                    if (TryPlayAnimatedMaximizeToggle(targetMaximized: true))
+                    if (_isPlayingTransition || TryPlayAnimatedMaximizeToggle(targetMaximized: true))
                         return IntPtr.Zero;
                 }
                 else if (command == Win32Native.SC_RESTORE)
                 {
+                    if (_isPlayingTransition)
+                        return IntPtr.Zero;
                     if (_windowState == MacWindowState.Minimized || Win32Native.IsIconic(_hwnd))
                     {
                         if (TryPlayAnimatedRestore())
@@ -1200,6 +1544,14 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 }
                 break;
             }
+
+            case Win32Native.WM_WINDOWPOSCHANGED:
+                RefreshMonitorRefreshRate(forceQuery: false);
+                break;
+
+            case Win32Native.WM_DISPLAYCHANGE:
+                RefreshMonitorRefreshRate(forceQuery: true);
+                break;
 
             case Win32Native.WM_ENTERSIZEMOVE:
                 _inSizeMove = true;
@@ -1240,12 +1592,16 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 int newH = Math.Max(1, Win32Native.HighWord(lParam) & 0xFFFF);
                 if (newW > 0 && newH > 0)
                 {
+                    if (_inDpiChanged)
+                        _wmSizeDispatchedInDpiChanged = true;
+
                     if (!_isPlayingTransition)
                         ReplaceMinimizedSnapshot(null);
 
                     _pixelWidth = newW;
                     _pixelHeight = newH;
-                    _presenter?.Resize(_pixelWidth, _pixelHeight);
+                    if (!_presenterDisposed)
+                        _presenter?.Resize(_pixelWidth, _pixelHeight);
                     Resized?.Invoke(ClientSize);
                     if (_inSizeMove && _isShown)
                         RenderNow();
@@ -1264,21 +1620,38 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 if (newDpi >= 72 && newDpi <= 960)
                 {
                     _dpiScale = newDpi / 96f;
-                    var suggested = Marshal.PtrToStructure<Win32Native.RECT>(lParam);
-                    Win32Native.SetWindowPos(
-                        hWnd,
-                        IntPtr.Zero,
-                        suggested.Left,
-                        suggested.Top,
-                        suggested.Width,
-                        suggested.Height,
-                        Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
-
-                    UpdateClientMetrics();
-                    _presenter?.Resize(_pixelWidth, _pixelHeight);
-                    ApplyWin32ImePosition(force: true);
+                    RefreshMonitorRefreshRate(forceQuery: true);
                     DpiChanged?.Invoke(_dpiScale);
-                    Resized?.Invoke(ClientSize);
+
+                    bool prevDpiTracking = _inDpiChanged;
+                    _inDpiChanged = true;
+                    _wmSizeDispatchedInDpiChanged = false;
+                    try
+                    {
+                        var suggested = Marshal.PtrToStructure<Win32Native.RECT>(lParam);
+                        Win32Native.SetWindowPos(
+                            hWnd,
+                            IntPtr.Zero,
+                            suggested.Left,
+                            suggested.Top,
+                            suggested.Width,
+                            suggested.Height,
+                            Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+                    }
+                    finally
+                    {
+                        _inDpiChanged = prevDpiTracking;
+                    }
+
+                    if (!_wmSizeDispatchedInDpiChanged)
+                    {
+                        UpdateClientMetrics();
+                        if (!_presenterDisposed)
+                            _presenter?.Resize(_pixelWidth, _pixelHeight);
+                        Resized?.Invoke(ClientSize);
+                    }
+
+                    ApplyWin32ImePosition(force: true);
                     Invalidate();
                 }
                 return IntPtr.Zero;
@@ -1311,7 +1684,8 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             {
                 EnsureMouseTracking(hWnd);
                 MacPoint pos = ExtractClientDipPoint(lParam);
-                PointerMoved?.Invoke(new MacPointerEventArgs(pos, MacPointerButton.None, Win32Native.GetCurrentKeyModifiers()));
+                MacPointerButton activeButton = ResolveActivePointerButton(wParam);
+                PointerMoved?.Invoke(new MacPointerEventArgs(pos, activeButton, Win32Native.GetCurrentKeyModifiers()));
                 return IntPtr.Zero;
             }
 
@@ -1323,8 +1697,18 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             case Win32Native.WM_CAPTURECHANGED:
             case Win32Native.WM_CANCELMODE:
             case Win32Native.WM_KILLFOCUS:
+            {
+                if (msg == Win32Native.WM_CAPTURECHANGED && lParam == hWnd)
+                    break;
+
+                bool hadActivePointerState = !_releasingCaptureInternally &&
+                                             (_pressedButtonMask != 0 || _hasPointerCapture);
                 _pressedButtonMask = 0;
+                _hasPointerCapture = false;
+                if (hadActivePointerState)
+                    PointerCaptureLost?.Invoke();
                 break;
+            }
 
             case Win32Native.WM_LBUTTONDOWN:
                 HandlePointerButtonDown(hWnd, MacPointerButton.Left, lParam, isDoubleClick: false);
@@ -1432,10 +1816,14 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
             case Win32Native.WM_IME_SETCONTEXT:
             {
-                long masked = lParam.ToInt64() & ~Win32Native.ISC_SHOWUICOMPOSITIONWINDOW;
-                IntPtr nextLParam = IntPtr.Size == 4
-                    ? new IntPtr(unchecked((int)masked))
-                    : new IntPtr(masked);
+                IntPtr nextLParam = lParam;
+                if (SupportsInlineImeCompositionProvider?.Invoke() == true)
+                {
+                    long masked = lParam.ToInt64() & ~Win32Native.ISC_SHOWUICOMPOSITIONWINDOW;
+                    nextLParam = IntPtr.Size == 4
+                        ? new IntPtr(unchecked((int)masked))
+                        : new IntPtr(masked);
+                }
                 return Win32Native.DefWindowProcW(hWnd, msg, wParam, nextLParam);
             }
 
@@ -1451,20 +1839,43 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             {
                 ApplyWin32ImePosition(force: true);
                 ImeComposition?.Invoke(new MacImeCompositionEventArgs(string.Empty, 0, isActive: true, isCommitted: false));
-                return IntPtr.Zero;
+                if (SupportsInlineImeCompositionProvider?.Invoke() == true)
+                    return IntPtr.Zero;
+                break;
             }
 
             case Win32Native.WM_IME_COMPOSITION:
             {
-                if (HandleImeComposition(hWnd, lParam))
-                    return IntPtr.Zero;
+                bool handled = HandleImeComposition(hWnd, lParam);
+                if (handled)
+                {
+                    if (SupportsInlineImeCompositionProvider?.Invoke() == true)
+                        return IntPtr.Zero;
+
+                    // When the focused control does not draw inline pre-edit text, allow DefWindowProcW
+                    // to render Windows' native composition popup while stripping GCS_RESULTSTR so
+                    // committed CJK text is not delivered a second time via WM_CHAR.
+                    long flags = lParam.ToInt64();
+                    if ((flags & Win32Native.GCS_RESULTSTR) != 0)
+                    {
+                        long nonResultFlags = flags & ~Win32Native.GCS_RESULTSTR;
+                        if (nonResultFlags == 0)
+                            return IntPtr.Zero;
+                        IntPtr nextLParam = IntPtr.Size == 4
+                            ? new IntPtr(unchecked((int)nonResultFlags))
+                            : new IntPtr(nonResultFlags);
+                        return Win32Native.DefWindowProcW(hWnd, msg, wParam, nextLParam);
+                    }
+                }
                 break;
             }
 
             case Win32Native.WM_IME_ENDCOMPOSITION:
             {
                 ImeComposition?.Invoke(new MacImeCompositionEventArgs(string.Empty, 0, isActive: false, isCommitted: false));
-                return IntPtr.Zero;
+                if (SupportsInlineImeCompositionProvider?.Invoke() == true)
+                    return IntPtr.Zero;
+                break;
             }
 
             case Win32Native.WM_DROPFILES:
@@ -1501,6 +1912,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             }
 
             case Win32Native.WM_MACUI_WAKE:
+                ApplyPendingTaskbarProgressOnUiThread();
                 return IntPtr.Zero;
 
             case Win32Native.WM_CLOSE:
@@ -1517,6 +1929,12 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
             case Win32Native.WM_DESTROY:
                 RestoreModalOwner();
+                DisconnectUiaProvider();
+                // Dispose the GPU presenter synchronously while hWnd and its DC are still valid
+                // (BEFORE clearing _hwnd) so MakeCurrent succeeds cleanly and never touches another window's GL context.
+                DisposePresenterSafely();
+                ReleaseTaskbarList3();
+                ReplaceMinimizedSnapshot(null);
                 if (!_isClosed)
                 {
                     _isClosed = true;
@@ -1575,19 +1993,182 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         return new IntPtr(Win32Native.HTCLIENT);
     }
 
-    private void HandleGetMinMaxInfo(IntPtr lParam)
+    private void HandleGetMinMaxInfo(IntPtr hWnd, IntPtr lParam)
     {
         var mmi = Marshal.PtrToStructure<Win32Native.MINMAXINFO>(lParam);
         mmi.ptMinTrackSize.X = Math.Max(160, (int)Math.Round(_windowOptions.MinWidth * _dpiScale));
         mmi.ptMinTrackSize.Y = Math.Max(120, (int)Math.Round(_windowOptions.MinHeight * _dpiScale));
+
+        if (_windowOptions.BorderlessCustomChrome && hWnd != IntPtr.Zero)
+        {
+            IntPtr monitor = Win32Native.MonitorFromWindow(hWnd, Win32Native.MONITOR_DEFAULTTONEAREST);
+            if (monitor != IntPtr.Zero)
+            {
+                var monitorInfo = new Win32Native.MONITORINFO
+                {
+                    cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.MONITORINFO))
+                };
+                if (Win32Native.GetMonitorInfoW(monitor, ref monitorInfo) &&
+                    monitorInfo.rcWork.Width > 0 &&
+                    monitorInfo.rcWork.Height > 0)
+                {
+                    Win32Native.RECT work = AdjustMaximizedRectForAutoHideTaskbar(monitorInfo.rcMonitor, monitorInfo.rcWork);
+                    mmi.ptMaxPosition.X = work.Left - monitorInfo.rcMonitor.Left;
+                    mmi.ptMaxPosition.Y = work.Top - monitorInfo.rcMonitor.Top;
+                    mmi.ptMaxSize.X = Math.Max(1, work.Width);
+                    mmi.ptMaxSize.Y = Math.Max(1, work.Height);
+                }
+            }
+        }
+
         Marshal.StructureToPtr(mmi, lParam, false);
+    }
+
+    private static bool TryGetInitialCenterWorkArea(IntPtr ownerHandle, out Win32Native.RECT workArea)
+    {
+        workArea = default;
+        if (!PlatformInfo.IsWindows)
+            return false;
+
+        try
+        {
+            IntPtr monitor = IntPtr.Zero;
+            if (ownerHandle != IntPtr.Zero && Win32Native.IsWindow(ownerHandle))
+            {
+                monitor = Win32Native.MonitorFromWindow(ownerHandle, Win32Native.MONITOR_DEFAULTTONEAREST);
+            }
+
+            if (monitor == IntPtr.Zero && Win32Native.GetCursorPos(out Win32Native.POINT cursorPt))
+            {
+                monitor = Win32Native.MonitorFromPoint(cursorPt, Win32Native.MONITOR_DEFAULTTONEAREST);
+            }
+
+            if (monitor != IntPtr.Zero)
+            {
+                var info = new Win32Native.MONITORINFO
+                {
+                    cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.MONITORINFO))
+                };
+                if (Win32Native.GetMonitorInfoW(monitor, ref info) &&
+                    info.rcWork.Width > 0 &&
+                    info.rcWork.Height > 0)
+                {
+                    workArea = info.rcWork;
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore monitor query failures on headless sessions.
+        }
+
+        return false;
+    }
+
+    private static Win32Native.RECT AdjustMaximizedRectForAutoHideTaskbar(
+        Win32Native.RECT monitorRect,
+        Win32Native.RECT workRect)
+    {
+        // Auto-hide taskbars leave rcWork == rcMonitor; inset the taskbar edge by 2px so hovering the edge
+        // reveals the auto-hide taskbar instead of treating the maximized borderless window as exclusive fullscreen.
+        if (workRect.Left != monitorRect.Left ||
+            workRect.Top != monitorRect.Top ||
+            workRect.Right != monitorRect.Right ||
+            workRect.Bottom != monitorRect.Bottom)
+        {
+            return workRect;
+        }
+
+        if (!PlatformInfo.IsWindows)
+            return workRect;
+
+        try
+        {
+            var stateData = new Win32Native.APPBARDATA
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.APPBARDATA))
+            };
+            ulong state = Win32Native.SHAppBarMessage(Win32Native.ABM_GETSTATE, ref stateData).ToUInt64();
+            if ((state & Win32Native.ABS_AUTOHIDE) == 0)
+                return workRect;
+
+            var posData = new Win32Native.APPBARDATA
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.APPBARDATA))
+            };
+            if (Win32Native.SHAppBarMessage(Win32Native.ABM_GETTASKBARPOS, ref posData) == UIntPtr.Zero)
+                return workRect;
+
+            Win32Native.RECT tb = posData.rc;
+            bool sameMonitor =
+                tb.Right >= monitorRect.Left &&
+                tb.Left <= monitorRect.Right &&
+                tb.Bottom >= monitorRect.Top &&
+                tb.Top <= monitorRect.Bottom;
+
+            if (!sameMonitor)
+                sameMonitor = HasSecondaryTaskbarOnMonitor(monitorRect);
+
+            if (!sameMonitor)
+                return workRect;
+
+            const int autoHideInsetPx = 2;
+            switch (posData.uEdge)
+            {
+                case Win32Native.ABE_LEFT:
+                    workRect.Left += autoHideInsetPx;
+                    break;
+                case Win32Native.ABE_TOP:
+                    workRect.Top += autoHideInsetPx;
+                    break;
+                case Win32Native.ABE_RIGHT:
+                    workRect.Right -= autoHideInsetPx;
+                    break;
+                case Win32Native.ABE_BOTTOM:
+                default:
+                    workRect.Bottom -= autoHideInsetPx;
+                    break;
+            }
+        }
+        catch
+        {
+            // Ignore shell query failures in restricted or headless sessions.
+        }
+
+        return workRect;
+    }
+
+    private static bool HasSecondaryTaskbarOnMonitor(Win32Native.RECT monitorRect)
+    {
+        IntPtr secondary = IntPtr.Zero;
+        for (int i = 0; i < 16; i++)
+        {
+            secondary = Win32Native.FindWindowExW(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null);
+            if (secondary == IntPtr.Zero)
+                break;
+
+            if (Win32Native.GetWindowRect(secondary, out Win32Native.RECT trayRc) &&
+                trayRc.Right >= monitorRect.Left &&
+                trayRc.Left <= monitorRect.Right &&
+                trayRc.Bottom >= monitorRect.Top &&
+                trayRc.Top <= monitorRect.Bottom)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void HandlePointerButtonDown(IntPtr hWnd, MacPointerButton button, IntPtr lParam, bool isDoubleClick)
     {
         int buttonBit = GetButtonMask(button);
         if (_pressedButtonMask == 0)
+        {
             Win32Native.SetCapture(hWnd);
+            _hasPointerCapture = true;
+        }
         _pressedButtonMask |= buttonBit;
 
         MacPoint pos = ExtractClientDipPoint(lParam);
@@ -1598,13 +2179,44 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     private void HandlePointerButtonUp(MacPointerButton button, IntPtr lParam)
     {
         int buttonBit = GetButtonMask(button);
-        bool hadCapture = _pressedButtonMask != 0;
+        bool hadCapture = _pressedButtonMask != 0 || _hasPointerCapture;
         _pressedButtonMask &= ~buttonBit;
         if (hadCapture && _pressedButtonMask == 0)
-            Win32Native.ReleaseCapture();
+        {
+            _hasPointerCapture = false;
+            _releasingCaptureInternally = true;
+            try
+            {
+                Win32Native.ReleaseCapture();
+            }
+            finally
+            {
+                _releasingCaptureInternally = false;
+            }
+        }
 
         MacPoint pos = ExtractClientDipPoint(lParam);
         PointerReleased?.Invoke(new MacPointerEventArgs(pos, button, Win32Native.GetCurrentKeyModifiers(), 1));
+    }
+
+    private MacPointerButton ResolveActivePointerButton(IntPtr wParam)
+    {
+        int mk = unchecked((int)(wParam.ToInt64() & 0xFFFFL));
+        if ((mk & Win32Native.MK_LBUTTON) != 0)
+            return MacPointerButton.Left;
+        if ((mk & Win32Native.MK_RBUTTON) != 0)
+            return MacPointerButton.Right;
+        if ((mk & Win32Native.MK_MBUTTON) != 0)
+            return MacPointerButton.Middle;
+
+        if ((_pressedButtonMask & (1 << 0)) != 0)
+            return MacPointerButton.Left;
+        if ((_pressedButtonMask & (1 << 1)) != 0)
+            return MacPointerButton.Right;
+        if ((_pressedButtonMask & (1 << 2)) != 0)
+            return MacPointerButton.Middle;
+
+        return MacPointerButton.None;
     }
 
     private int ResolveClickCount(MacPointerButton button, MacPoint pos, bool isDoubleClick)
@@ -1951,10 +2563,19 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 {
                     if (!_disposed && _hwnd != IntPtr.Zero)
                     {
-                        Win32Native.ShowWindow(_hwnd, restoreShowCmd);
-                        Win32Native.SetForegroundWindow(_hwnd);
-                        restoredRealWindow = true;
-                        RenderNow();
+                        bool cloaked = Win32Native.TrySetWindowCloaked(_hwnd, true);
+                        try
+                        {
+                            Win32Native.ShowWindow(_hwnd, restoreShowCmd);
+                            Win32Native.SetForegroundWindow(_hwnd);
+                            restoredRealWindow = true;
+                            RenderNow();
+                        }
+                        finally
+                        {
+                            if (cloaked && _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+                                Win32Native.TrySetWindowCloaked(_hwnd, false);
+                        }
                     }
                 },
                 meshCols: _meshColumns,
@@ -2044,6 +2665,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             roundedCorners: !targetMaximized);
 
         _isPlayingTransition = true;
+        bool cloakedForTransition = false;
         bool hiddenForTransition = false;
 
         try
@@ -2062,8 +2684,15 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 {
                     if (!_disposed && _hwnd != IntPtr.Zero)
                     {
-                        Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
-                        hiddenForTransition = true;
+                        if (Win32Native.TrySetWindowCloaked(_hwnd, true))
+                        {
+                            cloakedForTransition = true;
+                        }
+                        else
+                        {
+                            Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
+                            hiddenForTransition = true;
+                        }
                     }
                 },
                 onCompleted: () =>
@@ -2073,31 +2702,52 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                         Win32Native.ShowWindow(
                             _hwnd,
                             targetMaximized ? Win32Native.SW_SHOWMAXIMIZED : Win32Native.SW_RESTORE);
-                        Win32Native.SetForegroundWindow(_hwnd);
                         UpdateClientMetrics();
-                        _presenter?.Resize(_pixelWidth, _pixelHeight);
+                        if (!_presenterDisposed)
+                            _presenter?.Resize(_pixelWidth, _pixelHeight);
                         Resized?.Invoke(ClientSize);
                         RenderNow();
-                        hiddenForTransition = false;
+
+                        if (cloakedForTransition)
+                        {
+                            Win32Native.TrySetWindowCloaked(_hwnd, false);
+                            cloakedForTransition = false;
+                        }
+
+                        if (hiddenForTransition)
+                        {
+                            Win32Native.SetForegroundWindow(_hwnd);
+                            hiddenForTransition = false;
+                        }
                     }
                 },
                 sourceHwnd: _hwnd);
         }
         finally
         {
-            if (hiddenForTransition && !_disposed && _hwnd != IntPtr.Zero)
+            if ((cloakedForTransition || hiddenForTransition) && !_disposed && _hwnd != IntPtr.Zero)
             {
                 Win32Native.ShowWindow(
                     _hwnd,
                     targetMaximized ? Win32Native.SW_SHOWMAXIMIZED : Win32Native.SW_RESTORE);
-                Win32Native.SetForegroundWindow(_hwnd);
                 UpdateClientMetrics();
-                _presenter?.Resize(_pixelWidth, _pixelHeight);
+                if (!_presenterDisposed)
+                    _presenter?.Resize(_pixelWidth, _pixelHeight);
                 Resized?.Invoke(ClientSize);
                 RenderNow();
+
+                if (cloakedForTransition && Win32Native.IsWindow(_hwnd))
+                    Win32Native.TrySetWindowCloaked(_hwnd, false);
+                if (hiddenForTransition)
+                    Win32Native.SetForegroundWindow(_hwnd);
+            }
+            else if (cloakedForTransition && _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+            {
+                Win32Native.TrySetWindowCloaked(_hwnd, false);
             }
 
-            Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
+            if (_hwnd != IntPtr.Zero)
+                Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
             _isPlayingTransition = false;
             Invalidate();
         }
@@ -2126,11 +2776,12 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 monitorInfo.rcWork.Width > 0 &&
                 monitorInfo.rcWork.Height > 0)
             {
+                Win32Native.RECT effectiveWork = AdjustMaximizedRectForAutoHideTaskbar(monitorInfo.rcMonitor, monitorInfo.rcWork);
                 workRect = new MacRect(
-                    monitorInfo.rcWork.Left,
-                    monitorInfo.rcWork.Top,
-                    monitorInfo.rcWork.Width,
-                    monitorInfo.rcWork.Height);
+                    effectiveWork.Left,
+                    effectiveWork.Top,
+                    effectiveWork.Width,
+                    effectiveWork.Height);
                 return true;
             }
         }
@@ -2247,11 +2898,15 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     private static unsafe IntPtr CreateHIconFromBitmap(SKBitmap source, int width, int height)
     {
-        var targetInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
-        using var resized = new SKBitmap(targetInfo);
-        using (var canvas = new SKCanvas(resized))
+        // Skia can only rasterize into Premul/Opaque targets (drawing into an Unpremul bitmap produces a blank canvas).
+        var premulInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using SKSurface? surface = SKSurface.Create(premulInfo);
+        if (surface == null)
+            return IntPtr.Zero;
+
         using (SKImage sourceImage = SKImage.FromBitmap(source))
         {
+            SKCanvas canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
             canvas.DrawImage(
                 sourceImage,
@@ -2260,11 +2915,14 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             canvas.Flush();
         }
 
+        surface.Flush();
+
         IntPtr hColor = IntPtr.Zero;
         IntPtr hMask = IntPtr.Zero;
 
         try
         {
+            int rowBytes = checked(width * 4);
             var bmi = new Win32Native.BITMAPINFO
             {
                 bmiHeader = new Win32Native.BITMAPINFOHEADER
@@ -2275,7 +2933,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                     biPlanes = 1,
                     biBitCount = 32,
                     biCompression = Win32Native.BI_RGB,
-                    biSizeImage = (uint)(width * height * 4)
+                    biSizeImage = unchecked((uint)(rowBytes * height))
                 }
             };
 
@@ -2290,10 +2948,24 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             if (hColor == IntPtr.Zero || dibBits == IntPtr.Zero)
                 return IntPtr.Zero;
 
-            long byteCount = (long)width * height * 4;
-            Buffer.MemoryCopy(resized.GetPixels().ToPointer(), dibBits.ToPointer(), byteCount, byteCount);
+            // Convert scaled Premul pixels to straight (Unpremul) 32bpp BGRA directly into the DIB section
+            // expected by Windows CreateIconIndirect, falling back to Premul if conversion is unavailable.
+            var unpremulInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+            if (!surface.ReadPixels(unpremulInfo, dibBits, rowBytes, 0, 0) &&
+                !surface.ReadPixels(premulInfo, dibBits, rowBytes, 0, 0))
+            {
+                return IntPtr.Zero;
+            }
 
-            hMask = Win32Native.CreateBitmap(width, height, 1, 1, IntPtr.Zero);
+            // Provide a strictly zero-initialized 1bpp AND mask (16-bit word-aligned scanlines per Win32 CreateBitmap)
+            // instead of IntPtr.Zero so uninitialized kernel memory never punches holes in the icon.
+            int maskStrideBytes = ((width + 15) / 16) * 2;
+            byte[] maskBytes = new byte[checked(maskStrideBytes * height)];
+            fixed (byte* maskPtr = maskBytes)
+            {
+                hMask = Win32Native.CreateBitmap(width, height, 1, 1, (IntPtr)maskPtr);
+            }
+
             if (hMask == IntPtr.Zero)
                 return IntPtr.Zero;
 
@@ -2375,6 +3047,9 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
 
     private void ReleaseTaskbarList3()
     {
+        if (Environment.CurrentManagedThreadId != _uiThreadId)
+            return;
+
         if (_taskbarList3Ptr != IntPtr.Zero)
         {
             IntPtr ptr = _taskbarList3Ptr;

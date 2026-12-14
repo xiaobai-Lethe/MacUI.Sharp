@@ -542,6 +542,7 @@ public sealed class MacAppBuilder
         }
 
         IPlatformWindow? window = null;
+        MacWindowRoot? root = null;
         IDisposable? configBinding = null;
         IDisposable? uiContextBinding = null;
 
@@ -588,8 +589,9 @@ public sealed class MacAppBuilder
             window = host.CreateWindow(windowOptions, platformOptions);
             MacDispatcher.Bind(host);
             MacWindowManager.BindHost(host);
+            MacWindowManager.SetDefaultPlatformOptions(platformOptions);
 
-            MacWindowRoot root = BuildRootInternal(
+            root = BuildRootInternal(
                 window,
                 host,
                 out configBinding,
@@ -615,6 +617,7 @@ public sealed class MacAppBuilder
         {
             MacWindowManager.CloseAll();
             MacWindowManager.UnbindHost();
+            root?.DetachPlatformWindow();
             MacDispatcher.CancelAll();
             MacDispatcher.Unbind();
             uiContextBinding?.Dispose();

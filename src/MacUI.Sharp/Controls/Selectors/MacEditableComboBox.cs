@@ -784,9 +784,7 @@ public class MacEditableComboBox : MacElement
                 }
                 else if (IsFocused)
                 {
-                    IsFocused = false;
-                    OnFocusChanged(false);
-                    InvalidateVisual();
+                    MacInputHelpers.ClearFocusOnce(this);
                 }
                 e.Handled = true;
                 break;
@@ -794,10 +792,14 @@ public class MacEditableComboBox : MacElement
             case MacKey.Backspace:
                 if (_caretIndex > 0 && _text.Length > 0)
                 {
-                    int removeAt = _caretIndex - 1;
-                    string next = _text.Remove(removeAt, 1);
-                    _caretIndex = removeAt;
-                    SetTextInternal(next, fromUserEdit: true, explicitSelection: null, hasExplicitSelection: false);
+                    int removeAt = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
+                    int removeLen = _caretIndex - removeAt;
+                    if (removeLen > 0)
+                    {
+                        string next = _text.Remove(removeAt, removeLen);
+                        _caretIndex = removeAt;
+                        SetTextInternal(next, fromUserEdit: true, explicitSelection: null, hasExplicitSelection: false);
+                    }
                 }
                 e.Handled = true;
                 break;
@@ -805,19 +807,24 @@ public class MacEditableComboBox : MacElement
             case MacKey.Delete:
                 if (_caretIndex < _text.Length)
                 {
-                    string next = _text.Remove(_caretIndex, 1);
-                    SetTextInternal(next, fromUserEdit: true, explicitSelection: null, hasExplicitSelection: false);
+                    int nextIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
+                    int removeLen = nextIndex - _caretIndex;
+                    if (removeLen > 0)
+                    {
+                        string next = _text.Remove(_caretIndex, removeLen);
+                        SetTextInternal(next, fromUserEdit: true, explicitSelection: null, hasExplicitSelection: false);
+                    }
                 }
                 e.Handled = true;
                 break;
 
             case MacKey.Left:
-                CaretIndex = Math.Max(0, _caretIndex - 1);
+                CaretIndex = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
                 e.Handled = true;
                 break;
 
             case MacKey.Right:
-                CaretIndex = Math.Min(_text.Length, _caretIndex + 1);
+                CaretIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
                 e.Handled = true;
                 break;
 
@@ -847,6 +854,8 @@ public class MacEditableComboBox : MacElement
 
         InvalidateVisual();
     }
+
+    public override bool IsAcceptingTextInput => IsEnabled;
 
     public override bool HasActiveAnimation => (IsFocused && IsEnabled) || base.HasActiveAnimation;
 

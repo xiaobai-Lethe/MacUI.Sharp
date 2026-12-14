@@ -9,10 +9,11 @@ using MacUI.Sharp.Theme;
 namespace MacUI.Sharp.Linux;
 
 /// <summary>
-/// Native Linux Wayland desktop window implementing <see cref="IPlatformWindow"/> with
-/// per-pixel ARGB8888 transparency, <see cref="SkiaSurfaceHost"/> frame rendering
-/// (<see cref="RenderBackendType.WaylandShm"/> / <see cref="RenderBackendType.WaylandEgl"/>),
+/// Offscreen Linux Wayland desktop window implementing <see cref="IPlatformWindow"/> with
+/// per-pixel ARGB8888 transparency, CPU <see cref="SkiaSurfaceHost"/> software rendering,
 /// cancellable closing, file-drop URI decoding, system dark-mode notifications, and AT-SPI2 accessibility bridging.
+/// Note: native Wayland interactive surface presentation (<c>wl_surface</c> / <c>xdg_wm_base</c> / <c>wl_seat</c>)
+/// is not yet bound, so this window honestly reports <see cref="RenderBackendType.Software"/>.
 /// </summary>
 public sealed class WaylandWindow : IPlatformWindow, IPerformanceWindowCapability
 {
@@ -775,7 +776,10 @@ public sealed class WaylandWindow : IPlatformWindow, IPerformanceWindowCapabilit
         out string selectedDescription)
     {
         IReadOnlyList<RenderBackendType> candidates = GetDefaultBackendOrder(options);
-        var attempts = new List<BackendAttemptRecord>(candidates.Count);
+        var attempts = new List<BackendAttemptRecord>(candidates.Count + 1);
+        string softwareDesc = display != IntPtr.Zero
+            ? "Skia Offscreen Software Raster (ARGB8888; native Wayland wl_surface/xdg_wm_base protocol not yet bound)"
+            : "Skia Offscreen Software Surface (ARGB8888, Offline; native Wayland wl_surface/xdg_wm_base protocol not yet bound)";
 
         for (int i = 0; i < candidates.Count; i++)
         {
@@ -783,22 +787,24 @@ public sealed class WaylandWindow : IPlatformWindow, IPerformanceWindowCapabilit
             switch (candidate)
             {
                 case RenderBackendType.WaylandEgl:
-                    if (display != IntPtr.Zero && WaylandNative.IsWaylandEglAvailable())
+                {
+                    string eglReason;
+                    if (display == IntPtr.Zero)
                     {
-                        string eglDesc = "Skia Wayland EGL / ARGB8888 Surface (libwayland-egl.so.1)";
-                        attempts.Add(new BackendAttemptRecord(RenderBackendType.WaylandEgl, true, eglDesc));
-                        selectedBackend = RenderBackendType.WaylandEgl;
-                        selectedDescription = eglDesc;
-                        return new BackendSelectionResult(selectedBackend, selectedDescription, attempts);
+                        eglReason = "Wayland EGL requires an active wl_display connection and native wl_surface/xdg_wm_base/wl_egl_window protocol bindings (not yet bound); falling back to Software.";
+                    }
+                    else if (WaylandNative.IsWaylandEglAvailable())
+                    {
+                        eglReason = "libwayland-egl.so.1 detected, but native Wayland wl_surface/xdg_wm_base/wl_egl_window surface protocol is not yet bound; backing surface is CPU Software.";
+                    }
+                    else
+                    {
+                        eglReason = "libwayland-egl.so.1 or libEGL.so.1 unavailable and native Wayland wl_surface protocol is not yet bound; falling back to Software.";
                     }
 
-                    attempts.Add(new BackendAttemptRecord(
-                        RenderBackendType.WaylandEgl,
-                        false,
-                        display == IntPtr.Zero
-                            ? "Wayland EGL requires an active wl_display connection; falling back to Wayland SHM."
-                            : "libwayland-egl.so.1 or libEGL.so.1 unavailable; falling back to Wayland SHM."));
+                    attempts.Add(new BackendAttemptRecord(RenderBackendType.WaylandEgl, false, eglReason));
                     break;
+                }
 
                 case RenderBackendType.Vulkan:
                 {
@@ -811,14 +817,19 @@ public sealed class WaylandWindow : IPlatformWindow, IPerformanceWindowCapabilit
                 }
 
                 case RenderBackendType.WaylandShm:
+                {
+                    string shmReason = display != IntPtr.Zero
+                        ? "Native Wayland wl_shm/wl_surface/xdg_wm_base compositor presentation is not yet bound; backing surface is offscreen CPU Software."
+                        : "Wayland SHM requires an active wl_display connection and bound wl_shm/wl_surface protocol; falling back to offscreen Software.";
+                    attempts.Add(new BackendAttemptRecord(RenderBackendType.WaylandShm, false, shmReason));
+                    break;
+                }
+
                 case RenderBackendType.Software:
                 {
-                    string shmDesc = display != IntPtr.Zero
-                        ? "Skia Wayland SHM Raster (ARGB8888)"
-                        : "Skia Wayland SHM Software Surface (ARGB8888, Offline)";
-                    attempts.Add(new BackendAttemptRecord(RenderBackendType.WaylandShm, true, shmDesc));
-                    selectedBackend = RenderBackendType.WaylandShm;
-                    selectedDescription = shmDesc;
+                    attempts.Add(new BackendAttemptRecord(RenderBackendType.Software, true, softwareDesc));
+                    selectedBackend = RenderBackendType.Software;
+                    selectedDescription = softwareDesc;
                     return new BackendSelectionResult(selectedBackend, selectedDescription, attempts);
                 }
 
@@ -831,10 +842,9 @@ public sealed class WaylandWindow : IPlatformWindow, IPerformanceWindowCapabilit
             }
         }
 
-        const string fallbackDesc = "Skia Wayland SHM Raster (ARGB8888)";
-        attempts.Add(new BackendAttemptRecord(RenderBackendType.WaylandShm, true, fallbackDesc));
-        selectedBackend = RenderBackendType.WaylandShm;
-        selectedDescription = fallbackDesc;
+        attempts.Add(new BackendAttemptRecord(RenderBackendType.Software, true, softwareDesc));
+        selectedBackend = RenderBackendType.Software;
+        selectedDescription = softwareDesc;
         return new BackendSelectionResult(selectedBackend, selectedDescription, attempts);
     }
 }

@@ -12,6 +12,7 @@ public sealed class PointerRouter
 {
     private readonly List<MacElement> _hoveredChain = new();
     private MacElement? _pressedElement;
+    private int _captureGeneration;
 
     /// <summary>
     /// Innermost element currently under the pointer.
@@ -34,6 +35,56 @@ public sealed class PointerRouter
     public event Action<MacCursorType>? CursorChanged;
 
     /// <summary>
+    /// Forcefully cancels active pointer capture and pressed state (for example when OS capture is lost,
+    /// a modal overlay opens, or the captured element is detached or disabled), clears hover states,
+    /// and resets the cursor to <see cref="MacCursorType.Arrow"/>.
+    /// </summary>
+    public void CancelCapture()
+    {
+        _captureGeneration++;
+
+        MacElement? captured = CapturedElement;
+        MacElement? pressed = _pressedElement;
+
+        CapturedElement = null;
+        _pressedElement = null;
+
+        if (pressed != null)
+        {
+            if (pressed.IsPressed)
+                pressed.IsPressed = false;
+            pressed.InvalidateVisual();
+        }
+
+        if (captured != null && !ReferenceEquals(captured, pressed))
+        {
+            if (captured.IsPressed)
+                captured.IsPressed = false;
+            captured.InvalidateVisual();
+        }
+
+        if (_hoveredChain.Count > 0 || HoveredElement != null)
+        {
+            var exitArgs = new MacPointerEventArgs(new MacPoint(-1f, -1f));
+            for (int i = 0; i < _hoveredChain.Count; i++)
+            {
+                MacElement elem = _hoveredChain[i];
+                if (elem.IsHovered)
+                {
+                    elem.IsHovered = false;
+                    elem.OnPointerExited(exitArgs);
+                    elem.InvalidateVisual();
+                }
+            }
+
+            _hoveredChain.Clear();
+            HoveredElement = null;
+        }
+
+        SetCursor(MacCursorType.Arrow);
+    }
+
+    /// <summary>
     /// Routes a pointer move event, updating hover enter/exit states and cursor type.
     /// </summary>
     public void RouteMove(MacElement root, MacPointerEventArgs args)
@@ -43,12 +94,28 @@ public sealed class PointerRouter
         if (args == null)
             throw new ArgumentNullException(nameof(args));
 
+        if (CapturedElement != null &&
+            (!IsAttachedToRoot(CapturedElement, root) || !IsEffectivelyEnabled(CapturedElement)))
+        {
+            CancelCapture();
+        }
+
         MacElement? hit = CapturedElement ?? root.HitTest(args.Position);
         UpdateHoverChain(hit, args);
 
         if (CapturedElement != null)
         {
             CapturedElement.OnPointerMoved(args);
+            if (CapturedElement != null &&
+                (!IsAttachedToRoot(CapturedElement, root) || !IsEffectivelyEnabled(CapturedElement)))
+            {
+                CancelCapture();
+                MacElement? refreshedHit = root.HitTest(args.Position);
+                UpdateHoverChain(refreshedHit, args);
+                UpdateCursor(refreshedHit);
+                return;
+            }
+
             UpdateCursor(CapturedElement);
             return;
         }
@@ -56,7 +123,7 @@ public sealed class PointerRouter
         MacElement? current = hit;
         while (current != null && !args.Handled)
         {
-            if (current.IsEnabled)
+            if (IsEffectivelyEnabled(current))
                 current.OnPointerMoved(args);
             current = current.Parent;
         }
@@ -82,6 +149,12 @@ public sealed class PointerRouter
         if (args == null)
             throw new ArgumentNullException(nameof(args));
 
+        if (CapturedElement != null &&
+            (!IsAttachedToRoot(CapturedElement, root) || !IsEffectivelyEnabled(CapturedElement)))
+        {
+            CancelCapture();
+        }
+
         MacElement? hit = root.HitTest(args.Position);
         UpdateHoverChain(hit, args);
 
@@ -93,16 +166,24 @@ public sealed class PointerRouter
 
         if (hit == null)
         {
+            if (_pressedElement != null)
+            {
+                _pressedElement.IsPressed = false;
+                _pressedElement.InvalidateVisual();
+                _pressedElement = null;
+            }
+
             CapturedElement = null;
-            _pressedElement = null;
+            UpdateCursor(null);
             return;
         }
 
+        int captureGeneration = _captureGeneration;
         MacElement? handler = null;
         MacElement? current = hit;
         while (current != null && !args.Handled)
         {
-            if (current.IsEnabled)
+            if (IsEffectivelyEnabled(current))
             {
                 current.IsPressed = true;
                 current.InvalidateVisual();
@@ -121,11 +202,35 @@ public sealed class PointerRouter
             current = current.Parent;
         }
 
+        if (_captureGeneration != captureGeneration)
+        {
+            if (handler != null && handler.IsPressed)
+            {
+                handler.IsPressed = false;
+                handler.InvalidateVisual();
+            }
+
+            return;
+        }
+
         if (handler == null && IsEffectivelyEnabled(hit))
         {
             handler = hit;
             handler.IsPressed = true;
             handler.InvalidateVisual();
+        }
+
+        if (_pressedElement != null && !ReferenceEquals(_pressedElement, handler))
+        {
+            _pressedElement.IsPressed = false;
+            _pressedElement.InvalidateVisual();
+        }
+
+        if (handler != null && (!IsAttachedToRoot(handler, root) || !IsEffectivelyEnabled(handler)))
+        {
+            handler.IsPressed = false;
+            handler.InvalidateVisual();
+            handler = null;
         }
 
         _pressedElement = handler;
@@ -143,6 +248,16 @@ public sealed class PointerRouter
         if (args == null)
             throw new ArgumentNullException(nameof(args));
 
+        if (CapturedElement != null &&
+            (!IsAttachedToRoot(CapturedElement, root) || !IsEffectivelyEnabled(CapturedElement)))
+        {
+            CancelCapture();
+            MacElement? postCancelHit = root.HitTest(args.Position);
+            UpdateHoverChain(postCancelHit, args);
+            UpdateCursor(postCancelHit);
+            return;
+        }
+
         MacElement? captured = CapturedElement;
         MacElement? pressed = _pressedElement;
 
@@ -159,7 +274,7 @@ public sealed class PointerRouter
         MacElement? current = target;
         while (current != null && !args.Handled)
         {
-            if (current.IsEnabled)
+            if (IsEffectivelyEnabled(current))
                 current.OnPointerReleased(args);
             current = current.Parent;
         }
@@ -204,7 +319,7 @@ public sealed class PointerRouter
         MacElement? current = root.HitTest(args.Position);
         while (current != null && !args.Handled)
         {
-            if (current.IsEnabled)
+            if (IsEffectivelyEnabled(current))
                 current.OnScrollWheel(args);
             current = current.Parent;
         }
@@ -216,7 +331,7 @@ public sealed class PointerRouter
         MacElement? current = hit;
         while (current != null)
         {
-            if (current.IsEnabled)
+            if (IsEffectivelyEnabled(current))
                 newChain.Add(current);
             current = current.Parent;
         }
@@ -245,7 +360,7 @@ public sealed class PointerRouter
 
         _hoveredChain.Clear();
         _hoveredChain.AddRange(newChain);
-        HoveredElement = hit;
+        HoveredElement = newChain.Count > 0 ? newChain[0] : null;
     }
 
     private void UpdateCursor(MacElement? target)
@@ -254,7 +369,7 @@ public sealed class PointerRouter
         MacElement? current = target;
         while (current != null)
         {
-            if (current.IsEnabled && current.Cursor != MacCursorType.Arrow)
+            if (IsEffectivelyEnabled(current) && current.Cursor != MacCursorType.Arrow)
             {
                 resolved = current.Cursor;
                 break;
@@ -288,16 +403,18 @@ public sealed class PointerRouter
         return null;
     }
 
-    private static bool IsEffectivelyEnabled(MacElement element)
+    private static bool IsEffectivelyEnabled(MacElement element) => element.IsEffectivelyEnabled;
+
+    private static bool IsAttachedToRoot(MacElement element, MacElement root)
     {
         MacElement? current = element;
         while (current != null)
         {
-            if (!current.IsVisible || !current.IsEnabled)
-                return false;
+            if (ReferenceEquals(current, root))
+                return true;
             current = current.Parent;
         }
 
-        return true;
+        return false;
     }
 }

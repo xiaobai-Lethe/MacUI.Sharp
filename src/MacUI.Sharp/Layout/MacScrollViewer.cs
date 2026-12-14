@@ -2,6 +2,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Layout;
@@ -37,6 +38,7 @@ public class MacScrollViewer : MacElement
     private float _contentExtentWidth;
     private float _contentExtentHeight;
     private bool _syncingScrollBars;
+    private bool _suppressChildLayoutInvalidation;
 
     public event Action<float>? Scrolled;
     public event Action<float, float>? ScrollOffsetChanged;
@@ -177,9 +179,33 @@ public class MacScrollViewer : MacElement
         Math.Abs(_targetScrollOffsetY - _scrollOffsetY) > SmoothSnapEpsilon;
 
     private bool ShouldUseSmoothScrolling =>
-        _smoothScrolling && (_smoothScrollingExplicit || _hasReceivedAnimationTick || MacWindowRoot.FindFor(this) != null);
+        _smoothScrolling &&
+        !MacConfig.ReduceMotion &&
+        MacConfig.AnimationEnabled &&
+        (_smoothScrollingExplicit || _hasReceivedAnimationTick || MacWindowRoot.FindFor(this) != null);
 
     public override bool HasActiveAnimation => IsSmoothScrollActive;
+
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
 
     /// <summary>
     /// Scrolls vertically to <paramref name="offsetY"/>, clamped within <c>[0, MaxScrollOffsetY]</c>.
@@ -209,7 +235,7 @@ public class MacScrollViewer : MacElement
         float clampedX = _horizontalScrollEnabled ? MathHelper.Clamp(offsetX, 0f, _maxScrollOffsetX) : 0f;
         float clampedY = _verticalScrollEnabled ? MathHelper.Clamp(offsetY, 0f, _maxScrollOffsetY) : 0f;
 
-        if (!_smoothScrolling)
+        if (!_smoothScrolling || MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
         {
             ScrollTo(clampedX, clampedY);
             return;
@@ -250,20 +276,52 @@ public class MacScrollViewer : MacElement
 
         if (ShouldUseSmoothScrolling)
         {
+            bool consumedX = false;
+            bool consumedY = false;
+
             if (canScrollX)
             {
-                _targetScrollOffsetX = MathHelper.Clamp(_targetScrollOffsetX - deltaX * WheelStep, 0f, _maxScrollOffsetX);
-                _horizontalScrollBar.WakeOverlay();
+                float prevTargetX = _targetScrollOffsetX;
+                float nextTargetX = MathHelper.Clamp(_targetScrollOffsetX - deltaX * WheelStep, 0f, _maxScrollOffsetX);
+                bool targetChangedX = !MathHelper.Approximately(prevTargetX, nextTargetX);
+                bool momentumActiveX = Math.Abs(_targetScrollOffsetX - _scrollOffsetX) > SmoothSnapEpsilon;
+
+                if (targetChangedX)
+                {
+                    _targetScrollOffsetX = nextTargetX;
+                    _horizontalScrollBar.WakeOverlay();
+                    consumedX = true;
+                }
+                else if (momentumActiveX)
+                {
+                    consumedX = true;
+                }
             }
 
             if (canScrollY)
             {
-                _targetScrollOffsetY = MathHelper.Clamp(_targetScrollOffsetY - deltaY * WheelStep, 0f, _maxScrollOffsetY);
-                _scrollBar.WakeOverlay();
+                float prevTargetY = _targetScrollOffsetY;
+                float nextTargetY = MathHelper.Clamp(_targetScrollOffsetY - deltaY * WheelStep, 0f, _maxScrollOffsetY);
+                bool targetChangedY = !MathHelper.Approximately(prevTargetY, nextTargetY);
+                bool momentumActiveY = Math.Abs(_targetScrollOffsetY - _scrollOffsetY) > SmoothSnapEpsilon;
+
+                if (targetChangedY)
+                {
+                    _targetScrollOffsetY = nextTargetY;
+                    _scrollBar.WakeOverlay();
+                    consumedY = true;
+                }
+                else if (momentumActiveY)
+                {
+                    consumedY = true;
+                }
             }
 
-            InvalidateVisual();
-            e.Handled = true;
+            if (consumedX || consumedY)
+            {
+                InvalidateVisual();
+                e.Handled = true;
+            }
             return;
         }
 
@@ -273,13 +331,10 @@ public class MacScrollViewer : MacElement
         float nextY = canScrollY ? _scrollOffsetY - deltaY * WheelStep : _scrollOffsetY;
         ScrollTo(nextX, nextY);
 
-        if (canScrollX) _horizontalScrollBar.WakeOverlay();
-        if (canScrollY) _scrollBar.WakeOverlay();
+        bool changedX = !MathHelper.Approximately(beforeX, _scrollOffsetX);
+        bool changedY = !MathHelper.Approximately(beforeY, _scrollOffsetY);
 
-        if (!MathHelper.Approximately(beforeX, _scrollOffsetX) ||
-            !MathHelper.Approximately(beforeY, _scrollOffsetY) ||
-            Math.Abs(deltaX) > 0.001f ||
-            Math.Abs(deltaY) > 0.001f)
+        if (changedX || changedY)
         {
             e.Handled = true;
         }
@@ -294,6 +349,12 @@ public class MacScrollViewer : MacElement
 
         if (!IsSmoothScrollActive)
             return;
+
+        if (MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
+        {
+            SnapSmoothScrollToTarget();
+            return;
+        }
 
         float dt = (float)Math.Min(deltaTime, 0.1);
         float alpha = 1f - (float)Math.Exp(-14.0 * dt);
@@ -410,6 +471,7 @@ public class MacScrollViewer : MacElement
 
         ArrangeContent(bounds);
 
+        _suppressChildLayoutInvalidation = true;
         _syncingScrollBars = true;
         try
         {
@@ -420,31 +482,38 @@ public class MacScrollViewer : MacElement
             _horizontalScrollBar.ViewportSize = inner.Width;
             _horizontalScrollBar.ExtentSize = _horizontalScrollEnabled ? _contentExtentWidth : inner.Width;
             _horizontalScrollBar.Offset = _scrollOffsetX;
+
+            bool verticalVisible = _verticalScrollEnabled && _showScrollBar && _scrollBar.CanScroll;
+            bool horizontalVisible = _horizontalScrollEnabled && ShowHorizontalScrollBar && _horizontalScrollBar.CanScroll;
+
+            _scrollBar.IsVisible = verticalVisible;
+            _horizontalScrollBar.IsVisible = horizontalVisible;
+
+            float cornerClearance = (verticalVisible && horizontalVisible) ? 12f : 0f;
+
+            var vBarRect = new MacRect(
+                bounds.Right - 11f,
+                bounds.Top + 3f,
+                10f,
+                Math.Max(0f, bounds.Height - 6f - cornerClearance));
+            if (verticalVisible && _scrollBar.IsMeasureDirty)
+                _scrollBar.Measure(vBarRect.Size);
+            _scrollBar.Arrange(vBarRect);
+
+            var hBarRect = new MacRect(
+                bounds.Left + 3f,
+                bounds.Bottom - 11f,
+                Math.Max(0f, bounds.Width - 6f - cornerClearance),
+                10f);
+            if (horizontalVisible && _horizontalScrollBar.IsMeasureDirty)
+                _horizontalScrollBar.Measure(hBarRect.Size);
+            _horizontalScrollBar.Arrange(hBarRect);
         }
         finally
         {
             _syncingScrollBars = false;
+            _suppressChildLayoutInvalidation = false;
         }
-
-        bool verticalVisible = _verticalScrollEnabled && _showScrollBar && _scrollBar.CanScroll;
-        bool horizontalVisible = _horizontalScrollEnabled && ShowHorizontalScrollBar && _horizontalScrollBar.CanScroll;
-
-        _scrollBar.IsVisible = verticalVisible;
-        _horizontalScrollBar.IsVisible = horizontalVisible;
-
-        float cornerClearance = (verticalVisible && horizontalVisible) ? 12f : 0f;
-
-        _scrollBar.Arrange(new MacRect(
-            bounds.Right - 11f,
-            bounds.Top + 3f,
-            10f,
-            Math.Max(0f, bounds.Height - 6f - cornerClearance)));
-
-        _horizontalScrollBar.Arrange(new MacRect(
-            bounds.Left + 3f,
-            bounds.Bottom - 11f,
-            Math.Max(0f, bounds.Width - 6f - cornerClearance),
-            10f));
     }
 
     private void ArrangeContent(MacRect bounds)

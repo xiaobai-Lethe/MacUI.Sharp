@@ -194,6 +194,26 @@ public abstract class MacElement
         }
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> only when this element and every ancestor in its parent chain
+    /// are both visible (<see cref="IsVisible"/>) and enabled (<see cref="IsEnabled"/>).
+    /// </summary>
+    public bool IsEffectivelyEnabled
+    {
+        get
+        {
+            MacElement? current = this;
+            while (current != null)
+            {
+                if (!current._isVisible || !current._isEnabled)
+                    return false;
+                current = current.Parent;
+            }
+
+            return true;
+        }
+    }
+
     public bool IsHitTestVisible { get; set; } = true;
     public bool IsFocusable { get; set; }
 
@@ -237,22 +257,26 @@ public abstract class MacElement
     }
 
     /// <summary>
-    /// Effective opacity including ancestor opacities and disabled dimming.
+    /// Effective opacity including ancestor opacities and disabled dimming (applied once when self or any ancestor is disabled).
     /// </summary>
     public float EffectiveOpacity
     {
         get
         {
-            float opacity = _opacity;
-            if (!_isEnabled)
-                opacity *= 0.45f;
+            float opacity = 1f;
+            bool anyDisabled = false;
 
-            MacElement? current = Parent;
+            MacElement? current = this;
             while (current != null)
             {
                 opacity *= current._opacity;
+                if (!current._isEnabled)
+                    anyDisabled = true;
                 current = current.Parent;
             }
+
+            if (anyDisabled)
+                opacity *= 0.45f;
 
             return MathHelper.Clamp(opacity, 0f, 1f);
         }
@@ -754,7 +778,7 @@ public abstract class MacElement
     /// </summary>
     protected void DrawFocusRing(IMacCanvas canvas, MacRect rect, float cornerRadius)
     {
-        if (canvas == null || !IsFocused || !IsEnabled || !ShowFocusRing || !IsFocusable || rect.IsEmpty)
+        if (canvas == null || !IsFocused || !IsEffectivelyEnabled || !ShowFocusRing || !IsFocusable || rect.IsEmpty)
             return;
 
         MacTheme theme = EffectiveTheme;
@@ -843,6 +867,18 @@ public abstract class MacElement
     public virtual void OnImeComposition(MacImeCompositionEventArgs e)
     {
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when this element renders inline IME pre-edit composition text itself.
+    /// When <see langword="false"/>, the OS keeps its native composition popup visible while composing.
+    /// </summary>
+    public virtual bool SupportsInlineImeComposition => false;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when this element is actively accepting text input
+    /// (used to prevent bare-key global hotkeys from hijacking typing).
+    /// </summary>
+    public virtual bool IsAcceptingTextInput => false;
 
     /// <summary>
     /// Returns the active caret rectangle in window DIP coordinates for native IME candidate window positioning,

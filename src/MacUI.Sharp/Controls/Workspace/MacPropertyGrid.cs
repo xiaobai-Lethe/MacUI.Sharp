@@ -311,6 +311,8 @@ public class MacPropertyGrid : MacElement
 
     public bool IsEditingText => _editingTextItem != null;
 
+    public override bool IsAcceptingTextInput => IsEnabled && IsEditingText;
+
     public MacPropertyGrid AddItem(MacPropertyItem item)
     {
         if (item == null)
@@ -839,9 +841,13 @@ public class MacPropertyGrid : MacElement
         if (maxScroll <= 0.5f)
             return;
 
+        float before = _scrollOffsetY;
         ScrollOffsetY = _scrollOffsetY - e.DeltaY * ScrollWheelStep;
-        _scrollBar.WakeOverlay();
-        e.Handled = true;
+        if (!MathHelper.Approximately(before, _scrollOffsetY))
+        {
+            _scrollBar.WakeOverlay();
+            e.Handled = true;
+        }
     }
 
     public override void OnTextInput(MacTextInputEventArgs e)
@@ -879,8 +885,13 @@ public class MacPropertyGrid : MacElement
                 case MacKey.Backspace:
                     if (pos > 0)
                     {
-                        _inlineCaretIndex = pos - 1;
-                        ApplyPropertyValue(_editingTextItem, current.Remove(pos - 1, 1));
+                        int removeAt = MacInputHelpers.StepPreviousCodePoint(current, pos);
+                        int removeLen = pos - removeAt;
+                        if (removeLen > 0)
+                        {
+                            _inlineCaretIndex = removeAt;
+                            ApplyPropertyValue(_editingTextItem, current.Remove(removeAt, removeLen));
+                        }
                     }
                     e.Handled = true;
                     return;
@@ -888,13 +899,16 @@ public class MacPropertyGrid : MacElement
                 case MacKey.Delete:
                     if (pos < current.Length)
                     {
-                        ApplyPropertyValue(_editingTextItem, current.Remove(pos, 1));
+                        int nextIndex = MacInputHelpers.StepNextCodePoint(current, pos);
+                        int removeLen = nextIndex - pos;
+                        if (removeLen > 0)
+                            ApplyPropertyValue(_editingTextItem, current.Remove(pos, removeLen));
                     }
                     e.Handled = true;
                     return;
 
                 case MacKey.Left:
-                    _inlineCaretIndex = Math.Max(0, pos - 1);
+                    _inlineCaretIndex = MacInputHelpers.StepPreviousCodePoint(current, pos);
                     _caretTimer = 0d;
                     _caretVisible = true;
                     InvalidateVisual();
@@ -902,7 +916,7 @@ public class MacPropertyGrid : MacElement
                     return;
 
                 case MacKey.Right:
-                    _inlineCaretIndex = Math.Min(current.Length, pos + 1);
+                    _inlineCaretIndex = MacInputHelpers.StepNextCodePoint(current, pos);
                     _caretTimer = 0d;
                     _caretVisible = true;
                     InvalidateVisual();

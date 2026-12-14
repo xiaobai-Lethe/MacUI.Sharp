@@ -241,6 +241,10 @@ public class MacTextArea : MacElement
     /// </summary>
     public bool IsImeComposing => _imeCompositionText.Length > 0;
 
+    public override bool SupportsInlineImeComposition => true;
+
+    public override bool IsAcceptingTextInput => IsEnabled;
+
     public override bool HasActiveAnimation => IsFocused && IsEnabled && !_isReadOnly;
 
     public override double? GetNextAnimationWakeDelaySeconds() =>
@@ -415,9 +419,13 @@ public class MacTextArea : MacElement
         if (maxScroll <= 0.5f)
             return;
 
+        float before = _scrollOffsetY;
         ScrollOffsetY = _scrollOffsetY - e.DeltaY * ScrollWheelStep;
-        _scrollBar.WakeOverlay();
-        e.Handled = true;
+        if (!MathHelper.Approximately(before, _scrollOffsetY))
+        {
+            _scrollBar.WakeOverlay();
+            e.Handled = true;
+        }
     }
 
     public override void OnTextInput(MacTextInputEventArgs e)
@@ -605,8 +613,10 @@ public class MacTextArea : MacElement
                     }
                     else if (_caretIndex > 0 && _text.Length > 0)
                     {
-                        int removeAt = _caretIndex - 1;
-                        CommitInteractiveEdit(_text.Remove(removeAt, 1), removeAt);
+                        int removeAt = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
+                        int removeLen = _caretIndex - removeAt;
+                        if (removeLen > 0)
+                            CommitInteractiveEdit(_text.Remove(removeAt, removeLen), removeAt);
                     }
                 }
                 e.Handled = true;
@@ -621,7 +631,10 @@ public class MacTextArea : MacElement
                     }
                     else if (_caretIndex < _text.Length)
                     {
-                        CommitInteractiveEdit(_text.Remove(_caretIndex, 1), _caretIndex);
+                        int nextIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
+                        int removeLen = nextIndex - _caretIndex;
+                        if (removeLen > 0)
+                            CommitInteractiveEdit(_text.Remove(_caretIndex, removeLen), _caretIndex);
                     }
                 }
                 e.Handled = true;
@@ -630,22 +643,22 @@ public class MacTextArea : MacElement
             case MacKey.Left:
                 _preferredCaretX = null;
                 if (shift)
-                    MoveCaretTo(Math.Max(0, _selection.Caret - 1), extend: true);
+                    MoveCaretTo(MacInputHelpers.StepPreviousCodePoint(_text, _selection.Caret), extend: true);
                 else if (!_selection.IsEmpty)
                     MoveCaretTo(_selection.Start, extend: false);
                 else
-                    MoveCaretTo(Math.Max(0, _caretIndex - 1), extend: false);
+                    MoveCaretTo(MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex), extend: false);
                 e.Handled = true;
                 break;
 
             case MacKey.Right:
                 _preferredCaretX = null;
                 if (shift)
-                    MoveCaretTo(Math.Min(_text.Length, _selection.Caret + 1), extend: true);
+                    MoveCaretTo(MacInputHelpers.StepNextCodePoint(_text, _selection.Caret), extend: true);
                 else if (!_selection.IsEmpty)
                     MoveCaretTo(_selection.End, extend: false);
                 else
-                    MoveCaretTo(Math.Min(_text.Length, _caretIndex + 1), extend: false);
+                    MoveCaretTo(MacInputHelpers.StepNextCodePoint(_text, _caretIndex), extend: false);
                 e.Handled = true;
                 break;
 
@@ -690,9 +703,7 @@ public class MacTextArea : MacElement
             }
 
             case MacKey.Escape:
-                IsFocused = false;
-                OnFocusChanged(false);
-                InvalidateVisual();
+                MacInputHelpers.ClearFocusOnce(this);
                 e.Handled = true;
                 break;
         }

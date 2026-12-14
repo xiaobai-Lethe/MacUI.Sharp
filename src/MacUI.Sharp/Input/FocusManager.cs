@@ -58,6 +58,29 @@ public sealed class FocusManager
     }
 
     /// <summary>
+    /// Verifies that <see cref="FocusedElement"/> is still attached to <paramref name="root"/>,
+    /// visible, focusable, and effectively enabled. Clears focus cleanly and returns <see langword="false"/>
+    /// when no valid focused element remains.
+    /// </summary>
+    public bool ValidateFocus(MacElement root)
+    {
+        if (root == null)
+            throw new ArgumentNullException(nameof(root));
+
+        MacElement? focused = FocusedElement;
+        if (focused == null)
+            return false;
+
+        if (!focused.IsFocused || !IsAttachedToRoot(focused, root) || !IsEffectivelyFocusable(focused))
+        {
+            ClearFocus();
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Advances keyboard focus to the next focusable element in visual tree order.
     /// </summary>
     public MacElement? FocusNext(MacElement root)
@@ -118,19 +141,19 @@ public sealed class FocusManager
         return result;
     }
 
-    private static bool IsEffectivelyFocusable(MacElement element)
-    {
-        if (!element.IsFocusable)
-            return false;
+    private static bool IsEffectivelyFocusable(MacElement element) =>
+        element.IsFocusable && element.IsEffectivelyEnabled;
 
+    private static bool IsAttachedToRoot(MacElement element, MacElement root)
+    {
         MacElement? current = element;
         while (current != null)
         {
-            if (!current.IsVisible || !current.IsEnabled)
-                return false;
+            if (ReferenceEquals(current, root))
+                return true;
             current = current.Parent;
         }
 
-        return true;
+        return false;
     }
 }

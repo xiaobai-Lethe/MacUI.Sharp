@@ -15,8 +15,8 @@
   <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml">
     <img src="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml/badge.svg" alt="Docs" />
   </a>
-  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC4">
-    <img src="https://img.shields.io/badge/Version-V0.3--RC4-14B8A6?style=flat-square" alt="Version V0.3-RC4" />
+  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.4-RC">
+    <img src="https://img.shields.io/badge/Version-V0.4--RC-14B8A6?style=flat-square" alt="Version V0.4-RC" />
   </a>
   <img src="https://img.shields.io/badge/.NET-4.8%20%7C%208%20%7C%209%20%7C%2010%20%7C%2011-0D9488?style=flat-square" alt=".NET 4.8 - 11" />
   <a href="LICENSE">
@@ -79,7 +79,7 @@
 
 ### 运行示例
 
-无需源码编译，可直接前往 **[GitHub Releases](https://github.com/xiaobai-Lethe/MacUI.Sharp/releases)** 或 **[GitHub Packages](https://github.com/xiaobai-Lethe/MacUI.Sharp/packages)** 下载对应 `.NET 4.8 / 8 / 9 / 10 / 11` 版本的演示程序包；或本地源码运行：
+无需源码编译，可直接前往 **[GitHub Releases](https://github.com/xiaobai-Lethe/MacUI.Sharp/releases)** 或 **[GitHub Packages](https://github.com/xiaobai-Lethe/MacUI.Sharp/packages)** 下载 Windows / Linux 对应 `.NET 4.8 / 8 / 9 / 10 / 11` 版本的演示程序包；或本地源码运行：
 
 ```bash
 git clone https://github.com/xiaobai-Lethe/MacUI.Sharp.git
@@ -115,7 +115,7 @@ MacApp.Create()
         var toastBtn = new MacPushButton("弹出提示", MacButtonVariant.Primary);
         toastBtn.Clicked += () => MacMessage.Success("你好，MacUI.Sharp！");
 
-        return new MacCard("欢迎使用 MacUI.Sharp", "V0.3-RC4")
+        return new MacCard("欢迎使用 MacUI.Sharp", "V0.4-RC")
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                 .AddRange(darkSwitch, toastBtn)

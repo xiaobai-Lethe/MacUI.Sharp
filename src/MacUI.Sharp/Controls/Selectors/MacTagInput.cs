@@ -493,13 +493,17 @@ public class MacTagInput : MacElement
                 }
                 else if (_caretIndex > 0)
                 {
-                    int removeAt = _caretIndex - 1;
-                    _inputText = _inputText.Remove(removeAt, 1);
-                    _caretIndex = removeAt;
-                    ResetCaretBlink();
-                    InvalidateMeasure();
-                    InvalidateVisual();
-                    InputTextChanged?.Invoke(_inputText);
+                    int removeAt = MacInputHelpers.StepPreviousCodePoint(_inputText, _caretIndex);
+                    int removeLen = _caretIndex - removeAt;
+                    if (removeLen > 0)
+                    {
+                        _inputText = _inputText.Remove(removeAt, removeLen);
+                        _caretIndex = removeAt;
+                        ResetCaretBlink();
+                        InvalidateMeasure();
+                        InvalidateVisual();
+                        InputTextChanged?.Invoke(_inputText);
+                    }
                 }
                 e.Handled = true;
                 break;
@@ -507,22 +511,27 @@ public class MacTagInput : MacElement
             case MacKey.Delete:
                 if (_caretIndex < _inputText.Length)
                 {
-                    _inputText = _inputText.Remove(_caretIndex, 1);
-                    ResetCaretBlink();
-                    InvalidateMeasure();
-                    InvalidateVisual();
-                    InputTextChanged?.Invoke(_inputText);
+                    int nextIndex = MacInputHelpers.StepNextCodePoint(_inputText, _caretIndex);
+                    int removeLen = nextIndex - _caretIndex;
+                    if (removeLen > 0)
+                    {
+                        _inputText = _inputText.Remove(_caretIndex, removeLen);
+                        ResetCaretBlink();
+                        InvalidateMeasure();
+                        InvalidateVisual();
+                        InputTextChanged?.Invoke(_inputText);
+                    }
                 }
                 e.Handled = true;
                 break;
 
             case MacKey.Left:
-                CaretIndex = Math.Max(0, _caretIndex - 1);
+                CaretIndex = MacInputHelpers.StepPreviousCodePoint(_inputText, _caretIndex);
                 e.Handled = true;
                 break;
 
             case MacKey.Right:
-                CaretIndex = Math.Min(_inputText.Length, _caretIndex + 1);
+                CaretIndex = MacInputHelpers.StepNextCodePoint(_inputText, _caretIndex);
                 e.Handled = true;
                 break;
 
@@ -543,9 +552,7 @@ public class MacTagInput : MacElement
                 }
                 else if (IsFocused)
                 {
-                    IsFocused = false;
-                    OnFocusChanged(false);
-                    InvalidateVisual();
+                    MacInputHelpers.ClearFocusOnce(this);
                 }
                 e.Handled = true;
                 break;
@@ -566,6 +573,8 @@ public class MacTagInput : MacElement
 
         InvalidateVisual();
     }
+
+    public override bool IsAcceptingTextInput => IsEnabled;
 
     public override bool HasActiveAnimation => (IsFocused && IsEnabled) || base.HasActiveAnimation;
 

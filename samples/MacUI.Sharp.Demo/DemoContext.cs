@@ -2,6 +2,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
@@ -21,6 +22,9 @@ public sealed class DemoContext
     private readonly List<Action<bool>> _performanceHudSyncCallbacks = new();
 
     private IPlatformWindow? _boundWindow;
+    private MacScrollViewer? _activeScrollViewer;
+    private MacElement? _defaultInspectorContent;
+    private MacElement? _defaultInspectorFooter;
     private MacTrayIcon? _trayIcon;
     private MacWindowMinimizeEffect _minimizeEffect = MacWindowMinimizeEffect.None;
     private int _minimizeEffectDurationMs = 360;
@@ -31,7 +35,7 @@ public sealed class DemoContext
 
     public DemoContext(
         MacWindowRoot root,
-        MacScrollViewer scrollViewer,
+        MacScrollViewer? scrollViewer,
         MacToastManager toastManager,
         MacNotificationCenter notificationCenter,
         MacDrawer inspectorDrawer,
@@ -42,16 +46,18 @@ public sealed class DemoContext
         Action<string> navigateToPage,
         Action toggleLanguage,
         Func<bool> isSyncingTheme,
-        MacPerformanceHudOverlay? performanceHud = null)
+        MacPerformanceHudOverlay? performanceHud = null,
+        MacFeedbackHost? feedbackHost = null)
     {
         Root = root;
-        ScrollViewer = scrollViewer;
+        _activeScrollViewer = scrollViewer;
         ToastManager = toastManager;
         NotificationCenter = notificationCenter;
         InspectorDrawer = inspectorDrawer;
         TourOverlay = tourOverlay;
         CommandPalette = commandPalette;
         PerformanceHud = performanceHud;
+        FeedbackHost = feedbackHost;
         _isPerformanceHudVisible = performanceHud?.IsVisible ?? false;
         RuntimeLabel = runtimeLabel;
         BackendLabel = backendLabel;
@@ -61,18 +67,30 @@ public sealed class DemoContext
     }
 
     public MacWindowRoot Root { get; }
-    public MacScrollViewer ScrollViewer { get; }
+    public MacScrollViewer? ScrollViewer => _activeScrollViewer;
     public MacToastManager ToastManager { get; }
     public MacNotificationCenter NotificationCenter { get; }
     public MacDrawer InspectorDrawer { get; }
     public MacTourOverlay TourOverlay { get; }
     public MacCommandPalette CommandPalette { get; }
     public MacPerformanceHudOverlay? PerformanceHud { get; }
+    public MacFeedbackHost? FeedbackHost { get; }
     public string RuntimeLabel { get; }
     public string BackendLabel { get; }
     public Action<string> NavigateToPage { get; }
     public Action ToggleLanguage { get; }
     public Func<bool> IsSyncingTheme { get; }
+
+    internal void SetActiveScrollViewer(MacScrollViewer? scrollViewer)
+    {
+        _activeScrollViewer = scrollViewer;
+    }
+
+    internal void SetInspectorDrawerDefaults(MacElement content, MacElement footer)
+    {
+        _defaultInspectorContent = content;
+        _defaultInspectorFooter = footer;
+    }
 
     public MacWindowMinimizeEffect MinimizeEffect => _minimizeEffect;
     public int MinimizeEffectDurationMs => _minimizeEffectDurationMs;
@@ -177,7 +195,7 @@ public sealed class DemoContext
         if (_syncingExperimental)
             return;
 
-        int clamped = MathHelper.Clamp(durationMs, 180, 800);
+        int clamped = MathHelper.Clamp(durationMs, 120, 800);
         if (_minimizeEffectDurationMs == clamped)
             return;
 
@@ -476,6 +494,11 @@ public sealed class DemoContext
         string? subtitle = null,
         MacDrawerPlacement placement = MacDrawerPlacement.Right)
     {
+        if (_defaultInspectorContent != null && !ReferenceEquals(InspectorDrawer.Content, _defaultInspectorContent))
+            InspectorDrawer.Content = _defaultInspectorContent;
+        if (_defaultInspectorFooter != null && !ReferenceEquals(InspectorDrawer.Footer, _defaultInspectorFooter))
+            InspectorDrawer.Footer = _defaultInspectorFooter;
+
         InspectorDrawer.Title = title ?? DemoStrings.T("外观与设置", "Appearance & Settings");
         InspectorDrawer.Subtitle = subtitle ?? DemoStrings.T("性能帧率、窗口动画、外观与语言", "Performance, animations, theme & language");
         InspectorDrawer.Placement = placement;
@@ -888,10 +911,28 @@ public static class DemoChrome
             }
         }
 
+        private static MacTextStyle BuildTextStyle(MacTheme theme, MacColor color) =>
+            theme.Typography.GetStyle(
+                MacTypographyRole.Caption1,
+                color,
+                MacTextAlignment.Center) with
+            {
+                FontSize = 11f,
+                Weight = MacFontWeight.SemiBold,
+                VerticalAlignment = MacVerticalAlignment.Center
+            };
+
         protected override MacSize MeasureOverride(MacSize availableSize)
         {
-            float estimatedWidth = string.IsNullOrEmpty(_text) ? 0f : _text.Length * 6.3f + 4f;
-            return new MacSize(Math.Max(28f, estimatedWidth + Padding.Horizontal), 21f);
+            float measuredWidth = 0f;
+            if (!string.IsNullOrEmpty(_text))
+            {
+                MacTheme theme = EffectiveTheme;
+                MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
+                measuredWidth = (float)Math.Ceiling(MacTextMetrics.MeasureSingleLineWidth(_text, style)) + 2f;
+            }
+
+            return new MacSize(Math.Max(28f, measuredWidth + Padding.Horizontal), 21f);
         }
 
         protected override void OnRender(IMacCanvas canvas)
@@ -915,15 +956,7 @@ public static class DemoChrome
                 strokeWidth: 0.85f,
                 squircle: false);
 
-            MacTextStyle style = theme.Typography.GetStyle(
-                MacTypographyRole.Caption1,
-                ApplyElementOpacity(fg),
-                MacTextAlignment.Center) with
-            {
-                FontSize = 11f,
-                Weight = MacFontWeight.SemiBold,
-                VerticalAlignment = MacVerticalAlignment.Center
-            };
+            MacTextStyle style = BuildTextStyle(theme, ApplyElementOpacity(fg));
             canvas.DrawText(_text, Bounds, style);
         }
     }

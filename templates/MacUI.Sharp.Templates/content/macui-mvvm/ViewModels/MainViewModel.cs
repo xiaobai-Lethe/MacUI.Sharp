@@ -24,13 +24,16 @@ public sealed class MainViewModel : MacBindableObject
     private string _documentTitle;
     private string _selectedFilePath = string.Empty;
     private string _statusText;
+    private bool _isDefaultDocumentTitle = true;
+    private bool _isDefaultStatusText = true;
+    private bool _updatingLocalizedDefaults;
     private int _inspectorSequence;
     private MacWindowRoot? _ownerRoot;
 
     public MainViewModel()
     {
-        _documentTitle = T("未命名文档", "Untitled Document");
-        _statusText = T("就绪：可打开文件或创建子窗口。", "Ready: open a file or spawn a child window.");
+        _documentTitle = GetDefaultDocumentTitle();
+        _statusText = GetDefaultStatusText();
 
         IsDarkMode = new MacObservableProperty<bool>(MacConfig.IsDark);
         IsDarkMode.Subscribe(isDark => MacConfig.SetDarkMode(isDark), emitInitial: false);
@@ -57,7 +60,11 @@ public sealed class MainViewModel : MacBindableObject
         set
         {
             if (SetProperty(ref _documentTitle, value ?? string.Empty))
+            {
+                if (!_updatingLocalizedDefaults)
+                    _isDefaultDocumentTitle = false;
                 SaveFileCommand.NotifyCanExecuteChanged();
+            }
         }
     }
 
@@ -70,7 +77,11 @@ public sealed class MainViewModel : MacBindableObject
     public string StatusText
     {
         get => _statusText;
-        set => SetProperty(ref _statusText, value ?? string.Empty);
+        set
+        {
+            if (SetProperty(ref _statusText, value ?? string.Empty) && !_updatingLocalizedDefaults)
+                _isDefaultStatusText = false;
+        }
     }
 
     public MacObservableProperty<bool> IsDarkMode { get; }
@@ -101,10 +112,25 @@ public sealed class MainViewModel : MacBindableObject
 
     public void RefreshLocalizedText()
     {
+        _updatingLocalizedDefaults = true;
+        try
+        {
+            if (_isDefaultDocumentTitle)
+                DocumentTitle = GetDefaultDocumentTitle();
+
+            if (_isDefaultStatusText)
+                StatusText = GetDefaultStatusText();
+        }
+        finally
+        {
+            _updatingLocalizedDefaults = false;
+        }
+
         RefreshChildWindowCount();
         WindowCountText.Value = T(
             $"已打开子窗口：{OpenWindowCount.Value}",
             $"Open child windows: {OpenWindowCount.Value}");
+        OnPropertyChanged(nameof(DocumentTitle));
         OnPropertyChanged(nameof(StatusText));
     }
 
@@ -193,15 +219,12 @@ public sealed class MainViewModel : MacBindableObject
                 options,
                 contentFactory: _ => BuildInspectorContent(index, childSubscriptions),
                 owner: _ownerRoot,
-                modal: false,
-                configure: (_, childWindow) =>
-                {
-                    childWindow.Closed += RefreshChildWindowCount;
-                });
+                modal: false);
 
             for (int i = 0; i < childSubscriptions.Count; i++)
                 managed.AddBinding(childSubscriptions[i]);
 
+            TrackChildWindowClose(managed);
             RefreshChildWindowCount();
             StatusText = T($"已打开子窗口：{options.Title}", $"Opened child window: {options.Title}");
             RecordEvent(StatusText);
@@ -231,16 +254,20 @@ public sealed class MainViewModel : MacBindableObject
         try
         {
             IPlatformWindow? dialogWindow = null;
-            MacWindowManager.OpenDialog(
+            var dialogSubscriptions = new List<IDisposable>();
+            MacManagedWindow managed = MacWindowManager.OpenDialog(
                 options,
-                contentFactory: _ => BuildPreferencesDialogContent(() => dialogWindow?.Close()),
+                contentFactory: _ => BuildPreferencesDialogContent(() => dialogWindow?.Close(), dialogSubscriptions),
                 owner: _ownerRoot,
                 configure: (_, childWindow) =>
                 {
                     dialogWindow = childWindow;
-                    childWindow.Closed += RefreshChildWindowCount;
                 });
 
+            for (int i = 0; i < dialogSubscriptions.Count; i++)
+                managed.AddBinding(dialogSubscriptions[i]);
+
+            TrackChildWindowClose(managed);
             RefreshChildWindowCount();
             StatusText = T("已打开偏好设置对话框窗口。", "Opened preferences dialog window.");
             RecordEvent(StatusText);
@@ -297,10 +324,11 @@ public sealed class MainViewModel : MacBindableObject
         }.WithMargin(20f);
     }
 
-    private MacElement BuildPreferencesDialogContent(Action closeDialog)
+    private MacElement BuildPreferencesDialogContent(Action closeDialog, List<IDisposable> subscriptions)
     {
         var darkSwitch = new MacSwitch(IsDarkMode.Value, T("深色模式", "Dark Mode"));
         darkSwitch.Toggled += isDark => IsDarkMode.Value = isDark;
+        subscriptions.Add(IsDarkMode.Subscribe(isDark => darkSwitch.IsOn = isDark, emitInitial: false));
 
         var styleControl = new MacSegmentedControl(
             T("经典 Sequoia", "Classic Sequoia"),
@@ -345,6 +373,51 @@ public sealed class MainViewModel : MacBindableObject
         while (RecentEvents.Count > 6)
             RecentEvents.RemoveAt(RecentEvents.Count - 1);
     }
+
+    private void TrackChildWindowClose(MacManagedWindow managed)
+    {
+        if (managed.IsClosed)
+        {
+            RefreshChildWindowCount();
+            return;
+        }
+
+        Action? onWindowClosed = null;
+        Action<MacManagedWindow>? onManagedClosed = null;
+
+        void DetachAndRefresh()
+        {
+            if (onWindowClosed != null)
+            {
+                managed.Window.Closed -= onWindowClosed;
+                onWindowClosed = null;
+            }
+
+            if (onManagedClosed != null)
+            {
+                MacWindowManager.WindowClosed -= onManagedClosed;
+                onManagedClosed = null;
+            }
+
+            RefreshChildWindowCount();
+        }
+
+        onWindowClosed = DetachAndRefresh;
+        onManagedClosed = closed =>
+        {
+            if (ReferenceEquals(closed, managed))
+                DetachAndRefresh();
+        };
+
+        managed.Window.Closed += onWindowClosed;
+        MacWindowManager.WindowClosed += onManagedClosed;
+    }
+
+    private static string GetDefaultDocumentTitle() =>
+        T("未命名文档", "Untitled Document");
+
+    private static string GetDefaultStatusText() =>
+        T("就绪：可打开文件或创建子窗口。", "Ready: open a file or spawn a child window.");
 
     private static string T(string zh, string en) => MacLocalization.Current.Pick(zh, en);
 }

@@ -204,9 +204,17 @@ public sealed class Win32SoftwarePresenter : ISurfacePresenter, IRetainedSurface
         if (_isDirectDib && TryResizeDirectDib(safeW, safeH))
             return;
 
-        ReleaseDirectDib();
+        // Replace/dispose the old direct SKSurface BEFORE releasing the DIB section so Skia
+        // never accesses unmapped _dibBits memory during surface teardown.
         _isDirectDib = false;
-        _surfaceHost.Resize(safeW, safeH, 0);
+        try
+        {
+            _surfaceHost.Resize(safeW, safeH, 0);
+        }
+        finally
+        {
+            ReleaseDirectDib();
+        }
 
         int required = safeW * safeH * 4;
         if (_fallbackPixelBuffer == null || _fallbackPixelBuffer.Length < required)

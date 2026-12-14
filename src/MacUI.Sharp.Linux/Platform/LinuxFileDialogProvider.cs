@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Platform;
 
@@ -14,11 +16,15 @@ namespace MacUI.Sharp.Linux;
 public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 {
     private const int DefaultProcessTimeoutMs = 10 * 60 * 1000;
+    private const int VersionProbeTimeoutMs = 1500;
+    private const int StdoutDrainGraceMs = 500;
 
     private static readonly object s_probeSync = new();
     private static bool s_toolsProbed;
     private static string? s_zenityPath;
     private static string? s_kdialogPath;
+    private static bool s_zenityVersionProbed;
+    private static bool s_zenitySupportsConfirmOverwrite;
 
     /// <summary>
     /// Gets the resolved <c>zenity</c> binary path on Linux, or <see langword="null"/> if unavailable.
@@ -48,6 +54,77 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
     /// Gets a value indicating whether at least one supported Linux native dialog tool (<c>zenity</c> or <c>kdialog</c>) is available.
     /// </summary>
     public static bool IsAvailable => PlatformInfo.IsLinux && (!string.IsNullOrEmpty(ZenityPath) || !string.IsNullOrEmpty(KDialogPath));
+
+    /// <summary>
+    /// Probes <c>zenity --version</c> once (cached) to determine whether the installed Zenity binary supports
+    /// the legacy <c>--confirm-overwrite</c> flag (removed in Zenity 4.0+). Defaults to <see langword="false"/>
+    /// on Zenity 4.0+, when unparseable, on timeout, or on non-Linux hosts.
+    /// </summary>
+    public static bool SupportsZenityConfirmOverwrite()
+    {
+        if (!PlatformInfo.IsLinux)
+            return false;
+
+        EnsureToolsProbed();
+
+        string? zenityPath;
+        lock (s_probeSync)
+        {
+            if (s_zenityVersionProbed)
+                return s_zenitySupportsConfirmOverwrite;
+
+            zenityPath = s_zenityPath;
+            if (string.IsNullOrEmpty(zenityPath))
+            {
+                s_zenityVersionProbed = true;
+                s_zenitySupportsConfirmOverwrite = false;
+                return false;
+            }
+        }
+
+        bool supported = false;
+        if (RunProcessCaptureStdout(zenityPath!, new[] { "--version" }, VersionProbeTimeoutMs, out int exitCode, out string stdout) &&
+            exitCode == 0)
+        {
+            supported = ParseZenitySupportsConfirmOverwrite(stdout);
+        }
+
+        lock (s_probeSync)
+        {
+            s_zenitySupportsConfirmOverwrite = supported;
+            s_zenityVersionProbed = true;
+            return s_zenitySupportsConfirmOverwrite;
+        }
+    }
+
+    /// <summary>
+    /// Parses the text emitted by <c>zenity --version</c> and returns <see langword="true"/> only when
+    /// a valid Zenity major version strictly below 4 (e.g. <c>3.44.0</c>) is detected.
+    /// Returns <see langword="false"/> for Zenity 4.0+ (where <c>--confirm-overwrite</c> was removed) or unparseable output.
+    /// </summary>
+    public static bool ParseZenitySupportsConfirmOverwrite(string? versionOutput)
+    {
+        if (string.IsNullOrWhiteSpace(versionOutput))
+            return false;
+
+        string text = versionOutput!.Trim();
+        int start = 0;
+        while (start < text.Length && !char.IsDigit(text[start]))
+            start++;
+
+        if (start >= text.Length)
+            return false;
+
+        int end = start;
+        while (end < text.Length && char.IsDigit(text[end]))
+            end++;
+
+        string majorToken = text.Substring(start, end - start);
+        if (!int.TryParse(majorToken, NumberStyles.Integer, CultureInfo.InvariantCulture, out int major))
+            return false;
+
+        return major > 0 && major < 4;
+    }
 
     /// <inheritdoc />
     public MacFileDialogResult ShowOpenFileDialog(MacOpenFileOptions options)
@@ -88,7 +165,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 
         if (!string.IsNullOrEmpty(s_zenityPath))
         {
-            IReadOnlyList<string> args = BuildZenityArgs(options);
+            IReadOnlyList<string> args = BuildZenityArgs(options, includeConfirmOverwrite: SupportsZenityConfirmOverwrite());
             return ExecuteDialogProcess(s_zenityPath!, args, allowMultiple: false, defaultExtension: options.DefaultExtension);
         }
 
@@ -143,6 +220,9 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         if (!string.IsNullOrWhiteSpace(options.Title))
             args.Add("--title=" + SanitizeArgValue(options.Title!));
 
+        if (options.OwnerHandle != IntPtr.Zero)
+            args.Add("--attach=" + FormatOwnerHandle(options.OwnerHandle));
+
         if (options.AllowMultiple)
         {
             args.Add("--multiple");
@@ -158,9 +238,21 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
     }
 
     /// <summary>
-    /// Builds safe <c>zenity</c> command-line arguments for a save-file dialog.
+    /// Builds safe <c>zenity</c> command-line arguments for a save-file dialog (legacy signature preserving
+    /// <c>--confirm-overwrite</c>; runtime invocations use <see cref="BuildZenityArgs(MacSaveFileOptions, bool)"/>
+    /// gated by <see cref="SupportsZenityConfirmOverwrite"/> for Zenity 4.0+ compatibility).
     /// </summary>
     public static IReadOnlyList<string> BuildZenityArgs(MacSaveFileOptions options)
+    {
+        return BuildZenityArgs(options, includeConfirmOverwrite: true);
+    }
+
+    /// <summary>
+    /// Builds safe <c>zenity</c> command-line arguments for a save-file dialog, conditionally including
+    /// <c>--confirm-overwrite</c> only when <paramref name="includeConfirmOverwrite"/> is <see langword="true"/>
+    /// (Zenity 3.x; Zenity 4.0+ removed the flag and exits with an option error if passed).
+    /// </summary>
+    public static IReadOnlyList<string> BuildZenityArgs(MacSaveFileOptions options, bool includeConfirmOverwrite)
     {
         if (options == null)
             throw new ArgumentNullException(nameof(options));
@@ -168,12 +260,17 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         var args = new List<string>
         {
             "--file-selection",
-            "--save",
-            "--confirm-overwrite"
+            "--save"
         };
+
+        if (includeConfirmOverwrite)
+            args.Add("--confirm-overwrite");
 
         if (!string.IsNullOrWhiteSpace(options.Title))
             args.Add("--title=" + SanitizeArgValue(options.Title!));
+
+        if (options.OwnerHandle != IntPtr.Zero)
+            args.Add("--attach=" + FormatOwnerHandle(options.OwnerHandle));
 
         string? saveTarget = BuildInitialSavePath(options.InitialDirectory, options.SuggestedFileName, options.DefaultExtension);
         if (!string.IsNullOrEmpty(saveTarget))
@@ -200,6 +297,9 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         if (!string.IsNullOrWhiteSpace(options.Title))
             args.Add("--title=" + SanitizeArgValue(options.Title!));
 
+        if (options.OwnerHandle != IntPtr.Zero)
+            args.Add("--attach=" + FormatOwnerHandle(options.OwnerHandle));
+
         string? initialDir = NormalizeDirectoryForZenity(options.InitialDirectory);
         if (!string.IsNullOrEmpty(initialDir))
             args.Add("--filename=" + initialDir!);
@@ -220,6 +320,12 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         {
             args.Add("--title");
             args.Add(SanitizeArgValue(options.Title!));
+        }
+
+        if (options.OwnerHandle != IntPtr.Zero)
+        {
+            args.Add("--attach");
+            args.Add(FormatOwnerHandle(options.OwnerHandle));
         }
 
         if (options.AllowMultiple)
@@ -257,6 +363,12 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             args.Add(SanitizeArgValue(options.Title!));
         }
 
+        if (options.OwnerHandle != IntPtr.Zero)
+        {
+            args.Add("--attach");
+            args.Add(FormatOwnerHandle(options.OwnerHandle));
+        }
+
         args.Add("--getsavefilename");
 
         string? saveTarget = BuildInitialSavePath(options.InitialDirectory, options.SuggestedFileName, options.DefaultExtension);
@@ -282,6 +394,12 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         {
             args.Add("--title");
             args.Add(SanitizeArgValue(options.Title!));
+        }
+
+        if (options.OwnerHandle != IntPtr.Zero)
+        {
+            args.Add("--attach");
+            args.Add(FormatOwnerHandle(options.OwnerHandle));
         }
 
         args.Add("--getexistingdirectory");
@@ -404,6 +522,38 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         bool allowMultiple,
         string? defaultExtension)
     {
+        if (!RunProcessCaptureStdout(executablePath, args, DefaultProcessTimeoutMs, out int exitCode, out string stdout) ||
+            exitCode != 0)
+        {
+            return MacFileDialogResult.Cancelled;
+        }
+
+        IReadOnlyList<string> paths = ParseNewlineSeparatedPaths(stdout);
+        if (paths.Count == 0)
+            return MacFileDialogResult.Cancelled;
+
+        if (!allowMultiple && paths.Count > 1)
+            paths = new[] { paths[0] };
+
+        if (!string.IsNullOrWhiteSpace(defaultExtension) && paths.Count == 1)
+        {
+            string chosen = EnsureDefaultExtension(paths[0], defaultExtension!);
+            paths = new[] { chosen };
+        }
+
+        return new MacFileDialogResult(true, paths);
+    }
+
+    private static bool RunProcessCaptureStdout(
+        string executablePath,
+        IReadOnlyList<string> args,
+        int timeoutMs,
+        out int exitCode,
+        out string stdout)
+    {
+        exitCode = -1;
+        stdout = string.Empty;
+
         try
         {
             var startInfo = new ProcessStartInfo
@@ -432,41 +582,73 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 
             using Process? proc = Process.Start(startInfo);
             if (proc == null)
-                return MacFileDialogResult.Cancelled;
+                return false;
 
-            // Drain stderr asynchronously so large GTK/Qt warning output never deadlocks stdout.
-            proc.ErrorDataReceived += (_, _) => { };
-            proc.BeginErrorReadLine();
+            var stdoutLock = new object();
+            var stdoutBuilder = new StringBuilder();
+            int completedDisposed = 0;
+            using var stdoutCompleted = new ManualResetEventSlim(false);
 
-            string stdout = proc.StandardOutput.ReadToEnd();
-            if (!proc.WaitForExit(DefaultProcessTimeoutMs))
+            try
             {
-                try { proc.Kill(); } catch { }
-                return MacFileDialogResult.Cancelled;
+                // Read BOTH stdout and stderr asynchronously BEFORE WaitForExit(timeoutMs) so a hung child
+                // process can never block ReadToEnd() past the configured timeout.
+                proc.OutputDataReceived += (_, e) =>
+                {
+                    if (e.Data == null)
+                    {
+                        if (Volatile.Read(ref completedDisposed) == 0)
+                        {
+                            try { stdoutCompleted.Set(); } catch (ObjectDisposedException) { }
+                        }
+                        return;
+                    }
+
+                    lock (stdoutLock)
+                    {
+                        if (stdoutBuilder.Length > 0)
+                            stdoutBuilder.Append('\n');
+                        stdoutBuilder.Append(e.Data);
+                    }
+                };
+                proc.ErrorDataReceived += (_, _) => { };
+
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+
+                if (!proc.WaitForExit(timeoutMs))
+                {
+                    try { proc.Kill(); } catch { }
+                    try { proc.CancelOutputRead(); } catch { }
+                    try { proc.CancelErrorRead(); } catch { }
+                    return false;
+                }
+
+                // Wait briefly for async stdout reader EOF after process exit (bounded so inherited pipes never hang).
+                stdoutCompleted.Wait(StdoutDrainGraceMs);
+                exitCode = proc.ExitCode;
+
+                lock (stdoutLock)
+                    stdout = stdoutBuilder.ToString();
+
+                return true;
             }
-
-            if (proc.ExitCode != 0)
-                return MacFileDialogResult.Cancelled;
-
-            IReadOnlyList<string> paths = ParseNewlineSeparatedPaths(stdout);
-            if (paths.Count == 0)
-                return MacFileDialogResult.Cancelled;
-
-            if (!allowMultiple && paths.Count > 1)
-                paths = new[] { paths[0] };
-
-            if (!string.IsNullOrWhiteSpace(defaultExtension) && paths.Count == 1)
+            finally
             {
-                string chosen = EnsureDefaultExtension(paths[0], defaultExtension!);
-                paths = new[] { chosen };
+                Volatile.Write(ref completedDisposed, 1);
             }
-
-            return new MacFileDialogResult(true, paths);
         }
         catch
         {
-            return MacFileDialogResult.Cancelled;
+            return false;
         }
+    }
+
+    private static string FormatOwnerHandle(IntPtr handle)
+    {
+        return IntPtr.Size == 4
+            ? unchecked((uint)handle.ToInt32()).ToString(CultureInfo.InvariantCulture)
+            : unchecked((ulong)handle.ToInt64()).ToString(CultureInfo.InvariantCulture);
     }
 
     private static void AppendZenityFilters(List<string> args, IReadOnlyList<MacFileDialogFilter>? filters)

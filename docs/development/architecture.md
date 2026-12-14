@@ -1,6 +1,6 @@
 # MacUI.Sharp 架构设计指南
 
-本文介绍 **MacUI.Sharp（V0.3-RC4）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译方案，以及仓库目录结构。
+本文介绍 **MacUI.Sharp（V0.4-RC）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译方案，以及仓库目录结构。
 
 ---
 

@@ -15,6 +15,7 @@ public class MacSheet : MacElement
     private string? _subtitle;
     private MacElement? _content;
     private MacElement? _footer;
+    private bool _dismissRequested;
 
     public event Action? DismissRequested;
 
@@ -78,13 +79,28 @@ public class MacSheet : MacElement
         }
     }
 
+    /// <summary>
+    /// Requests dismissal of this sheet, invoking <see cref="DismissRequested"/> at most once per presentation.
+    /// </summary>
     public void RequestDismiss()
     {
+        if (_dismissRequested)
+            return;
+
+        _dismissRequested = true;
         DismissRequested?.Invoke();
+    }
+
+    internal void ResetDismissState()
+    {
+        _dismissRequested = false;
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
     {
+        if (e == null || e.Handled || !IsEffectivelyEnabled)
+            return;
+
         if (e.Key == MacKey.Escape)
         {
             e.Handled = true;

@@ -16,10 +16,8 @@ public sealed class Win32SystemThemeProvider : IMacSystemThemeProvider
     public const string AppsUseLightThemeValueName = "AppsUseLightTheme";
 
     private readonly object _sync = new();
-    private Thread? _watchThread;
-    private IntPtr _stopEvent;
-    private volatile bool _watching;
-    private bool _disposed;
+    private WatchSession? _activeSession;
+    private volatile bool _disposed;
 
     /// <summary>
     /// Interprets the Windows <c>AppsUseLightTheme</c> registry DWORD value (<c>0</c> = Dark, non-zero = Light).
@@ -69,90 +67,112 @@ public sealed class Win32SystemThemeProvider : IMacSystemThemeProvider
         if (onThemeChanged == null)
             throw new ArgumentNullException(nameof(onThemeChanged));
 
-        lock (_sync)
+        while (true)
         {
-            if (_disposed)
-                return;
-
-            StopWatchingLocked();
-
-            if (!PlatformInfo.IsWindows)
-                return;
-
-            IntPtr stopEvent = IntPtr.Zero;
-            try
+            WatchSession? previousSession;
+            lock (_sync)
             {
-                stopEvent = Win32Native.CreateEventW(IntPtr.Zero, bManualReset: true, bInitialState: false, lpName: null);
-                if (stopEvent == IntPtr.Zero)
+                if (_disposed)
                     return;
 
-                _stopEvent = stopEvent;
-                _watching = true;
-
-                var thread = new Thread(() => WatchLoop(onThemeChanged, stopEvent))
+                previousSession = DetachActiveSessionLocked();
+                if (previousSession == null)
                 {
-                    IsBackground = true,
-                    Name = "MacUI.Sharp.Win32.SystemThemeWatcher"
-                };
+                    if (!PlatformInfo.IsWindows)
+                        return;
 
-                _watchThread = thread;
-                thread.Start();
-            }
-            catch
-            {
-                _watching = false;
-                if (stopEvent != IntPtr.Zero)
-                {
-                    Win32Native.CloseHandle(stopEvent);
-                    if (_stopEvent == stopEvent)
-                        _stopEvent = IntPtr.Zero;
+                    WatchSession? newSession = null;
+                    try
+                    {
+                        IntPtr stopEvent = Win32Native.CreateEventW(
+                            IntPtr.Zero,
+                            bManualReset: true,
+                            bInitialState: false,
+                            lpName: null);
+                        if (stopEvent == IntPtr.Zero)
+                            return;
+
+                        newSession = new WatchSession(stopEvent);
+                        var thread = new Thread(() => WatchLoop(onThemeChanged, newSession))
+                        {
+                            IsBackground = true,
+                            Name = "MacUI.Sharp.Win32.SystemThemeWatcher"
+                        };
+
+                        newSession.Thread = thread;
+                        _activeSession = newSession;
+                        thread.Start();
+                        return;
+                    }
+                    catch
+                    {
+                        if (newSession != null)
+                        {
+                            if (ReferenceEquals(_activeSession, newSession))
+                                _activeSession = null;
+
+                            // Thread never started, so this caller still owns stopEvent.
+                            newSession.CloseStopEventFromOwner();
+                        }
+
+                        return;
+                    }
                 }
             }
+
+            // Release _sync BEFORE signaling and joining the previous watcher thread
+            // so callbacks re-entering StopWatching/StartWatching/Dispose can never deadlock.
+            SignalAndJoinSession(previousSession);
         }
     }
 
     /// <inheritdoc />
     public void StopWatching()
     {
+        WatchSession? session;
         lock (_sync)
         {
-            StopWatchingLocked();
+            session = DetachActiveSessionLocked();
         }
+
+        SignalAndJoinSession(session);
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
+        WatchSession? session;
         lock (_sync)
         {
             if (_disposed)
                 return;
 
             _disposed = true;
-            StopWatchingLocked();
+            session = DetachActiveSessionLocked();
         }
+
+        SignalAndJoinSession(session);
     }
 
-    private void StopWatchingLocked()
+    private WatchSession? DetachActiveSessionLocked()
     {
-        _watching = false;
+        WatchSession? session = _activeSession;
+        _activeSession = null;
+        if (session != null)
+            session.StopRequested = true;
+        return session;
+    }
 
-        IntPtr stopEvent = _stopEvent;
-        Thread? thread = _watchThread;
-        _watchThread = null;
+    private static void SignalAndJoinSession(WatchSession? session)
+    {
+        if (session == null)
+            return;
 
-        if (stopEvent != IntPtr.Zero)
-        {
-            try
-            {
-                Win32Native.SetEvent(stopEvent);
-            }
-            catch
-            {
-                // Ignore handle signaling errors during teardown.
-            }
-        }
+        // Signal stopEvent WITHOUT closing it — WatchLoop exclusively owns stopEvent and closes it
+        // in its finally block after WaitForMultipleObjects exits, preventing invalid-handle races.
+        session.SignalStop();
 
+        Thread? thread = session.Thread;
         if (thread != null && thread.IsAlive && Thread.CurrentThread != thread)
         {
             try
@@ -164,22 +184,9 @@ public sealed class Win32SystemThemeProvider : IMacSystemThemeProvider
                 // Best-effort join on background watcher thread.
             }
         }
-
-        if (stopEvent != IntPtr.Zero)
-        {
-            _stopEvent = IntPtr.Zero;
-            try
-            {
-                Win32Native.CloseHandle(stopEvent);
-            }
-            catch
-            {
-                // Ignore handle cleanup failures.
-            }
-        }
     }
 
-    private void WatchLoop(Action<MacThemeMode> onThemeChanged, IntPtr stopEvent)
+    private void WatchLoop(Action<MacThemeMode> onThemeChanged, WatchSession session)
     {
         IntPtr hKey = IntPtr.Zero;
         IntPtr regEvent = IntPtr.Zero;
@@ -201,9 +208,9 @@ public sealed class Win32SystemThemeProvider : IMacSystemThemeProvider
                 return;
 
             MacThemeMode lastMode = DetectCurrentSystemThemeMode();
-            var handles = new[] { stopEvent, regEvent };
+            var handles = new[] { session.StopEvent, regEvent };
 
-            while (_watching && !_disposed)
+            while (!session.StopRequested && !_disposed)
             {
                 int notifyStatus = Win32Native.RegNotifyChangeKeyValue(
                     hKey,
@@ -222,7 +229,7 @@ public sealed class Win32SystemThemeProvider : IMacSystemThemeProvider
                     dwMilliseconds: Win32Native.INFINITE);
 
                 // Handle index 0 is stopEvent -> exit promptly.
-                if (waitResult == Win32Native.WAIT_OBJECT_0 || !_watching || _disposed)
+                if (waitResult == Win32Native.WAIT_OBJECT_0 || session.StopRequested || _disposed)
                     break;
 
                 // Handle index 1 is regEvent -> inspect updated theme value.
@@ -254,10 +261,93 @@ public sealed class Win32SystemThemeProvider : IMacSystemThemeProvider
         }
         finally
         {
+            // All native handles are strictly owned and closed by the watcher thread after exiting the wait loop.
             if (regEvent != IntPtr.Zero)
-                Win32Native.CloseHandle(regEvent);
+            {
+                try
+                {
+                    Win32Native.CloseHandle(regEvent);
+                }
+                catch
+                {
+                    // Ignore handle teardown errors.
+                }
+            }
+
             if (hKey != IntPtr.Zero)
-                Win32Native.RegCloseKey(hKey);
+            {
+                try
+                {
+                    Win32Native.RegCloseKey(hKey);
+                }
+                catch
+                {
+                    // Ignore registry key teardown errors.
+                }
+            }
+
+            session.CloseStopEventFromOwner();
+        }
+    }
+
+    private sealed class WatchSession
+    {
+        private readonly object _handleLock = new();
+        private IntPtr _stopEvent;
+        private bool _closed;
+
+        public WatchSession(IntPtr stopEvent)
+        {
+            _stopEvent = stopEvent;
+        }
+
+        public IntPtr StopEvent => _stopEvent;
+        public volatile bool StopRequested;
+        public Thread? Thread;
+
+        public void SignalStop()
+        {
+            StopRequested = true;
+            lock (_handleLock)
+            {
+                if (_closed || _stopEvent == IntPtr.Zero)
+                    return;
+
+                try
+                {
+                    Win32Native.SetEvent(_stopEvent);
+                }
+                catch
+                {
+                    // Ignore handle signaling errors during teardown.
+                }
+            }
+        }
+
+        public void CloseStopEventFromOwner()
+        {
+            IntPtr handleToClose;
+            lock (_handleLock)
+            {
+                if (_closed)
+                    return;
+
+                _closed = true;
+                handleToClose = _stopEvent;
+                _stopEvent = IntPtr.Zero;
+            }
+
+            if (handleToClose != IntPtr.Zero)
+            {
+                try
+                {
+                    Win32Native.CloseHandle(handleToClose);
+                }
+                catch
+                {
+                    // Ignore handle cleanup failures.
+                }
+            }
         }
     }
 }

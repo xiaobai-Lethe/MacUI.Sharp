@@ -943,9 +943,10 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 continue;
             }
 
+            bool useHarfBuzz = SkiaTextMeasurer.RequiresComplexShapingOrMarks(line, style, _textShaper);
             if (!hasLetterSpacing)
             {
-                if (_textShaper.RequiresComplexShaping(line, style))
+                if (useHarfBuzz)
                 {
                     using SkiaHarfBuzzTextShaper.TextBlobLease shapedLease = _textShaper.TryAcquireTextBlob(line, font, useHarfBuzz: true);
                     if (shapedLease.IsValid)
@@ -990,6 +991,28 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             }
             else
             {
+                if (useHarfBuzz)
+                {
+                    using SkiaHarfBuzzTextShaper.TextBlobLease shapedSpacedLease = _textShaper.TryAcquireTextBlob(
+                        line,
+                        font,
+                        useHarfBuzz: true,
+                        letterSpacing: style.LetterSpacing);
+                    if (shapedSpacedLease.IsValid)
+                    {
+                        float totalWidth = shapedSpacedLease.AdvanceWidth;
+                        float rawStartX = style.Alignment switch
+                        {
+                            MacTextAlignment.Center => bounds.CenterX - (totalWidth * 0.5f),
+                            MacTextAlignment.End => bounds.Right - totalWidth,
+                            _ => bounds.Left
+                        };
+                        float startX = canSnapGrid ? SnapToPhysicalPixel(rawStartX, currentMatrix.ScaleX, currentMatrix.TransX) : rawStartX;
+                        _canvas.DrawText(shapedSpacedLease.Blob!, startX, baselineY, _textPaint);
+                        continue;
+                    }
+                }
+
                 using SkiaHarfBuzzTextShaper.TextBlobLease spacedLease = _textShaper.TryAcquireTextBlob(line, font, useHarfBuzz: false, letterSpacing: style.LetterSpacing);
                 if (spacedLease.IsValid)
                 {
@@ -1252,11 +1275,12 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             return;
         }
 
-        // 2. Balanced: AntdUI-style cached shadow bitmap rendered as a single textured quad.
+        // 2. Balanced: AntdUI-style HiDPI-aware cached shadow bitmap rendered as a single textured quad.
         if (sigma > 0.001f && MacPerformancePolicy.UseShadowBitmapCache(_performanceMode))
         {
+            float rasterScale = ExtractCanvasRasterScale();
             using SkiaShadowBitmapCache.ShadowBitmapLease shadowLease =
-                SkiaShadowBitmapCache.Shared.TryAcquireShadowBitmap(skRect, radius, shadow, squircle);
+                SkiaShadowBitmapCache.Shared.TryAcquireShadowBitmap(skRect, radius, shadow, squircle, rasterScale);
             if (shadowLease.IsValid)
             {
                 float pad = shadowLease.PaddingDip;
@@ -1269,7 +1293,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 _imagePaint.Shader = null;
                 _imagePaint.ImageFilter = null;
                 _imagePaint.MaskFilter = null;
-                _canvas.DrawImage(shadowLease.Image!, destRect, FastAnimationSampling, _imagePaint);
+                _canvas.DrawImage(shadowLease.Image!, shadowLease.SourceRect, destRect, FastAnimationSampling, _imagePaint);
                 return;
             }
         }
@@ -1298,6 +1322,15 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         {
             DrawShapeWithPaint(shadowRect, shadowRadius, squircle, _shadowPaint);
         }
+    }
+
+    private float ExtractCanvasRasterScale()
+    {
+        SKMatrix m = _canvas.TotalMatrix;
+        float scaleX = (float)Math.Sqrt((m.ScaleX * m.ScaleX) + (m.SkewY * m.SkewY));
+        float scaleY = (float)Math.Sqrt((m.ScaleY * m.ScaleY) + (m.SkewX * m.SkewX));
+        float rawScale = Math.Max(scaleX, scaleY);
+        return SkiaShadowBitmapCache.QuantizeRasterScale(rawScale, out _);
     }
 
     private void DrawInsetShadow(
@@ -1741,9 +1774,10 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             try
             {
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
+                bool useHarfBuzz = SkiaTextMeasurer.RequiresComplexShapingOrMarks(segment, style, _textShaper);
                 if (!hasLetterSpacing)
                 {
-                    if (_textShaper.RequiresComplexShaping(segment, style))
+                    if (useHarfBuzz)
                     {
                         using SkiaHarfBuzzTextShaper.TextBlobLease shapedLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: true);
                         if (shapedLease.IsValid)
@@ -1767,16 +1801,35 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 }
                 else
                 {
-                    using SkiaHarfBuzzTextShaper.TextBlobLease spacedLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: false, letterSpacing: style.LetterSpacing);
-                    if (spacedLease.IsValid)
+                    bool drewSpaced = false;
+                    if (useHarfBuzz)
                     {
-                        _canvas.DrawText(spacedLease.Blob!, cursorX, baselineY, _textPaint);
-                        cursorX += spacedLease.AdvanceWidth;
+                        using SkiaHarfBuzzTextShaper.TextBlobLease shapedSpacedLease = _textShaper.TryAcquireTextBlob(
+                            segment,
+                            activeFont,
+                            useHarfBuzz: true,
+                            letterSpacing: style.LetterSpacing);
+                        if (shapedSpacedLease.IsValid)
+                        {
+                            _canvas.DrawText(shapedSpacedLease.Blob!, cursorX, baselineY, _textPaint);
+                            cursorX += shapedSpacedLease.AdvanceWidth;
+                            drewSpaced = true;
+                        }
                     }
-                    else
+
+                    if (!drewSpaced)
                     {
-                        DrawLetterSpacedSegment(segment, cursorX, baselineY, style.LetterSpacing, activeFont, out float advanceWidth);
-                        cursorX += advanceWidth;
+                        using SkiaHarfBuzzTextShaper.TextBlobLease spacedLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: false, letterSpacing: style.LetterSpacing);
+                        if (spacedLease.IsValid)
+                        {
+                            _canvas.DrawText(spacedLease.Blob!, cursorX, baselineY, _textPaint);
+                            cursorX += spacedLease.AdvanceWidth;
+                        }
+                        else
+                        {
+                            DrawLetterSpacedSegment(segment, cursorX, baselineY, style.LetterSpacing, activeFont, out float advanceWidth);
+                            cursorX += advanceWidth;
+                        }
                     }
 
                     if (r + 1 < runs.Count)

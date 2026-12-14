@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
@@ -16,9 +17,69 @@ namespace MacUI.Sharp.Linux;
 /// </summary>
 public sealed class LinuxPlatformHost : IPlatformHost
 {
+    private const string LibC = "libc";
+    private const int F_GETFD = 1;
+    private const int F_SETFD = 2;
+    private const int F_GETFL = 3;
+    private const int F_SETFL = 4;
+    private const int FD_CLOEXEC = 1;
+    private const int O_NONBLOCK = 0x0800;
+    private const short POLLHUP = 0x0010;
+    private const short POLLERR = 0x0008;
+    private const int EINTR = 4;
+
+#pragma warning disable CS0649 // Populated from native Xlib XErrorEvent pointer
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XErrorEvent
+    {
+        public int type;
+        public IntPtr display;
+        public IntPtr resourceid;
+        public UIntPtr serial;
+        public byte error_code;
+        public byte request_code;
+        public byte minor_code;
+    }
+#pragma warning restore CS0649
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int X11ErrorHandlerDelegate(IntPtr display, IntPtr errorEventPtr);
+
+    [DllImport(X11Native.LibX11, EntryPoint = "XSetErrorHandler")]
+    private static extern IntPtr XSetErrorHandler(X11ErrorHandlerDelegate handler);
+
+    [DllImport(LibC, EntryPoint = "pipe", SetLastError = true)]
+    private static unsafe extern int PipeNative(int* fds);
+
+    [DllImport(LibC, EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int FcntlNative(int fd, int cmd, int arg);
+
+    [DllImport(LibC, EntryPoint = "poll", SetLastError = true)]
+    private static unsafe extern int PollNative(X11Native.PollFd* fds, UIntPtr nfds, int timeout);
+
+    [DllImport(LibC, EntryPoint = "read", SetLastError = true)]
+    private static unsafe extern IntPtr ReadNative(int fd, byte* buf, UIntPtr count);
+
+    [DllImport(LibC, EntryPoint = "write", SetLastError = true)]
+    private static unsafe extern IntPtr WriteNative(int fd, byte* buf, UIntPtr count);
+
+    [DllImport(LibC, EntryPoint = "close", SetLastError = true)]
+    private static extern int CloseNative(int fd);
+
+    // Static GC-pinned delegate so Xlib's global XErrorHandler pointer is never collected.
+    private static readonly X11ErrorHandlerDelegate s_x11ErrorHandler = OnX11ProtocolError;
+    private static int s_lastX11ErrorCode;
+    private static int s_lastX11RequestCode;
+    private static int s_lastX11MinorCode;
+    private static long s_x11ErrorCount;
+    private static volatile bool s_pollUnavailable;
+    private static volatile LinuxPlatformHost? s_activeHost;
+
     private readonly ConcurrentQueue<Action> _uiQueue = new();
     private readonly object _windowsLock = new();
     private readonly object _x11WakeLock = new();
+    private readonly object _wakePipeReadLock = new();
+    private readonly object _wakePipeWriteLock = new();
     private readonly AutoResetEvent _wakeEvent = new(false);
     private readonly Dictionary<IntPtr, X11Window> _windows = new();
     private readonly List<X11Window> _pendingDisposeX11Windows = new();
@@ -27,6 +88,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private IntPtr _display;
     private IntPtr _wakeAtom;
     private IntPtr _waylandDisplay;
+    private int _wakeReadFd = -1;
+    private int _wakeWriteFd = -1;
     private volatile MacPerformanceMode _performanceMode = MacConfig.PerformanceMode;
     private volatile MacFrameRateLimitMode _frameRateMode = MacConfig.FrameRateMode;
     private volatile int _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
@@ -48,7 +111,28 @@ public sealed class LinuxPlatformHost : IPlatformHost
     {
         RegisterTrayBackend();
         RegisterFileDialogProvider(overwriteExisting: false);
+        TryInitializeWakePipe();
     }
+
+    internal static LinuxPlatformHost? ActiveHost => s_activeHost;
+
+    /// <summary>Gets the most recent non-fatal X11 protocol error code captured by the installed XErrorHandler.</summary>
+    public static int LastX11ErrorCode => Volatile.Read(ref s_lastX11ErrorCode);
+
+    /// <summary>Gets the major request opcode of the most recent captured X11 protocol error.</summary>
+    public static int LastX11RequestCode => Volatile.Read(ref s_lastX11RequestCode);
+
+    /// <summary>Gets the minor request opcode of the most recent captured X11 protocol error.</summary>
+    public static int LastX11MinorCode => Volatile.Read(ref s_lastX11MinorCode);
+
+    /// <summary>Gets the total number of non-fatal X11 protocol errors intercepted instead of terminating the process.</summary>
+    public static long X11ErrorCount => Interlocked.Read(ref s_x11ErrorCount);
+
+    /// <summary>
+    /// Gets the latest diagnostic note recorded when falling back from a Wayland request to X11/XWayland
+    /// or rejecting a pure-Wayland interactive launch.
+    /// </summary>
+    public string? LastWaylandFallbackDiagnostic { get; private set; }
 
     public string PlatformName
     {
@@ -122,7 +206,22 @@ public sealed class LinuxPlatformHost : IPlatformHost
         if (windowOptions == null)
             throw new ArgumentNullException(nameof(windowOptions));
 
-        var effectiveOptions = platformOptions ?? new MacPlatformOptions();
+        bool isFirstWindow;
+        lock (_windowsLock)
+        {
+            isFirstWindow = _windows.Count == 0 && _waylandWindows.Count == 0;
+        }
+
+        var effectiveOptions = platformOptions ?? new MacPlatformOptions
+        {
+            PerformanceMode = isFirstWindow ? MacConfig.PerformanceMode : _performanceMode,
+            FrameRateMode = isFirstWindow ? MacConfig.FrameRateMode : _frameRateMode,
+            TargetFps = isFirstWindow
+                ? MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps)
+                : _configuredTargetFps,
+            RenderOnDemand = MacConfig.RenderOnDemand
+        };
+
         int normalizedOptionsFps = MacPerformancePolicy.NormalizeTargetFps(effectiveOptions.TargetFps);
         MacFrameRateLimitMode optionsFpsMode = effectiveOptions.FrameRateMode;
         if (normalizedOptionsFps > 0 && optionsFpsMode == MacFrameRateLimitMode.AutoVSync)
@@ -133,42 +232,100 @@ public sealed class LinuxPlatformHost : IPlatformHost
         bool explicitFps = platformOptions != null &&
             (platformOptions.FrameRateMode != MacFrameRateLimitMode.AutoVSync || normalizedOptionsFps > 0);
 
-        _hasExplicitPerformanceOverride = explicitPerf;
-        _hasExplicitFrameRateOverride = explicitFps;
-        _performanceMode = explicitPerf ? effectiveOptions.PerformanceMode : MacConfig.PerformanceMode;
-        _frameRateMode = explicitFps ? optionsFpsMode : MacConfig.FrameRateMode;
-        _configuredTargetFps = explicitFps
-            ? normalizedOptionsFps
-            : MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
+        MacPerformanceMode windowPerfMode;
+        MacFrameRateLimitMode windowFpsMode;
+        int windowTargetFps;
 
-        bool waylandAvailable = effectiveOptions.PreferWayland && WaylandNative.IsWaylandSessionAvailable();
+        if (isFirstWindow)
+        {
+            _hasExplicitPerformanceOverride = explicitPerf;
+            _hasExplicitFrameRateOverride = explicitFps;
+            _performanceMode = explicitPerf ? effectiveOptions.PerformanceMode : MacConfig.PerformanceMode;
+            _frameRateMode = explicitFps ? optionsFpsMode : MacConfig.FrameRateMode;
+            _configuredTargetFps = explicitFps
+                ? normalizedOptionsFps
+                : MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
+
+            windowPerfMode = _performanceMode;
+            windowFpsMode = _frameRateMode;
+            windowTargetFps = _configuredTargetFps;
+        }
+        else
+        {
+            // Do not overwrite host-wide performance/FPS policy when opening secondary windows or dialogs.
+            windowPerfMode = explicitPerf ? effectiveOptions.PerformanceMode : _performanceMode;
+            windowFpsMode = explicitFps ? optionsFpsMode : _frameRateMode;
+            windowTargetFps = explicitFps ? normalizedOptionsFps : _configuredTargetFps;
+        }
+
+        bool waylandSessionAvailable = WaylandNative.IsWaylandSessionAvailable();
+        bool waylandRequested = effectiveOptions.PreferWayland && waylandSessionAvailable;
         bool x11DisplayAvailable = _display != IntPtr.Zero ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
+        bool allowHeadlessWayland = IsHeadlessWaylandAllowed();
 
-        if (ShouldUseNativeWayland(effectiveOptions, waylandAvailable, x11DisplayAvailable))
+        if (ShouldUseNativeWayland(effectiveOptions, waylandRequested, x11DisplayAvailable))
         {
-            WaylandWindow? waylandWindow = TryCreateWaylandWindow(windowOptions, effectiveOptions);
-            if (waylandWindow != null)
+            if (WaylandNative.SupportsInteractiveSurfaceProtocol || allowHeadlessWayland)
             {
-                waylandWindow.ApplyPerformanceMode(_performanceMode);
-                waylandWindow.ApplyFrameRatePolicy(_frameRateMode, _configuredTargetFps);
-
-                lock (_windowsLock)
+                WaylandWindow? waylandWindow = TryCreateWaylandWindow(windowOptions, effectiveOptions);
+                if (waylandWindow != null)
                 {
-                    _waylandWindows.Add(waylandWindow);
-                }
+                    waylandWindow.ApplyPerformanceMode(windowPerfMode);
+                    waylandWindow.ApplyFrameRatePolicy(windowFpsMode, windowTargetFps);
 
-                waylandWindow.Closed += () => OnTrackedWaylandWindowClosed(waylandWindow);
-                return waylandWindow;
+                    lock (_windowsLock)
+                    {
+                        _waylandWindows.Add(waylandWindow);
+                    }
+
+                    waylandWindow.Closed += () => OnTrackedWaylandWindowClosed(waylandWindow);
+                    return waylandWindow;
+                }
             }
+            else if (x11DisplayAvailable)
+            {
+                // Always prefer interactive X11/XWayland whenever DISPLAY is available while
+                // native Wayland interactive surface protocol (wl_surface/xdg_wm_base/wl_seat) is unbound.
+                LastWaylandFallbackDiagnostic =
+                    "Native Wayland interactive surface protocol (wl_surface/xdg_wm_base/wl_seat) is not yet bound; " +
+                    "falling back to interactive X11/XWayland via DISPLAY.";
+                Trace.TraceWarning("[MacUI.Sharp.Linux] " + LastWaylandFallbackDiagnostic);
+            }
+            else
+            {
+                LastWaylandFallbackDiagnostic =
+                    "Pure Wayland session detected without X11/XWayland DISPLAY; native Wayland interactive surface protocol is not yet bound.";
+                throw new PlatformNotSupportedException(
+                    "Pure Wayland session detected (WAYLAND_DISPLAY is set) without an X11/XWayland DISPLAY. " +
+                    "Native Wayland interactive surface presentation (wl_surface/xdg_wm_base/wl_seat) is not yet bound, " +
+                    "so launching WaylandWindow would create an invisible surface with no input. " +
+                    "Enable XWayland (ensure DISPLAY is set) for interactive desktop windows, or set " +
+                    "MACUI_ALLOW_HEADLESS_WAYLAND=1 for headless offscreen Wayland testing.");
+            }
+        }
+        else if (!x11DisplayAvailable && waylandSessionAvailable)
+        {
+            LastWaylandFallbackDiagnostic =
+                "Pure Wayland session detected without X11/XWayland DISPLAY; native Wayland interactive surface protocol is not yet bound.";
+            throw new PlatformNotSupportedException(
+                "No X11/XWayland DISPLAY is available in this pure Wayland session (WAYLAND_DISPLAY is set). " +
+                "Native Wayland interactive surface presentation (wl_surface/xdg_wm_base/wl_seat) is not yet bound. " +
+                "Enable XWayland so DISPLAY is set, or set MACUI_ALLOW_HEADLESS_WAYLAND=1 with PreferWayland=true for headless offscreen testing.");
+        }
+        else if (waylandRequested && x11DisplayAvailable && !WaylandNative.SupportsInteractiveSurfaceProtocol)
+        {
+            LastWaylandFallbackDiagnostic =
+                "PreferWayland was requested while DISPLAY is available; using interactive X11/XWayland because native Wayland wl_surface/xdg_wm_base/wl_seat presentation is not yet bound.";
         }
 
         EnsureDisplayOpen();
 
         var window = new X11Window(_display, windowOptions, effectiveOptions);
-        _detectedDisplayHz = window.DetectedDisplayHz;
-        window.ApplyPerformanceMode(_performanceMode);
-        window.ApplyFrameRatePolicy(_frameRateMode, _configuredTargetFps);
+        if (isFirstWindow)
+            _detectedDisplayHz = window.DetectedDisplayHz;
+        window.ApplyPerformanceMode(windowPerfMode);
+        window.ApplyFrameRatePolicy(windowFpsMode, windowTargetFps);
 
         IntPtr windowHandle = window.NativeHandle;
         lock (_windowsLock)
@@ -186,24 +343,35 @@ public sealed class LinuxPlatformHost : IPlatformHost
             throw new ArgumentNullException(nameof(mainWindow));
 
         using IDisposable uiSyncContext = MacDispatcher.InstallSynchronizationContext(this);
+        LinuxPlatformHost? previousActiveHost = s_activeHost;
+        s_activeHost = this;
 
-        if (mainWindow is WaylandWindow waylandMain)
+        try
         {
-            RunWaylandLoop(waylandMain);
-            return;
+            if (mainWindow is WaylandWindow waylandMain)
+            {
+                RunWaylandLoop(waylandMain);
+                return;
+            }
+
+            if (mainWindow is not X11Window x11Main)
+                throw new ArgumentException("Window must be created by LinuxPlatformHost.", nameof(mainWindow));
+
+            RunX11Loop(x11Main);
         }
-
-        if (mainWindow is not X11Window x11Main)
-            throw new ArgumentException("Window must be created by LinuxPlatformHost.", nameof(mainWindow));
-
-        RunX11Loop(x11Main);
+        finally
+        {
+            if (ReferenceEquals(s_activeHost, this))
+                s_activeHost = previousActiveHost;
+        }
     }
 
     public void RequestExit()
     {
         _exitRequested = true;
         SignalWakeEvent();
-        TryWakeX11EventLoop();
+        if (!SignalWakePipe())
+            TryWakeX11EventLoop();
     }
 
     public void PostToUiThread(Action action)
@@ -213,7 +381,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
         _uiQueue.Enqueue(action);
         SignalWakeEvent();
-        TryWakeX11EventLoop();
+        if (!SignalWakePipe())
+            TryWakeX11EventLoop();
     }
 
     public void Dispose()
@@ -221,7 +390,9 @@ public sealed class LinuxPlatformHost : IPlatformHost
         if (_disposed)
             return;
 
+        _exitRequested = true;
         _disposed = true;
+        CloseWakePipe();
 
         X11Window[] x11ToDispose;
         WaylandWindow[] waylandToDispose;
@@ -735,6 +906,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
             return;
 
         X11Native.XInitThreads();
+        InstallX11ErrorHandler();
         IntPtr display = X11Native.XOpenDisplay(null);
         if (display == IntPtr.Zero)
             throw new InvalidOperationException("Failed to open X11 display (check DISPLAY environment variable).");
@@ -751,6 +923,59 @@ public sealed class LinuxPlatformHost : IPlatformHost
                 _wakeAtom = IntPtr.Zero;
             }
         }
+    }
+
+    private static void InstallX11ErrorHandler()
+    {
+        if (!PlatformInfo.IsLinux)
+            return;
+
+        try
+        {
+            XSetErrorHandler(s_x11ErrorHandler);
+        }
+        catch
+        {
+            // Ignore if libX11 is unavailable during probing.
+        }
+    }
+
+    private static int OnX11ProtocolError(IntPtr display, IntPtr errorEventPtr)
+    {
+        try
+        {
+            if (errorEventPtr != IntPtr.Zero)
+            {
+                unsafe
+                {
+                    XErrorEvent ev = *(XErrorEvent*)errorEventPtr;
+                    Volatile.Write(ref s_lastX11ErrorCode, ev.error_code);
+                    Volatile.Write(ref s_lastX11RequestCode, ev.request_code);
+                    Volatile.Write(ref s_lastX11MinorCode, ev.minor_code);
+                }
+            }
+
+            Interlocked.Increment(ref s_x11ErrorCount);
+        }
+        catch
+        {
+            // Never allow managed exceptions to unwind across native Xlib frames.
+        }
+
+        // Return 0 so transient BadWindow / BadDrawable / BadMatch errors do not trigger Xlib's exit(1).
+        return 0;
+    }
+
+    private static bool IsHeadlessWaylandAllowed()
+    {
+        string? raw = Environment.GetEnvironmentVariable("MACUI_ALLOW_HEADLESS_WAYLAND");
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        string trimmed = raw!.Trim();
+        return string.Equals(trimmed, "1", StringComparison.Ordinal) ||
+               string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase);
     }
 
     private void TryWakeX11EventLoop()
@@ -948,7 +1173,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
         _performanceMode = mode;
         _policySyncPending = true;
         SignalWakeEvent();
-        TryWakeX11EventLoop();
+        if (!SignalWakePipe())
+            TryWakeX11EventLoop();
     }
 
     private void OnMacConfigFrameRatePolicyChanged(MacFrameRateLimitMode mode, int targetFps)
@@ -958,7 +1184,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
         _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
         _policySyncPending = true;
         SignalWakeEvent();
-        TryWakeX11EventLoop();
+        if (!SignalWakePipe())
+            TryWakeX11EventLoop();
     }
 
     private void FillX11WindowSnapshot(List<X11Window> buffer)
@@ -990,6 +1217,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
     {
         _exitRequested = true;
         SignalWakeEvent();
+        SignalWakePipe();
     }
 
     private void DrainUiQueue()
@@ -1274,13 +1502,260 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
     }
 
+    private void TryInitializeWakePipe()
+    {
+        if (!PlatformInfo.IsLinux)
+            return;
+
+        try
+        {
+            int readFd = -1;
+            int writeFd = -1;
+            unsafe
+            {
+                int* fds = stackalloc int[2];
+                if (PipeNative(fds) != 0)
+                    return;
+
+                readFd = fds[0];
+                writeFd = fds[1];
+            }
+
+            if (readFd < 0 || writeFd < 0)
+            {
+                if (readFd >= 0) try { CloseNative(readFd); } catch { }
+                if (writeFd >= 0) try { CloseNative(writeFd); } catch { }
+                return;
+            }
+
+            ConfigureWakePipeFd(readFd);
+            ConfigureWakePipeFd(writeFd);
+
+            _wakeReadFd = readFd;
+            _wakeWriteFd = writeFd;
+        }
+        catch
+        {
+            _wakeReadFd = -1;
+            _wakeWriteFd = -1;
+        }
+    }
+
+    private static void ConfigureWakePipeFd(int fd)
+    {
+        try
+        {
+            int fdFlags = FcntlNative(fd, F_GETFD, 0);
+            if (fdFlags >= 0)
+                FcntlNative(fd, F_SETFD, fdFlags | FD_CLOEXEC);
+
+            int flFlags = FcntlNative(fd, F_GETFL, 0);
+            if (flFlags >= 0)
+                FcntlNative(fd, F_SETFL, flFlags | O_NONBLOCK);
+        }
+        catch
+        {
+            // Keep pipe usable even if fcntl flags cannot be adjusted.
+        }
+    }
+
+    private bool SignalWakePipe()
+    {
+        if (!PlatformInfo.IsLinux || _disposed)
+            return false;
+
+        lock (_wakePipeWriteLock)
+        {
+            int writeFd = _wakeWriteFd;
+            if (_disposed || writeFd < 0)
+                return false;
+
+            try
+            {
+                unsafe
+                {
+                    byte wakeByte = 1;
+                    WriteNative(writeFd, &wakeByte, new UIntPtr(1u));
+                }
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private static void DrainWakePipe(int readFd)
+    {
+        if (readFd < 0)
+            return;
+
+        try
+        {
+            unsafe
+            {
+                byte* buf = stackalloc byte[64];
+                for (int i = 0; i < 1024; i++)
+                {
+                    long bytesRead = ReadNative(readFd, buf, new UIntPtr(64u)).ToInt64();
+                    if (bytesRead > 0)
+                        continue;
+
+                    if (bytesRead < 0 && Marshal.GetLastWin32Error() == EINTR)
+                        continue;
+
+                    break;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient read errors during teardown.
+        }
+    }
+
+    private void CloseWakePipe()
+    {
+        if (!PlatformInfo.IsLinux)
+            return;
+
+        // Close write end first (writing a wake byte best-effort) so any blocked poll() wakes immediately via POLLHUP.
+        int writeFdToClose = -1;
+        lock (_wakePipeWriteLock)
+        {
+            writeFdToClose = _wakeWriteFd;
+            _wakeWriteFd = -1;
+            if (writeFdToClose >= 0)
+            {
+                try
+                {
+                    unsafe
+                    {
+                        byte wakeByte = 1;
+                        WriteNative(writeFdToClose, &wakeByte, new UIntPtr(1u));
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        if (writeFdToClose >= 0)
+        {
+            try { CloseNative(writeFdToClose); } catch { }
+        }
+
+        int readFdToClose = -1;
+        lock (_wakePipeReadLock)
+        {
+            readFdToClose = _wakeReadFd;
+            _wakeReadFd = -1;
+        }
+
+        if (readFdToClose >= 0)
+        {
+            try { CloseNative(readFdToClose); } catch { }
+        }
+    }
+
+    private bool TryPollDisplayAndWakeFd(int displayFd, int timeoutMs)
+    {
+        if (s_pollUnavailable || !PlatformInfo.IsLinux || timeoutMs <= 0)
+            return false;
+
+        lock (_wakePipeReadLock)
+        {
+            int wakeReadFd = _disposed ? -1 : _wakeReadFd;
+            if (displayFd < 0 && wakeReadFd < 0)
+                return false;
+
+            try
+            {
+                unsafe
+                {
+                    X11Native.PollFd* fds = stackalloc X11Native.PollFd[2];
+                    int count = 0;
+                    int wakeIdx = -1;
+
+                    if (displayFd >= 0)
+                    {
+                        fds[count].fd = displayFd;
+                        fds[count].events = X11Native.POLLIN;
+                        fds[count].revents = 0;
+                        count++;
+                    }
+
+                    if (wakeReadFd >= 0)
+                    {
+                        wakeIdx = count;
+                        fds[count].fd = wakeReadFd;
+                        fds[count].events = X11Native.POLLIN;
+                        fds[count].revents = 0;
+                        count++;
+                    }
+
+                    int pollResult = PollNative(fds, new UIntPtr((uint)count), timeoutMs);
+                    if (pollResult > 0 && wakeIdx >= 0 && (fds[wakeIdx].revents & (X11Native.POLLIN | POLLHUP | POLLERR)) != 0)
+                        DrainWakePipe(wakeReadFd);
+                }
+
+                // poll() already waited up to timeoutMs (or returned early on event/EINTR); never fall into a second wait.
+                return true;
+            }
+            catch (DllNotFoundException)
+            {
+                s_pollUnavailable = true;
+                return false;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                s_pollUnavailable = true;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private void WaitForWakeOrDisplayEvent(int displayFd, int timeoutMs)
+    {
+        if (timeoutMs <= 0)
+            return;
+
+        if (TryPollDisplayAndWakeFd(displayFd, timeoutMs))
+            return;
+
+        WaitOnWakeEvent(timeoutMs);
+    }
+
     private void WaitForX11EventsOrSleep(int timeoutMs)
     {
         if (timeoutMs <= 0)
             return;
 
-        if (!X11Native.TryWaitForDisplayEvent(_display, timeoutMs))
-            WaitOnWakeEvent(timeoutMs);
+        int displayFd = -1;
+        IntPtr display = _display;
+        if (PlatformInfo.IsLinux && display != IntPtr.Zero)
+        {
+            try
+            {
+                if (X11Native.XPending(display) > 0)
+                    return;
+
+                displayFd = X11Native.XConnectionNumber(display);
+            }
+            catch
+            {
+                displayFd = -1;
+            }
+        }
+
+        WaitForWakeOrDisplayEvent(displayFd, timeoutMs);
     }
 
     private void WaitForWaylandEventsOrSleep(IntPtr waylandDisplay, int timeoutMs)
@@ -1288,7 +1763,16 @@ public sealed class LinuxPlatformHost : IPlatformHost
         if (timeoutMs <= 0)
             return;
 
-        if (waylandDisplay == IntPtr.Zero || !WaylandNative.TryWaitForDisplayEvent(waylandDisplay, timeoutMs))
+        bool polled;
+        lock (_wakePipeReadLock)
+        {
+            int wakeReadFd = _disposed ? -1 : _wakeReadFd;
+            polled = WaylandNative.TryWaitForDisplayEvent(waylandDisplay, wakeReadFd, timeoutMs, out bool wakeSignaled);
+            if (wakeSignaled && wakeReadFd >= 0)
+                DrainWakePipe(wakeReadFd);
+        }
+
+        if (!polled)
             WaitOnWakeEvent(timeoutMs);
     }
 }

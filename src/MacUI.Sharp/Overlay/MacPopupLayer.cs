@@ -276,6 +276,48 @@ public sealed class MacPopupLayer : MacElement
     }
 
     /// <summary>
+    /// Closes all open popups that have <see cref="MacPopupEntry.LightDismiss"/> enabled,
+    /// in top-to-bottom (LIFO) order. Returns <see langword="true"/> if at least one popup was closed.
+    /// </summary>
+    public bool DismissAllLightDismiss()
+    {
+        if (_entries.Count == 0)
+            return false;
+
+        var toClose = new List<MacPopupEntry>(_entries.Count);
+        for (int i = _entries.Count - 1; i >= 0; i--)
+        {
+            if (_entries[i].LightDismiss)
+                toClose.Add(_entries[i]);
+        }
+
+        bool dismissedAny = false;
+        for (int i = 0; i < toClose.Count; i++)
+        {
+            if (Close(toClose[i]))
+                dismissedAny = true;
+        }
+
+        return dismissedAny;
+    }
+
+    /// <summary>
+    /// Dismisses any light-dismiss popups stacked strictly above the popup containing <paramref name="position"/>.
+    /// Returns <see langword="true"/> if one or more higher popups were closed.
+    /// </summary>
+    public bool TrimLightDismissPopupsAbove(MacPoint position)
+    {
+        if (_entries.Count == 0)
+            return false;
+
+        int hitIndex = FindTopmostContainingEntryIndex(position);
+        if (hitIndex < 0)
+            return false;
+
+        return DismissLightDismissEntriesAbove(hitIndex);
+    }
+
+    /// <summary>
     /// Recomputes and arranges all open popups against the current <see cref="MacElement.Bounds"/>.
     /// </summary>
     public void RepositionAll()
@@ -307,7 +349,7 @@ public sealed class MacPopupLayer : MacElement
     /// <inheritdoc />
     public override void OnPointerPressed(MacPointerEventArgs e)
     {
-        if (e == null || !IsEnabled || _entries.Count == 0)
+        if (e == null || !IsEffectivelyEnabled || _entries.Count == 0)
             return;
 
         int hitIndex = FindTopmostContainingEntryIndex(e.Position);
@@ -326,7 +368,7 @@ public sealed class MacPopupLayer : MacElement
     /// <inheritdoc />
     public override void OnKeyDown(MacKeyEventArgs e)
     {
-        if (e == null || e.Handled || !IsEnabled || _entries.Count == 0)
+        if (e == null || e.Handled || !IsEffectivelyEnabled || _entries.Count == 0)
             return;
 
         if (e.Key == MacKey.Escape)
@@ -537,10 +579,11 @@ public sealed class MacPopupLayer : MacElement
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
             MacPopupEntry entry = _entries[i];
-            if (!entry.Content.IsVisible)
+            if (!entry.Content.IsVisible || !entry.Content.IsHitTestVisible)
                 continue;
 
-            if ((!entry.Content.Bounds.IsEmpty && entry.Content.Bounds.Contains(point)) ||
+            if (entry.Content.HitTest(point) != null ||
+                (!entry.Content.Bounds.IsEmpty && entry.Content.Bounds.Contains(point)) ||
                 (!entry.ComputedBounds.IsEmpty && entry.ComputedBounds.Contains(point)))
             {
                 return i;
