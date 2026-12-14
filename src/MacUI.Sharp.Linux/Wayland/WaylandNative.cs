@@ -10,15 +10,18 @@ namespace MacUI.Sharp.Linux;
 
 /// <summary>
 /// Dynamic P/Invoke bindings, C-ABI Wayland wire protocol descriptors (<c>wl_registry</c>, <c>wl_compositor</c>,
-/// <c>wl_surface</c>, <c>wl_shm</c>, <c>wl_shm_pool</c>, <c>wl_buffer</c>, <c>xdg_wm_base</c>, <c>xdg_surface</c>,
-/// <c>xdg_toplevel</c>, <c>wl_seat</c>, <c>wl_pointer</c>, <c>wl_keyboard</c>), shared-memory helpers,
-/// and Linux evdev keycode translation for native Linux Wayland (<c>libwayland-client.so.0</c> and <c>libwayland-egl.so.1</c>).
+/// <c>wl_surface</c>, <c>wl_shm</c>, <c>wl_shm_pool</c>, <c>wl_buffer</c>, <c>wl_output</c> v4, <c>wl_seat</c>,
+/// <c>wl_pointer</c> v8/v9, <c>wl_keyboard</c>, <c>wl_data_device_manager</c>, <c>xdg-shell</c> v3,
+/// <c>wp_fractional_scale_v1</c>, <c>wp_viewporter</c>, <c>wp_cursor_shape_v1</c>, <c>zwp_text_input_v3</c>,
+/// <c>zxdg_exporter_v2</c>), <c>libwayland-cursor.so.0</c> and <c>libxkbcommon.so.0</c> compose/buffer bindings,
+/// shared-memory helpers, and Linux evdev keycode translation for native Linux Wayland.
 /// Compatible with .NET Framework 4.8 and .NET 8-11 (including NativeAOT).
 /// </summary>
 public static class WaylandNative
 {
     public const string LibWaylandClient = "libwayland-client.so.0";
     public const string LibWaylandEgl = "libwayland-egl.so.1";
+    public const string LibWaylandCursor = "libwayland-cursor.so.0";
     public const string LibXkbCommon = "libxkbcommon.so.0";
 
     /// <summary>32-bit premultiplied ARGB8888 shared-memory pixel format (<c>WL_SHM_FORMAT_ARGB8888</c>).</summary>
@@ -30,19 +33,32 @@ public static class WaylandNative
     /// <summary><c>EGL_PLATFORM_WAYLAND_KHR</c> platform enum value.</summary>
     public const int EGL_PLATFORM_WAYLAND_KHR = 0x31D8;
 
+    // wl_output mode flags
+    public const uint WL_OUTPUT_MODE_CURRENT = 0x1u;
+    public const uint WL_OUTPUT_MODE_PREFERRED = 0x2u;
+
     // wl_seat capability flags
     public const uint WL_SEAT_CAPABILITY_POINTER = 1u;
     public const uint WL_SEAT_CAPABILITY_KEYBOARD = 2u;
     public const uint WL_SEAT_CAPABILITY_TOUCH = 4u;
 
-    // wl_pointer button & axis constants
+    // wl_pointer button & axis constants (v1–v9)
     public const uint WL_POINTER_BUTTON_STATE_RELEASED = 0u;
     public const uint WL_POINTER_BUTTON_STATE_PRESSED = 1u;
     public const uint WL_POINTER_AXIS_VERTICAL_SCROLL = 0u;
     public const uint WL_POINTER_AXIS_HORIZONTAL_SCROLL = 1u;
+    public const uint WL_POINTER_AXIS_SOURCE_WHEEL = 0u;
+    public const uint WL_POINTER_AXIS_SOURCE_FINGER = 1u;
+    public const uint WL_POINTER_AXIS_SOURCE_CONTINUOUS = 2u;
+    public const uint WL_POINTER_AXIS_SOURCE_WHEEL_TILT = 3u;
+    public const uint WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL = 0u;
+    public const uint WL_POINTER_AXIS_RELATIVE_DIRECTION_INVERTED = 1u;
+    public const int WL_POINTER_AXIS_VALUE120_STEP = 120;
     public const uint BTN_LEFT = 0x110u;
     public const uint BTN_RIGHT = 0x111u;
     public const uint BTN_MIDDLE = 0x112u;
+    public const uint BTN_SIDE = 0x113u;
+    public const uint BTN_EXTRA = 0x114u;
 
     // wl_keyboard constants
     public const uint WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP = 0u;
@@ -66,6 +82,131 @@ public static class WaylandNative
     public const uint XDG_TOPLEVEL_RESIZE_EDGE_RIGHT = 8u;
     public const uint XDG_TOPLEVEL_RESIZE_EDGE_TOP_RIGHT = 9u;
     public const uint XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT = 10u;
+
+    // xdg_positioner anchor enum values
+    public const uint XDG_POSITIONER_ANCHOR_NONE = 0u;
+    public const uint XDG_POSITIONER_ANCHOR_TOP = 1u;
+    public const uint XDG_POSITIONER_ANCHOR_BOTTOM = 2u;
+    public const uint XDG_POSITIONER_ANCHOR_LEFT = 3u;
+    public const uint XDG_POSITIONER_ANCHOR_RIGHT = 4u;
+    public const uint XDG_POSITIONER_ANCHOR_TOP_LEFT = 5u;
+    public const uint XDG_POSITIONER_ANCHOR_BOTTOM_LEFT = 6u;
+    public const uint XDG_POSITIONER_ANCHOR_TOP_RIGHT = 7u;
+    public const uint XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT = 8u;
+
+    // xdg_positioner gravity enum values
+    public const uint XDG_POSITIONER_GRAVITY_NONE = 0u;
+    public const uint XDG_POSITIONER_GRAVITY_TOP = 1u;
+    public const uint XDG_POSITIONER_GRAVITY_BOTTOM = 2u;
+    public const uint XDG_POSITIONER_GRAVITY_LEFT = 3u;
+    public const uint XDG_POSITIONER_GRAVITY_RIGHT = 4u;
+    public const uint XDG_POSITIONER_GRAVITY_TOP_LEFT = 5u;
+    public const uint XDG_POSITIONER_GRAVITY_BOTTOM_LEFT = 6u;
+    public const uint XDG_POSITIONER_GRAVITY_TOP_RIGHT = 7u;
+    public const uint XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT = 8u;
+
+    // xdg_positioner constraint_adjustment bitmask values
+    public const uint XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_NONE = 0u;
+    public const uint XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X = 1u;
+    public const uint XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y = 2u;
+    public const uint XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X = 4u;
+    public const uint XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y = 8u;
+    public const uint XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_X = 16u;
+    public const uint XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_Y = 32u;
+
+    // wp_fractional_scale_v1 scale denominator (preferred_scale / 120.0)
+    public const uint WP_FRACTIONAL_SCALE_V1_DENOMINATOR = 120u;
+
+    // wp_cursor_shape_device_v1_shape enum values
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT = 1u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CONTEXT_MENU = 2u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_HELP = 3u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER = 4u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_PROGRESS = 5u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_WAIT = 6u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CELL = 7u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR = 8u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT = 9u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_VERTICAL_TEXT = 10u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALIAS = 11u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_COPY = 12u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE = 13u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NO_DROP = 14u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED = 15u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRAB = 16u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING = 17u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_E_RESIZE = 18u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_N_RESIZE = 19u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NE_RESIZE = 20u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NW_RESIZE = 21u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_S_RESIZE = 22u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_SE_RESIZE = 23u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_SW_RESIZE = 24u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_W_RESIZE = 25u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE = 26u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE = 27u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE = 28u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE = 29u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_COL_RESIZE = 30u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ROW_RESIZE = 31u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALL_SCROLL = 32u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ZOOM_IN = 33u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ZOOM_OUT = 34u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DND_ASK = 35u;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALL_RESIZE = 36u;
+
+    // wl_data_device_manager dnd_action bitmask values
+    public const uint WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE = 0u;
+    public const uint WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY = 1u;
+    public const uint WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE = 2u;
+    public const uint WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK = 4u;
+
+    // zwp_text_input_v3 change_cause enum values
+    public const uint ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD = 0u;
+    public const uint ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER = 1u;
+
+    // zwp_text_input_v3 content_hint bitmask values
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE = 0x0u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_COMPLETION = 0x1u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_SPELLCHECK = 0x2u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_AUTO_CAPITALIZATION = 0x4u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_LOWERCASE = 0x8u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_UPPERCASE = 0x10u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_TITLECASE = 0x20u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT = 0x40u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA = 0x80u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN = 0x100u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_HINT_MULTILINE = 0x200u;
+
+    // zwp_text_input_v3 content_purpose enum values
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL = 0u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ALPHA = 1u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DIGITS = 2u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NUMBER = 3u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PHONE = 4u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_URL = 5u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_EMAIL = 6u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NAME = 7u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD = 8u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN = 9u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DATE = 10u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TIME = 11u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DATETIME = 12u;
+    public const uint ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL = 13u;
+
+    // libxkbcommon keymap & compose constants
+    public const int XKB_KEYMAP_FORMAT_TEXT_V1 = 1;
+    public const int XKB_KEYMAP_COMPILE_NO_FLAGS = 0;
+    public const uint XKB_KEY_NoSymbol = 0x000000u;
+    public const int XKB_COMPOSE_COMPILE_NO_FLAGS = 0;
+    public const int XKB_COMPOSE_FORMAT_TEXT_V1 = 1;
+    public const int XKB_COMPOSE_STATE_NO_FLAGS = 0;
+    public const int XKB_COMPOSE_NOTHING = 0;
+    public const int XKB_COMPOSE_COMPOSING = 1;
+    public const int XKB_COMPOSE_COMPOSED = 2;
+    public const int XKB_COMPOSE_CANCELLED = 3;
+    public const int XKB_COMPOSE_FEED_IGNORED = 0;
+    public const int XKB_COMPOSE_FEED_ACCEPTED = 1;
 
     /// <summary>
     /// Indicates whether native Wayland interactive compositor surface presentation
@@ -95,6 +236,7 @@ public static class WaylandNative
     private static volatile bool s_mmap64Unavailable;
     private static long s_shmCounter;
     private static readonly object s_interfacesLock = new();
+    private static readonly UTF8Encoding s_strictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static WaylandProtocolInterfaces? s_interfaces;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -135,6 +277,24 @@ public static class WaylandNative
         [FieldOffset(0)] public uint n;
         [FieldOffset(0)] public IntPtr a;
         [FieldOffset(0)] public int h;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct wl_cursor_image
+    {
+        public uint width;
+        public uint height;
+        public uint hotspot_x;
+        public uint hotspot_y;
+        public uint delay;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct wl_cursor
+    {
+        public uint image_count;
+        public IntPtr images;
+        public IntPtr name;
     }
 
     [DllImport(LibC, EntryPoint = "poll", SetLastError = true)]
@@ -280,6 +440,58 @@ public static class WaylandNative
     [DllImport(LibWaylandEgl, EntryPoint = "wl_egl_window_resize")]
     public static extern void wl_egl_window_resize(IntPtr eglWindow, int width, int height, int dx, int dy);
 
+    // libwayland-cursor.so.0
+    [DllImport(LibWaylandCursor, CharSet = CharSet.Ansi, EntryPoint = "wl_cursor_theme_load")]
+    public static extern IntPtr wl_cursor_theme_load(string? name, int size, IntPtr shm);
+
+    [DllImport(LibWaylandCursor, EntryPoint = "wl_cursor_theme_destroy")]
+    public static extern void wl_cursor_theme_destroy(IntPtr theme);
+
+    [DllImport(LibWaylandCursor, CharSet = CharSet.Ansi, EntryPoint = "wl_cursor_theme_get_cursor")]
+    public static extern IntPtr wl_cursor_theme_get_cursor(IntPtr theme, string name);
+
+    [DllImport(LibWaylandCursor, EntryPoint = "wl_cursor_image_get_buffer")]
+    public static extern IntPtr wl_cursor_image_get_buffer(IntPtr image);
+
+    // libxkbcommon.so.0 (buffer keymap & dead-key compose APIs)
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_keymap_new_from_buffer")]
+    public static extern IntPtr xkb_keymap_new_from_buffer(
+        IntPtr context,
+        IntPtr buffer,
+        UIntPtr length,
+        int format,
+        int flags);
+
+    [DllImport(LibXkbCommon, CharSet = CharSet.Ansi, EntryPoint = "xkb_compose_table_new_from_locale")]
+    public static extern IntPtr xkb_compose_table_new_from_locale(
+        IntPtr context,
+        string locale,
+        int flags);
+
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_compose_table_unref")]
+    public static extern void xkb_compose_table_unref(IntPtr table);
+
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_compose_state_new")]
+    public static extern IntPtr xkb_compose_state_new(IntPtr table, int flags);
+
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_compose_state_unref")]
+    public static extern void xkb_compose_state_unref(IntPtr state);
+
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_compose_state_feed")]
+    public static extern int xkb_compose_state_feed(IntPtr state, uint keysym);
+
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_compose_state_get_status")]
+    public static extern int xkb_compose_state_get_status(IntPtr state);
+
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_compose_state_get_utf8")]
+    public static extern int xkb_compose_state_get_utf8(IntPtr state, IntPtr buffer, UIntPtr size);
+
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_compose_state_get_one_sym")]
+    public static extern uint xkb_compose_state_get_one_sym(IntPtr state);
+
+    [DllImport(LibXkbCommon, EntryPoint = "xkb_compose_state_reset")]
+    public static extern void xkb_compose_state_reset(IntPtr state);
+
     /// <summary>
     /// Gets the lazily-initialized unmanaged <c>wl_interface</c> descriptor table for core Wayland and
     /// <c>xdg-shell</c> protocols.
@@ -347,6 +559,147 @@ public static class WaylandNative
 
         return CanLoadLibrarySymbol(LibWaylandEgl, "wl_egl_window_create") &&
                CanLoadLibrarySymbol(X11Native.LibEgl, "eglGetDisplay");
+    }
+
+    /// <summary>
+    /// Checks whether Wayland cursor theme loading (<c>libwayland-cursor.so.0</c>) is available
+    /// in the active Wayland session.
+    /// </summary>
+    public static bool IsWaylandCursorAvailable()
+    {
+        if (!IsWaylandSessionAvailable())
+            return false;
+
+        return CanLoadLibrarySymbols(
+            LibWaylandCursor,
+            "wl_cursor_theme_load",
+            "wl_cursor_theme_destroy",
+            "wl_cursor_theme_get_cursor",
+            "wl_cursor_image_get_buffer");
+    }
+
+    /// <summary>
+    /// Verifies that every <c>wl_interface</c> descriptor in <c>ProtocolInterfaces</c> has a non-zero pointer,
+    /// a valid non-empty UTF-8 protocol interface name matching its expected protocol name, a positive version,
+    /// and valid method/event message tables.
+    /// </summary>
+    /// <param name="interfaceCount">Receives the number of validated <c>wl_interface</c> descriptors.</param>
+    /// <returns><see langword="true"/> when every registered <c>wl_interface</c> descriptor is valid.</returns>
+    public static bool TryValidateAllProtocolInterfaces(out int interfaceCount)
+    {
+        interfaceCount = 0;
+
+        try
+        {
+            WaylandProtocolInterfaces table = ProtocolInterfaces;
+            (IntPtr Pointer, string ExpectedName)[] descriptors = table.GetAllDescriptors();
+            int validCount = 0;
+
+            unsafe
+            {
+                for (int i = 0; i < descriptors.Length; i++)
+                {
+                    IntPtr ptr = descriptors[i].Pointer;
+                    string expectedName = descriptors[i].ExpectedName;
+                    if (ptr == IntPtr.Zero)
+                        return false;
+
+                    wl_interface iface = *(wl_interface*)ptr;
+                    if (!TryReadStrictUtf8(iface.name, allowEmpty: false, out string actualName) ||
+                        !string.Equals(actualName, expectedName, StringComparison.Ordinal) ||
+                        iface.version < 1 ||
+                        iface.method_count < 0 ||
+                        iface.event_count < 0)
+                    {
+                        return false;
+                    }
+
+                    if (!ValidateMessageTable(iface.methods, iface.method_count) ||
+                        !ValidateMessageTable(iface.events, iface.event_count))
+                    {
+                        return false;
+                    }
+
+                    validCount++;
+                }
+            }
+
+            interfaceCount = validCount;
+            return validCount == descriptors.Length && validCount > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static unsafe bool ValidateMessageTable(IntPtr tablePtr, int count)
+    {
+        if (count == 0)
+            return true;
+
+        if (tablePtr == IntPtr.Zero)
+            return false;
+
+        wl_message* messages = (wl_message*)tablePtr;
+        for (int i = 0; i < count; i++)
+        {
+            if (!TryReadStrictUtf8(messages[i].name, allowEmpty: false, out _) ||
+                !TryReadStrictUtf8(messages[i].signature, allowEmpty: true, out string signature))
+            {
+                return false;
+            }
+
+            if (CountSignatureArguments(signature) > 0 && messages[i].types == IntPtr.Zero)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static int CountSignatureArguments(string signature)
+    {
+        int count = 0;
+        for (int i = 0; i < signature.Length; i++)
+        {
+            char c = signature[i];
+            if (c is 'i' or 'u' or 'f' or 's' or 'o' or 'n' or 'a' or 'h')
+                count++;
+        }
+
+        return count;
+    }
+
+    private static unsafe bool TryReadStrictUtf8(IntPtr ptr, bool allowEmpty, out string value)
+    {
+        value = string.Empty;
+        if (ptr == IntPtr.Zero)
+            return false;
+
+        const int MaxLength = 256;
+        byte* p = (byte*)ptr;
+        int len = 0;
+        while (len < MaxLength && p[len] != 0)
+            len++;
+
+        if (len == MaxLength)
+            return false;
+
+        if (len == 0)
+            return allowEmpty;
+
+        byte[] bytes = new byte[len];
+        Marshal.Copy(ptr, bytes, 0, len);
+        try
+        {
+            value = s_strictUtf8.GetString(bytes);
+            return value.Length > 0;
+        }
+        catch (DecoderFallbackException)
+        {
+            value = string.Empty;
+            return false;
+        }
     }
 
     /// <summary>
@@ -992,6 +1345,626 @@ public static class WaylandNative
         wl_proxy_destroy(keyboard);
     }
 
+    internal static int FixedFromDouble(double value) => (int)Math.Round(value * 256.0);
+
+    internal static double FixedToDouble(int fixedValue) => fixedValue / 256.0;
+
+    internal static unsafe void OutputRelease(IntPtr output, uint boundVersion)
+    {
+        if (output == IntPtr.Zero)
+            return;
+
+        if (boundVersion >= 3u)
+            wl_proxy_marshal_array(output, 0u, null);
+        wl_proxy_destroy(output);
+    }
+
+    internal static unsafe IntPtr SurfaceFrame(IntPtr surface)
+    {
+        if (surface == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].n = 0u;
+        return wl_proxy_marshal_array_constructor(surface, 3u, args, ProtocolInterfaces.WlCallback);
+    }
+
+    internal static unsafe void SurfaceSetOpaqueRegion(IntPtr surface, IntPtr region)
+    {
+        if (surface == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].o = region;
+        wl_proxy_marshal_array(surface, 4u, args);
+    }
+
+    internal static unsafe void PointerSetCursor(IntPtr pointer, uint serial, IntPtr surface, int hotspotX, int hotspotY)
+    {
+        if (pointer == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[4];
+        args[0].u = serial;
+        args[1].o = surface;
+        args[2].i = hotspotX;
+        args[3].i = hotspotY;
+        wl_proxy_marshal_array(pointer, 0u, args);
+    }
+
+    internal static unsafe IntPtr XdgWmBaseCreatePositioner(IntPtr wmBase)
+    {
+        if (wmBase == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].n = 0u;
+        return wl_proxy_marshal_array_constructor(wmBase, 1u, args, ProtocolInterfaces.XdgPositioner);
+    }
+
+    internal static unsafe IntPtr XdgSurfaceGetPopup(IntPtr xdgSurface, IntPtr parentXdgSurface, IntPtr positioner)
+    {
+        if (xdgSurface == IntPtr.Zero || positioner == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[3];
+        args[0].n = 0u;
+        args[1].o = parentXdgSurface;
+        args[2].o = positioner;
+        return wl_proxy_marshal_array_constructor(xdgSurface, 2u, args, ProtocolInterfaces.XdgPopup);
+    }
+
+    internal static unsafe void XdgPositionerDestroy(IntPtr positioner)
+    {
+        if (positioner == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(positioner, 0u, null);
+        wl_proxy_destroy(positioner);
+    }
+
+    internal static unsafe void XdgPositionerSetSize(IntPtr positioner, int width, int height)
+    {
+        if (positioner == IntPtr.Zero || width <= 0 || height <= 0)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].i = width;
+        args[1].i = height;
+        wl_proxy_marshal_array(positioner, 1u, args);
+    }
+
+    internal static unsafe void XdgPositionerSetAnchorRect(IntPtr positioner, int x, int y, int width, int height)
+    {
+        if (positioner == IntPtr.Zero || width < 0 || height < 0)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[4];
+        args[0].i = x;
+        args[1].i = y;
+        args[2].i = width;
+        args[3].i = height;
+        wl_proxy_marshal_array(positioner, 2u, args);
+    }
+
+    internal static unsafe void XdgPositionerSetAnchor(IntPtr positioner, uint anchor)
+    {
+        if (positioner == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].u = anchor;
+        wl_proxy_marshal_array(positioner, 3u, args);
+    }
+
+    internal static unsafe void XdgPositionerSetGravity(IntPtr positioner, uint gravity)
+    {
+        if (positioner == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].u = gravity;
+        wl_proxy_marshal_array(positioner, 4u, args);
+    }
+
+    internal static unsafe void XdgPositionerSetConstraintAdjustment(IntPtr positioner, uint constraintAdjustment)
+    {
+        if (positioner == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].u = constraintAdjustment;
+        wl_proxy_marshal_array(positioner, 5u, args);
+    }
+
+    internal static unsafe void XdgPositionerSetOffset(IntPtr positioner, int x, int y)
+    {
+        if (positioner == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].i = x;
+        args[1].i = y;
+        wl_proxy_marshal_array(positioner, 6u, args);
+    }
+
+    internal static unsafe void XdgPositionerSetReactive(IntPtr positioner)
+    {
+        if (positioner == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(positioner, 7u, null);
+    }
+
+    internal static unsafe void XdgPositionerSetParentSize(IntPtr positioner, int parentWidth, int parentHeight)
+    {
+        if (positioner == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].i = parentWidth;
+        args[1].i = parentHeight;
+        wl_proxy_marshal_array(positioner, 8u, args);
+    }
+
+    internal static unsafe void XdgPositionerSetParentConfigure(IntPtr positioner, uint serial)
+    {
+        if (positioner == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].u = serial;
+        wl_proxy_marshal_array(positioner, 9u, args);
+    }
+
+    internal static unsafe void XdgPopupDestroy(IntPtr popup)
+    {
+        if (popup == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(popup, 0u, null);
+        wl_proxy_destroy(popup);
+    }
+
+    internal static unsafe void XdgPopupGrab(IntPtr popup, IntPtr seat, uint serial)
+    {
+        if (popup == IntPtr.Zero || seat == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].o = seat;
+        args[1].u = serial;
+        wl_proxy_marshal_array(popup, 1u, args);
+    }
+
+    internal static unsafe void XdgPopupReposition(IntPtr popup, IntPtr positioner, uint token)
+    {
+        if (popup == IntPtr.Zero || positioner == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].o = positioner;
+        args[1].u = token;
+        wl_proxy_marshal_array(popup, 2u, args);
+    }
+
+    internal static unsafe void FractionalScaleManagerDestroy(IntPtr manager)
+    {
+        if (manager == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(manager, 0u, null);
+        wl_proxy_destroy(manager);
+    }
+
+    internal static unsafe IntPtr FractionalScaleManagerGetFractionalScale(IntPtr manager, IntPtr surface)
+    {
+        if (manager == IntPtr.Zero || surface == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].n = 0u;
+        args[1].o = surface;
+        return wl_proxy_marshal_array_constructor(manager, 1u, args, ProtocolInterfaces.WpFractionalScaleV1);
+    }
+
+    internal static unsafe void FractionalScaleDestroy(IntPtr fractionalScale)
+    {
+        if (fractionalScale == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(fractionalScale, 0u, null);
+        wl_proxy_destroy(fractionalScale);
+    }
+
+    internal static unsafe void ViewporterDestroy(IntPtr viewporter)
+    {
+        if (viewporter == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(viewporter, 0u, null);
+        wl_proxy_destroy(viewporter);
+    }
+
+    internal static unsafe IntPtr ViewporterGetViewport(IntPtr viewporter, IntPtr surface)
+    {
+        if (viewporter == IntPtr.Zero || surface == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].n = 0u;
+        args[1].o = surface;
+        return wl_proxy_marshal_array_constructor(viewporter, 1u, args, ProtocolInterfaces.WpViewport);
+    }
+
+    internal static unsafe void ViewportDestroy(IntPtr viewport)
+    {
+        if (viewport == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(viewport, 0u, null);
+        wl_proxy_destroy(viewport);
+    }
+
+    internal static unsafe void ViewportSetSource(IntPtr viewport, double x, double y, double width, double height)
+    {
+        if (viewport == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[4];
+        args[0].f = FixedFromDouble(x);
+        args[1].f = FixedFromDouble(y);
+        args[2].f = FixedFromDouble(width);
+        args[3].f = FixedFromDouble(height);
+        wl_proxy_marshal_array(viewport, 1u, args);
+    }
+
+    internal static unsafe void ViewportSetDestination(IntPtr viewport, int width, int height)
+    {
+        if (viewport == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].i = width;
+        args[1].i = height;
+        wl_proxy_marshal_array(viewport, 2u, args);
+    }
+
+    internal static unsafe void CursorShapeManagerDestroy(IntPtr manager)
+    {
+        if (manager == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(manager, 0u, null);
+        wl_proxy_destroy(manager);
+    }
+
+    internal static unsafe IntPtr CursorShapeManagerGetPointer(IntPtr manager, IntPtr pointer)
+    {
+        if (manager == IntPtr.Zero || pointer == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].n = 0u;
+        args[1].o = pointer;
+        return wl_proxy_marshal_array_constructor(manager, 1u, args, ProtocolInterfaces.WpCursorShapeDeviceV1);
+    }
+
+    internal static unsafe void CursorShapeDeviceDestroy(IntPtr device)
+    {
+        if (device == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(device, 0u, null);
+        wl_proxy_destroy(device);
+    }
+
+    internal static unsafe void CursorShapeDeviceSetShape(IntPtr device, uint serial, uint shape)
+    {
+        if (device == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].u = serial;
+        args[1].u = shape;
+        wl_proxy_marshal_array(device, 1u, args);
+    }
+
+    internal static unsafe IntPtr DataDeviceManagerCreateDataSource(IntPtr manager)
+    {
+        if (manager == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].n = 0u;
+        return wl_proxy_marshal_array_constructor(manager, 0u, args, ProtocolInterfaces.WlDataSource);
+    }
+
+    internal static unsafe IntPtr DataDeviceManagerGetDataDevice(IntPtr manager, IntPtr seat)
+    {
+        if (manager == IntPtr.Zero || seat == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].n = 0u;
+        args[1].o = seat;
+        return wl_proxy_marshal_array_constructor(manager, 1u, args, ProtocolInterfaces.WlDataDevice);
+    }
+
+    internal static unsafe void DataDeviceStartDrag(IntPtr dataDevice, IntPtr source, IntPtr origin, IntPtr icon, uint serial)
+    {
+        if (dataDevice == IntPtr.Zero || origin == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[4];
+        args[0].o = source;
+        args[1].o = origin;
+        args[2].o = icon;
+        args[3].u = serial;
+        wl_proxy_marshal_array(dataDevice, 0u, args);
+    }
+
+    internal static unsafe void DataDeviceSetSelection(IntPtr dataDevice, IntPtr source, uint serial)
+    {
+        if (dataDevice == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].o = source;
+        args[1].u = serial;
+        wl_proxy_marshal_array(dataDevice, 1u, args);
+    }
+
+    internal static unsafe void DataDeviceRelease(IntPtr dataDevice, uint boundVersion)
+    {
+        if (dataDevice == IntPtr.Zero)
+            return;
+
+        if (boundVersion >= 2u)
+            wl_proxy_marshal_array(dataDevice, 2u, null);
+        wl_proxy_destroy(dataDevice);
+    }
+
+    internal static unsafe void DataSourceOffer(IntPtr source, string mimeType)
+    {
+        if (source == IntPtr.Zero || string.IsNullOrEmpty(mimeType))
+            return;
+
+        IntPtr utf8 = AllocUtf8String(mimeType);
+        try
+        {
+            wl_argument* args = stackalloc wl_argument[1];
+            args[0].s = utf8;
+            wl_proxy_marshal_array(source, 0u, args);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(utf8);
+        }
+    }
+
+    internal static unsafe void DataSourceDestroy(IntPtr source)
+    {
+        if (source == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(source, 1u, null);
+        wl_proxy_destroy(source);
+    }
+
+    internal static unsafe void DataSourceSetActions(IntPtr source, uint dndActions)
+    {
+        if (source == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].u = dndActions;
+        wl_proxy_marshal_array(source, 2u, args);
+    }
+
+    internal static unsafe void DataOfferAccept(IntPtr offer, uint serial, string? mimeType)
+    {
+        if (offer == IntPtr.Zero)
+            return;
+
+        IntPtr utf8 = mimeType != null ? AllocUtf8String(mimeType) : IntPtr.Zero;
+        try
+        {
+            wl_argument* args = stackalloc wl_argument[2];
+            args[0].u = serial;
+            args[1].s = utf8;
+            wl_proxy_marshal_array(offer, 0u, args);
+        }
+        finally
+        {
+            if (utf8 != IntPtr.Zero)
+                Marshal.FreeHGlobal(utf8);
+        }
+    }
+
+    internal static unsafe void DataOfferReceive(IntPtr offer, string mimeType, int fd)
+    {
+        if (offer == IntPtr.Zero || string.IsNullOrEmpty(mimeType) || fd < 0)
+            return;
+
+        IntPtr utf8 = AllocUtf8String(mimeType);
+        try
+        {
+            wl_argument* args = stackalloc wl_argument[2];
+            args[0].s = utf8;
+            args[1].h = fd;
+            wl_proxy_marshal_array(offer, 1u, args);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(utf8);
+        }
+    }
+
+    internal static unsafe void DataOfferDestroy(IntPtr offer)
+    {
+        if (offer == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(offer, 2u, null);
+        wl_proxy_destroy(offer);
+    }
+
+    internal static unsafe void DataOfferFinish(IntPtr offer)
+    {
+        if (offer == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(offer, 3u, null);
+    }
+
+    internal static unsafe void DataOfferSetActions(IntPtr offer, uint dndActions, uint preferredAction)
+    {
+        if (offer == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].u = dndActions;
+        args[1].u = preferredAction;
+        wl_proxy_marshal_array(offer, 4u, args);
+    }
+
+    internal static unsafe void TextInputManagerV3Destroy(IntPtr manager)
+    {
+        if (manager == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(manager, 0u, null);
+        wl_proxy_destroy(manager);
+    }
+
+    internal static unsafe IntPtr TextInputManagerV3GetTextInput(IntPtr manager, IntPtr seat)
+    {
+        if (manager == IntPtr.Zero || seat == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].n = 0u;
+        args[1].o = seat;
+        return wl_proxy_marshal_array_constructor(manager, 1u, args, ProtocolInterfaces.ZwpTextInputV3);
+    }
+
+    internal static unsafe void TextInputV3Destroy(IntPtr textInput)
+    {
+        if (textInput == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(textInput, 0u, null);
+        wl_proxy_destroy(textInput);
+    }
+
+    internal static unsafe void TextInputV3Enable(IntPtr textInput)
+    {
+        if (textInput == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(textInput, 1u, null);
+    }
+
+    internal static unsafe void TextInputV3Disable(IntPtr textInput)
+    {
+        if (textInput == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(textInput, 2u, null);
+    }
+
+    internal static unsafe void TextInputV3SetSurroundingText(IntPtr textInput, string text, int cursor, int anchor)
+    {
+        if (textInput == IntPtr.Zero)
+            return;
+
+        IntPtr utf8 = AllocUtf8String(text ?? string.Empty);
+        try
+        {
+            wl_argument* args = stackalloc wl_argument[3];
+            args[0].s = utf8;
+            args[1].i = cursor;
+            args[2].i = anchor;
+            wl_proxy_marshal_array(textInput, 3u, args);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(utf8);
+        }
+    }
+
+    internal static unsafe void TextInputV3SetTextChangeCause(IntPtr textInput, uint cause)
+    {
+        if (textInput == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[1];
+        args[0].u = cause;
+        wl_proxy_marshal_array(textInput, 4u, args);
+    }
+
+    internal static unsafe void TextInputV3SetContentType(IntPtr textInput, uint hint, uint purpose)
+    {
+        if (textInput == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].u = hint;
+        args[1].u = purpose;
+        wl_proxy_marshal_array(textInput, 5u, args);
+    }
+
+    internal static unsafe void TextInputV3SetCursorRectangle(IntPtr textInput, int x, int y, int width, int height)
+    {
+        if (textInput == IntPtr.Zero)
+            return;
+
+        wl_argument* args = stackalloc wl_argument[4];
+        args[0].i = x;
+        args[1].i = y;
+        args[2].i = width;
+        args[3].i = height;
+        wl_proxy_marshal_array(textInput, 6u, args);
+    }
+
+    internal static unsafe void TextInputV3Commit(IntPtr textInput)
+    {
+        if (textInput == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(textInput, 7u, null);
+    }
+
+    internal static unsafe void ZxdgExporterV2Destroy(IntPtr exporter)
+    {
+        if (exporter == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(exporter, 0u, null);
+        wl_proxy_destroy(exporter);
+    }
+
+    internal static unsafe IntPtr ZxdgExporterV2ExportToplevel(IntPtr exporter, IntPtr surface)
+    {
+        if (exporter == IntPtr.Zero || surface == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        wl_argument* args = stackalloc wl_argument[2];
+        args[0].n = 0u;
+        args[1].o = surface;
+        return wl_proxy_marshal_array_constructor(exporter, 1u, args, ProtocolInterfaces.ZxdgExportedV2);
+    }
+
+    internal static unsafe void ZxdgExportedV2Destroy(IntPtr exported)
+    {
+        if (exported == IntPtr.Zero)
+            return;
+
+        wl_proxy_marshal_array(exported, 0u, null);
+        wl_proxy_destroy(exported);
+    }
+
     // -------------------------------------------------------------------------
     // Shared Memory (memfd_create / shm_open + ftruncate + mmap) Helpers
     // -------------------------------------------------------------------------
@@ -1496,12 +2469,27 @@ public static class WaylandNative
         public IntPtr WlSeat { get; private set; }
         public IntPtr WlPointer { get; private set; }
         public IntPtr WlKeyboard { get; private set; }
+        public IntPtr WlDataDeviceManager { get; private set; }
+        public IntPtr WlDataDevice { get; private set; }
+        public IntPtr WlDataSource { get; private set; }
+        public IntPtr WlDataOffer { get; private set; }
 
         public IntPtr XdgPositioner { get; private set; }
         public IntPtr XdgPopup { get; private set; }
         public IntPtr XdgWmBase { get; private set; }
         public IntPtr XdgSurface { get; private set; }
         public IntPtr XdgToplevel { get; private set; }
+
+        public IntPtr WpFractionalScaleManagerV1 { get; private set; }
+        public IntPtr WpFractionalScaleV1 { get; private set; }
+        public IntPtr WpViewporter { get; private set; }
+        public IntPtr WpViewport { get; private set; }
+        public IntPtr WpCursorShapeManagerV1 { get; private set; }
+        public IntPtr WpCursorShapeDeviceV1 { get; private set; }
+        public IntPtr ZwpTextInputManagerV3 { get; private set; }
+        public IntPtr ZwpTextInputV3 { get; private set; }
+        public IntPtr ZxdgExporterV2 { get; private set; }
+        public IntPtr ZxdgExportedV2 { get; private set; }
 
         private WaylandProtocolInterfaces(IntPtr waylandLibHandle)
         {
@@ -1522,12 +2510,49 @@ public static class WaylandNative
             return table;
         }
 
+        internal (IntPtr Pointer, string ExpectedName)[] GetAllDescriptors() => new[]
+        {
+            (WlCallback, "wl_callback"),
+            (WlOutput, "wl_output"),
+            (WlRegion, "wl_region"),
+            (WlTouch, "wl_touch"),
+            (WlRegistry, "wl_registry"),
+            (WlCompositor, "wl_compositor"),
+            (WlSurface, "wl_surface"),
+            (WlShm, "wl_shm"),
+            (WlShmPool, "wl_shm_pool"),
+            (WlBuffer, "wl_buffer"),
+            (WlSeat, "wl_seat"),
+            (WlPointer, "wl_pointer"),
+            (WlKeyboard, "wl_keyboard"),
+            (WlDataDeviceManager, "wl_data_device_manager"),
+            (WlDataDevice, "wl_data_device"),
+            (WlDataSource, "wl_data_source"),
+            (WlDataOffer, "wl_data_offer"),
+            (XdgPositioner, "xdg_positioner"),
+            (XdgPopup, "xdg_popup"),
+            (XdgWmBase, "xdg_wm_base"),
+            (XdgSurface, "xdg_surface"),
+            (XdgToplevel, "xdg_toplevel"),
+            (WpFractionalScaleManagerV1, "wp_fractional_scale_manager_v1"),
+            (WpFractionalScaleV1, "wp_fractional_scale_v1"),
+            (WpViewporter, "wp_viewporter"),
+            (WpViewport, "wp_viewport"),
+            (WpCursorShapeManagerV1, "wp_cursor_shape_manager_v1"),
+            (WpCursorShapeDeviceV1, "wp_cursor_shape_device_v1"),
+            (ZwpTextInputManagerV3, "zwp_text_input_manager_v3"),
+            (ZwpTextInputV3, "zwp_text_input_v3"),
+            (ZxdgExporterV2, "zxdg_exporter_v2"),
+            (ZxdgExportedV2, "zxdg_exported_v2")
+        };
+
         private unsafe void Build()
         {
             // Resolve native libwayland-client core symbols first; allocate local unmanaged descriptors as fallback.
             bool ownedCallback, ownedOutput, ownedRegion, ownedTouch;
             bool ownedRegistry, ownedCompositor, ownedSurface, ownedShm, ownedShmPool, ownedBuffer;
             bool ownedSeat, ownedPointer, ownedKeyboard;
+            bool ownedDataDeviceManager, ownedDataDevice, ownedDataSource, ownedDataOffer;
 
             WlCallback = ResolveOrAllocInterface("wl_callback_interface", out ownedCallback);
             WlOutput = ResolveOrAllocInterface("wl_output_interface", out ownedOutput);
@@ -1542,13 +2567,28 @@ public static class WaylandNative
             WlSeat = ResolveOrAllocInterface("wl_seat_interface", out ownedSeat);
             WlPointer = ResolveOrAllocInterface("wl_pointer_interface", out ownedPointer);
             WlKeyboard = ResolveOrAllocInterface("wl_keyboard_interface", out ownedKeyboard);
+            WlDataDeviceManager = ResolveOrAllocInterface("wl_data_device_manager_interface", out ownedDataDeviceManager);
+            WlDataDevice = ResolveOrAllocInterface("wl_data_device_interface", out ownedDataDevice);
+            WlDataSource = ResolveOrAllocInterface("wl_data_source_interface", out ownedDataSource);
+            WlDataOffer = ResolveOrAllocInterface("wl_data_offer_interface", out ownedDataOffer);
 
-            // xdg-shell extension interfaces are never exported by libwayland-client.so.0; always build descriptors.
+            // Extension protocol interfaces are never exported by libwayland-client.so.0; always build descriptors.
             XdgPositioner = AllocInterfaceStruct();
             XdgPopup = AllocInterfaceStruct();
             XdgWmBase = AllocInterfaceStruct();
             XdgSurface = AllocInterfaceStruct();
             XdgToplevel = AllocInterfaceStruct();
+
+            WpFractionalScaleManagerV1 = AllocInterfaceStruct();
+            WpFractionalScaleV1 = AllocInterfaceStruct();
+            WpViewporter = AllocInterfaceStruct();
+            WpViewport = AllocInterfaceStruct();
+            WpCursorShapeManagerV1 = AllocInterfaceStruct();
+            WpCursorShapeDeviceV1 = AllocInterfaceStruct();
+            ZwpTextInputManagerV3 = AllocInterfaceStruct();
+            ZwpTextInputV3 = AllocInterfaceStruct();
+            ZxdgExporterV2 = AllocInterfaceStruct();
+            ZxdgExportedV2 = AllocInterfaceStruct();
 
             if (ownedCallback)
             {
@@ -1565,14 +2605,16 @@ public static class WaylandNative
                 PopulateInterface(
                     WlOutput,
                     "wl_output",
-                    2,
-                    Array.Empty<MessageSpec>(),
+                    4,
+                    new[] { new MessageSpec("release", "3", Array.Empty<IntPtr>()) },
                     new[]
                     {
                         new MessageSpec("geometry", "iiiiissi", new IntPtr[8]),
                         new MessageSpec("mode", "uiii", new IntPtr[4]),
                         new MessageSpec("done", "2", Array.Empty<IntPtr>()),
-                        new MessageSpec("scale", "2i", new IntPtr[1])
+                        new MessageSpec("scale", "2i", new IntPtr[1]),
+                        new MessageSpec("name", "4s", new IntPtr[1]),
+                        new MessageSpec("description", "4s", new IntPtr[1])
                     });
             }
 
@@ -1702,7 +2744,7 @@ public static class WaylandNative
                 PopulateInterface(
                     WlSeat,
                     "wl_seat",
-                    5,
+                    9,
                     new[]
                     {
                         new MessageSpec("get_pointer", "n", new[] { WlPointer }),
@@ -1722,7 +2764,7 @@ public static class WaylandNative
                 PopulateInterface(
                     WlPointer,
                     "wl_pointer",
-                    5,
+                    9,
                     new[]
                     {
                         new MessageSpec("set_cursor", "u?oii", new[] { IntPtr.Zero, WlSurface, IntPtr.Zero, IntPtr.Zero }),
@@ -1738,7 +2780,9 @@ public static class WaylandNative
                         new MessageSpec("frame", "5", Array.Empty<IntPtr>()),
                         new MessageSpec("axis_source", "5u", new IntPtr[1]),
                         new MessageSpec("axis_stop", "5uu", new IntPtr[2]),
-                        new MessageSpec("axis_discrete", "5ui", new IntPtr[2])
+                        new MessageSpec("axis_discrete", "5ui", new IntPtr[2]),
+                        new MessageSpec("axis_value120", "8ui", new IntPtr[2]),
+                        new MessageSpec("axis_relative_direction", "9uu", new IntPtr[2])
                     });
             }
 
@@ -1760,11 +2804,93 @@ public static class WaylandNative
                     });
             }
 
-            // xdg_positioner (v2)
+            if (ownedDataDeviceManager)
+            {
+                PopulateInterface(
+                    WlDataDeviceManager,
+                    "wl_data_device_manager",
+                    3,
+                    new[]
+                    {
+                        new MessageSpec("create_data_source", "n", new[] { WlDataSource }),
+                        new MessageSpec("get_data_device", "no", new[] { WlDataDevice, WlSeat })
+                    },
+                    Array.Empty<MessageSpec>());
+            }
+
+            if (ownedDataDevice)
+            {
+                PopulateInterface(
+                    WlDataDevice,
+                    "wl_data_device",
+                    3,
+                    new[]
+                    {
+                        new MessageSpec("start_drag", "?oo?ou", new[] { WlDataSource, WlSurface, WlSurface, IntPtr.Zero }),
+                        new MessageSpec("set_selection", "?ou", new[] { WlDataSource, IntPtr.Zero }),
+                        new MessageSpec("release", "2", Array.Empty<IntPtr>())
+                    },
+                    new[]
+                    {
+                        new MessageSpec("data_offer", "n", new[] { WlDataOffer }),
+                        new MessageSpec("enter", "uoff?o", new[] { IntPtr.Zero, WlSurface, IntPtr.Zero, IntPtr.Zero, WlDataOffer }),
+                        new MessageSpec("leave", "", Array.Empty<IntPtr>()),
+                        new MessageSpec("motion", "uff", new IntPtr[3]),
+                        new MessageSpec("drop", "", Array.Empty<IntPtr>()),
+                        new MessageSpec("selection", "?o", new[] { WlDataOffer })
+                    });
+            }
+
+            if (ownedDataSource)
+            {
+                PopulateInterface(
+                    WlDataSource,
+                    "wl_data_source",
+                    3,
+                    new[]
+                    {
+                        new MessageSpec("offer", "s", new IntPtr[1]),
+                        new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                        new MessageSpec("set_actions", "3u", new IntPtr[1])
+                    },
+                    new[]
+                    {
+                        new MessageSpec("target", "?s", new IntPtr[1]),
+                        new MessageSpec("send", "sh", new IntPtr[2]),
+                        new MessageSpec("cancelled", "", Array.Empty<IntPtr>()),
+                        new MessageSpec("dnd_drop_performed", "3", Array.Empty<IntPtr>()),
+                        new MessageSpec("dnd_finished", "3", Array.Empty<IntPtr>()),
+                        new MessageSpec("action", "3u", new IntPtr[1])
+                    });
+            }
+
+            if (ownedDataOffer)
+            {
+                PopulateInterface(
+                    WlDataOffer,
+                    "wl_data_offer",
+                    3,
+                    new[]
+                    {
+                        new MessageSpec("accept", "u?s", new IntPtr[2]),
+                        new MessageSpec("receive", "sh", new IntPtr[2]),
+                        new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                        new MessageSpec("finish", "3", Array.Empty<IntPtr>()),
+                        new MessageSpec("set_actions", "3uu", new IntPtr[2])
+                    },
+                    new[]
+                    {
+                        new MessageSpec("offer", "s", new IntPtr[1]),
+                        new MessageSpec("source_actions", "3u", new IntPtr[1]),
+                        new MessageSpec("action", "3u", new IntPtr[1])
+                    });
+            }
+
+            // xdg_positioner (v3)
             PopulateInterface(
                 XdgPositioner,
                 "xdg_positioner",
-                2,
+                3,
                 new[]
                 {
                     new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
@@ -1773,31 +2899,36 @@ public static class WaylandNative
                     new MessageSpec("set_anchor", "u", new IntPtr[1]),
                     new MessageSpec("set_gravity", "u", new IntPtr[1]),
                     new MessageSpec("set_constraint_adjustment", "u", new IntPtr[1]),
-                    new MessageSpec("set_offset", "ii", new IntPtr[2])
+                    new MessageSpec("set_offset", "ii", new IntPtr[2]),
+                    new MessageSpec("set_reactive", "3", Array.Empty<IntPtr>()),
+                    new MessageSpec("set_parent_size", "3ii", new IntPtr[2]),
+                    new MessageSpec("set_parent_configure", "3u", new IntPtr[1])
                 },
                 Array.Empty<MessageSpec>());
 
-            // xdg_popup (v2)
+            // xdg_popup (v3)
             PopulateInterface(
                 XdgPopup,
                 "xdg_popup",
-                2,
+                3,
                 new[]
                 {
                     new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
-                    new MessageSpec("grab", "ou", new[] { WlSeat, IntPtr.Zero })
+                    new MessageSpec("grab", "ou", new[] { WlSeat, IntPtr.Zero }),
+                    new MessageSpec("reposition", "3ou", new[] { XdgPositioner, IntPtr.Zero })
                 },
                 new[]
                 {
                     new MessageSpec("configure", "iiii", new IntPtr[4]),
-                    new MessageSpec("popup_done", "", Array.Empty<IntPtr>())
+                    new MessageSpec("popup_done", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("repositioned", "3u", new IntPtr[1])
                 });
 
-            // xdg_wm_base (v2)
+            // xdg_wm_base (v3)
             PopulateInterface(
                 XdgWmBase,
                 "xdg_wm_base",
-                2,
+                3,
                 new[]
                 {
                     new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
@@ -1810,11 +2941,11 @@ public static class WaylandNative
                     new MessageSpec("ping", "u", new IntPtr[1])
                 });
 
-            // xdg_surface (v2)
+            // xdg_surface (v3)
             PopulateInterface(
                 XdgSurface,
                 "xdg_surface",
-                2,
+                3,
                 new[]
                 {
                     new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
@@ -1828,11 +2959,11 @@ public static class WaylandNative
                     new MessageSpec("configure", "u", new IntPtr[1])
                 });
 
-            // xdg_toplevel (v2)
+            // xdg_toplevel (v3)
             PopulateInterface(
                 XdgToplevel,
                 "xdg_toplevel",
-                2,
+                3,
                 new[]
                 {
                     new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
@@ -1854,6 +2985,146 @@ public static class WaylandNative
                 {
                     new MessageSpec("configure", "iia", new IntPtr[3]),
                     new MessageSpec("close", "", Array.Empty<IntPtr>())
+                });
+
+            // wp_fractional_scale_manager_v1 (v1)
+            PopulateInterface(
+                WpFractionalScaleManagerV1,
+                "wp_fractional_scale_manager_v1",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("get_fractional_scale", "no", new[] { WpFractionalScaleV1, WlSurface })
+                },
+                Array.Empty<MessageSpec>());
+
+            // wp_fractional_scale_v1 (v1)
+            PopulateInterface(
+                WpFractionalScaleV1,
+                "wp_fractional_scale_v1",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>())
+                },
+                new[]
+                {
+                    new MessageSpec("preferred_scale", "u", new IntPtr[1])
+                });
+
+            // wp_viewporter (v1)
+            PopulateInterface(
+                WpViewporter,
+                "wp_viewporter",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("get_viewport", "no", new[] { WpViewport, WlSurface })
+                },
+                Array.Empty<MessageSpec>());
+
+            // wp_viewport (v1)
+            PopulateInterface(
+                WpViewport,
+                "wp_viewport",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("set_source", "ffff", new IntPtr[4]),
+                    new MessageSpec("set_destination", "ii", new IntPtr[2])
+                },
+                Array.Empty<MessageSpec>());
+
+            // wp_cursor_shape_manager_v1 (v1)
+            PopulateInterface(
+                WpCursorShapeManagerV1,
+                "wp_cursor_shape_manager_v1",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("get_pointer", "no", new[] { WpCursorShapeDeviceV1, WlPointer }),
+                    new MessageSpec("get_tablet_tool_v2", "no", new[] { WpCursorShapeDeviceV1, IntPtr.Zero })
+                },
+                Array.Empty<MessageSpec>());
+
+            // wp_cursor_shape_device_v1 (v1)
+            PopulateInterface(
+                WpCursorShapeDeviceV1,
+                "wp_cursor_shape_device_v1",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("set_shape", "uu", new IntPtr[2])
+                },
+                Array.Empty<MessageSpec>());
+
+            // zwp_text_input_manager_v3 (v1)
+            PopulateInterface(
+                ZwpTextInputManagerV3,
+                "zwp_text_input_manager_v3",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("get_text_input", "no", new[] { ZwpTextInputV3, WlSeat })
+                },
+                Array.Empty<MessageSpec>());
+
+            // zwp_text_input_v3 (v1)
+            PopulateInterface(
+                ZwpTextInputV3,
+                "zwp_text_input_v3",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("enable", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("disable", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("set_surrounding_text", "sii", new IntPtr[3]),
+                    new MessageSpec("set_text_change_cause", "u", new IntPtr[1]),
+                    new MessageSpec("set_content_type", "uu", new IntPtr[2]),
+                    new MessageSpec("set_cursor_rectangle", "iiii", new IntPtr[4]),
+                    new MessageSpec("commit", "", Array.Empty<IntPtr>())
+                },
+                new[]
+                {
+                    new MessageSpec("enter", "o", new[] { WlSurface }),
+                    new MessageSpec("leave", "o", new[] { WlSurface }),
+                    new MessageSpec("preedit_string", "?sii", new IntPtr[3]),
+                    new MessageSpec("commit_string", "?s", new IntPtr[1]),
+                    new MessageSpec("delete_surrounding_text", "uu", new IntPtr[2]),
+                    new MessageSpec("done", "u", new IntPtr[1])
+                });
+
+            // zxdg_exporter_v2 (v1)
+            PopulateInterface(
+                ZxdgExporterV2,
+                "zxdg_exporter_v2",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>()),
+                    new MessageSpec("export_toplevel", "no", new[] { ZxdgExportedV2, WlSurface })
+                },
+                Array.Empty<MessageSpec>());
+
+            // zxdg_exported_v2 (v1)
+            PopulateInterface(
+                ZxdgExportedV2,
+                "zxdg_exported_v2",
+                1,
+                new[]
+                {
+                    new MessageSpec("destroy", "", Array.Empty<IntPtr>())
+                },
+                new[]
+                {
+                    new MessageSpec("handle", "s", new IntPtr[1])
                 });
         }
 

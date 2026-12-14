@@ -563,7 +563,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             args.Add(SanitizeArgValue(options.Title!));
         }
 
-        if (options.OwnerHandle != IntPtr.Zero && !LinuxPlatformHost.IsKnownWaylandWindowHandle(options.OwnerHandle))
+        if (options.OwnerHandle != IntPtr.Zero && !IsWaylandOwnerHandle(options.OwnerHandle))
         {
             args.Add("--attach");
             args.Add(FormatOwnerHandle(options.OwnerHandle));
@@ -604,7 +604,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             args.Add(SanitizeArgValue(options.Title!));
         }
 
-        if (options.OwnerHandle != IntPtr.Zero && !LinuxPlatformHost.IsKnownWaylandWindowHandle(options.OwnerHandle))
+        if (options.OwnerHandle != IntPtr.Zero && !IsWaylandOwnerHandle(options.OwnerHandle))
         {
             args.Add("--attach");
             args.Add(FormatOwnerHandle(options.OwnerHandle));
@@ -637,7 +637,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             args.Add(SanitizeArgValue(options.Title!));
         }
 
-        if (options.OwnerHandle != IntPtr.Zero && !LinuxPlatformHost.IsKnownWaylandWindowHandle(options.OwnerHandle))
+        if (options.OwnerHandle != IntPtr.Zero && !IsWaylandOwnerHandle(options.OwnerHandle))
         {
             args.Add("--attach");
             args.Add(FormatOwnerHandle(options.OwnerHandle));
@@ -842,7 +842,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         try { pid = Process.GetCurrentProcess().Id; } catch { pid = 1; }
         long seq = Interlocked.Increment(ref s_portalTokenCounter);
         string handleToken = $"macui_{pid}_{seq}";
-        string parentWindow = FormatXdgPortalParentWindow(ownerHandle);
+        string parentWindow = ResolvePortalParentWindow(ownerHandle);
         string safeTitle = SanitizeArgValue(title ?? string.Empty);
         string optionsVariant = BuildXdgPortalOptionsVariant(
             handleToken,
@@ -1050,7 +1050,14 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         return pathEnd > pathStart ? text.Substring(pathStart, pathEnd - pathStart) : null;
     }
 
-    internal static string FormatXdgPortalParentWindow(IntPtr ownerHandle)
+    /// <summary>
+    /// Resolves the XDG Desktop Portal <c>parent_window</c> identifier for <paramref name="ownerHandle"/>.
+    /// Returns <c>"wayland:&lt;exported_handle&gt;"</c> for native Wayland windows exported via
+    /// <c>zxdg_exporter_v2</c> (<see cref="WaylandForeignExporter"/>), <c>"x11:&lt;hex&gt;"</c> for valid
+    /// X11 windows, and <see cref="string.Empty"/> when <paramref name="ownerHandle"/> is zero, belongs to
+    /// a Wayland compositor without <c>zxdg_exporter_v2</c> support, or cannot be safely classified.
+    /// </summary>
+    public static string ResolvePortalParentWindow(IntPtr ownerHandle)
     {
         if (ownerHandle == IntPtr.Zero)
             return string.Empty;
@@ -1059,13 +1066,95 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         bool isKnownX11 = !isKnownWayland && LinuxPlatformHost.IsKnownX11WindowHandle(ownerHandle);
         bool activeHostIsWayland = LinuxPlatformHost.ActiveHost?.IsWaylandActive == true;
 
-        return FormatXdgPortalParentWindow(
+        return ResolvePortalParentWindow(
             ownerHandle,
             isKnownX11Window: isKnownX11,
             isKnownWaylandWindow: isKnownWayland || (!isKnownX11 && activeHostIsWayland),
             displayEnv: Environment.GetEnvironmentVariable("DISPLAY"),
             waylandDisplayEnv: Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"),
-            xdgSessionTypeEnv: Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"));
+            xdgSessionTypeEnv: Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"),
+            waylandHandleResolver: ResolveWaylandExportedHandle);
+    }
+
+    /// <summary>
+    /// Deterministically resolves the XDG Desktop Portal <c>parent_window</c> identifier from explicit
+    /// window-handle classification, session environment variables, and an optional Wayland
+    /// <c>zxdg_exporter_v2</c> handle resolver.
+    /// </summary>
+    public static string ResolvePortalParentWindow(
+        IntPtr ownerHandle,
+        bool isKnownX11Window,
+        bool isKnownWaylandWindow,
+        string? displayEnv,
+        string? waylandDisplayEnv,
+        string? xdgSessionTypeEnv,
+        Func<IntPtr, string?>? waylandHandleResolver = null)
+    {
+        if (ownerHandle == IntPtr.Zero)
+            return string.Empty;
+
+        Func<IntPtr, string?> resolver = waylandHandleResolver ?? ResolveWaylandExportedHandle;
+
+        if (isKnownWaylandWindow)
+        {
+            return WaylandProtocolExtensions.FormatPortalParentWindow(
+                ownerHandle,
+                /* isWaylandHandle: */ true,
+                /* isX11Handle: */ false,
+                resolver);
+        }
+
+        // If a non-empty zxdg_exporter_v2 handle is exported for this surface, attach it as
+        // "wayland:<exported_handle>" even when DISPLAY is unset or host tracking was bypassed.
+        string? exportedWaylandHandle = resolver(ownerHandle);
+        if (!string.IsNullOrWhiteSpace(exportedWaylandHandle))
+        {
+            return WaylandProtocolExtensions.FormatPortalParentWindow(
+                ownerHandle,
+                /* isWaylandHandle: */ true,
+                /* isX11Handle: */ false,
+                _ => exportedWaylandHandle);
+        }
+
+        // X11 Window XIDs are strictly 32-bit unsigned CARD32 values; a 64-bit native pointer
+        // (such as a Wayland wl_surface*) can never be a genuine X11 Window XID.
+        ulong rawHandle = IntPtr.Size == 4
+            ? unchecked((uint)ownerHandle.ToInt32())
+            : unchecked((ulong)ownerHandle.ToInt64());
+        if (rawHandle == 0UL || rawHandle > uint.MaxValue)
+            return string.Empty;
+
+        if (isKnownX11Window)
+        {
+            return WaylandProtocolExtensions.FormatPortalParentWindow(
+                ownerHandle,
+                /* isWaylandHandle: */ false,
+                /* isX11Handle: */ true,
+                null);
+        }
+
+        if (string.IsNullOrWhiteSpace(displayEnv))
+            return string.Empty;
+
+        // Never format an unverified handle as "x11:<hex>" when running inside a Wayland session
+        // (even if DISPLAY is set for XWayland), because a Wayland wl_surface* would be rejected
+        // or misparented.
+        bool isWaylandSession =
+            !string.IsNullOrWhiteSpace(waylandDisplayEnv) ||
+            string.Equals(xdgSessionTypeEnv?.Trim(), "wayland", StringComparison.OrdinalIgnoreCase);
+        if (isWaylandSession)
+            return string.Empty;
+
+        return WaylandProtocolExtensions.FormatPortalParentWindow(
+            ownerHandle,
+            /* isWaylandHandle: */ false,
+            /* isX11Handle: */ true,
+            null);
+    }
+
+    internal static string FormatXdgPortalParentWindow(IntPtr ownerHandle)
+    {
+        return ResolvePortalParentWindow(ownerHandle);
     }
 
     internal static string FormatXdgPortalParentWindow(
@@ -1076,33 +1165,30 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         string? waylandDisplayEnv,
         string? xdgSessionTypeEnv)
     {
-        if (ownerHandle == IntPtr.Zero || isKnownWaylandWindow)
-            return string.Empty;
+        return ResolvePortalParentWindow(
+            ownerHandle,
+            isKnownX11Window,
+            isKnownWaylandWindow,
+            displayEnv,
+            waylandDisplayEnv,
+            xdgSessionTypeEnv,
+            waylandHandleResolver: ResolveWaylandExportedHandle);
+    }
 
-        if (string.IsNullOrWhiteSpace(displayEnv))
-            return string.Empty;
+    private static bool IsWaylandOwnerHandle(IntPtr ownerHandle)
+    {
+        if (ownerHandle == IntPtr.Zero)
+            return false;
 
-        // X11 Window XIDs are strictly 32-bit unsigned CARD32 values; a 64-bit native pointer
-        // (such as a Wayland wl_surface*) can never be a genuine X11 Window XID.
-        ulong rawHandle = IntPtr.Size == 4
-            ? unchecked((uint)ownerHandle.ToInt32())
-            : unchecked((ulong)ownerHandle.ToInt64());
-        if (rawHandle == 0UL || rawHandle > uint.MaxValue)
-            return string.Empty;
+        if (LinuxPlatformHost.IsKnownWaylandWindowHandle(ownerHandle))
+            return true;
 
-        // Never format an unverified handle as "x11:<hex>" when running inside a Wayland session
-        // (even if DISPLAY is set for XWayland), because a Wayland wl_surface* would be rejected
-        // or misparented. Native Wayland parenting requires xdg_foreign_v2 ("wayland:<handle>") in V0.7.
-        if (!isKnownX11Window)
-        {
-            bool isWaylandSession =
-                !string.IsNullOrWhiteSpace(waylandDisplayEnv) ||
-                string.Equals(xdgSessionTypeEnv?.Trim(), "wayland", StringComparison.OrdinalIgnoreCase);
-            if (isWaylandSession)
-                return string.Empty;
-        }
+        return !string.IsNullOrWhiteSpace(WaylandForeignExporter.TryResolveExportedHandle(ownerHandle));
+    }
 
-        return "x11:" + ((uint)rawHandle).ToString("x", CultureInfo.InvariantCulture);
+    private static string? ResolveWaylandExportedHandle(IntPtr surfaceHandle)
+    {
+        return WaylandForeignExporter.TryResolveExportedHandle(surfaceHandle);
     }
 
     private static string EscapeGVariantSingleQuoted(string value)

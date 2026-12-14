@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.6.0-rc.4</Version>
+    <Version>0.7.0-rc.1</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.6-RC4 (0.6.0-rc.4): V0.6 系列最终冻结候选版（Series 0.6 Freeze）！新增 benchmarks/MacUI.Sharp.Benchmarks BenchmarkDotNet 性能基准套件，覆盖文本排版与 BiDi 双向布局、液态玻璃与矢量/SVG/PDF 渲染API、10 万行 DataGrid 与动画基准，并支持 --smoke 快速冒烟验证；引入 V0.6 系列端到端视觉与性能回归门禁（V06RC4Series06FreezeAndVisualRegressionTests）；扩展 MacUI.Sharp.AotSmoke NativeAOT 冒烟覆盖范围；升级 Studio Demo 展示页（GlassAndDisplayPage 与 OverviewPage）；并完成全站 VitePress 与 README 中英文文档同步。 | V0.6-RC4 (0.6.0-rc.4) is the Series 0.6 Freeze release candidate: introduces the new benchmarks/MacUI.Sharp.Benchmarks BenchmarkDotNet suite covering text layout &amp; BiDi, Liquid Glass &amp; vector/SVG/PDF rendering APIs, 100k-row DataGrid &amp; animations, plus --smoke fast verification; adds the Series 0.6 end-to-end visual &amp; performance regression gate (V06RC4Series06FreezeAndVisualRegressionTests); expands NativeAOT smoke coverage (MacUI.Sharp.AotSmoke); updates the Demo Showcase (GlassAndDisplayPage &amp; OverviewPage); and delivers a comprehensive VitePress &amp; README bilingual documentation sync.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.7-RC1 (0.7.0-rc.1): V0.7 系列 Linux 原生 Wayland 生产级协议栈首个候选版！围绕 Linux 原生 Wayland 后端与 Skia 渲染API 落地完整生产协议支持：引入合成器驱动帧同步（wl_surface::frame / wl_callback 搭配 eglSwapInterval(0)）、IPointerCaptureLossCapability 指针捕获丢失能力与 IImeCompositionCapability 输入法组合能力；新增多显示器 wl_output v4、wp_fractional_scale_manager_v1 与 wp_viewporter 分数倍 HiDPI 缩放及全新 WaylandScreenProvider；完整实现原生光标（wp_cursor_shape_manager_v1 及 libwayland-cursor.so.0 回退）、OS 原生弹窗（WaylandOsPopupWindow 基于 xdg_popup 与 xdg_positioner）、wl_data_device_manager 剪贴板与 text/uri-list 拖放（WaylandClipboardAndDnd）、原生输入法（zwp_text_input_v3 / WaylandTextInputManager）、XDG Portal 窗口句柄导出（zxdg_exporter_v2 / WaylandForeignExporter）、定时器驱动按键重复（WaylandKeyRepeatController）、安全 xkb_keymap_new_from_buffer 与 xkb_compose_state 死键组合输入，以及 wl_pointer v8 axis_value120 高精度平滑滚轮。 | V0.7-RC1 (0.7.0-rc.1) introduces the Series 0.7 Linux Native Wayland Production Protocol Stack: adds native Wayland compositor frame pacing (wl_surface::frame / wl_callback with eglSwapInterval(0)), IPointerCaptureLossCapability, and IImeCompositionCapability; delivers multi-monitor wl_output v4, wp_fractional_scale_manager_v1, and wp_viewporter fractional HiDPI scaling alongside the new WaylandScreenProvider; and implements native Wayland cursors (wp_cursor_shape_manager_v1 with libwayland-cursor.so.0 fallback), OS popups (WaylandOsPopupWindow via xdg_popup &amp; xdg_positioner), wl_data_device_manager clipboard &amp; text/uri-list Drag-and-Drop (WaylandClipboardAndDnd), native IME (zwp_text_input_v3 via WaylandTextInputManager), XDG Portal handle export (zxdg_exporter_v2 via WaylandForeignExporter), timer-driven key repeat (WaylandKeyRepeatController), safe xkb_keymap_new_from_buffer &amp; xkb_compose_state dead keys, and wl_pointer v8 axis_value120 precision scrolling.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

@@ -7,6 +7,7 @@ using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
+using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Linux;
 
@@ -81,6 +82,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private static long s_x11ErrorCount;
     private static volatile bool s_pollUnavailable;
     private static volatile LinuxPlatformHost? s_activeHost;
+    private static readonly object s_screenProviderLock = new();
+    private static volatile WaylandScreenProvider? s_waylandScreenProvider;
 
     private readonly ConcurrentQueue<Action> _uiQueue = new();
     private readonly object _windowsLock = new();
@@ -376,6 +379,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
             WaylandWindow? waylandWindow = TryCreateWaylandWindow(windowOptions, effectiveOptions, requireInteractive);
             if (waylandWindow != null)
             {
+                if (isFirstWindow)
+                    TryRefreshWaylandDisplayHz();
                 waylandWindow.ApplyPerformanceMode(windowPerfMode);
                 waylandWindow.ApplyFrameRatePolicy(windowFpsMode, windowTargetFps);
 
@@ -794,6 +799,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private void RunWaylandLoop(WaylandWindow waylandMain)
     {
         _exitRequested = false;
+        TryRefreshWaylandDisplayHz();
         waylandMain.Closed += OnMainWindowClosed;
         MacConfig.PerformanceModeChanged += OnMacConfigPerformanceModeChanged;
         MacConfig.FrameRatePolicyChanged += OnMacConfigFrameRatePolicyChanged;
@@ -831,6 +837,11 @@ public sealed class LinuxPlatformHost : IPlatformHost
                 if (_exitRequested || waylandMain.IsClosed)
                     break;
 
+                PumpWaylandKeyRepeats(waylandMain, renderSnapshot);
+
+                if (_exitRequested || waylandMain.IsClosed)
+                    break;
+
                 DrainUiQueue();
 
                 if (_policySyncPending)
@@ -861,7 +872,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
                     nowMs,
                     out bool hasImmediate,
                     out bool hasDueTimed,
-                    out double? minWakeDelaySeconds);
+                    out double? minWakeDelaySeconds,
+                    out bool hasPendingFrameCallback);
 
                 if (hasImmediate)
                 {
@@ -901,15 +913,23 @@ public sealed class LinuxPlatformHost : IPlatformHost
                             postRenderNowMs,
                             out bool stillImmediate,
                             out bool stillDueTimed,
-                            out double? postWakeDelaySeconds);
+                            out double? postWakeDelaySeconds,
+                            out bool postPendingFrameCallback);
 
                         if (stillImmediate)
                         {
+                            int keyRepeatDelayMs = GetMinWaylandKeyRepeatDelayMs(waylandMain, renderSnapshot);
                             double remainingMs = nextFrameAtMs - postRenderNowMs;
-                            if (remainingMs > 1.5)
+                            if (keyRepeatDelayMs == 0)
+                            {
+                                // Key repeat is due immediately; return to top of loop without sleeping.
+                            }
+                            else if (remainingMs > 1.5)
                             {
                                 int waitMs = MathHelper.Clamp((int)Math.Floor(remainingMs - 0.5), 1, 16);
-                                WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                                waitMs = Math.Min(waitMs, keyRepeatDelayMs);
+                                if (waitMs > 0)
+                                    WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
                             }
                             else if (remainingMs > 0.15)
                             {
@@ -918,16 +938,38 @@ public sealed class LinuxPlatformHost : IPlatformHost
                         }
                         else if (!stillDueTimed)
                         {
-                            nextFrameAtMs = postRenderNowMs;
-                            if (postWakeDelaySeconds.HasValue)
+                            if (postPendingFrameCallback)
                             {
-                                int waitMs = MathHelper.Clamp((int)Math.Ceiling(postWakeDelaySeconds.Value * 1000.0), 1, 1000);
-                                WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                                // Compositor owns frame pacing via wl_surface::frame / wl_callback::done.
+                                // In AutoVSync (non-PowerSaver), align nextFrameAtMs so wl_callback::done
+                                // renders immediately; in FixedCap/PowerSaver, preserve nextFrameAtMs.
+                                if (fpsMode == MacFrameRateLimitMode.AutoVSync && perfMode != MacPerformanceMode.PowerSaver)
+                                    nextFrameAtMs = postRenderNowMs;
+
+                                int baseWaitMs = postWakeDelaySeconds.HasValue
+                                    ? MathHelper.Clamp((int)Math.Ceiling(postWakeDelaySeconds.Value * 1000.0), 1, 1000)
+                                    : idleWaitMs;
+                                int waitMs = ComputeWaylandPollTimeoutMs(waylandMain, renderSnapshot, baseWaitMs);
+                                if (waitMs > 0)
+                                    WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
                             }
                             else
                             {
-                                idleSinceMs = postRenderNowMs;
-                                WaitForWaylandEventsOrSleep(activeDisplay, idleWaitMs);
+                                nextFrameAtMs = postRenderNowMs;
+                                if (postWakeDelaySeconds.HasValue)
+                                {
+                                    int baseWaitMs = MathHelper.Clamp((int)Math.Ceiling(postWakeDelaySeconds.Value * 1000.0), 1, 1000);
+                                    int waitMs = ComputeWaylandPollTimeoutMs(waylandMain, renderSnapshot, baseWaitMs);
+                                    if (waitMs > 0)
+                                        WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                                }
+                                else
+                                {
+                                    idleSinceMs = postRenderNowMs;
+                                    int waitMs = ComputeWaylandPollTimeoutMs(waylandMain, renderSnapshot, idleWaitMs);
+                                    if (waitMs > 0)
+                                        WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                                }
                             }
                         }
                     }
@@ -945,12 +987,35 @@ public sealed class LinuxPlatformHost : IPlatformHost
                 {
                     idleSinceMs = double.NaN;
                     idlePurged = false;
-                    nextFrameAtMs = nowMs;
+                    if (!hasPendingFrameCallback ||
+                        (fpsMode == MacFrameRateLimitMode.AutoVSync && perfMode != MacPerformanceMode.PowerSaver))
+                    {
+                        nextFrameAtMs = nowMs;
+                    }
 
                     if (_uiQueue.IsEmpty)
                     {
-                        int waitMs = MathHelper.Clamp((int)Math.Ceiling(minWakeDelaySeconds.Value * 1000.0), 1, 1000);
-                        WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                        int baseWaitMs = MathHelper.Clamp((int)Math.Ceiling(minWakeDelaySeconds.Value * 1000.0), 1, 1000);
+                        int waitMs = ComputeWaylandPollTimeoutMs(waylandMain, renderSnapshot, baseWaitMs);
+                        if (waitMs > 0)
+                            WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                    }
+                }
+                else if (hasPendingFrameCallback)
+                {
+                    // At least one animating window is waiting on wl_callback::done from the compositor.
+                    // Sleep in poll() on the Wayland socket + wake pipe so input, explicit wakeups,
+                    // key repeats, and wl_callback::done wake us immediately without spinning CPU.
+                    idleSinceMs = double.NaN;
+                    idlePurged = false;
+                    if (fpsMode == MacFrameRateLimitMode.AutoVSync && perfMode != MacPerformanceMode.PowerSaver)
+                        nextFrameAtMs = nowMs;
+
+                    if (_uiQueue.IsEmpty)
+                    {
+                        int waitMs = ComputeWaylandPollTimeoutMs(waylandMain, renderSnapshot, idleWaitMs);
+                        if (waitMs > 0)
+                            WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
                     }
                 }
                 else
@@ -971,7 +1036,11 @@ public sealed class LinuxPlatformHost : IPlatformHost
                     nextFrameAtMs = nowMs;
 
                     if (_uiQueue.IsEmpty)
-                        WaitForWaylandEventsOrSleep(activeDisplay, idleWaitMs);
+                    {
+                        int waitMs = ComputeWaylandPollTimeoutMs(waylandMain, renderSnapshot, idleWaitMs);
+                        if (waitMs > 0)
+                            WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                    }
                 }
             }
         }
@@ -1056,11 +1125,12 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
         if (PlatformInfo.IsLinux)
         {
-            MacScreen.RegisterProvider(new X11ScreenProvider(() =>
+            var x11Provider = new X11ScreenProvider(() =>
             {
                 IntPtr active = ActiveHost?._display ?? IntPtr.Zero;
                 return active != IntPtr.Zero ? active : (_disposed ? IntPtr.Zero : _display);
-            }));
+            });
+            MacScreen.RegisterProvider(new CompositeLinuxScreenProvider(GetOrCreateWaylandScreenProvider(), x11Provider));
         }
     }
 
@@ -1397,10 +1467,49 @@ public sealed class LinuxPlatformHost : IPlatformHost
             MacFileDialog.RegisterProvider(new LinuxFileDialogProvider());
     }
 
+    private static WaylandScreenProvider GetOrCreateWaylandScreenProvider()
+    {
+        WaylandScreenProvider? existing = s_waylandScreenProvider;
+        if (existing != null)
+            return existing;
+
+        lock (s_screenProviderLock)
+        {
+            WaylandScreenProvider? current = s_waylandScreenProvider;
+            if (current == null)
+            {
+                current = new WaylandScreenProvider();
+                s_waylandScreenProvider = current;
+            }
+
+            return current;
+        }
+    }
+
     private static void RegisterScreenProvider()
     {
-        if (PlatformInfo.IsLinux)
-            MacScreen.RegisterProvider(new X11ScreenProvider(() => ActiveHost?._display ?? IntPtr.Zero));
+        if (!PlatformInfo.IsLinux)
+            return;
+
+        var x11Provider = new X11ScreenProvider(() => ActiveHost?._display ?? IntPtr.Zero);
+        MacScreen.RegisterProvider(new CompositeLinuxScreenProvider(GetOrCreateWaylandScreenProvider(), x11Provider));
+    }
+
+    private void TryRefreshWaylandDisplayHz()
+    {
+        if (!PlatformInfo.IsLinux)
+            return;
+
+        try
+        {
+            MacScreenInfo? primary = GetOrCreateWaylandScreenProvider().GetPrimaryScreen();
+            if (primary != null && primary.RefreshRateHz > 0)
+                _detectedDisplayHz = MathHelper.Clamp(primary.RefreshRateHz, 24, 1000);
+        }
+        catch
+        {
+            // Keep existing refresh rate when Wayland output metadata is unavailable.
+        }
     }
 
     private void ApplyActivePolicyToX11Windows(List<X11Window> snapshot)
@@ -1548,26 +1657,98 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
     }
 
+    private void PumpWaylandKeyRepeats(WaylandWindow primary, List<WaylandWindow> snapshot)
+    {
+        FillWaylandWindowSnapshot(primary, snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            WaylandWindow w = snapshot[i];
+            if (!w.IsClosed)
+                w.PumpKeyRepeat();
+        }
+    }
+
+    private int GetMinWaylandKeyRepeatDelayMs(WaylandWindow primary, List<WaylandWindow> snapshot)
+    {
+        int minDelayMs = int.MaxValue;
+        FillWaylandWindowSnapshot(primary, snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            WaylandWindow w = snapshot[i];
+            if (w.IsClosed)
+                continue;
+
+            int delayMs = w.GetNextKeyRepeatDelayMs();
+            if (delayMs >= 0 && delayMs < minDelayMs)
+                minDelayMs = delayMs;
+        }
+
+        return minDelayMs;
+    }
+
+    private int ComputeWaylandPollTimeoutMs(WaylandWindow primary, List<WaylandWindow> snapshot, int timeoutMs)
+    {
+        int safeTimeoutMs = timeoutMs < 0 ? 0 : timeoutMs;
+        if (safeTimeoutMs == 0)
+            return 0;
+
+        int keyRepeatDelayMs = GetMinWaylandKeyRepeatDelayMs(primary, snapshot);
+        if (keyRepeatDelayMs >= 0)
+            safeTimeoutMs = Math.Min(safeTimeoutMs, keyRepeatDelayMs);
+
+        return safeTimeoutMs;
+    }
+
     private void EvaluateWaylandWakeState(
         WaylandWindow primary,
         List<WaylandWindow> snapshot,
         double nowMs,
         out bool hasImmediate,
         out bool hasDueTimed,
-        out double? minScheduledDelaySeconds)
+        out double? minScheduledDelaySeconds,
+        out bool hasPendingFrameCallback)
     {
         hasImmediate = false;
         hasDueTimed = false;
         minScheduledDelaySeconds = null;
+        hasPendingFrameCallback = false;
 
         FillWaylandWindowSnapshot(primary, snapshot);
         for (int i = 0; i < snapshot.Count; i++)
         {
             WaylandWindow w = snapshot[i];
+            if (w.IsClosed)
+                continue;
+
             double? delay = w.GetNextWakeDelaySeconds();
             if (!delay.HasValue)
             {
                 w.ClearScheduledWakeDeadline();
+                continue;
+            }
+
+            if (w.IsWaitingForFrameCallback)
+            {
+                double waitingDelay = delay.Value;
+                if (waitingDelay <= 0.0005)
+                {
+                    w.ClearScheduledWakeDeadline();
+                    hasPendingFrameCallback = true;
+                    continue;
+                }
+
+                double waitingRemaining = w.UpdateScheduledWakeDeadline(nowMs, waitingDelay);
+                if (waitingRemaining <= 0.0)
+                {
+                    hasPendingFrameCallback = true;
+                    continue;
+                }
+
+                if (!hasImmediate && !hasDueTimed)
+                {
+                    if (!minScheduledDelaySeconds.HasValue || waitingRemaining < minScheduledDelaySeconds.Value)
+                        minScheduledDelaySeconds = waitingRemaining;
+                }
                 continue;
             }
 
@@ -1606,7 +1787,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
         for (int i = 0; i < snapshot.Count; i++)
         {
             WaylandWindow w = snapshot[i];
-            if (w.IsClosed || !w.CanRender || w.WindowState == MacWindowState.Minimized)
+            if (w.IsClosed || !w.CanRender || w.WindowState == MacWindowState.Minimized || w.IsWaitingForFrameCallback)
                 continue;
 
             bool shouldRender = false;
@@ -2300,6 +2481,102 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
         Trace.TraceWarning(
             $"[MacUI.Sharp.Linux] Wayland compositor disconnected (wl_display_get_error={err}); exiting Wayland event loop cleanly.");
+    }
+
+    private sealed class CompositeLinuxScreenProvider : IMacScreenProvider
+    {
+        private readonly WaylandScreenProvider _waylandProvider;
+        private readonly X11ScreenProvider _x11Provider;
+
+        public CompositeLinuxScreenProvider(WaylandScreenProvider waylandProvider, X11ScreenProvider x11Provider)
+        {
+            _waylandProvider = waylandProvider ?? throw new ArgumentNullException(nameof(waylandProvider));
+            _x11Provider = x11Provider ?? throw new ArgumentNullException(nameof(x11Provider));
+        }
+
+        private bool ShouldPreferWayland()
+        {
+            try
+            {
+                if (_waylandProvider.HasOutputs)
+                    return true;
+            }
+            catch
+            {
+                // Fall back to active-host state / X11 if Wayland output state is unavailable.
+            }
+
+            return ActiveHost?.IsWaylandActive == true;
+        }
+
+        public IReadOnlyList<MacScreenInfo> GetAllScreens()
+        {
+            if (ShouldPreferWayland())
+            {
+                try
+                {
+                    IReadOnlyList<MacScreenInfo> waylandScreens = _waylandProvider.GetAllScreens();
+                    if (waylandScreens != null && waylandScreens.Count > 0)
+                        return waylandScreens;
+                }
+                catch
+                {
+                    // Fall back cleanly to X11.
+                }
+            }
+
+            return _x11Provider.GetAllScreens();
+        }
+
+        public MacScreenInfo? GetScreenFromWindow(IntPtr nativeHandle)
+        {
+            bool isKnownWayland = IsKnownWaylandWindowHandle(nativeHandle);
+            bool isKnownX11 = !isKnownWayland && IsKnownX11WindowHandle(nativeHandle);
+
+            if (isKnownX11)
+                return _x11Provider.GetScreenFromWindow(nativeHandle);
+
+            bool preferWayland = isKnownWayland || ShouldPreferWayland();
+            if (preferWayland)
+            {
+                try
+                {
+                    MacScreenInfo? waylandScreen = _waylandProvider.GetScreenFromWindow(nativeHandle);
+                    if (waylandScreen != null)
+                        return waylandScreen;
+                }
+                catch
+                {
+                    // Fall back below when safe.
+                }
+
+                // Never pass a Wayland wl_surface pointer to X11 XGetWindowAttributes
+                // (which would trigger an X11 BadWindow protocol error).
+                if (isKnownWayland || ActiveHost?.IsWaylandActive == true)
+                    return null;
+            }
+
+            return _x11Provider.GetScreenFromWindow(nativeHandle);
+        }
+
+        public MacScreenInfo? GetScreenFromPoint(MacPoint screenPoint)
+        {
+            if (ShouldPreferWayland())
+            {
+                try
+                {
+                    MacScreenInfo? waylandScreen = _waylandProvider.GetScreenFromPoint(screenPoint);
+                    if (waylandScreen != null)
+                        return waylandScreen;
+                }
+                catch
+                {
+                    // Fall back cleanly to X11.
+                }
+            }
+
+            return _x11Provider.GetScreenFromPoint(screenPoint);
+        }
     }
 }
 

@@ -4,6 +4,46 @@
 
 ---
 
+## [V0.7-RC1] (0.7.0-rc.1) - 2026-12-15
+
+**MacUI.Sharp** V0.7 系列 Linux 原生 Wayland 生产级协议栈首个候选版（对应 NuGet 包版本 `0.7.0-rc.1` / Series 0.7 Linux Native Wayland Production Protocol Stack）：面向 Linux 原生 Wayland 桌面生态与 Skia 渲染API 完成生产级协议栈构建，带来合成器驱动帧同步（`wl_surface::frame` / `wl_callback` + `eglSwapInterval(0)`）、`IPointerCaptureLossCapability` 与 `IImeCompositionCapability` 平台能力抽象、多显示器 `wl_output` v4 与 `wp_fractional_scale_manager_v1` / `wp_viewporter` 分数倍 HiDPI 缩放及全新 `WaylandScreenProvider`，并全面实现原生光标、OS 原生弹窗、剪贴板与文件拖放、原生输入法、XDG Portal 窗口句柄导出、定时器按键重复、安全键映射与死键组合输入以及高精度平滑滚轮。
+
+### 原生 Wayland 合成器帧同步与平台能力扩展（Compositor Frame Pacing & Platform Capabilities）
+- **合成器驱动帧同步（`wl_surface::frame` / `wl_callback` + `eglSwapInterval(0)`）**：
+  - 在 Linux 原生 Wayland EGL / Skia 渲染API 路径中接入 `wl_surface::frame` 与 `wl_callback` 合成器帧回调节拍，并配合 `eglSwapInterval(0)` 避免阻塞式交换卡顿与多窗口事件循环饥饿，实现低延迟且与合成器刷新周期精准对齐的稳定帧调度；
+- **新增平台能力接口（`IPointerCaptureLossCapability` & `IImeCompositionCapability`）**：
+  - 引入 `IPointerCaptureLossCapability` 能力接口，使跨平台控件树在合成器或窗口系统主动取消/丢失指针捕获时能够可靠感知并重置拖拽与按压状态；
+  - 引入 `IImeCompositionCapability` 能力接口，为文本编辑器与原生输入法协议之间建立统一的组合预编辑（Pre-edit）、提交文本与光标候选区域同步契约。
+
+### 多显示器与分数倍 HiDPI 缩放（Multi-Monitor `wl_output` v4, Fractional Scaling & `WaylandScreenProvider`）
+- **`wl_output` v4、`wp_fractional_scale_manager_v1` 与 `wp_viewporter` 分数倍缩放**：
+  - 完整解析 `wl_output` v4 显示器物理几何、逻辑名称、缩放与刷新信息，并接入 `wp_fractional_scale_manager_v1` 与 `wp_viewporter` 协议以支持 125%、150%、175% 等任意分数倍（Fractional）HiDPI 精确渲染，配合 Skia 渲染API 输出清晰无模糊界面；
+- **全新多屏枚举提供器 `WaylandScreenProvider`**：
+  - 新增 `WaylandScreenProvider`，向上层框架提供原生 Wayland 环境下的多显示器边界、工作区、主屏与逐屏 DPI 缩放因子查询能力。
+
+### 原生光标、OS 弹窗、剪贴板与拖放（Cursors, OS Popups, Clipboard & Drag-and-Drop）
+- **原生 Wayland 光标协议与经典回退（`wp_cursor_shape_manager_v1` & `libwayland-cursor.so.0`）**：
+  - 优先通过 `wp_cursor_shape_manager_v1` 向合成器请求系统主题一致的原生光标形态，并在不支持该扩展的合成器上自动回退至 `libwayland-cursor.so.0` 主题光标加载；
+- **OS 原生弹窗窗口（`WaylandOsPopupWindow` via `xdg_popup` + `xdg_positioner`）**：
+  - 新增基于 `xdg_popup` 与 `xdg_positioner` 的 `WaylandOsPopupWindow`，支持菜单、下拉浮层与上下文弹窗的合成器级定位约束、越界翻转（Flip）与锚点对齐；
+- **剪贴板与 `text/uri-list` 拖放（`wl_data_device_manager` / `WaylandClipboardAndDnd`）**：
+  - 新增 `WaylandClipboardAndDnd`，基于 `wl_data_device_manager` 实现 Wayland 原生剪贴板读写及 `text/uri-list` 文件拖放（Drag-and-Drop）全流程支持。
+
+### 原生输入法、XDG Portal 句柄导出与键盘/滚轮输入协议（IME, Portal Export, Keyboard & Precision Scroll）
+- **原生 Wayland 输入法（`zwp_text_input_v3` via `WaylandTextInputManager`）**：
+  - 新增 `WaylandTextInputManager`，实现 `zwp_text_input_v3` 协议下的输入法启用/停用、预编辑组合串（Pre-edit）、文本提交与光标矩形同步，兼容 Fcitx5、IBus 等主流 Linux 输入法框架；
+- **XDG Portal 窗口句柄导出（`zxdg_exporter_v2` via `WaylandForeignExporter`）**：
+  - 新增 `WaylandForeignExporter`，通过 `zxdg_exporter_v2` 协议导出父窗口句柄（Foreign Handle），使 XDG Desktop Portal 文件对话框与系统原生对话窗能够正确以父窗口为模态宿主；
+- **定时器按键重复、安全键映射、死键组合与高精度滚轮**：
+  - 新增 `WaylandKeyRepeatController`，依据 `wl_keyboard::repeat_info` 参数提供精准的定时器驱动按键重复（Key Repeat）分发；
+  - 升级 XKB 键映射初始化路径，使用安全的 `xkb_keymap_new_from_buffer` 替代不安全字符串读取，并接入 `xkb_compose_state` 完整支持欧洲语系及多语言死键（Dead Keys）组合输入；
+  - 支持 `wl_pointer` v8 `axis_value120` 高精度平滑滚轮事件，精准还原高分辨率鼠标滚轮与触控板细腻滚动体验。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.7.0-rc.1`。
+
+---
+
 ## [V0.6-RC4] (0.6.0-rc.4) - 2026-12-15
 
 **MacUI.Sharp** V0.6 系列最终冻结候选版（对应 NuGet 包版本 `0.6.0-rc.4` / Series 0.6 Freeze）：面向 V0.6 系列国际化排版、矢量图形与 Skia 渲染API 性能升级完成全链路收口与冻结验证，新增 `benchmarks/MacUI.Sharp.Benchmarks` BenchmarkDotNet 性能基准套件（含 `--smoke` 快速冒烟模式），落地 V0.6 端到端视觉与性能回归测试门禁（`V06RC4Series06FreezeAndVisualRegressionTests`），扩展 `MacUI.Sharp.AotSmoke` NativeAOT 冒烟验证覆盖范围，升级 Studio Demo 展示页（`GlassAndDisplayPage` 与 `OverviewPage`），并完成全站 VitePress 与 README 双语文档同步。

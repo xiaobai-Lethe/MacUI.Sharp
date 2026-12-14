@@ -7,6 +7,7 @@ using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
@@ -17,18 +18,28 @@ namespace MacUI.Sharp.Linux;
 
 /// <summary>
 /// Interactive native Linux Wayland desktop window implementing <see cref="IPlatformWindow"/>,
-/// <see cref="IPerformanceWindowCapability"/>, <see cref="IAdvancedWindowCapability"/>, and
-/// <see cref="IWindowTitleBarThemeCapability"/> using <c>wl_compositor</c>, <c>wl_surface</c>,
-/// <c>xdg_wm_base</c>, <c>xdg_surface</c>, <c>xdg_toplevel</c>, <c>wl_seat</c> (<c>wl_pointer</c> /
-/// <c>wl_keyboard</c>), and either Wayland EGL (<see cref="RenderBackendType.WaylandEgl"/>) or
-/// double-buffered <c>wl_shm</c> ARGB8888 (<see cref="RenderBackendType.WaylandShm"/>), with graceful
-/// offline <see cref="RenderBackendType.Software"/> fallback for headless testing.
+/// <see cref="IPerformanceWindowCapability"/>, <see cref="IAdvancedWindowCapability"/>,
+/// <see cref="IWindowTitleBarThemeCapability"/>, <see cref="IPointerCaptureLossCapability"/>,
+/// <see cref="IImeCompositionCapability"/>, <see cref="IImeCompositionRefreshCapability"/>, and
+/// <see cref="IOsPopupHostCapability"/> using <c>wl_compositor</c>, <c>wl_surface</c>
+/// (with <c>wl_surface::frame</c> compositor pacing), <c>xdg_wm_base</c>, <c>xdg_surface</c>,
+/// <c>xdg_toplevel</c>, <c>xdg_popup</c>, <c>wl_output</c> v4, <c>wp_fractional_scale_manager_v1</c>,
+/// <c>wp_viewporter</c>, <c>wp_cursor_shape_manager_v1</c>, <c>wl_data_device_manager</c>,
+/// <c>zwp_text_input_manager_v3</c>, <c>zxdg_exporter_v2</c>, <c>wl_seat</c> (<c>wl_pointer</c> v8/v9
+/// / <c>wl_keyboard</c> with XKB buffer keymaps, dead-key compose, and timer-driven key repeat),
+/// and either Wayland EGL (<see cref="RenderBackendType.WaylandEgl"/>) or double-buffered <c>wl_shm</c>
+/// ARGB8888 (<see cref="RenderBackendType.WaylandShm"/>), with graceful offline
+/// <see cref="RenderBackendType.Software"/> fallback for headless testing.
 /// </summary>
 public sealed class WaylandWindow :
     IPlatformWindow,
     IPerformanceWindowCapability,
     IAdvancedWindowCapability,
-    IWindowTitleBarThemeCapability
+    IWindowTitleBarThemeCapability,
+    IPointerCaptureLossCapability,
+    IImeCompositionCapability,
+    IImeCompositionRefreshCapability,
+    IOsPopupHostCapability
 {
     private const int InitialShmBufferCount = 2;
     private const int MaxShmBufferCount = 4;
@@ -37,8 +48,8 @@ public sealed class WaylandWindow :
     private const uint PointerButtonMaskMiddle = 1u << 2;
     private const long DoubleClickMaxDelayMs = 400;
     private const float DoubleClickMaxDistanceDip = 5f;
-    private const int XkbKeymapFormatTextV1 = 1;
     private const int XkbStateModsEffective = 8;
+    private const uint SurfaceOpcodeFrame = 3u;
 
     private static readonly object s_eglDisplayLock = new();
     private static readonly Dictionary<IntPtr, int> s_eglDisplayRefCounts = new();
@@ -55,6 +66,9 @@ public sealed class WaylandWindow :
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void BufferReleaseDelegate(IntPtr data, IntPtr buffer);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void FrameCallbackDoneDelegate(IntPtr data, IntPtr callback, uint callbackData);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void XdgWmBasePingDelegate(IntPtr data, IntPtr wmBase, uint serial);
@@ -100,6 +114,12 @@ public sealed class WaylandWindow :
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void PointerAxisDiscreteDelegate(IntPtr data, IntPtr pointer, uint axis, int discrete);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void PointerAxisValue120Delegate(IntPtr data, IntPtr pointer, uint axis, int value120);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void PointerAxisRelativeDirectionDelegate(IntPtr data, IntPtr pointer, uint axis, uint direction);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void KeyboardKeymapDelegate(IntPtr data, IntPtr keyboard, uint format, int fd, uint size);
@@ -156,7 +176,12 @@ public sealed class WaylandWindow :
     private readonly MacWindowOptions _windowOptions;
     private readonly MacPlatformOptions _platformOptions;
     private readonly bool _ownsDisplay;
-    private readonly InMemoryClipboard _clipboard = new();
+    private readonly WaylandClipboardAndDnd _clipboardAndDnd = new();
+    private readonly WaylandCursorManager _cursorManager = new();
+    private readonly WaylandTextInputManager _textInputManager = new();
+    private readonly WaylandKeyRepeatController _keyRepeatController = new();
+    private readonly WaylandForeignExporter _foreignExporter = new();
+    private readonly List<WaylandOsPopupWindow> _ownedPopups = new();
     private readonly LinuxAccessibilityBridge _accessibilityBridge;
     private readonly LinuxSystemThemeProvider _systemThemeProvider;
 #if NET8_0_OR_GREATER
@@ -164,6 +189,8 @@ public sealed class WaylandWindow :
 #else
     private readonly List<Delegate> _pinnedDelegates = new();
     private readonly List<IntPtr> _allocatedListenerTables = new();
+    private FrameCallbackDoneDelegate? _frameCallbackDelegate;
+    private IntPtr _frameCallbackListenerTable;
 #endif
     private readonly List<ShmSlot> _shmSlots = new(MaxShmBufferCount);
     private bool _shmPresentDeferred;
@@ -184,6 +211,11 @@ public sealed class WaylandWindow :
     private IntPtr _wlSurface;
     private IntPtr _xdgSurface;
     private IntPtr _xdgToplevel;
+    private IntPtr _wpFractionalScale;
+    private IntPtr _wpViewport;
+    private bool _hasFractionalScale;
+    private IntPtr _pendingFrameCallback;
+    private volatile bool _frameCallbackPending;
     private IntPtr _wlEglWindow;
     private IntPtr _eglDisplay;
     private IntPtr _eglSurface;
@@ -201,12 +233,16 @@ public sealed class WaylandWindow :
     private bool _hasPendingToplevelConfigure;
 
     private WaylandXkbHelper? _xkb;
+    private WaylandOsPopupWindow? _pointerFocusedPopup;
+    private WaylandOsPopupWindow? _keyboardFocusedPopup;
     private bool _hasPointerFocus;
     private bool _hasKeyboardFocus;
     private uint _pressedPointerButtonsMask;
     private MacPointerButton _primaryPressedButton = MacPointerButton.None;
     private MacPoint _lastPointerPos;
+    private uint _lastPointerEnterSerial;
     private uint _lastPointerButtonSerial;
+    private uint _lastInputSerial;
     private long _lastClickTickMs;
     private MacPointerButton _lastClickButton;
     private MacPoint _lastClickPos;
@@ -216,6 +252,11 @@ public sealed class WaylandWindow :
     private bool _hasPendingScroll;
     private bool _hasDiscreteScrollX;
     private bool _hasDiscreteScrollY;
+    private bool _hasValue120ScrollX;
+    private bool _hasValue120ScrollY;
+    private uint _pendingAxisSource;
+    private bool _hasPendingAxisSource;
+    private uint _lastAxisRelativeDirection;
     private MacKeyModifiers _currentModifiers;
     private bool _leftShiftDown;
     private bool _rightShiftDown;
@@ -226,6 +267,8 @@ public sealed class WaylandWindow :
     private bool _leftMetaDown;
     private bool _rightMetaDown;
 
+    private int _logicalWidth;
+    private int _logicalHeight;
     private int _pixelWidth;
     private int _pixelHeight;
     private float _dpiScale;
@@ -300,11 +343,17 @@ public sealed class WaylandWindow :
         float queriedDpi = _platformOptions.EnablePerMonitorDpi ? WaylandNative.QueryWaylandDpiScale() : 1f;
         _bufferScale = ComputeBufferScale(queriedDpi);
         _dpiScale = _bufferScale;
-        _pixelWidth = LogicalToAlignedPhysicalPixels(_windowOptions.Width);
-        _pixelHeight = LogicalToAlignedPhysicalPixels(_windowOptions.Height);
+        _logicalWidth = Math.Max(1, _windowOptions.Width);
+        _logicalHeight = Math.Max(1, _windowOptions.Height);
+        _pixelWidth = LogicalToAlignedPhysicalPixels(_logicalWidth);
+        _pixelHeight = LogicalToAlignedPhysicalPixels(_logicalHeight);
         _performanceMode = _platformOptions.PerformanceMode;
         _frameRateMode = _platformOptions.FrameRateMode;
         _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(_platformOptions.TargetFps);
+
+        _clipboardAndDnd.FilesDropped += OnClipboardFilesDropped;
+        _textInputManager.CompositionUpdated += OnTextInputCompositionUpdated;
+        _textInputManager.TextCommitted += OnTextInputCommitted;
 
         for (int i = 0; i < InitialShmBufferCount; i++)
             _shmSlots.Add(new ShmSlot());
@@ -455,7 +504,57 @@ public sealed class WaylandWindow :
     public BackendSelectionResult BackendDiagnostics { get; }
 
     /// <inheritdoc />
-    public IMacClipboard Clipboard => _clipboard;
+    public IMacClipboard Clipboard => _clipboardAndDnd;
+
+    /// <inheritdoc />
+    public Func<bool>? SupportsInlineImeCompositionProvider { get; set; }
+
+    /// <inheritdoc />
+    public bool SupportsOsTopLevelPopups =>
+        PlatformInfo.IsLinux &&
+        !_disposed &&
+        !_isClosed &&
+        _display != IntPtr.Zero &&
+        _wlCompositor != IntPtr.Zero &&
+        _wlShm != IntPtr.Zero &&
+        _xdgWmBase != IntPtr.Zero &&
+        _xdgSurface != IntPtr.Zero;
+
+    /// <inheritdoc />
+    public IOsPopupWindow? CreateOsPopup(MacRect dipBoundsRelativeToOwner)
+    {
+        if (!SupportsOsTopLevelPopups)
+            return null;
+
+        var popup = new WaylandOsPopupWindow(
+            _display,
+            _wlCompositor,
+            _wlShm,
+            _xdgWmBase,
+            _xdgSurface,
+            _wlSeat,
+            _lastInputSerial,
+            dipBoundsRelativeToOwner,
+            dpiScaleProvider: () => _dpiScale,
+            performanceModeProvider: () => _performanceMode,
+            onDisposed: OnOwnedPopupDisposed,
+            wlCompositorVersion: _wlCompositorVersion,
+            ownerViewportSizeProvider: () => ClientSize,
+            grabSeat: true);
+
+        lock (_ownedPopups)
+        {
+            _ownedPopups.Add(popup);
+        }
+
+        return popup;
+    }
+
+    /// <summary>
+    /// Gets the XDG Desktop Portal <c>parent_window</c> identifier (<c>wayland:&lt;handle&gt;</c>)
+    /// exported via <c>zxdg_exporter_v2</c>, or <see langword="null"/> when unavailable.
+    /// </summary>
+    public string? ExportedPortalHandle => _foreignExporter.PortalParentWindow;
 
     /// <inheritdoc />
     public Func<MacPoint, MacHitTestResult>? HitTestCallback { get; set; }
@@ -602,8 +701,51 @@ public sealed class WaylandWindow :
     internal bool CanRender => !_disposed && !_isClosed && _isShown && _pixelWidth > 0 && _pixelHeight > 0 &&
         (!IsInteractiveSurfaceBound || _xdgConfigured);
     internal bool ShouldRenderFrame => GetNextWakeDelaySeconds() is double delay && delay <= 0.0005;
+    internal bool IsWaitingForFrameCallback =>
+        _frameCallbackPending &&
+        !_needsRender &&
+        _renderedFrameCount > 0 &&
+        _frameRateMode != MacFrameRateLimitMode.Unlimited;
     internal MacRect ImeCaretRectDip => _imeCaretRectDip;
     internal IntPtr WaylandDisplayHandle => _display;
+    internal uint LastAxisRelativeDirection => _lastAxisRelativeDirection;
+
+    internal int GetNextKeyRepeatDelayMs()
+    {
+        if (_disposed || _isClosed || !_hasKeyboardFocus)
+            return int.MaxValue;
+
+        return _keyRepeatController.GetNextRepeatDelayMs();
+    }
+
+    internal void PumpKeyRepeat()
+    {
+        if (_disposed || _isClosed || !_hasKeyboardFocus)
+            return;
+
+        _keyRepeatController.Step((key, text, modifiers) =>
+        {
+            if (_disposed || _isClosed || !_hasKeyboardFocus)
+                return;
+
+            bool keyHandled = false;
+            if (key != MacKey.Unknown)
+            {
+                var keyArgs = new MacKeyEventArgs(key, modifiers, isRepeat: true);
+                DispatchKeyDown(keyArgs);
+                keyHandled = keyArgs.Handled;
+            }
+
+            if (!keyHandled &&
+                !string.IsNullOrEmpty(text) &&
+                (modifiers & (MacKeyModifiers.Control | MacKeyModifiers.Alt | MacKeyModifiers.Meta)) == 0)
+            {
+                string filtered = FilterPrintableText(text!);
+                if (filtered.Length > 0)
+                    DispatchTextInput(new MacTextInputEventArgs(filtered));
+            }
+        });
+    }
 
     internal double? GetNextWakeDelaySeconds()
     {
@@ -665,6 +807,8 @@ public sealed class WaylandWindow :
     /// <inheritdoc />
     public event Action? PointerExited;
     /// <inheritdoc />
+    public event Action? PointerCaptureLost;
+    /// <inheritdoc />
     public event Action<MacScrollEventArgs>? ScrollWheel;
     /// <inheritdoc />
     public event Action<MacKeyEventArgs>? KeyDown;
@@ -707,13 +851,22 @@ public sealed class WaylandWindow :
         if (_disposed || _isClosed)
             return;
 
+        bool hadPressedButtons = _pressedPointerButtonsMask != 0u;
         _isShown = false;
         _hasPointerFocus = false;
         _hasKeyboardFocus = false;
+        _pointerFocusedPopup = null;
+        _keyboardFocusedPopup = null;
         _shmPresentDeferred = false;
+        ClearFrameCallback();
         ClearPressedPointerButtons();
         ClearPendingPointerScroll();
         ResetKeyboardModifiers();
+        _keyRepeatController.CancelAll();
+        _xkb?.ResetComposeState();
+        _textInputManager.Disable();
+        DismissOwnedPopups();
+        NotifyPointerCaptureLost(hadPressedButtons);
 
         if (IsConnected && _wlSurface != IntPtr.Zero)
         {
@@ -781,23 +934,32 @@ public sealed class WaylandWindow :
 
         int logicalW = Math.Max(1, (int)Math.Round(safeLogicalW));
         int logicalH = Math.Max(1, (int)Math.Round(safeLogicalH));
-        int physW = LogicalToAlignedPhysicalPixels(logicalW);
-        int physH = LogicalToAlignedPhysicalPixels(logicalH);
+        _logicalWidth = logicalW;
+        _logicalHeight = logicalH;
 
-        if (IsConnected && _xdgSurface != IntPtr.Zero)
+        int physW = LogicalToPhysicalPixels(logicalW);
+        int physH = LogicalToPhysicalPixels(logicalH);
+
+        if (IsConnected)
         {
-            try
+            if (_hasFractionalScale && _wpViewport != IntPtr.Zero)
+                WaylandOutputManager.Shared.SetViewportDestination(_wpViewport, logicalW, logicalH);
+
+            if (_xdgSurface != IntPtr.Zero)
             {
-                WaylandNative.XdgSurfaceSetWindowGeometry(
-                    _xdgSurface,
-                    0,
-                    0,
-                    logicalW,
-                    logicalH);
-                FlushWaylandDisplay();
-            }
-            catch
-            {
+                try
+                {
+                    WaylandNative.XdgSurfaceSetWindowGeometry(
+                        _xdgSurface,
+                        0,
+                        0,
+                        logicalW,
+                        logicalH);
+                    FlushWaylandDisplay();
+                }
+                catch
+                {
+                }
             }
         }
 
@@ -920,7 +1082,9 @@ public sealed class WaylandWindow :
         {
             try
             {
+                bool hadPressedButtons = _pressedPointerButtonsMask != 0u;
                 ClearPressedPointerButtons();
+                NotifyPointerCaptureLost(hadPressedButtons);
                 WaylandNative.XdgToplevelMove(_xdgToplevel, _wlSeat, _lastPointerButtonSerial);
             }
             catch
@@ -938,6 +1102,11 @@ public sealed class WaylandWindow :
             return;
 
         _currentCursor = cursor;
+        if (IsConnected && (_hasPointerFocus || _pointerFocusedPopup != null) && _lastPointerEnterSerial != 0u)
+        {
+            if (_cursorManager.ApplyCursor(cursor, _lastPointerEnterSerial, _dpiScale))
+                FlushWaylandDisplay();
+        }
     }
 
     /// <inheritdoc />
@@ -969,6 +1138,50 @@ public sealed class WaylandWindow :
     public void SetImeCaretRect(MacRect dipRect)
     {
         _imeCaretRectDip = dipRect;
+        if (_disposed)
+            return;
+
+        if (dipRect.IsEmpty)
+        {
+            if (_textInputManager.IsEnabled)
+            {
+                _textInputManager.Disable();
+                FlushWaylandDisplay();
+            }
+            return;
+        }
+
+        if (!_textInputManager.IsEnabled)
+            _textInputManager.Enable(dipRect);
+        else
+            _textInputManager.UpdateCaretRect(dipRect);
+
+        FlushWaylandDisplay();
+    }
+
+    /// <inheritdoc />
+    public void RefreshImeCompositionMode()
+    {
+        if (_disposed)
+            return;
+
+        Func<bool>? provider = SupportsInlineImeCompositionProvider;
+        if (provider == null)
+            return;
+
+        if (!provider())
+        {
+            if (_textInputManager.IsEnabled)
+            {
+                _textInputManager.Disable();
+                FlushWaylandDisplay();
+            }
+        }
+        else if (_hasKeyboardFocus && !_imeCaretRectDip.IsEmpty && !_textInputManager.IsEnabled)
+        {
+            _textInputManager.Enable(_imeCaretRectDip);
+            FlushWaylandDisplay();
+        }
     }
 
     /// <inheritdoc />
@@ -1015,13 +1228,14 @@ public sealed class WaylandWindow :
     {
         _frameRateMode = mode;
         _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
-        bool vsync = MacPerformancePolicy.ShouldEnableVSync(_performanceMode, _frameRateMode, _configuredTargetFps, 60);
+        // Always keep eglSwapInterval(0) on Wayland so eglSwapBuffers never stalls the Wayland
+        // event loop; compositor pacing is driven asynchronously via wl_surface::frame callbacks.
         if (_eglInitialized && _eglDisplay != IntPtr.Zero && _eglSurface != IntPtr.Zero && _eglContext != IntPtr.Zero)
         {
             try
             {
                 if (X11Native.eglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext) != 0)
-                    X11Native.eglSwapInterval(_eglDisplay, vsync ? 1 : 0);
+                    X11Native.eglSwapInterval(_eglDisplay, 0);
             }
             catch
             {
@@ -1144,55 +1358,69 @@ public sealed class WaylandWindow :
         if (_disposed || _isClosed)
             return;
 
-        int safeW = AlignToBufferScale(physicalPixelWidth, _bufferScale);
-        int safeH = AlignToBufferScale(physicalPixelHeight, _bufferScale);
+        int safeW = _hasFractionalScale
+            ? Math.Max(1, physicalPixelWidth)
+            : AlignToBufferScale(physicalPixelWidth, _bufferScale);
+        int safeH = _hasFractionalScale
+            ? Math.Max(1, physicalPixelHeight)
+            : AlignToBufferScale(physicalPixelHeight, _bufferScale);
         if (safeW == _pixelWidth && safeH == _pixelHeight)
             return;
 
         _pixelWidth = safeW;
         _pixelHeight = safeH;
+        if (_dpiScale > 0f)
+        {
+            _logicalWidth = Math.Max(1, (int)Math.Round(safeW / (double)_dpiScale));
+            _logicalHeight = Math.Max(1, (int)Math.Round(safeH / (double)_dpiScale));
+        }
 
-        if (_eglInitialized && _wlEglWindow != IntPtr.Zero)
-        {
-            try
-            {
-                WaylandNative.wl_egl_window_resize(_wlEglWindow, safeW, safeH, 0, 0);
-                if (X11Native.eglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext) != 0)
-                    _surfaceHost.Resize(safeW, safeH, 0);
-            }
-            catch
-            {
-            }
-        }
-        else
-        {
-            _surfaceHost.Resize(safeW, safeH, 0);
-        }
+        if (_hasFractionalScale && IsConnected && _wpViewport != IntPtr.Zero)
+            WaylandOutputManager.Shared.SetViewportDestination(_wpViewport, _logicalWidth, _logicalHeight);
+
+        ResizeBackingSurface(safeW, safeH);
 
         Resized?.Invoke(ClientSize);
         Invalidate();
     }
 
-    /// <summary>Handles a Wayland output scale change.</summary>
+    /// <summary>Handles a Wayland output or fractional scale change.</summary>
     public void DispatchDpiChanged(float dpiScale)
     {
         if (_disposed || float.IsNaN(dpiScale) || float.IsInfinity(dpiScale) || dpiScale <= 0.25f)
             return;
 
-        float clamped = MathHelper.Clamp(dpiScale, 0.5f, 4.0f);
+        float clamped = MathHelper.Clamp(dpiScale, 0.5f, 8.0f);
+        bool useFractional = _wpViewport != IntPtr.Zero ||
+            (!IsConnected && Math.Abs(clamped - Math.Round(clamped)) > 0.001f);
+
+        if (useFractional)
+        {
+            ApplyFractionalScaleChange(clamped);
+            return;
+        }
+
+        float legacyClamped = MathHelper.Clamp(clamped, 0.5f, 4.0f);
         int nextBufferScale = (_wlCompositor != IntPtr.Zero && _wlCompositorVersion < 3u)
             ? 1
-            : ComputeBufferScale(clamped);
+            : ComputeBufferScale(legacyClamped);
         float nextDpiScale = nextBufferScale;
         if (nextBufferScale == _bufferScale && Math.Abs(_dpiScale - nextDpiScale) <= 0.01f)
             return;
 
-        int previousScale = Math.Max(1, _bufferScale);
-        int logicalW = Math.Max(1, (int)Math.Round(_pixelWidth / (double)previousScale));
-        int logicalH = Math.Max(1, (int)Math.Round(_pixelHeight / (double)previousScale));
+        float oldDpi = _dpiScale;
+        int logicalW = _logicalWidth > 0
+            ? _logicalWidth
+            : Math.Max(1, (int)Math.Round(_pixelWidth / (double)Math.Max(1, _bufferScale)));
+        int logicalH = _logicalHeight > 0
+            ? _logicalHeight
+            : Math.Max(1, (int)Math.Round(_pixelHeight / (double)Math.Max(1, _bufferScale)));
 
+        _hasFractionalScale = false;
         _bufferScale = nextBufferScale;
         _dpiScale = nextDpiScale;
+        _logicalWidth = logicalW;
+        _logicalHeight = logicalH;
 
         if (IsConnected && _wlSurface != IntPtr.Zero && _wlCompositorVersion >= 3u)
         {
@@ -1207,29 +1435,111 @@ public sealed class WaylandWindow :
             _pixelHeight = alignedH;
 
             if (_surfaceHostInitialized)
-            {
-                if (_eglInitialized && _wlEglWindow != IntPtr.Zero)
-                {
-                    try
-                    {
-                        WaylandNative.wl_egl_window_resize(_wlEglWindow, alignedW, alignedH, 0, 0);
-                        if (X11Native.eglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext) != 0)
-                            _surfaceHost.Resize(alignedW, alignedH, 0);
-                    }
-                    catch
-                    {
-                    }
-                }
-                else
-                {
-                    _surfaceHost.Resize(alignedW, alignedH, 0);
-                }
-            }
+                ResizeBackingSurface(alignedW, alignedH);
         }
 
+        MacConfig.NotifyDpiScaleChanged(oldDpi, _dpiScale);
         DpiChanged?.Invoke(_dpiScale);
         Resized?.Invoke(ClientSize);
         Invalidate();
+    }
+
+    private void OnFractionalPreferredScaleChanged(float preferredScale)
+    {
+        if (_disposed || !_platformOptions.EnablePerMonitorDpi)
+            return;
+
+        if (float.IsNaN(preferredScale) || float.IsInfinity(preferredScale) || preferredScale <= 0.25f)
+            return;
+
+        if (_wpViewport != IntPtr.Zero)
+        {
+            ApplyFractionalScaleChange(MathHelper.Clamp(preferredScale, 0.5f, 8.0f));
+        }
+        else
+        {
+            DispatchDpiChanged(preferredScale);
+        }
+    }
+
+    private void ApplyFractionalScaleChange(float targetScale)
+    {
+        if (_disposed)
+            return;
+
+        float clamped = MathHelper.Clamp(targetScale, 0.5f, 8.0f);
+        bool scaleChanged = Math.Abs(_dpiScale - clamped) > 0.005f;
+        bool wasFractional = _hasFractionalScale;
+        if (!scaleChanged && wasFractional && _bufferScale == 1)
+            return;
+
+        float oldDpi = _dpiScale;
+        int logicalW = _logicalWidth > 0
+            ? _logicalWidth
+            : Math.Max(1, (int)Math.Round(_pixelWidth / (double)Math.Max(0.5f, oldDpi)));
+        int logicalH = _logicalHeight > 0
+            ? _logicalHeight
+            : Math.Max(1, (int)Math.Round(_pixelHeight / (double)Math.Max(0.5f, oldDpi)));
+
+        _hasFractionalScale = true;
+        _bufferScale = 1;
+        _dpiScale = clamped;
+        _logicalWidth = logicalW;
+        _logicalHeight = logicalH;
+
+        if (IsConnected && _wlSurface != IntPtr.Zero)
+        {
+            // Fractional scaling via wp_viewporter requires buffer_scale == 1 so non-divisible
+            // physical buffer sizes (e.g. 125% / 150%) never trigger wl_surface::invalid_size.
+            if (_wlCompositorVersion >= 3u)
+            {
+                try { WaylandNative.SurfaceSetBufferScale(_wlSurface, 1); } catch { }
+            }
+
+            if (_wpViewport != IntPtr.Zero)
+                WaylandOutputManager.Shared.SetViewportDestination(_wpViewport, logicalW, logicalH);
+        }
+
+        int physW = WaylandProtocolExtensions.ComputePhysicalDimension(logicalW, _dpiScale);
+        int physH = WaylandProtocolExtensions.ComputePhysicalDimension(logicalH, _dpiScale);
+        if (physW != _pixelWidth || physH != _pixelHeight)
+        {
+            _pixelWidth = physW;
+            _pixelHeight = physH;
+
+            if (_surfaceHostInitialized)
+                ResizeBackingSurface(physW, physH);
+        }
+
+        if (scaleChanged)
+        {
+            MacConfig.NotifyDpiScaleChanged(oldDpi, _dpiScale);
+            DpiChanged?.Invoke(_dpiScale);
+        }
+
+        Resized?.Invoke(ClientSize);
+        Invalidate();
+        FlushWaylandDisplay();
+    }
+
+    private void ResizeBackingSurface(int physicalWidth, int physicalHeight)
+    {
+        if (_eglInitialized && _wlEglWindow != IntPtr.Zero)
+        {
+            try
+            {
+                WaylandNative.wl_egl_window_resize(_wlEglWindow, physicalWidth, physicalHeight, 0, 0);
+                if (X11Native.eglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext) != 0)
+                    _surfaceHost.Resize(physicalWidth, physicalHeight, 0);
+            }
+            catch
+            {
+            }
+        }
+        else
+        {
+            _surfaceHost.Resize(physicalWidth, physicalHeight, 0);
+        }
     }
 
     public void DispatchPointerMoved(MacPointerEventArgs args)
@@ -1254,6 +1564,12 @@ public sealed class WaylandWindow :
     {
         if (!_disposed)
             PointerExited?.Invoke();
+    }
+
+    public void DispatchPointerCaptureLost()
+    {
+        if (!_disposed)
+            PointerCaptureLost?.Invoke();
     }
 
     public void DispatchScrollWheel(MacScrollEventArgs args)
@@ -1292,6 +1608,16 @@ public sealed class WaylandWindow :
             return;
 
         _isActive = isActive;
+        if (!isActive)
+        {
+            ClearPressedPointerButtons();
+            ClearPendingPointerScroll();
+            _keyRepeatController.CancelAll();
+            _xkb?.ResetComposeState();
+            _textInputManager.Disable();
+            PointerCaptureLost?.Invoke();
+        }
+
         ActivationChanged?.Invoke(isActive);
         Invalidate();
     }
@@ -1332,6 +1658,16 @@ public sealed class WaylandWindow :
 
         _disposed = true;
         _systemThemeProvider.Dispose();
+        _keyRepeatController.CancelAll();
+
+        _clipboardAndDnd.FilesDropped -= OnClipboardFilesDropped;
+        _textInputManager.CompositionUpdated -= OnTextInputCompositionUpdated;
+        _textInputManager.TextCommitted -= OnTextInputCommitted;
+
+        // 0. Dispose any owned Wayland xdg_popup child windows before parent xdg_surface / wl_surface.
+        DisposeOwnedPopups();
+        _pointerFocusedPopup = null;
+        _keyboardFocusedPopup = null;
 
         // 1. Dispose Skia + EGL resources before destroying wl_surface.
         if (_eglInitialized)
@@ -1383,7 +1719,26 @@ public sealed class WaylandWindow :
             DestroyShmSlot(_shmSlots[i]);
         _shmSlots.Clear();
 
-        // 3. Destroy Wayland protocol proxies in strict reverse dependency order.
+        // 3. Destroy frame callbacks, protocol managers, and surface extensions BEFORE wl_surface / wl_seat.
+        ClearFrameCallback();
+        try { _foreignExporter.Dispose(); } catch { }
+        try { _textInputManager.Dispose(); } catch { }
+        try { _cursorManager.Dispose(); } catch { }
+        try { _clipboardAndDnd.Dispose(); } catch { }
+
+        if (_wpFractionalScale != IntPtr.Zero)
+        {
+            try { WaylandOutputManager.Shared.DestroyFractionalScale(_wpFractionalScale); } catch { }
+            _wpFractionalScale = IntPtr.Zero;
+        }
+
+        if (_wpViewport != IntPtr.Zero)
+        {
+            try { WaylandOutputManager.Shared.DestroyViewport(_wpViewport); } catch { }
+            _wpViewport = IntPtr.Zero;
+        }
+
+        // 4. Destroy core Wayland protocol proxies in strict reverse dependency order.
         if (PlatformInfo.IsLinux && _display != IntPtr.Zero)
         {
             if (_xdgToplevel != IntPtr.Zero) { try { WaylandNative.XdgToplevelDestroy(_xdgToplevel); } catch { } _xdgToplevel = IntPtr.Zero; }
@@ -1401,14 +1756,14 @@ public sealed class WaylandWindow :
         }
 
 #if NET8_0_OR_GREATER
-        // 4. Release self GCHandle ONLY after all proxies are destroyed.
+        // 5. Release self GCHandle ONLY after all proxies are destroyed.
         if (_selfHandle.IsAllocated)
         {
             _selfHandle.Free();
             _selfHandle = default;
         }
 #else
-        // 4. Free listener function-pointer tables ONLY after all proxies are destroyed.
+        // 5. Free listener function-pointer tables ONLY after all proxies are destroyed.
         for (int i = 0; i < _allocatedListenerTables.Count; i++)
         {
             IntPtr ptr = _allocatedListenerTables[i];
@@ -1416,6 +1771,8 @@ public sealed class WaylandWindow :
                 Marshal.FreeHGlobal(ptr);
         }
         _allocatedListenerTables.Clear();
+        _frameCallbackListenerTable = IntPtr.Zero;
+        _frameCallbackDelegate = null;
         _pinnedDelegates.Clear();
 #endif
 
@@ -1426,6 +1783,86 @@ public sealed class WaylandWindow :
         {
             try { WaylandNative.wl_display_disconnect(_display); } catch { }
             _display = IntPtr.Zero;
+        }
+    }
+
+    private void OnClipboardFilesDropped(MacPoint position, IReadOnlyList<string> paths)
+    {
+        if (_disposed || paths == null || paths.Count == 0)
+            return;
+
+        DispatchFilesDropped(new MacFileDropEventArgs(position, paths, _currentModifiers));
+    }
+
+    private void OnTextInputCompositionUpdated(MacImeCompositionEventArgs args)
+    {
+        if (_disposed || args == null)
+            return;
+
+        DispatchImeComposition(args);
+        Invalidate();
+    }
+
+    private void OnTextInputCommitted(MacTextInputEventArgs args)
+    {
+        if (_disposed || args == null)
+            return;
+
+        DispatchTextInput(args);
+        Invalidate();
+    }
+
+    private void NotifyPointerCaptureLost(bool hadPressedButtons)
+    {
+        if (!_disposed && hadPressedButtons)
+            PointerCaptureLost?.Invoke();
+    }
+
+    private void OnOwnedPopupDisposed(WaylandOsPopupWindow popup)
+    {
+        if (ReferenceEquals(_pointerFocusedPopup, popup))
+            _pointerFocusedPopup = null;
+        if (ReferenceEquals(_keyboardFocusedPopup, popup))
+            _keyboardFocusedPopup = null;
+
+        lock (_ownedPopups)
+        {
+            _ownedPopups.Remove(popup);
+        }
+    }
+
+    private void DismissOwnedPopups()
+    {
+        WaylandOsPopupWindow[] snapshot;
+        lock (_ownedPopups)
+        {
+            if (_ownedPopups.Count == 0)
+                return;
+
+            snapshot = _ownedPopups.ToArray();
+        }
+
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            try { snapshot[i].RequestDismissFromOwner(); } catch { }
+        }
+    }
+
+    private void DisposeOwnedPopups()
+    {
+        WaylandOsPopupWindow[] snapshot;
+        lock (_ownedPopups)
+        {
+            if (_ownedPopups.Count == 0)
+                return;
+
+            snapshot = _ownedPopups.ToArray();
+            _ownedPopups.Clear();
+        }
+
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            try { snapshot[i].Dispose(); } catch { }
         }
     }
 
@@ -1466,9 +1903,11 @@ public sealed class WaylandWindow :
             if (_wlSurface == IntPtr.Zero)
                 return;
 
+            EnsureSurfaceExtensionsAttached();
+
             if (_wlCompositorVersion >= 3u)
             {
-                if (_bufferScale > 1)
+                if (_bufferScale > 1 && !_hasFractionalScale)
                     WaylandNative.SurfaceSetBufferScale(_wlSurface, _bufferScale);
             }
             else if (_bufferScale != 1)
@@ -1478,8 +1917,19 @@ public sealed class WaylandWindow :
                 int logicalH = Math.Max(1, _pixelHeight / Math.Max(1, _bufferScale));
                 _bufferScale = 1;
                 _dpiScale = 1f;
+                _logicalWidth = logicalW;
+                _logicalHeight = logicalH;
                 _pixelWidth = logicalW;
                 _pixelHeight = logicalH;
+            }
+
+            if (_wlPointer != IntPtr.Zero)
+                _cursorManager.AttachPointer(_wlPointer, _wlCompositor, _wlShm);
+
+            if (_wlSeat != IntPtr.Zero)
+            {
+                _clipboardAndDnd.AttachSeat(_display, _wlSeat, () => _lastInputSerial);
+                _textInputManager.AttachSeat(_wlSeat, _wlSurface);
             }
 
             _xdgSurface = WaylandNative.XdgWmBaseGetXdgSurface(_xdgWmBase, _wlSurface);
@@ -1516,11 +1966,46 @@ public sealed class WaylandWindow :
             _awaitingInitialConfigure = true;
             WaylandNative.SurfaceCommit(_wlSurface);
             WaylandNative.wl_display_roundtrip(_display);
+
+            // Export the toplevel surface handle via zxdg_exporter_v2 for XDG Desktop Portal modal parenting.
+            _foreignExporter.TryExportToplevel(_display, _wlSurface);
         }
         catch
         {
             // Keep constructor non-throwing; backend selection will honestly report failure and fall back cleanly.
         }
+    }
+
+    private void EnsureSurfaceExtensionsAttached()
+    {
+        if (_disposed || _wlSurface == IntPtr.Zero || !PlatformInfo.IsLinux)
+            return;
+
+        if (_wpViewport == IntPtr.Zero && WaylandOutputManager.Shared.HasViewporter)
+            _wpViewport = WaylandOutputManager.Shared.CreateViewportForSurface(_wlSurface);
+
+        if (_wpFractionalScale == IntPtr.Zero &&
+            _platformOptions.EnablePerMonitorDpi &&
+            WaylandOutputManager.Shared.HasFractionalScaleManager)
+        {
+            _wpFractionalScale = WaylandOutputManager.Shared.CreateFractionalScaleForSurface(
+                _wlSurface,
+                OnFractionalPreferredScaleChanged);
+        }
+    }
+
+    private static unsafe uint ClampBindVersion(uint compositorVersion, IntPtr interfacePtr, uint maxSupported)
+    {
+        uint ifaceMax = maxSupported;
+        if (interfacePtr != IntPtr.Zero)
+        {
+            int ifaceVer = (*(WaylandNative.wl_interface*)interfacePtr).version;
+            if (ifaceVer > 0 && (uint)ifaceVer < ifaceMax)
+                ifaceMax = (uint)ifaceVer;
+        }
+
+        uint clamped = Math.Min(compositorVersion, ifaceMax);
+        return clamped == 0u ? 1u : clamped;
     }
 
     private void OnRegistryGlobal(IntPtr data, IntPtr registry, uint name, IntPtr ifaceNamePtr, uint version)
@@ -1535,9 +2020,11 @@ public sealed class WaylandWindow :
 
             if (string.Equals(ifaceName, "wl_compositor", StringComparison.Ordinal) && _wlCompositor == IntPtr.Zero)
             {
-                uint bindVer = Math.Min(version, 4u);
+                uint bindVer = ClampBindVersion(version, ifaces.WlCompositor, 4u);
                 _wlCompositor = WaylandNative.RegistryBind(registry, name, ifaces.WlCompositor, bindVer);
                 _wlCompositorVersion = bindVer;
+                if (_wlPointer != IntPtr.Zero && _wlCompositor != IntPtr.Zero)
+                    _cursorManager.AttachPointer(_wlPointer, _wlCompositor, _wlShm);
             }
             else if (string.Equals(ifaceName, "wl_shm", StringComparison.Ordinal) && _wlShm == IntPtr.Zero)
             {
@@ -1552,11 +2039,13 @@ public sealed class WaylandWindow :
                         _wlShm,
                         PinCallback(onShmFormat, Marshal.GetFunctionPointerForDelegate<ShmFormatDelegate>(onShmFormat)));
 #endif
+                    if (_wlPointer != IntPtr.Zero)
+                        _cursorManager.AttachPointer(_wlPointer, _wlCompositor, _wlShm);
                 }
             }
             else if (string.Equals(ifaceName, "xdg_wm_base", StringComparison.Ordinal) && _xdgWmBase == IntPtr.Zero)
             {
-                uint bindVer = Math.Min(version, 2u);
+                uint bindVer = ClampBindVersion(version, ifaces.XdgWmBase, 2u);
                 _xdgWmBase = WaylandNative.RegistryBind(registry, name, ifaces.XdgWmBase, bindVer);
                 if (_xdgWmBase != IntPtr.Zero)
                 {
@@ -1572,7 +2061,9 @@ public sealed class WaylandWindow :
             }
             else if (string.Equals(ifaceName, "wl_seat", StringComparison.Ordinal) && _wlSeat == IntPtr.Zero)
             {
-                uint bindVer = Math.Min(version, 5u);
+                uint seatMax = ClampBindVersion(version, ifaces.WlSeat, 9u);
+                uint pointerMax = ClampBindVersion(version, ifaces.WlPointer, 9u);
+                uint bindVer = Math.Min(seatMax, pointerMax);
                 _wlSeat = WaylandNative.RegistryBind(registry, name, ifaces.WlSeat, bindVer);
                 _wlSeatVersion = bindVer;
                 if (_wlSeat != IntPtr.Zero)
@@ -1587,7 +2078,44 @@ public sealed class WaylandWindow :
                         PinCallback(onCaps, Marshal.GetFunctionPointerForDelegate<SeatCapabilitiesDelegate>(onCaps)),
                         PinCallback(onName, Marshal.GetFunctionPointerForDelegate<SeatNameDelegate>(onName)));
 #endif
+                    _clipboardAndDnd.AttachSeat(_display, _wlSeat, () => _lastInputSerial);
+                    if (_wlSurface != IntPtr.Zero)
+                        _textInputManager.AttachSeat(_wlSeat, _wlSurface);
                 }
+            }
+            else if (string.Equals(ifaceName, "wl_output", StringComparison.Ordinal))
+            {
+                WaylandOutputManager.Shared.BindOutputGlobal(registry, name, version);
+            }
+            else if (string.Equals(ifaceName, "wp_fractional_scale_manager_v1", StringComparison.Ordinal))
+            {
+                WaylandOutputManager.Shared.BindFractionalScaleManager(registry, name, version);
+                if (_wlSurface != IntPtr.Zero)
+                    EnsureSurfaceExtensionsAttached();
+            }
+            else if (string.Equals(ifaceName, "wp_viewporter", StringComparison.Ordinal))
+            {
+                WaylandOutputManager.Shared.BindViewporter(registry, name, version);
+                if (_wlSurface != IntPtr.Zero)
+                    EnsureSurfaceExtensionsAttached();
+            }
+            else if (string.Equals(ifaceName, WaylandCursorManager.GlobalInterfaceName, StringComparison.Ordinal))
+            {
+                _cursorManager.BindCursorShapeManager(registry, name, version);
+            }
+            else if (string.Equals(ifaceName, "wl_data_device_manager", StringComparison.Ordinal))
+            {
+                _clipboardAndDnd.BindDataDeviceManager(registry, name, version);
+            }
+            else if (string.Equals(ifaceName, WaylandTextInputManager.GlobalInterfaceName, StringComparison.Ordinal))
+            {
+                _textInputManager.BindTextInputManager(registry, name, version);
+            }
+            else if (string.Equals(ifaceName, WaylandForeignExporter.GlobalInterfaceName, StringComparison.Ordinal))
+            {
+                _foreignExporter.BindExporter(registry, name, version);
+                if (_xdgToplevel != IntPtr.Zero && _wlSurface != IntPtr.Zero && _display != IntPtr.Zero)
+                    _foreignExporter.TryExportToplevel(_display, _wlSurface);
             }
         }
         catch
@@ -1597,7 +2125,13 @@ public sealed class WaylandWindow :
 
     private void OnRegistryGlobalRemove(IntPtr data, IntPtr registry, uint name)
     {
-        // Globals removed dynamically are safely tolerated.
+        try
+        {
+            WaylandOutputManager.Shared.RemoveOutputGlobal(name);
+        }
+        catch
+        {
+        }
     }
 
     private void OnShmFormat(IntPtr data, IntPtr shm, uint format)
@@ -1693,8 +2227,14 @@ public sealed class WaylandWindow :
                 _hasPendingToplevelConfigure = false;
 
                 bool hasConfiguredSize = _pendingConfigureWidth > 0 && _pendingConfigureHeight > 0;
-                int configuredPhysW = hasConfiguredSize ? LogicalToAlignedPhysicalPixels(_pendingConfigureWidth) : _pixelWidth;
-                int configuredPhysH = hasConfiguredSize ? LogicalToAlignedPhysicalPixels(_pendingConfigureHeight) : _pixelHeight;
+                if (hasConfiguredSize)
+                {
+                    _logicalWidth = _pendingConfigureWidth;
+                    _logicalHeight = _pendingConfigureHeight;
+                }
+
+                int configuredPhysW = hasConfiguredSize ? LogicalToPhysicalPixels(_pendingConfigureWidth) : _pixelWidth;
+                int configuredPhysH = hasConfiguredSize ? LogicalToPhysicalPixels(_pendingConfigureHeight) : _pixelHeight;
                 bool hasSizeChange = hasConfiguredSize && (configuredPhysW != _pixelWidth || configuredPhysH != _pixelHeight);
                 bool hasInteractiveResize = _pendingConfigureResizing && hasConfiguredSize;
 
@@ -1713,6 +2253,9 @@ public sealed class WaylandWindow :
 
                 if (_windowState != MacWindowState.Minimized || shouldExitMinimized)
                     _windowState = nextState;
+
+                if (_hasFractionalScale && _wpViewport != IntPtr.Zero && _logicalWidth > 0 && _logicalHeight > 0)
+                    WaylandOutputManager.Shared.SetViewportDestination(_wpViewport, _logicalWidth, _logicalHeight);
 
                 if (hasConfiguredSize)
                 {
@@ -1761,6 +2304,8 @@ public sealed class WaylandWindow :
                     var onAxisSource = new PointerAxisSourceDelegate(OnPointerAxisSource);
                     var onAxisStop = new PointerAxisStopDelegate(OnPointerAxisStop);
                     var onAxisDiscrete = new PointerAxisDiscreteDelegate(OnPointerAxisDiscrete);
+                    var onAxisValue120 = new PointerAxisValue120Delegate(OnPointerAxisValue120);
+                    var onAxisRelativeDirection = new PointerAxisRelativeDirectionDelegate(OnPointerAxisRelativeDirection);
 
                     AttachListenerTable(
                         _wlPointer,
@@ -1772,15 +2317,24 @@ public sealed class WaylandWindow :
                         PinCallback(onFrame, Marshal.GetFunctionPointerForDelegate<PointerFrameDelegate>(onFrame)),
                         PinCallback(onAxisSource, Marshal.GetFunctionPointerForDelegate<PointerAxisSourceDelegate>(onAxisSource)),
                         PinCallback(onAxisStop, Marshal.GetFunctionPointerForDelegate<PointerAxisStopDelegate>(onAxisStop)),
-                        PinCallback(onAxisDiscrete, Marshal.GetFunctionPointerForDelegate<PointerAxisDiscreteDelegate>(onAxisDiscrete)));
+                        PinCallback(onAxisDiscrete, Marshal.GetFunctionPointerForDelegate<PointerAxisDiscreteDelegate>(onAxisDiscrete)),
+                        PinCallback(onAxisValue120, Marshal.GetFunctionPointerForDelegate<PointerAxisValue120Delegate>(onAxisValue120)),
+                        PinCallback(onAxisRelativeDirection, Marshal.GetFunctionPointerForDelegate<PointerAxisRelativeDirectionDelegate>(onAxisRelativeDirection)));
 #endif
+                    _cursorManager.AttachPointer(_wlPointer, _wlCompositor, _wlShm);
                 }
             }
             else if (!hasPointer && _wlPointer != IntPtr.Zero)
             {
+                bool hadPressedButtons = _pressedPointerButtonsMask != 0u;
                 _hasPointerFocus = false;
+                _pointerFocusedPopup?.OnWaylandPointerLeave();
+                _pointerFocusedPopup = null;
+                _lastPointerEnterSerial = 0u;
                 ClearPressedPointerButtons();
                 ClearPendingPointerScroll();
+                NotifyPointerCaptureLost(hadPressedButtons);
+                _cursorManager.DetachPointer();
                 WaylandNative.PointerRelease(_wlPointer, _wlSeatVersion);
                 _wlPointer = IntPtr.Zero;
             }
@@ -1814,8 +2368,20 @@ public sealed class WaylandWindow :
             }
             else if (!hasKeyboard && _wlKeyboard != IntPtr.Zero)
             {
+                bool hadPressedButtons = _pressedPointerButtonsMask != 0u;
                 _hasKeyboardFocus = false;
+                _keyboardFocusedPopup?.OnWaylandKeyboardLeave();
+                _keyboardFocusedPopup = null;
                 ResetKeyboardModifiers();
+                _keyRepeatController.CancelAll();
+                _xkb?.ResetComposeState();
+                _textInputManager.Disable();
+                if (hadPressedButtons)
+                {
+                    ClearPressedPointerButtons();
+                    NotifyPointerCaptureLost(hadPressedButtons: true);
+                }
+
                 WaylandNative.KeyboardRelease(_wlKeyboard, _wlSeatVersion);
                 _wlKeyboard = IntPtr.Zero;
             }
@@ -1837,27 +2403,82 @@ public sealed class WaylandWindow :
             if (_disposed)
                 return;
 
+            float dipX = WaylandProtocolExtensions.WlFixedToFloat(sx);
+            float dipY = WaylandProtocolExtensions.WlFixedToFloat(sy);
+
+            if (surface != IntPtr.Zero && surface != _wlSurface)
+            {
+                WaylandOsPopupWindow? popup = WaylandOsPopupWindow.TryFindBySurface(surface);
+                if (popup != null)
+                {
+                    if (_hasPointerFocus)
+                    {
+                        bool hadButtons = _pressedPointerButtonsMask != 0u;
+                        _hasPointerFocus = false;
+                        ClearPressedPointerButtons();
+                        ClearPendingPointerScroll();
+                        NotifyPointerCaptureLost(hadButtons);
+                        DispatchPointerExited();
+                    }
+
+                    if (!ReferenceEquals(_pointerFocusedPopup, popup))
+                        _pointerFocusedPopup?.OnWaylandPointerLeave();
+
+                    _pointerFocusedPopup = popup;
+                    _lastPointerEnterSerial = serial;
+                    if (serial != 0u)
+                        _lastInputSerial = serial;
+
+                    if (serial != 0u && _cursorManager.ApplyCursor(_currentCursor, serial, _dpiScale))
+                        FlushWaylandDisplay();
+
+                    popup.OnWaylandPointerEnter(dipX, dipY, _currentModifiers);
+                    return;
+                }
+            }
+
             if (surface == IntPtr.Zero || surface != _wlSurface)
             {
+                if (_pointerFocusedPopup != null)
+                {
+                    _pointerFocusedPopup.OnWaylandPointerLeave();
+                    _pointerFocusedPopup = null;
+                }
+
                 if (_hasPointerFocus)
                 {
+                    bool hadButtons = _pressedPointerButtonsMask != 0u;
                     _hasPointerFocus = false;
                     ClearPressedPointerButtons();
                     ClearPendingPointerScroll();
+                    NotifyPointerCaptureLost(hadButtons);
                     DispatchPointerExited();
                 }
 
                 return;
             }
 
+            if (_pointerFocusedPopup != null)
+            {
+                _pointerFocusedPopup.OnWaylandPointerLeave();
+                _pointerFocusedPopup = null;
+            }
+
             _hasPointerFocus = true;
+            _lastPointerEnterSerial = serial;
+            if (serial != 0u)
+                _lastInputSerial = serial;
+
+            if (serial != 0u && _cursorManager.ApplyCursor(_currentCursor, serial, _dpiScale))
+                FlushWaylandDisplay();
+
             if (_windowState == MacWindowState.Minimized)
             {
                 _windowState = MacWindowState.Normal;
                 Invalidate();
             }
 
-            _lastPointerPos = new MacPoint(sx / 256f, sy / 256f);
+            _lastPointerPos = new MacPoint(dipX, dipY);
             DispatchPointerMoved(new MacPointerEventArgs(_lastPointerPos, ResolveActivePointerButton(), _currentModifiers));
         }
         catch
@@ -1869,12 +2490,24 @@ public sealed class WaylandWindow :
     {
         try
         {
-            if (_disposed || surface == IntPtr.Zero || surface != _wlSurface)
+            if (_disposed || surface == IntPtr.Zero)
                 return;
 
+            if (_pointerFocusedPopup != null && _pointerFocusedPopup.WlSurfaceHandle == surface)
+            {
+                _pointerFocusedPopup.OnWaylandPointerLeave();
+                _pointerFocusedPopup = null;
+                return;
+            }
+
+            if (surface != _wlSurface)
+                return;
+
+            bool hadButtons = _pressedPointerButtonsMask != 0u;
             _hasPointerFocus = false;
             ClearPressedPointerButtons();
             ClearPendingPointerScroll();
+            NotifyPointerCaptureLost(hadButtons);
             DispatchPointerExited();
         }
         catch
@@ -1886,10 +2519,22 @@ public sealed class WaylandWindow :
     {
         try
         {
-            if (_disposed || !_hasPointerFocus)
+            if (_disposed)
                 return;
 
-            _lastPointerPos = new MacPoint(sx / 256f, sy / 256f);
+            float dipX = WaylandProtocolExtensions.WlFixedToFloat(sx);
+            float dipY = WaylandProtocolExtensions.WlFixedToFloat(sy);
+
+            if (_pointerFocusedPopup != null)
+            {
+                _pointerFocusedPopup.OnWaylandPointerMotion(dipX, dipY, _currentModifiers);
+                return;
+            }
+
+            if (!_hasPointerFocus)
+                return;
+
+            _lastPointerPos = new MacPoint(dipX, dipY);
             DispatchPointerMoved(new MacPointerEventArgs(_lastPointerPos, ResolveActivePointerButton(), _currentModifiers));
         }
         catch
@@ -1901,7 +2546,19 @@ public sealed class WaylandWindow :
     {
         try
         {
-            if (_disposed || !_hasPointerFocus)
+            if (_disposed)
+                return;
+
+            if (serial != 0u)
+                _lastInputSerial = serial;
+
+            if (_pointerFocusedPopup != null)
+            {
+                _pointerFocusedPopup.OnWaylandPointerButton(button, state, serial, _currentModifiers);
+                return;
+            }
+
+            if (!_hasPointerFocus)
                 return;
 
             MacPointerButton macButton = button switch
@@ -1979,19 +2636,29 @@ public sealed class WaylandWindow :
     {
         try
         {
-            if (_disposed || !_hasPointerFocus)
+            if (_disposed)
                 return;
 
-            float steps = -(value / 256f) / 10f;
+            if (_pointerFocusedPopup != null)
+            {
+                _pointerFocusedPopup.OnWaylandPointerAxis(axis, value, _wlSeatVersion, _currentModifiers);
+                return;
+            }
+
+            if (!_hasPointerFocus)
+                return;
+
+            float steps = -WaylandProtocolExtensions.NormalizeAxisContinuous(
+                WaylandProtocolExtensions.WlFixedToFloat(value));
             if (axis == WaylandNative.WL_POINTER_AXIS_VERTICAL_SCROLL)
             {
-                if (!_hasDiscreteScrollY)
+                if (!_hasValue120ScrollY && !_hasDiscreteScrollY)
                     _pendingScrollY += steps;
                 _hasPendingScroll = true;
             }
             else if (axis == WaylandNative.WL_POINTER_AXIS_HORIZONTAL_SCROLL)
             {
-                if (!_hasDiscreteScrollX)
+                if (!_hasValue120ScrollX && !_hasDiscreteScrollX)
                     _pendingScrollX += steps;
                 _hasPendingScroll = true;
             }
@@ -2008,7 +2675,16 @@ public sealed class WaylandWindow :
     {
         try
         {
-            if (!_disposed && _hasPointerFocus)
+            if (_disposed)
+                return;
+
+            if (_pointerFocusedPopup != null)
+            {
+                _pointerFocusedPopup.OnWaylandPointerFrame(_currentModifiers);
+                return;
+            }
+
+            if (_hasPointerFocus)
                 FlushPendingPointerScroll();
         }
         catch
@@ -2018,35 +2694,105 @@ public sealed class WaylandWindow :
 
     private void OnPointerAxisSource(IntPtr data, IntPtr pointer, uint axisSource)
     {
+        if (_disposed || !_hasPointerFocus)
+            return;
+
+        _pendingAxisSource = axisSource;
+        _hasPendingAxisSource = true;
     }
 
     private void OnPointerAxisStop(IntPtr data, IntPtr pointer, uint time, uint axis)
     {
+        // Axis gesture end notification; accumulated scroll deltas flush cleanly on wl_pointer::frame.
     }
 
     private void OnPointerAxisDiscrete(IntPtr data, IntPtr pointer, uint axis, int discrete)
     {
         try
         {
-            if (_disposed || !_hasPointerFocus || discrete == 0)
+            if (_disposed || discrete == 0)
+                return;
+
+            if (_pointerFocusedPopup != null)
+            {
+                _pointerFocusedPopup.OnWaylandPointerAxisDiscrete(axis, discrete);
+                return;
+            }
+
+            if (!_hasPointerFocus)
                 return;
 
             if (axis == WaylandNative.WL_POINTER_AXIS_VERTICAL_SCROLL)
             {
-                _pendingScrollY = -discrete;
-                _hasDiscreteScrollY = true;
+                if (!_hasValue120ScrollY)
+                {
+                    _pendingScrollY = -discrete;
+                    _hasDiscreteScrollY = true;
+                    _hasPendingScroll = true;
+                }
+            }
+            else if (axis == WaylandNative.WL_POINTER_AXIS_HORIZONTAL_SCROLL)
+            {
+                if (!_hasValue120ScrollX)
+                {
+                    _pendingScrollX = -discrete;
+                    _hasDiscreteScrollX = true;
+                    _hasPendingScroll = true;
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnPointerAxisValue120(IntPtr data, IntPtr pointer, uint axis, int value120)
+    {
+        try
+        {
+            if (_disposed || value120 == 0 || _wlSeatVersion < 8u)
+                return;
+
+            if (_pointerFocusedPopup != null)
+            {
+                // Approximate continuous fixed-point scroll delta for popup surfaces when axis_value120 is used.
+                int approxFixed = (int)Math.Round((value120 / (double)WaylandNative.WL_POINTER_AXIS_VALUE120_STEP) * 10.0 * 256.0);
+                _pointerFocusedPopup.OnWaylandPointerAxis(axis, approxFixed, _wlSeatVersion, _currentModifiers);
+                return;
+            }
+
+            if (!_hasPointerFocus)
+                return;
+
+            float steps = -WaylandProtocolExtensions.NormalizeAxisValue120(value120);
+            if (axis == WaylandNative.WL_POINTER_AXIS_VERTICAL_SCROLL)
+            {
+                if (!_hasValue120ScrollY)
+                    _pendingScrollY = 0f;
+                _pendingScrollY += steps;
+                _hasValue120ScrollY = true;
                 _hasPendingScroll = true;
             }
             else if (axis == WaylandNative.WL_POINTER_AXIS_HORIZONTAL_SCROLL)
             {
-                _pendingScrollX = -discrete;
-                _hasDiscreteScrollX = true;
+                if (!_hasValue120ScrollX)
+                    _pendingScrollX = 0f;
+                _pendingScrollX += steps;
+                _hasValue120ScrollX = true;
                 _hasPendingScroll = true;
             }
         }
         catch
         {
         }
+    }
+
+    private void OnPointerAxisRelativeDirection(IntPtr data, IntPtr pointer, uint axis, uint direction)
+    {
+        if (_disposed || _wlSeatVersion < 9u)
+            return;
+
+        _lastAxisRelativeDirection = direction;
     }
 
     private void ClearPendingPointerScroll()
@@ -2056,6 +2802,10 @@ public sealed class WaylandWindow :
         _hasPendingScroll = false;
         _hasDiscreteScrollX = false;
         _hasDiscreteScrollY = false;
+        _hasValue120ScrollX = false;
+        _hasValue120ScrollY = false;
+        _pendingAxisSource = 0u;
+        _hasPendingAxisSource = false;
     }
 
     private void FlushPendingPointerScroll()
@@ -2065,10 +2815,13 @@ public sealed class WaylandWindow :
 
         float dx = _pendingScrollX;
         float dy = _pendingScrollY;
+        bool isPrecisionTouchpad = _hasPendingAxisSource &&
+            (_pendingAxisSource == WaylandNative.WL_POINTER_AXIS_SOURCE_FINGER ||
+             _pendingAxisSource == WaylandNative.WL_POINTER_AXIS_SOURCE_CONTINUOUS);
         ClearPendingPointerScroll();
 
         if (Math.Abs(dx) > 0.0001f || Math.Abs(dy) > 0.0001f)
-            DispatchScrollWheel(new MacScrollEventArgs(_lastPointerPos, dx, dy, _currentModifiers));
+            DispatchScrollWheel(new MacScrollEventArgs(_lastPointerPos, dx, dy, _currentModifiers, isPrecisionTouchpad));
     }
 
     private void OnKeyboardKeymap(IntPtr data, IntPtr keyboard, uint format, int fd, uint size)
@@ -2083,7 +2836,7 @@ public sealed class WaylandWindow :
                 try
                 {
                     _xkb ??= WaylandXkbHelper.TryLoad();
-                    _xkb?.LoadKeymapFromMemory(mapped);
+                    _xkb?.LoadKeymapFromBuffer(mapped, size);
                 }
                 finally
                 {
@@ -2108,15 +2861,68 @@ public sealed class WaylandWindow :
             if (_disposed)
                 return;
 
+            if (serial != 0u)
+                _lastInputSerial = serial;
+
+            if (surface != IntPtr.Zero && surface != _wlSurface)
+            {
+                WaylandOsPopupWindow? popup = WaylandOsPopupWindow.TryFindBySurface(surface);
+                if (popup != null)
+                {
+                    if (_hasKeyboardFocus)
+                    {
+                        bool hadButtons = _pressedPointerButtonsMask != 0u;
+                        _hasKeyboardFocus = false;
+                        ResetKeyboardModifiers();
+                        _keyRepeatController.CancelAll();
+                        _xkb?.ResetComposeState();
+                        _textInputManager.Disable();
+                        if (hadButtons)
+                        {
+                            ClearPressedPointerButtons();
+                            NotifyPointerCaptureLost(hadPressedButtons: true);
+                        }
+                    }
+
+                    if (!ReferenceEquals(_keyboardFocusedPopup, popup))
+                        _keyboardFocusedPopup?.OnWaylandKeyboardLeave();
+
+                    _keyboardFocusedPopup = popup;
+                    popup.OnWaylandKeyboardEnter();
+                    return;
+                }
+            }
+
             if (surface == IntPtr.Zero || surface != _wlSurface)
             {
+                if (_keyboardFocusedPopup != null)
+                {
+                    _keyboardFocusedPopup.OnWaylandKeyboardLeave();
+                    _keyboardFocusedPopup = null;
+                }
+
                 if (_hasKeyboardFocus)
                 {
+                    bool hadButtons = _pressedPointerButtonsMask != 0u;
                     _hasKeyboardFocus = false;
                     ResetKeyboardModifiers();
+                    _keyRepeatController.CancelAll();
+                    _xkb?.ResetComposeState();
+                    _textInputManager.Disable();
+                    if (hadButtons)
+                    {
+                        ClearPressedPointerButtons();
+                        NotifyPointerCaptureLost(hadPressedButtons: true);
+                    }
                 }
 
                 return;
+            }
+
+            if (_keyboardFocusedPopup != null)
+            {
+                _keyboardFocusedPopup.OnWaylandKeyboardLeave();
+                _keyboardFocusedPopup = null;
             }
 
             _hasKeyboardFocus = true;
@@ -2137,11 +2943,30 @@ public sealed class WaylandWindow :
     {
         try
         {
-            if (_disposed || surface == IntPtr.Zero || surface != _wlSurface)
+            if (_disposed || surface == IntPtr.Zero)
                 return;
 
+            if (_keyboardFocusedPopup != null && _keyboardFocusedPopup.WlSurfaceHandle == surface)
+            {
+                _keyboardFocusedPopup.OnWaylandKeyboardLeave();
+                _keyboardFocusedPopup = null;
+                return;
+            }
+
+            if (surface != _wlSurface)
+                return;
+
+            bool hadButtons = _pressedPointerButtonsMask != 0u;
             _hasKeyboardFocus = false;
             ResetKeyboardModifiers();
+            _keyRepeatController.CancelAll();
+            _xkb?.ResetComposeState();
+            _textInputManager.Disable();
+            if (hadButtons)
+            {
+                ClearPressedPointerButtons();
+                NotifyPointerCaptureLost(hadPressedButtons: true);
+            }
         }
         catch
         {
@@ -2159,7 +2984,13 @@ public sealed class WaylandWindow :
     {
         try
         {
-            if (_disposed || !_hasKeyboardFocus)
+            if (_disposed)
+                return;
+
+            if (serial != 0u)
+                _lastInputSerial = serial;
+
+            if (!_hasKeyboardFocus && _keyboardFocusedPopup == null)
                 return;
 
             if (_xkb != null && _xkb.HasState)
@@ -2176,6 +3007,8 @@ public sealed class WaylandWindow :
                 if ((modsDepressed & 0x40u) != 0u || _leftMetaDown || _rightMetaDown) mods |= MacKeyModifiers.Meta;
                 _currentModifiers = mods;
             }
+
+            _keyRepeatController.UpdateModifiers(_currentModifiers);
         }
         catch
         {
@@ -2186,7 +3019,19 @@ public sealed class WaylandWindow :
     {
         try
         {
-            if (_disposed || !_hasKeyboardFocus)
+            if (_disposed)
+                return;
+
+            if (serial != 0u)
+                _lastInputSerial = serial;
+
+            if (_keyboardFocusedPopup != null)
+            {
+                _keyboardFocusedPopup.OnWaylandKeyboardKey(key, state, _currentModifiers);
+                return;
+            }
+
+            if (!_hasKeyboardFocus)
                 return;
 
             bool isPressed = state == WaylandNative.WL_KEYBOARD_KEY_STATE_PRESSED;
@@ -2194,18 +3039,47 @@ public sealed class WaylandWindow :
 
             MacKey macKey = MacKey.Unknown;
             uint xkbKeyCode = key + 8u;
+            bool composeActive = false;
+            bool composeCancelled = false;
+            string? composedText = null;
+
             if (_xkb != null && _xkb.HasState)
             {
                 uint sym = _xkb.GetOneKeySym(xkbKeyCode);
+                if (isPressed && sym != WaylandNative.XKB_KEY_NoSymbol && _xkb.HasComposeState)
+                {
+                    int composeStatus = _xkb.FeedComposeKeySym(sym, out string? composedUtf8, out uint composedSym);
+                    if (composeStatus == WaylandNative.XKB_COMPOSE_COMPOSING)
+                    {
+                        composeActive = true;
+                    }
+                    else if (composeStatus == WaylandNative.XKB_COMPOSE_CANCELLED)
+                    {
+                        composeCancelled = true;
+                    }
+                    else if (composeStatus == WaylandNative.XKB_COMPOSE_COMPOSED)
+                    {
+                        composedText = composedUtf8;
+                        if (composedSym != WaylandNative.XKB_KEY_NoSymbol)
+                            sym = composedSym;
+                    }
+                }
+
                 if (sym != 0u)
                     macKey = X11Native.MapKeySym(sym);
             }
 
-            if (macKey == MacKey.Unknown)
+            if (macKey == MacKey.Unknown && !composeActive)
                 macKey = WaylandNative.MapEvdevKeyCode(key);
 
             if (isPressed)
             {
+                if (composeActive)
+                {
+                    _keyRepeatController.CancelAll();
+                    return;
+                }
+
                 bool keyHandled = false;
                 if (macKey != MacKey.Unknown)
                 {
@@ -2214,22 +3088,32 @@ public sealed class WaylandWindow :
                     keyHandled = keyArgs.Handled;
                 }
 
-                if (!keyHandled && (_currentModifiers & (MacKeyModifiers.Control | MacKeyModifiers.Alt | MacKeyModifiers.Meta)) == 0)
+                string? filteredText = null;
+                if (!composeCancelled && (_currentModifiers & (MacKeyModifiers.Control | MacKeyModifiers.Alt | MacKeyModifiers.Meta)) == 0)
                 {
-                    string? text = _xkb != null && _xkb.HasState
-                        ? _xkb.GetUtf8String(xkbKeyCode)
-                        : WaylandNative.MapEvdevKeyToFallbackText(key, _currentModifiers);
+                    string? rawText = composedText ??
+                        (_xkb != null && _xkb.HasState
+                            ? _xkb.GetUtf8String(xkbKeyCode)
+                            : WaylandNative.MapEvdevKeyToFallbackText(key, _currentModifiers));
 
-                    if (!string.IsNullOrEmpty(text))
+                    if (!string.IsNullOrEmpty(rawText))
                     {
-                        string filtered = FilterPrintableText(text!);
-                        if (filtered.Length > 0)
-                            DispatchTextInput(new MacTextInputEventArgs(filtered));
+                        string printable = FilterPrintableText(rawText!);
+                        if (printable.Length > 0)
+                        {
+                            filteredText = printable;
+                            if (!keyHandled)
+                                DispatchTextInput(new MacTextInputEventArgs(printable));
+                        }
                     }
                 }
+
+                if (!composeCancelled)
+                    _keyRepeatController.OnKeyPressed(key, macKey, filteredText, _currentModifiers);
             }
             else if (state == WaylandNative.WL_KEYBOARD_KEY_STATE_RELEASED)
             {
+                _keyRepeatController.OnKeyReleased(key);
                 if (macKey != MacKey.Unknown)
                     DispatchKeyUp(new MacKeyEventArgs(macKey, _currentModifiers));
             }
@@ -2241,6 +3125,100 @@ public sealed class WaylandWindow :
 
     private void OnKeyboardRepeatInfo(IntPtr data, IntPtr keyboard, int rate, int delay)
     {
+        try
+        {
+            if (!_disposed)
+                _keyRepeatController.Configure(rate, delay);
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnFrameCallbackDone(IntPtr data, IntPtr callback, uint callbackData)
+    {
+        try
+        {
+            if (callback != IntPtr.Zero)
+            {
+                if (_pendingFrameCallback == callback)
+                    _pendingFrameCallback = IntPtr.Zero;
+
+                try { WaylandNative.wl_proxy_destroy(callback); } catch { }
+            }
+
+            _frameCallbackPending = false;
+        }
+        catch
+        {
+            _frameCallbackPending = false;
+        }
+    }
+
+    private void AttachFrameCallbackIfNeeded()
+    {
+        if (_disposed || !IsConnected || _wlSurface == IntPtr.Zero || _pendingFrameCallback != IntPtr.Zero)
+            return;
+
+        if (_frameRateMode == MacFrameRateLimitMode.Unlimited)
+            return;
+
+        try
+        {
+            IntPtr callback = RequestSurfaceFrame(_wlSurface);
+            if (callback == IntPtr.Zero)
+                return;
+
+            _pendingFrameCallback = callback;
+            _frameCallbackPending = true;
+
+#if NET8_0_OR_GREATER
+            AttachNativeListener(callback, NativeListenerTables.Instance.Callback);
+#else
+            if (_frameCallbackListenerTable == IntPtr.Zero)
+            {
+                _frameCallbackDelegate = new FrameCallbackDoneDelegate(OnFrameCallbackDone);
+                IntPtr fnPtr = PinCallback(
+                    _frameCallbackDelegate,
+                    Marshal.GetFunctionPointerForDelegate<FrameCallbackDoneDelegate>(_frameCallbackDelegate));
+                _frameCallbackListenerTable = Marshal.AllocHGlobal(IntPtr.Size);
+                _allocatedListenerTables.Add(_frameCallbackListenerTable);
+                Marshal.WriteIntPtr(_frameCallbackListenerTable, 0, fnPtr);
+            }
+
+            WaylandNative.wl_proxy_add_listener(callback, _frameCallbackListenerTable, IntPtr.Zero);
+#endif
+        }
+        catch
+        {
+            ClearFrameCallback();
+        }
+    }
+
+    private void ClearFrameCallback()
+    {
+        IntPtr callback = _pendingFrameCallback;
+        _pendingFrameCallback = IntPtr.Zero;
+        _frameCallbackPending = false;
+
+        if (callback != IntPtr.Zero && PlatformInfo.IsLinux)
+        {
+            try { WaylandNative.wl_proxy_destroy(callback); } catch { }
+        }
+    }
+
+    private static unsafe IntPtr RequestSurfaceFrame(IntPtr surface)
+    {
+        if (surface == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        WaylandNative.wl_argument* args = stackalloc WaylandNative.wl_argument[1];
+        args[0] = default;
+        return WaylandNative.wl_proxy_marshal_array_constructor(
+            surface,
+            SurfaceOpcodeFrame,
+            args,
+            WaylandNative.ProtocolInterfaces.WlCallback);
     }
 
     private void UpdateTrackedModifierKey(uint evdevKey, bool pressed)
@@ -2363,6 +3341,12 @@ public sealed class WaylandWindow :
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnFrameCallbackDone(IntPtr data, IntPtr callback, uint callbackData)
+    {
+        try { TryGetWindowFromData(data)?.OnFrameCallbackDone(data, callback, callbackData); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void NativeOnXdgWmBasePing(IntPtr data, IntPtr wmBase, uint serial)
     {
         try { TryGetWindowFromData(data)?.OnXdgWmBasePing(data, wmBase, serial); } catch { }
@@ -2453,6 +3437,18 @@ public sealed class WaylandWindow :
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerAxisValue120(IntPtr data, IntPtr pointer, uint axis, int value120)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerAxisValue120(data, pointer, axis, value120); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerAxisRelativeDirection(IntPtr data, IntPtr pointer, uint axis, uint direction)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerAxisRelativeDirection(data, pointer, axis, direction); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void NativeOnKeyboardKeymap(IntPtr data, IntPtr keyboard, uint format, int fd, uint size)
     {
         try
@@ -2528,6 +3524,7 @@ public sealed class WaylandWindow :
         public readonly IntPtr Registry;
         public readonly IntPtr Shm;
         public readonly IntPtr Buffer;
+        public readonly IntPtr Callback;
         public readonly IntPtr XdgWmBase;
         public readonly IntPtr XdgSurface;
         public readonly IntPtr XdgToplevel;
@@ -2563,6 +3560,9 @@ public sealed class WaylandWindow :
             Buffer = AllocTable(
                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&NativeOnBufferRelease);
 
+            Callback = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnFrameCallbackDone);
+
             XdgWmBase = AllocTable(
                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnXdgWmBasePing);
 
@@ -2586,7 +3586,9 @@ public sealed class WaylandWindow :
                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&NativeOnPointerFrame,
                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnPointerAxisSource,
                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, uint, void>)&NativeOnPointerAxisStop,
-                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, int, void>)&NativeOnPointerAxisDiscrete);
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, int, void>)&NativeOnPointerAxisDiscrete,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, int, void>)&NativeOnPointerAxisValue120,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, uint, void>)&NativeOnPointerAxisRelativeDirection);
 
             Keyboard = AllocTable(
                 (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, int, uint, void>)&NativeOnKeyboardKeymap,
@@ -2647,6 +3649,14 @@ public sealed class WaylandWindow :
         return roundedUp > 0 ? roundedUp : (clamped - remainder);
     }
 
+    private int LogicalToPhysicalPixels(int logicalDimension)
+    {
+        if (_hasFractionalScale)
+            return WaylandProtocolExtensions.ComputePhysicalDimension(logicalDimension, _dpiScale);
+
+        return LogicalToAlignedPhysicalPixels(logicalDimension);
+    }
+
     private int LogicalToAlignedPhysicalPixels(double logicalDimension)
     {
         int scale = Math.Max(1, _bufferScale);
@@ -2696,7 +3706,10 @@ public sealed class WaylandWindow :
             if (!_awaitingInitialConfigure)
             {
                 if (_wlCompositorVersion >= 3u)
-                    WaylandNative.SurfaceSetBufferScale(_wlSurface, Math.Max(1, _bufferScale));
+                    WaylandNative.SurfaceSetBufferScale(_wlSurface, _hasFractionalScale ? 1 : Math.Max(1, _bufferScale));
+
+                if (_hasFractionalScale && _wpViewport != IntPtr.Zero && _logicalWidth > 0 && _logicalHeight > 0)
+                    WaylandOutputManager.Shared.SetViewportDestination(_wpViewport, _logicalWidth, _logicalHeight);
 
                 ApplyXdgToplevelMetadata();
 
@@ -3068,6 +4081,10 @@ public sealed class WaylandWindow :
                 return Fail("eglMakeCurrent failed for Wayland EGL.", out surfaceHost, out description, out failureReason);
             madeCurrent = true;
 
+            // Always set eglSwapInterval(0) on Wayland so eglSwapBuffers never stalls the Wayland
+            // event loop; frame pacing is driven asynchronously via wl_surface::frame callbacks.
+            try { X11Native.eglSwapInterval(eglDisplay, 0); } catch { }
+
             string renderer = QueryWaylandEglRenderer() ?? "Wayland EGL OpenGL ES";
             if (_platformOptions.EnableDriverBlacklist &&
                 GpuDriverBlacklist.IsBlacklisted(renderer, _platformOptions.AdditionalBlacklistedRenderers))
@@ -3091,13 +4108,6 @@ public sealed class WaylandWindow :
                 requiresPerPixelAlpha: true);
             if (createdHost == null)
                 return Fail("SkiaSurfaceHost.TryCreateGl failed on Wayland EGL.", out surfaceHost, out description, out failureReason);
-
-            bool initialVSync = MacPerformancePolicy.ShouldEnableVSync(
-                _performanceMode,
-                _frameRateMode,
-                _configuredTargetFps,
-                60);
-            try { X11Native.eglSwapInterval(eglDisplay, initialVSync ? 1 : 0); } catch { }
 
             _eglDisplay = eglDisplay;
             _wlEglWindow = wlEglWindow;
@@ -3199,8 +4209,8 @@ public sealed class WaylandWindow :
             if (X11Native.eglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext) == 0)
                 return;
 
-            int targetW = AlignToBufferScale(_pixelWidth, _bufferScale);
-            int targetH = AlignToBufferScale(_pixelHeight, _bufferScale);
+            int targetW = _hasFractionalScale ? Math.Max(1, _pixelWidth) : AlignToBufferScale(_pixelWidth, _bufferScale);
+            int targetH = _hasFractionalScale ? Math.Max(1, _pixelHeight) : AlignToBufferScale(_pixelHeight, _bufferScale);
             if (_surfaceHost.PixelWidth != targetW || _surfaceHost.PixelHeight != targetH)
             {
                 WaylandNative.wl_egl_window_resize(_wlEglWindow, targetW, targetH, 0, 0);
@@ -3223,6 +4233,7 @@ public sealed class WaylandWindow :
 
             _surfaceHost.Flush();
             _renderedFrameCount++;
+            AttachFrameCallbackIfNeeded();
             X11Native.eglSwapBuffers(_eglDisplay, _eglSurface);
             FlushWaylandDisplay();
         }
@@ -3236,8 +4247,8 @@ public sealed class WaylandWindow :
         if (!_xdgConfigured || _wlSurface == IntPtr.Zero)
             return;
 
-        int targetW = AlignToBufferScale(_pixelWidth, _bufferScale);
-        int targetH = AlignToBufferScale(_pixelHeight, _bufferScale);
+        int targetW = _hasFractionalScale ? Math.Max(1, _pixelWidth) : AlignToBufferScale(_pixelWidth, _bufferScale);
+        int targetH = _hasFractionalScale ? Math.Max(1, _pixelHeight) : AlignToBufferScale(_pixelHeight, _bufferScale);
         ShmSlot? slot = AcquireAvailableShmSlot(targetW, targetH);
         if (slot == null || slot.MappedPtr == IntPtr.Zero || slot.WlBuffer == IntPtr.Zero)
         {
@@ -3267,6 +4278,15 @@ public sealed class WaylandWindow :
             {
                 WaylandNative.SurfaceDamageBuffer(_wlSurface, 0, 0, slot.Width, slot.Height);
             }
+            else if (_hasFractionalScale)
+            {
+                WaylandNative.SurfaceDamage(
+                    _wlSurface,
+                    0,
+                    0,
+                    Math.Max(1, _logicalWidth),
+                    Math.Max(1, _logicalHeight));
+            }
             else
             {
                 int scale = Math.Max(1, _bufferScale);
@@ -3278,6 +4298,7 @@ public sealed class WaylandWindow :
                     Math.Max(1, slot.Height / scale));
             }
 
+            AttachFrameCallbackIfNeeded();
             WaylandNative.SurfaceCommit(_wlSurface);
             FlushWaylandDisplay();
         }
@@ -3564,7 +4585,7 @@ public sealed class WaylandWindow :
     }
 
     // -------------------------------------------------------------------------
-    // Optional libxkbcommon.so.0 Keymap / UTF-8 Lookup Helper
+    // Optional libxkbcommon.so.0 Keymap / Compose / UTF-8 Lookup Helper
     // -------------------------------------------------------------------------
 
     private sealed class WaylandXkbHelper : IDisposable
@@ -3575,9 +4596,6 @@ public sealed class WaylandWindow :
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void XkbContextUnrefDelegate(IntPtr ctx);
-
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate IntPtr XkbKeymapNewFromStringDelegate(IntPtr ctx, IntPtr text, int format, int flags);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void XkbKeymapUnrefDelegate(IntPtr keymap);
@@ -3611,7 +4629,6 @@ public sealed class WaylandWindow :
         private readonly IntPtr _libHandle;
 #if NET8_0_OR_GREATER
         private readonly IntPtr _contextUnrefProc;
-        private readonly IntPtr _keymapNewFromStringProc;
         private readonly IntPtr _keymapUnrefProc;
         private readonly IntPtr _stateNewProc;
         private readonly IntPtr _stateUnrefProc;
@@ -3621,7 +4638,6 @@ public sealed class WaylandWindow :
         private readonly IntPtr _modNameIsActiveProc;
 #else
         private readonly XkbContextUnrefDelegate _contextUnref;
-        private readonly XkbKeymapNewFromStringDelegate _keymapNewFromString;
         private readonly XkbKeymapUnrefDelegate _keymapUnref;
         private readonly XkbStateNewDelegate _stateNew;
         private readonly XkbStateUnrefDelegate _stateUnref;
@@ -3638,6 +4654,8 @@ public sealed class WaylandWindow :
         private IntPtr _context;
         private IntPtr _keymap;
         private IntPtr _state;
+        private IntPtr _composeTable;
+        private IntPtr _composeState;
         private bool _disposed;
 
         private WaylandXkbHelper(
@@ -3645,7 +4663,6 @@ public sealed class WaylandWindow :
             IntPtr context,
 #if NET8_0_OR_GREATER
             IntPtr contextUnrefProc,
-            IntPtr keymapNewFromStringProc,
             IntPtr keymapUnrefProc,
             IntPtr stateNewProc,
             IntPtr stateUnrefProc,
@@ -3655,7 +4672,6 @@ public sealed class WaylandWindow :
             IntPtr modNameIsActiveProc)
 #else
             XkbContextUnrefDelegate contextUnref,
-            XkbKeymapNewFromStringDelegate keymapNewFromString,
             XkbKeymapUnrefDelegate keymapUnref,
             XkbStateNewDelegate stateNew,
             XkbStateUnrefDelegate stateUnref,
@@ -3669,7 +4685,6 @@ public sealed class WaylandWindow :
             _context = context;
 #if NET8_0_OR_GREATER
             _contextUnrefProc = contextUnrefProc;
-            _keymapNewFromStringProc = keymapNewFromStringProc;
             _keymapUnrefProc = keymapUnrefProc;
             _stateNewProc = stateNewProc;
             _stateUnrefProc = stateUnrefProc;
@@ -3679,7 +4694,6 @@ public sealed class WaylandWindow :
             _modNameIsActiveProc = modNameIsActiveProc;
 #else
             _contextUnref = contextUnref;
-            _keymapNewFromString = keymapNewFromString;
             _keymapUnref = keymapUnref;
             _stateNew = stateNew;
             _stateUnref = stateUnref;
@@ -3692,9 +4706,13 @@ public sealed class WaylandWindow :
             _modCtrlName = WaylandNative.AllocUtf8String("Control");
             _modAltName = WaylandNative.AllocUtf8String("Mod1");
             _modLogoName = WaylandNative.AllocUtf8String("Mod4");
+
+            TryInitializeComposeState();
         }
 
         public bool HasState => !_disposed && _state != IntPtr.Zero;
+
+        public bool HasComposeState => !_disposed && _composeState != IntPtr.Zero;
 
         public static WaylandXkbHelper? TryLoad()
         {
@@ -3710,7 +4728,7 @@ public sealed class WaylandWindow :
 
                 IntPtr pCtxNew = X11Native.dlsym(lib, "xkb_context_new");
                 IntPtr pCtxUnref = X11Native.dlsym(lib, "xkb_context_unref");
-                IntPtr pKmNew = X11Native.dlsym(lib, "xkb_keymap_new_from_string");
+                IntPtr pKmBuf = X11Native.dlsym(lib, "xkb_keymap_new_from_buffer");
                 IntPtr pKmUnref = X11Native.dlsym(lib, "xkb_keymap_unref");
                 IntPtr pStNew = X11Native.dlsym(lib, "xkb_state_new");
                 IntPtr pStUnref = X11Native.dlsym(lib, "xkb_state_unref");
@@ -3719,7 +4737,7 @@ public sealed class WaylandWindow :
                 IntPtr pUtf8 = X11Native.dlsym(lib, "xkb_state_key_get_utf8");
                 IntPtr pModActive = X11Native.dlsym(lib, "xkb_state_mod_name_is_active");
 
-                if (pCtxNew == IntPtr.Zero || pCtxUnref == IntPtr.Zero || pKmNew == IntPtr.Zero ||
+                if (pCtxNew == IntPtr.Zero || pCtxUnref == IntPtr.Zero || pKmBuf == IntPtr.Zero ||
                     pKmUnref == IntPtr.Zero || pStNew == IntPtr.Zero || pStUnref == IntPtr.Zero ||
                     pStUpd == IntPtr.Zero || pSym == IntPtr.Zero || pUtf8 == IntPtr.Zero)
                 {
@@ -3743,7 +4761,6 @@ public sealed class WaylandWindow :
                     lib,
                     ctx,
                     pCtxUnref,
-                    pKmNew,
                     pKmUnref,
                     pStNew,
                     pStUnref,
@@ -3764,7 +4781,6 @@ public sealed class WaylandWindow :
                     lib,
                     ctx,
                     Marshal.GetDelegateForFunctionPointer<XkbContextUnrefDelegate>(pCtxUnref),
-                    Marshal.GetDelegateForFunctionPointer<XkbKeymapNewFromStringDelegate>(pKmNew),
                     Marshal.GetDelegateForFunctionPointer<XkbKeymapUnrefDelegate>(pKmUnref),
                     Marshal.GetDelegateForFunctionPointer<XkbStateNewDelegate>(pStNew),
                     Marshal.GetDelegateForFunctionPointer<XkbStateUnrefDelegate>(pStUnref),
@@ -3784,42 +4800,102 @@ public sealed class WaylandWindow :
             }
         }
 
-        public void LoadKeymapFromMemory(IntPtr mappedTextPtr)
+        private void TryInitializeComposeState()
         {
-            if (_disposed || _context == IntPtr.Zero || mappedTextPtr == IntPtr.Zero)
+            if (_context == IntPtr.Zero)
                 return;
 
-#if NET8_0_OR_GREATER
-            unsafe
+            try
             {
-                IntPtr nextKeymap = ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int, IntPtr>)_keymapNewFromStringProc)(
-                    _context,
-                    mappedTextPtr,
-                    XkbKeymapFormatTextV1,
-                    0);
-                if (nextKeymap == IntPtr.Zero)
-                    return;
-
-                IntPtr nextState = ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)_stateNewProc)(nextKeymap);
-                if (nextState == IntPtr.Zero)
+                string?[] candidates =
                 {
-                    ((delegate* unmanaged[Cdecl]<IntPtr, void>)_keymapUnrefProc)(nextKeymap);
-                    return;
+                    Environment.GetEnvironmentVariable("LC_ALL"),
+                    Environment.GetEnvironmentVariable("LC_CTYPE"),
+                    Environment.GetEnvironmentVariable("LANG"),
+                    "en_US.UTF-8",
+                    "C"
+                };
+
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    string? locale = candidates[i];
+                    if (string.IsNullOrWhiteSpace(locale))
+                        continue;
+
+                    IntPtr table = WaylandNative.xkb_compose_table_new_from_locale(
+                        _context,
+                        locale!.Trim(),
+                        WaylandNative.XKB_COMPOSE_COMPILE_NO_FLAGS);
+                    if (table == IntPtr.Zero)
+                        continue;
+
+                    IntPtr state = WaylandNative.xkb_compose_state_new(
+                        table,
+                        WaylandNative.XKB_COMPOSE_STATE_NO_FLAGS);
+                    if (state != IntPtr.Zero)
+                    {
+                        _composeTable = table;
+                        _composeState = state;
+                        return;
+                    }
+
+                    try { WaylandNative.xkb_compose_table_unref(table); } catch { }
                 }
-
-                if (_state != IntPtr.Zero)
-                    ((delegate* unmanaged[Cdecl]<IntPtr, void>)_stateUnrefProc)(_state);
-                if (_keymap != IntPtr.Zero)
-                    ((delegate* unmanaged[Cdecl]<IntPtr, void>)_keymapUnrefProc)(_keymap);
-
-                _keymap = nextKeymap;
-                _state = nextState;
             }
-#else
-            IntPtr nextKeymap = _keymapNewFromString(_context, mappedTextPtr, XkbKeymapFormatTextV1, 0);
+            catch
+            {
+                // Compose table loading is optional; degrade gracefully when unavailable.
+            }
+        }
+
+        public unsafe void LoadKeymapFromBuffer(IntPtr mappedBufferPtr, uint size)
+        {
+            if (_disposed || _context == IntPtr.Zero || mappedBufferPtr == IntPtr.Zero || size == 0u)
+                return;
+
+            // Trim any trailing NUL bytes within [0, size) without ever reading past the mapped buffer length.
+            uint effectiveLen = size;
+            byte* bytes = (byte*)mappedBufferPtr;
+            while (effectiveLen > 0u && bytes[effectiveLen - 1u] == 0)
+                effectiveLen--;
+
+            if (effectiveLen == 0u)
+                return;
+
+            IntPtr nextKeymap;
+            try
+            {
+                nextKeymap = WaylandNative.xkb_keymap_new_from_buffer(
+                    _context,
+                    mappedBufferPtr,
+                    new UIntPtr(effectiveLen),
+                    WaylandNative.XKB_KEYMAP_FORMAT_TEXT_V1,
+                    WaylandNative.XKB_KEYMAP_COMPILE_NO_FLAGS);
+            }
+            catch
+            {
+                return;
+            }
+
             if (nextKeymap == IntPtr.Zero)
                 return;
 
+#if NET8_0_OR_GREATER
+            IntPtr nextState = ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)_stateNewProc)(nextKeymap);
+            if (nextState == IntPtr.Zero)
+            {
+                ((delegate* unmanaged[Cdecl]<IntPtr, void>)_keymapUnrefProc)(nextKeymap);
+                return;
+            }
+
+            if (_state != IntPtr.Zero)
+                ((delegate* unmanaged[Cdecl]<IntPtr, void>)_stateUnrefProc)(_state);
+            if (_keymap != IntPtr.Zero)
+                ((delegate* unmanaged[Cdecl]<IntPtr, void>)_keymapUnrefProc)(_keymap);
+
+            _keymap = nextKeymap;
+            _state = nextState;
+#else
             IntPtr nextState = _stateNew(nextKeymap);
             if (nextState == IntPtr.Zero)
             {
@@ -3835,6 +4911,65 @@ public sealed class WaylandWindow :
             _keymap = nextKeymap;
             _state = nextState;
 #endif
+            ResetComposeState();
+        }
+
+        public void ResetComposeState()
+        {
+            if (_disposed || _composeState == IntPtr.Zero)
+                return;
+
+            try { WaylandNative.xkb_compose_state_reset(_composeState); } catch { }
+        }
+
+        public unsafe int FeedComposeKeySym(uint sym, out string? composedUtf8, out uint composedSym)
+        {
+            composedUtf8 = null;
+            composedSym = WaylandNative.XKB_KEY_NoSymbol;
+
+            if (_disposed || _composeState == IntPtr.Zero || sym == WaylandNative.XKB_KEY_NoSymbol)
+                return WaylandNative.XKB_COMPOSE_NOTHING;
+
+            try
+            {
+                int feedResult = WaylandNative.xkb_compose_state_feed(_composeState, sym);
+                if (feedResult != WaylandNative.XKB_COMPOSE_FEED_ACCEPTED)
+                    return WaylandNative.XKB_COMPOSE_NOTHING;
+
+                int status = WaylandNative.xkb_compose_state_get_status(_composeState);
+                if (status == WaylandNative.XKB_COMPOSE_COMPOSED)
+                {
+                    composedSym = WaylandNative.xkb_compose_state_get_one_sym(_composeState);
+                    byte* stackBuf = stackalloc byte[64];
+                    int len = WaylandNative.xkb_compose_state_get_utf8(
+                        _composeState,
+                        new IntPtr(stackBuf),
+                        new UIntPtr(64u));
+                    if (len > 0)
+                    {
+                        int copyLen = Math.Min(len, 63);
+#if NET8_0_OR_GREATER
+                        composedUtf8 = Encoding.UTF8.GetString(stackBuf, copyLen);
+#else
+                        byte[] managed = new byte[copyLen];
+                        Marshal.Copy(new IntPtr(stackBuf), managed, 0, copyLen);
+                        composedUtf8 = Encoding.UTF8.GetString(managed);
+#endif
+                    }
+
+                    WaylandNative.xkb_compose_state_reset(_composeState);
+                }
+                else if (status == WaylandNative.XKB_COMPOSE_CANCELLED)
+                {
+                    WaylandNative.xkb_compose_state_reset(_composeState);
+                }
+
+                return status;
+            }
+            catch
+            {
+                return WaylandNative.XKB_COMPOSE_NOTHING;
+            }
         }
 
         public void UpdateMask(uint depressed, uint latched, uint locked, uint group)
@@ -3938,6 +5073,18 @@ public sealed class WaylandWindow :
                 return;
 
             _disposed = true;
+
+            if (_composeState != IntPtr.Zero)
+            {
+                try { WaylandNative.xkb_compose_state_unref(_composeState); } catch { }
+                _composeState = IntPtr.Zero;
+            }
+
+            if (_composeTable != IntPtr.Zero)
+            {
+                try { WaylandNative.xkb_compose_table_unref(_composeTable); } catch { }
+                _composeTable = IntPtr.Zero;
+            }
 
 #if NET8_0_OR_GREATER
             if (_state != IntPtr.Zero)
