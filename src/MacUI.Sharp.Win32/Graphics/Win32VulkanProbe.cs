@@ -440,7 +440,7 @@ public static class Win32VulkanProbe
                 apiVersion = VkApiVersion10
             };
 
-            appInfoPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(VkApplicationInfo)));
+            appInfoPtr = Marshal.AllocHGlobal(Marshal.SizeOf<VkApplicationInfo>());
             Marshal.StructureToPtr(appInfo, appInfoPtr, false);
 
             uint extCount = 0;

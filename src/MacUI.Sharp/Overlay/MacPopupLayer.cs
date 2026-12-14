@@ -1,11 +1,28 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Facades;
+using MacUI.Sharp.Input;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Overlay;
+
+/// <summary>
+/// Configuration options for opening a floating or modal popup in <see cref="MacPopupLayer"/>.
+/// </summary>
+public sealed class MacPopupOptions
+{
+    public MacPopupPlacement Placement { get; set; } = MacPopupPlacement.BottomStart;
+    public float Offset { get; set; } = 6f;
+    public float? ViewportMargin { get; set; }
+    public bool LightDismiss { get; set; } = true;
+    public bool CloseOnEscape { get; set; } = true;
+    public bool IsModal { get; set; }
+    public bool UseNativeTopLevelWindow { get; set; }
+    public Action? OnClosed { get; set; }
+}
 
 /// <summary>
 /// Represents an active floating popup hosted within a <see cref="MacPopupLayer"/>.
@@ -19,7 +36,9 @@ public sealed class MacPopupEntry
         float offset = 6f,
         bool lightDismiss = true,
         bool closeOnEscape = true,
-        Action? onClosed = null)
+        Action? onClosed = null,
+        bool isModal = false,
+        bool useNativeTopLevelWindow = false)
     {
         Content = content ?? throw new ArgumentNullException(nameof(content));
         Anchor = anchor;
@@ -29,6 +48,8 @@ public sealed class MacPopupEntry
         LightDismiss = lightDismiss;
         CloseOnEscape = closeOnEscape;
         OnClosed = onClosed;
+        IsModal = isModal;
+        UseNativeTopLevelWindow = useNativeTopLevelWindow;
     }
 
     /// <summary>
@@ -72,6 +93,18 @@ public sealed class MacPopupEntry
     public bool CloseOnEscape { get; set; }
 
     /// <summary>
+    /// When <see langword="true"/>, this popup traps Tab keyboard focus and prevents outside clicks
+    /// from passing through to underlying controls.
+    /// </summary>
+    public bool IsModal { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/> and the attached platform window implements <see cref="IOsPopupHostCapability"/>,
+    /// hosts this popup in a borderless OS top-level floating window so it can extend outside the owner window.
+    /// </summary>
+    public bool UseNativeTopLevelWindow { get; set; }
+
+    /// <summary>
     /// Optional callback invoked after this popup closes.
     /// </summary>
     public Action? OnClosed { get; set; }
@@ -86,8 +119,15 @@ public sealed class MacPopupEntry
     /// </summary>
     public bool IsOpen { get; internal set; }
 
+    /// <summary>
+    /// Indicates whether this popup is currently presented in an OS-level top-level popup window.
+    /// </summary>
+    public bool IsHostedInOsPopup => OsPopupWindow != null && OsPopupWindow.IsVisible;
+
     internal bool IsEntering { get; set; }
     internal double EnterElapsed { get; set; }
+    internal IOsPopupWindow? OsPopupWindow { get; set; }
+    internal Action? DetachOsPopup { get; set; }
 }
 
 /// <summary>
@@ -99,6 +139,7 @@ public sealed class MacPopupLayer : MacElement
     private const double PopupEnterDurationSeconds = 0.16;
 
     private readonly List<MacPopupEntry> _entries = new();
+    private IOsPopupHostCapability? _osPopupHost;
 
     /// <summary>
     /// Raised immediately after a popup entry is opened.
@@ -126,9 +167,66 @@ public sealed class MacPopupLayer : MacElement
     public MacPopupEntry? TopEntry => _entries.Count > 0 ? _entries[_entries.Count - 1] : null;
 
     /// <summary>
+    /// Returns the topmost open visible modal popup content (for example a modal popover,
+    /// command palette, or drawer hosted in this layer), or <see langword="null"/> when none is open.
+    /// Used by <see cref="MacWindowRoot"/> to trap Tab keyboard focus within the active modal popup.
+    /// </summary>
+    public MacElement? ActiveModalPopupContent
+    {
+        get
+        {
+            for (int i = _entries.Count - 1; i >= 0; i--)
+            {
+                MacPopupEntry entry = _entries[i];
+                if (entry.IsModal && entry.Content.IsVisible)
+                    return entry.Content;
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Default viewport edge margin in DIP applied to newly opened popups.
     /// </summary>
     public float ViewportMargin { get; set; } = 8f;
+
+    /// <summary>
+    /// Attaches or detaches an optional <see cref="IOsPopupHostCapability"/> used to host popups
+    /// in borderless OS top-level floating windows when requested or overflowing the owner window.
+    /// </summary>
+    public void AttachOsPopupHost(IOsPopupHostCapability? host)
+    {
+        if (ReferenceEquals(_osPopupHost, host))
+            return;
+
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            DetachOsPopupWindow(_entries[i]);
+        }
+
+        _osPopupHost = host;
+
+        if (_entries.Count > 0 && !Bounds.IsEmpty)
+        {
+            RepositionAll();
+        }
+    }
+
+    /// <inheritdoc />
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        base.InvalidateVisual(dirtyBounds);
+
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            IOsPopupWindow? osPopup = _entries[i].OsPopupWindow;
+            if (osPopup != null && osPopup.IsVisible)
+            {
+                osPopup.Invalidate();
+            }
+        }
+    }
 
     /// <inheritdoc />
     protected override bool CanCullSubtreeByBounds => false;
@@ -178,7 +276,9 @@ public sealed class MacPopupLayer : MacElement
         float offset = 6f,
         bool lightDismiss = true,
         bool closeOnEscape = true,
-        Action? onClosed = null)
+        Action? onClosed = null,
+        bool isModal = false,
+        bool useNativeTopLevelWindow = false)
     {
         if (content == null)
             throw new ArgumentNullException(nameof(content));
@@ -187,7 +287,16 @@ public sealed class MacPopupLayer : MacElement
         Close(content);
 
         bool shouldAnimate = !MacConfig.ReduceMotion && MacConfig.AnimationEnabled;
-        var entry = new MacPopupEntry(content, anchor, placement, offset, lightDismiss, closeOnEscape, onClosed)
+        var entry = new MacPopupEntry(
+            content,
+            anchor,
+            placement,
+            offset,
+            lightDismiss,
+            closeOnEscape,
+            onClosed,
+            isModal,
+            useNativeTopLevelWindow)
         {
             ViewportMargin = ViewportMargin,
             IsOpen = true,
@@ -210,6 +319,41 @@ public sealed class MacPopupLayer : MacElement
     }
 
     /// <summary>
+    /// Opens a popup displaying <paramref name="content"/> configured via <paramref name="options"/>.
+    /// </summary>
+    public MacPopupEntry Open(MacElement content, MacRect anchor, MacPopupOptions options)
+    {
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+
+        MacPopupEntry entry = Open(
+            content,
+            anchor,
+            options.Placement,
+            options.Offset,
+            options.LightDismiss,
+            options.CloseOnEscape,
+            options.OnClosed,
+            options.IsModal,
+            options.UseNativeTopLevelWindow);
+
+        if (options.ViewportMargin.HasValue)
+        {
+            entry.ViewportMargin = Math.Max(0f, options.ViewportMargin.Value);
+            if (!Bounds.IsEmpty)
+                LayoutEntry(entry, Bounds);
+        }
+
+        return entry;
+    }
+
+    /// <summary>
+    /// Alias for <see cref="Open(MacElement, MacRect, MacPopupOptions)"/> with optional <paramref name="options"/>.
+    /// </summary>
+    public MacPopupEntry ShowPopup(MacElement content, MacRect anchor, MacPopupOptions? options = null) =>
+        options != null ? Open(content, anchor, options) : Open(content, anchor);
+
+    /// <summary>
     /// Closes the specified <paramref name="entry"/> and invokes its <see cref="MacPopupEntry.OnClosed"/> callback.
     /// </summary>
     public bool Close(MacPopupEntry entry)
@@ -222,6 +366,7 @@ public sealed class MacPopupLayer : MacElement
             return false;
 
         _entries.RemoveAt(index);
+        DetachOsPopupWindow(entry);
         entry.IsOpen = false;
         entry.IsEntering = false;
         RemoveChild(entry.Content);
@@ -359,6 +504,11 @@ public sealed class MacPopupLayer : MacElement
             {
                 e.Handled = true;
             }
+            else if (_entries.Count > 0 && _entries[_entries.Count - 1].IsModal)
+            {
+                // Non-light-dismiss modal popups absorb clicks outside their bounds without letting them leak through.
+                e.Handled = true;
+            }
             return;
         }
 
@@ -391,21 +541,29 @@ public sealed class MacPopupLayer : MacElement
         // Z-order hit test: topmost popup first.
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
-            MacElement content = _entries[i].Content;
+            MacPopupEntry entry = _entries[i];
+            MacElement content = entry.Content;
             if (!content.IsVisible)
                 continue;
 
-            MacElement? hit = content.HitTest(point);
-            if (hit != null)
-                return hit;
-        }
+            if (!entry.IsHostedInOsPopup)
+            {
+                MacElement? hit = content.HitTest(point);
+                if (hit != null)
+                    return hit;
+            }
 
-        // If any open popup supports light-dismiss, capture clicks outside popups so OnPointerPressed can dismiss.
-        for (int i = _entries.Count - 1; i >= 0; i--)
-        {
-            if (_entries[i].LightDismiss)
+            // A modal popup traps outside clicks so controls behind it cannot be hit.
+            if (entry.IsModal)
                 return this;
         }
+
+        // Only capture outside clicks when the topmost entry itself supports light-dismiss (or is modal).
+        // When a non-light-dismiss, non-modal popup sits on top, outside clicks pass cleanly through
+        // rather than being swallowed without dismissing.
+        MacPopupEntry top = _entries[_entries.Count - 1];
+        if (top.LightDismiss || top.IsModal)
+            return this;
 
         return null;
     }
@@ -483,6 +641,13 @@ public sealed class MacPopupLayer : MacElement
             if (!content.IsVisible)
                 continue;
 
+            // Entries hosted inside a visible OS top-level floating window render on their own OS surface.
+            if (entry.IsHostedInOsPopup)
+            {
+                entry.OsPopupWindow!.Invalidate();
+                continue;
+            }
+
             if (!entry.IsEntering || MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
             {
                 content.Render(canvas);
@@ -520,6 +685,7 @@ public sealed class MacPopupLayer : MacElement
             {
                 MacPopupEntry removed = _entries[i];
                 _entries.RemoveAt(i);
+                DetachOsPopupWindow(removed);
                 removed.IsOpen = false;
                 removed.IsEntering = false;
                 removed.OnClosed?.Invoke();
@@ -539,6 +705,7 @@ public sealed class MacPopupLayer : MacElement
 
         for (int i = snapshot.Length - 1; i >= 0; i--)
         {
+            DetachOsPopupWindow(snapshot[i]);
             snapshot[i].IsOpen = false;
             snapshot[i].IsEntering = false;
             snapshot[i].OnClosed?.Invoke();
@@ -551,11 +718,44 @@ public sealed class MacPopupLayer : MacElement
         MacElement content = entry.Content;
         if (!content.IsVisible)
         {
+            DetachOsPopupWindow(entry);
             entry.ComputedBounds = MacRect.Empty;
             return;
         }
 
         float margin = Math.Max(0f, entry.ViewportMargin);
+        bool canUseOsHost = _osPopupHost != null && _osPopupHost.SupportsOsTopLevelPopups;
+
+        if (canUseOsHost)
+        {
+            MacSize naturalDesired = content.Measure(new MacSize(float.PositiveInfinity, float.PositiveInfinity));
+            MacRect unclamped = PopupPositioner.CalculateBounds(
+                entry.Anchor,
+                naturalDesired,
+                MacRect.Empty,
+                entry.Placement,
+                entry.Offset,
+                margin,
+                out MacPopupPlacement naturalResolved);
+
+            bool overflowsOwner =
+                !viewport.IsEmpty &&
+                (unclamped.Left < viewport.Left ||
+                 unclamped.Top < viewport.Top ||
+                 unclamped.Right > viewport.Right ||
+                 unclamped.Bottom > viewport.Bottom);
+
+            if (entry.UseNativeTopLevelWindow || (!entry.IsModal && overflowsOwner))
+            {
+                if (TryHostInOsPopup(entry, unclamped, naturalResolved))
+                    return;
+            }
+            else if (entry.OsPopupWindow != null)
+            {
+                DetachOsPopupWindow(entry);
+            }
+        }
+
         float maxW = Math.Max(0f, viewport.Width - margin * 2f);
         float maxH = Math.Max(0f, viewport.Height - margin * 2f);
 
@@ -574,12 +774,154 @@ public sealed class MacPopupLayer : MacElement
         content.Arrange(computed);
     }
 
+    private bool TryHostInOsPopup(MacPopupEntry entry, MacRect ownerRelativeBounds, MacPopupPlacement resolvedPlacement)
+    {
+        IOsPopupHostCapability? host = _osPopupHost;
+        if (host == null || !host.SupportsOsTopLevelPopups || ownerRelativeBounds.IsEmpty)
+            return false;
+
+        IOsPopupWindow? osPopup = entry.OsPopupWindow;
+        if (osPopup == null)
+        {
+            try
+            {
+                osPopup = host.CreateOsPopup(ownerRelativeBounds);
+            }
+            catch
+            {
+                osPopup = null;
+            }
+
+            if (osPopup == null)
+                return false;
+
+            var popupPointerRouter = new PointerRouter();
+
+            Action<IMacCanvas, MacSize, float> onRender = (canvas, size, _) =>
+            {
+                if (!entry.IsOpen || !entry.Content.IsVisible || size.IsEmpty)
+                    return;
+
+                entry.Content.Measure(size);
+                entry.Content.Arrange(new MacRect(0f, 0f, size.Width, size.Height));
+                canvas.Clear(MacColor.Transparent);
+                entry.Content.Render(canvas);
+            };
+
+            Action<MacPointerEventArgs> onMove = e =>
+            {
+                if (!entry.IsOpen) return;
+                popupPointerRouter.RouteMove(entry.Content, e);
+                osPopup.Invalidate();
+            };
+
+            Action<MacPointerEventArgs> onPress = e =>
+            {
+                if (!entry.IsOpen) return;
+                FocusManager? ownerFocus = MacWindowRoot.FindFor(this)?.FocusManager;
+                popupPointerRouter.RoutePress(entry.Content, e, ownerFocus);
+                osPopup.Invalidate();
+            };
+
+            Action<MacPointerEventArgs> onRelease = e =>
+            {
+                if (!entry.IsOpen) return;
+                popupPointerRouter.RouteRelease(entry.Content, e);
+                osPopup.Invalidate();
+            };
+
+            Action<MacScrollEventArgs> onScroll = e =>
+            {
+                if (!entry.IsOpen) return;
+                popupPointerRouter.RouteScroll(entry.Content, e);
+                osPopup.Invalidate();
+            };
+
+            Action onExit = () =>
+            {
+                if (!entry.IsOpen) return;
+                popupPointerRouter.RouteExit(entry.Content);
+                osPopup.Invalidate();
+            };
+
+            Action onDismiss = () =>
+            {
+                if (entry.IsOpen && entry.LightDismiss)
+                    Close(entry);
+            };
+
+            osPopup.RenderFrame += onRender;
+            osPopup.PointerMoved += onMove;
+            osPopup.PointerPressed += onPress;
+            osPopup.PointerReleased += onRelease;
+            osPopup.ScrollWheel += onScroll;
+            osPopup.PointerExited += onExit;
+            osPopup.DismissRequested += onDismiss;
+
+            entry.OsPopupWindow = osPopup;
+            entry.DetachOsPopup = () =>
+            {
+                osPopup.RenderFrame -= onRender;
+                osPopup.PointerMoved -= onMove;
+                osPopup.PointerPressed -= onPress;
+                osPopup.PointerReleased -= onRelease;
+                osPopup.ScrollWheel -= onScroll;
+                osPopup.PointerExited -= onExit;
+                osPopup.DismissRequested -= onDismiss;
+                popupPointerRouter.CancelCapture();
+            };
+        }
+
+        entry.ComputedBounds = ownerRelativeBounds;
+        entry.ResolvedPlacement = resolvedPlacement;
+        entry.Content.Arrange(new MacRect(0f, 0f, ownerRelativeBounds.Width, ownerRelativeBounds.Height));
+
+        osPopup.UpdateBounds(ownerRelativeBounds);
+        if (!osPopup.IsVisible)
+            osPopup.Show();
+        osPopup.Invalidate();
+        return true;
+    }
+
+    private static void DetachOsPopupWindow(MacPopupEntry entry)
+    {
+        Action? detach = entry.DetachOsPopup;
+        IOsPopupWindow? osPopup = entry.OsPopupWindow;
+        entry.DetachOsPopup = null;
+        entry.OsPopupWindow = null;
+
+        detach?.Invoke();
+        if (osPopup != null)
+        {
+            try
+            {
+                osPopup.Hide();
+            }
+            catch
+            {
+                // Best-effort hide during teardown
+            }
+
+            try
+            {
+                osPopup.Dispose();
+            }
+            catch
+            {
+                // Best-effort dispose during teardown
+            }
+        }
+    }
+
     private int FindTopmostContainingEntryIndex(MacPoint point)
     {
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
             MacPopupEntry entry = _entries[i];
             if (!entry.Content.IsVisible || !entry.Content.IsHitTestVisible)
+                continue;
+
+            if (entry.IsHostedInOsPopup)
                 continue;
 
             if (entry.Content.HitTest(point) != null ||

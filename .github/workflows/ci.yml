@@ -63,20 +63,21 @@ jobs:
         shell: pwsh
         run: dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build
 
-      - name: Pack all 5 NuGet packages
+      - name: Pack all 6 NuGet packages
         shell: pwsh
         run: |
           $projects = @(
             "src/MacUI.Sharp/MacUI.Sharp.csproj",
             "src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj",
             "src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj",
-            "src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj"
+            "src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj",
+            "src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj"
           )
           foreach ($proj in $projects) {
-            dotnet pack $proj -c Release --no-build -o ./nupkgs
+            dotnet pack $proj -c Release --no-build -p:TreatWarningsAsErrors=true -o ./nupkgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -o ./nupkgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem ./nupkgs
 
@@ -200,7 +201,7 @@ jobs:
         shell: bash
         run: dotnet --info
 
-      - name: Build solution (All 4 libraries + Demo + Tests, Release, zero warnings)
+      - name: Build solution (All 5 libraries + Demo + Tests, Release, zero warnings)
         shell: bash
         run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true
 
@@ -214,7 +215,7 @@ jobs:
             echo "::endgroup::"
           done
 
-      - name: Pack all 5 NuGet packages (Linux)
+      - name: Pack all 6 NuGet packages (Linux)
         shell: bash
         run: |
           set -euo pipefail
@@ -222,10 +223,11 @@ jobs:
             src/MacUI.Sharp/MacUI.Sharp.csproj \
             src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj \
             src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj \
-            src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj; do
-            dotnet pack "$proj" -c Release --no-build -o ./nupkgs
+            src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj \
+            src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj; do
+            dotnet pack "$proj" -c Release --no-build -p:TreatWarningsAsErrors=true -o ./nupkgs
           done
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -o ./nupkgs
           ls -la ./nupkgs
 
       - name: Verify dotnet new templates end-to-end on Linux (macui-app & macui-mvvm)

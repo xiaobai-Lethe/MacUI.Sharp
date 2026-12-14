@@ -4,6 +4,60 @@
 
 ---
 
+## [V0.5-RC] - 2026-12-14
+
+**MacUI.Sharp** 桌面生态与核心架构大版本升级（对应 NuGet 包版本 `0.5.0-rc.1`）：全新推出一键安装聚合包 **`MacUI.Sharp.Desktop`** 与 **342 个内置苹果风格矢量图标**，全面补齐应用内与操作系统双向拖拽、富格式剪贴板、高级窗口控制与多屏/独立 OS 浮层弹窗、视觉树生命周期与 2D 变换、完整 `ICommand` / `INotifyDataErrorInfo` / `MacForm` 校验体系，并实现 Linux 真实原生 Wayland 交互协议、系统托盘与 XDG Desktop Portal 文件框，同时清零新一轮跨平台 P0 / P1 / P2 缺陷。
+
+### 新增功能（Features）
+- **一键桌面聚合包与现代分发就绪（`MacUI.Sharp.Desktop` / NativeAOT / Trimming / SourceLink）**：
+  - 全新发布单包一键安装的 **`MacUI.Sharp.Desktop`** 聚合包（Metapackage），自动聚合 `MacUI.Sharp`、`MacUI.Sharp.Skia`、`MacUI.Sharp.Win32` 与 `MacUI.Sharp.Linux`，一条 `dotnet add package MacUI.Sharp.Desktop` 即可快速起步 Windows 与 Linux 桌面应用；
+  - 在 `.NET 8`–`.NET 11` 目标框架全面启用 `IsAotCompatible`、`IsTrimmable` 与 SourceLink 源码符号调试支持，同时完整保留 `.NET Framework 4.8` 兼容（严格保持 5 个目标框架：`net48;net8.0;net9.0;net10.0;net11.0`）。
+- **342 个内置苹果风格矢量图标（`MacIconGlyph` & `MacIconCatalog`）**：
+  - 内置覆盖导航、文档、编辑、媒体、通讯、开发工具、系统状态与硬件设备的 **342 个**苹果风格矢量图标枚举（`MacIconGlyph`）；
+  - 配套可按名称、分类与关键词实时检索的 **`MacIconCatalog`**，支持任意 DPI 无损矢量绘制与主题色自动适配。
+- **应用内拖拽引擎、富格式剪贴板与 OS 双向拖拽**：
+  - 新增应用内拖拽引擎 **`MacDragDropManager`**，支持跨控件拖拽数据负载、目标悬停反馈与放置效果协商；
+  - 新增富格式剪贴板能力 **`IRichClipboard`**，在纯文本之外原生支持图片、HTML 片段与文件列表的跨应用读写；
+  - 升级操作系统级双向拖拽：Windows 端实现 NativeAOT 兼容的 OLE `IDropTarget` / `DoDragDrop` 拖入与拖出（同步保持 `WM_DROPFILES` 兼容），Linux 端实现实时 X11 `Xdnd` 拖入与拖出交互。
+- **完整窗口控制、多屏枚举与独立 OS 顶层浮层弹窗**：
+  - 新增 **`IAdvancedWindowCapability`** 窗口高级控制接口，统一提供窗口位置读写、无边框真全屏、置顶（Topmost）、窗体整体透明度（Opacity）、点击穿透（Click-through）及最小/最大尺寸约束；
+  - 新增 **`MacScreen`** 多显示器枚举 API，可查询所有连接显示器的物理像素边界、工作区矩形、DPI 缩放比与刷新率；
+  - 新增跨窗体独立操作系统顶层浮层弹窗能力 **`IOsPopupWindow`**，使下拉菜单、弹出面板与悬浮提示可自然跨越主窗口边界显示，避免被小窗裁切。
+- **核心架构、交互与 MVVM 表单校验升级**：
+  - **视觉树生命周期**：`MacElement` 新增 `AttachedToVisualTree` 与 `DetachedFromVisualTree` 生命周期回调与事件，便于按挂载周期自动初始化和清理订阅/原生资源；
+  - **对齐、`ZIndex` 与 2D `RenderTransform`**：补齐控件级对齐与 `ZIndex` 渲染/命中层级排序，新增 2D `RenderTransform`（支持平移、缩放、旋转绘制及自动逆变换精确命中测试）；
+  - **键盘隧道冒泡与焦点闭环**：引入键盘事件隧道与冒泡路由（`OnPreviewKeyDown` → `OnKeyDown`）、Popup 模态焦点闭环及关闭后原焦点自动恢复，并新增 **`MacScrollViewer.ScrollIntoView`** 自动滚入可视区；
+  - **完整 MVVM 命令与表单校验**：全交互控件接入 `ICommand` 绑定，新增防重入异步命令 **`MacAsyncRelayCommand`**、集中管理订阅释放的 **`MacBindingScope`**，以及基于 **`INotifyDataErrorInfo`** 的实时验证体系与 **`MacForm`** 表单校验组件。
+- **Linux 原生生态大幅跃升**：
+  - **真实原生 Wayland 交互协议**：`WaylandWindow` 完整接入 `wl_compositor`、`xdg_toplevel`、`wl_shm`、`wl_egl_window` 与 `wl_seat` 指针/键盘协议，在现代 Wayland 桌面会话中提供真实可交互渲染API与窗口体验；
+  - **真实 Linux 系统托盘**：`LinuxTrayIcon` 支持 X11 XEmbed 系统托盘图标与交互，并新增 StatusNotifierItem（SNI）桌面托盘服务探测；
+  - **XDG Desktop Portal 原生文件框**：`LinuxFileDialogProvider` 优先调用现代 Linux 桌面的 XDG Desktop Portal 原生文件选择器（兼容沙箱环境与桌面原生主题），不可用时自动优雅回退至 `zenity` / `kdialog`。
+
+### 问题修复（Fixes）
+- **Windows（Win32）后端修复**：
+  - 修复 Win32 文件夹选择框在 MTA 线程调用 COM `IFileOpenDialog` 触发的死锁问题（自动封送至专用 STA 线程执行），并为 Demo 入口补齐 `[STAThread]`；
+  - 修复 `Win32TrayIcon` 加载自定义图标时因像素预乘/掩码位图处理不当导致的空白或花屏问题；
+  - 修复 Windows 同窗口切换或移动光标时输入法候选窗未实时刷新的问题（同时严格保留 `Win32Window.ApplyWin32ImePosition` 重入锁并继续在 `WM_IME_NOTIFY` 中过滤 `IMN_SETCOMPOSITIONWINDOW` / `IMN_SETCANDIDATEPOS`）；
+  - 修复 `Win32PlatformHost.RequestExit` 可能遗留多余 `WM_QUIT` 消息干扰后续事件循环的问题。
+- **Linux（X11 / Wayland）后端与打包修复**：
+  - 修复 Linux X11 过渡动画快照因 Alpha 通道未正确填充导致约 99% 区域透明空白的问题；
+  - 修复 Linux X11 窗口最大化过程中事件队列被高频状态通知冲刷导致状态同步异常的问题；
+  - 修复 `X11GlxEglPresenter` 与 `X11PresenterFactory` 的驱动探测、上下文切换与资源释放安全隐患；
+  - 修复 Linux 环境下打包 `MacUI.Sharp.Win32` 时触发 `NU5129` 路径警告的问题，并在 CI 与 Release 全部 `dotnet pack` 步骤强制启用 `-p:TreatWarningsAsErrors=true`。
+- **核心控件、输入、排版与主题修复**：
+  - 为 14 个支持指针按压/拖拽捕获的控件全面补齐 **`OnPointerCaptureLost`** 恢复处理，彻底消除窗口失焦或弹窗打断后控件卡死在拖拽/按压态的问题；
+  - 修复 `MacNativeControlHost` 在切换页面、父容器隐藏或滚动出视口后原生子窗口仍悬空停留的问题，自动隐藏并同步裁剪；
+  - 修复 8 个滚动控件到达边界时滚轮事件穿透或未正确向上冒泡的问题；
+  - 修复混合 Popup（窗内浮层与独立 OS 顶层浮层并存）的层级、外部点击关闭与焦点同步问题；
+  - 修复 `MacTextArea` 软换行未使用真实字体宽度测量且在折行/编辑处拆断 UTF-16 代理对的问题；
+  - 修复 HarfBuzz 排版对组合音符（Combining Marks）字距的错误累加，以及开启 `FollowSystemTheme` 时启动首帧未即时同步当前系统浅色/深色外观的问题。
+
+### 测试与验证
+- **CI / Release / 文档流水线加固**：CI 与 Release 工作流将 `MacUI.Sharp.Desktop` 纳入全平台打包与 NuGet 发布列表，所有 `dotnet pack` 强制 `-p:TreatWarningsAsErrors=true`；文档工作流新增 `pull_request` 自动构建校验防止坏链与 npm 依赖升级破坏站点；Dependabot 将 `SkiaSharp*` 与 `HarfBuzzSharp*` 合并为 `skiasharp-family` 同步更新组避免托管与原生包版本漂移；
+- **全目标框架验证**：覆盖 `.NET Framework 4.8` 及 `.NET 8 / 9 / 10 / 11` 全部 5 个目标框架的 Release 零警告编译（含全 5 库 NativeAOT / 裁剪静态分析）、全量 xUnit v3 单元测试共 **2,825 / 2,825 项 100% 通过**（每框架 565 项，涵盖 V0.5-RC 全部新特性与 P0/P1/P2 回归用例）、全部 6 个 NuGet 包零警告打包、Windows/Linux 模板端到端校验与双平台 Demo 离屏渲染验证。
+
+---
+
 ## [V0.4-RC] - 2026-12-14
 
 **MacUI.Sharp** 全链路稳定性、渲染清晰度与跨平台细节深度修复版（对应 NuGet 包版本 `0.4.0-rc.1`），全面清零全仓审计发现的 **P0 / P1 / P2** 缺陷，大幅提升多窗口、多显示器、高刷屏、中文排版与 Linux 桌面体验，并新增 Linux x64 演示程序自动发布。
@@ -298,6 +352,7 @@
 
 ---
 
+[V0.5-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.5-RC
 [V0.4-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.4-RC
 [V0.3-RC4]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC4
 [V0.3-RC3]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC3

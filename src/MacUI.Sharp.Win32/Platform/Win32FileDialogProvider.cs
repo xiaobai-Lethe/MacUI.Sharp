@@ -26,6 +26,7 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
     private const uint FosForceFileSystem = 0x00000040;
     private const uint FosPathMustExist = 0x00000800;
     private const uint SigdnFileSysPath = 0x80058000;
+    private const uint MwmoInputAvailable = 0x0004;
 
     private static readonly Guid ClsidFileOpenDialog = new("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7");
     private static readonly Guid IidFileOpenDialog = new("d57c7288-d4ad-4768-be02-9d969532d960");
@@ -61,6 +62,24 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
         IntPtr pbc,
         ref Guid riid,
         out IntPtr ppv);
+
+    [DllImport(Win32Native.Kernel32)]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport(Win32Native.User32)]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport(Win32Native.User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr hWnd);
+
+    [DllImport(Win32Native.User32, SetLastError = true)]
+    private static extern uint MsgWaitForMultipleObjectsEx(
+        uint nCount,
+        ref IntPtr pHandles,
+        uint dwMilliseconds,
+        uint dwWakeMask,
+        uint dwFlags);
 
     /// <summary>
     /// Converts a sequence of <see cref="MacFileDialogFilter"/> entries into a Win32 double-null-terminated
@@ -200,7 +219,7 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
 
             var ofn = new Win32Native.OPENFILENAMEW
             {
-                lStructSize = (uint)Marshal.SizeOf(typeof(Win32Native.OPENFILENAMEW)),
+                lStructSize = (uint)Marshal.SizeOf<Win32Native.OPENFILENAMEW>(),
                 hwndOwner = ResolveValidOwner(options.OwnerHandle),
                 lpstrFilter = filterPtr,
                 nFilterIndex = 1,
@@ -284,7 +303,7 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
 
             var ofn = new Win32Native.OPENFILENAMEW
             {
-                lStructSize = (uint)Marshal.SizeOf(typeof(Win32Native.OPENFILENAMEW)),
+                lStructSize = (uint)Marshal.SizeOf<Win32Native.OPENFILENAMEW>(),
                 hwndOwner = ResolveValidOwner(options.OwnerHandle),
                 lpstrFilter = filterPtr,
                 nFilterIndex = 1,
@@ -328,11 +347,12 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
             return MacFileDialogResult.Cancelled;
 
         // Modern Vista+ IFileOpenDialog requires an STA thread. On .NET 8+ apps without [STAThread]
-        // (or calls from background/ThreadPool MTA threads), run on a dedicated STA thread and join.
+        // (or calls from background/ThreadPool MTA threads), run on a dedicated STA thread while
+        // pumping Win32 messages on the caller thread so cross-thread owner HWND messages never deadlock.
         if (Thread.CurrentThread.IsThreadPoolThread ||
             Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
         {
-            return RunOnDedicatedStaThread(() => ShowFolderPickerOnStaThread(options));
+            return RunOnDedicatedStaThread(options.OwnerHandle, () => ShowFolderPickerOnStaThread(options));
         }
 
         int comHr;
@@ -348,7 +368,7 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
         if (comHr == RpcEChangedMode)
         {
             // Current thread is already initialized as COM MTA at the OS level; marshal to dedicated STA.
-            return RunOnDedicatedStaThread(() => ShowFolderPickerOnStaThread(options));
+            return RunOnDedicatedStaThread(options.OwnerHandle, () => ShowFolderPickerOnStaThread(options));
         }
 
         bool shouldUninitializeCom = comHr == 0 || comHr == 1;
@@ -372,35 +392,171 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
         }
     }
 
-    private static MacFileDialogResult RunOnDedicatedStaThread(Func<MacFileDialogResult> dialogFunc)
+    private static MacFileDialogResult RunOnDedicatedStaThread(
+        IntPtr ownerHandle,
+        Func<MacFileDialogResult> dialogFunc)
     {
-        MacFileDialogResult result = MacFileDialogResult.Cancelled;
-        var staThread = new Thread(() =>
+        IntPtr validOwner = ResolveValidOwner(ownerHandle);
+        bool ownerBelongsToCallerThread = false;
+        bool wasOwnerEnabled = false;
+
+        if (validOwner != IntPtr.Zero)
         {
             try
             {
-                result = dialogFunc();
+                uint ownerThreadId = GetWindowThreadProcessId(validOwner, out _);
+                ownerBelongsToCallerThread = ownerThreadId != 0u && ownerThreadId == GetCurrentThreadId();
+                if (ownerBelongsToCallerThread)
+                {
+                    wasOwnerEnabled = IsWindowEnabled(validOwner);
+                    if (wasOwnerEnabled)
+                        Win32Native.EnableWindow(validOwner, false);
+                }
             }
             catch
             {
-                result = MacFileDialogResult.Cancelled;
+                ownerBelongsToCallerThread = false;
+                wasOwnerEnabled = false;
             }
-        })
+        }
+
+        IntPtr doneEvent = IntPtr.Zero;
+        try
         {
-            IsBackground = true,
-            Name = "MacUI.Sharp.Win32.FolderDialogSTA"
-        };
+            doneEvent = Win32Native.CreateEventW(IntPtr.Zero, bManualReset: true, bInitialState: false, lpName: null);
+        }
+        catch
+        {
+            doneEvent = IntPtr.Zero;
+        }
+
+        MacFileDialogResult result = MacFileDialogResult.Cancelled;
+        bool sawQuitMessage = false;
+        int quitExitCode = 0;
+
+        try
+        {
+            var staThread = new Thread(() =>
+            {
+                try
+                {
+                    result = dialogFunc();
+                }
+                catch
+                {
+                    result = MacFileDialogResult.Cancelled;
+                }
+                finally
+                {
+                    if (doneEvent != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            Win32Native.SetEvent(doneEvent);
+                        }
+                        catch
+                        {
+                            // Ignore event signal failures during shutdown.
+                        }
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "MacUI.Sharp.Win32.FolderDialogSTA"
+            };
 
 #if NET8_0_OR_GREATER
-        if (OperatingSystem.IsWindows())
-            staThread.SetApartmentState(ApartmentState.STA);
+            if (OperatingSystem.IsWindows())
+                staThread.SetApartmentState(ApartmentState.STA);
 #else
-        staThread.SetApartmentState(ApartmentState.STA);
+            staThread.SetApartmentState(ApartmentState.STA);
 #endif
 
-        staThread.Start();
-        staThread.Join();
-        return result;
+            staThread.Start();
+
+            if (doneEvent != IntPtr.Zero)
+            {
+                // Pump Win32 messages via MsgWaitForMultipleObjectsEx (with MWMO_INPUTAVAILABLE)
+                // until the STA thread signals doneEvent so synchronous cross-thread owner messages
+                // (WM_ENABLE, WM_ACTIVATE, WM_NCACTIVATE, WM_PAINT) process cleanly without deadlock.
+                while (true)
+                {
+                    uint waitResult = MsgWaitForMultipleObjectsEx(
+                        1,
+                        ref doneEvent,
+                        Win32Native.INFINITE,
+                        Win32Native.QS_ALLINPUT,
+                        MwmoInputAvailable);
+
+                    if (waitResult == Win32Native.WAIT_OBJECT_0)
+                        break;
+
+                    if (waitResult == Win32Native.WAIT_OBJECT_0 + 1)
+                    {
+                        while (Win32Native.PeekMessageW(out Win32Native.MSG msg, IntPtr.Zero, 0, 0, Win32Native.PM_REMOVE))
+                        {
+                            if (msg.message == Win32Native.WM_QUIT)
+                            {
+                                sawQuitMessage = true;
+                                quitExitCode = unchecked((int)msg.wParam.ToInt64());
+                                continue;
+                            }
+
+                            Win32Native.TranslateMessage(ref msg);
+                            Win32Native.DispatchMessageW(ref msg);
+                        }
+
+                        continue;
+                    }
+
+                    // WAIT_FAILED or unexpected wait status: fall back to joining the STA thread.
+                    break;
+                }
+            }
+
+            staThread.Join();
+            return result;
+        }
+        finally
+        {
+            if (doneEvent != IntPtr.Zero)
+            {
+                try
+                {
+                    Win32Native.CloseHandle(doneEvent);
+                }
+                catch
+                {
+                    // Ignore handle teardown errors.
+                }
+            }
+
+            if (ownerBelongsToCallerThread && wasOwnerEnabled && Win32Native.IsWindow(validOwner))
+            {
+                try
+                {
+                    Win32Native.EnableWindow(validOwner, true);
+                    Win32Native.SetForegroundWindow(validOwner);
+                }
+                catch
+                {
+                    // Ignore owner restore errors if the window is closing.
+                }
+            }
+
+            if (sawQuitMessage)
+            {
+                try
+                {
+                    Win32Native.PostQuitMessage(quitExitCode);
+                }
+                catch
+                {
+                    // Ignore quit repost errors.
+                }
+            }
+        }
     }
 
     private static MacFileDialogResult ShowFolderPickerOnStaThread(MacFolderPickerOptions options)
@@ -579,7 +735,7 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
                 pszDisplayName = displayNamePtr,
                 lpszTitle = titlePtr,
                 ulFlags = flags,
-                lpfn = callback != null ? Marshal.GetFunctionPointerForDelegate(callback) : IntPtr.Zero,
+                lpfn = callback != null ? Marshal.GetFunctionPointerForDelegate<Win32Native.BrowseCallbackProc>(callback) : IntPtr.Zero,
                 lParam = initialDirPtr
             };
 

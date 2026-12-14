@@ -1,4 +1,5 @@
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
@@ -13,7 +14,7 @@ namespace MacUI.Sharp.Controls;
 /// undo/redo history, cross-platform clipboard operations, validation error feedback,
 /// mouse-wheel scrolling, and an embedded auto-hiding overlay <see cref="MacScrollBar"/>.
 /// </summary>
-public class MacTextArea : MacElement
+public class MacTextArea : MacElement, IMacValidatable
 {
     private const float HorizontalPadding = 10f;
     private const float VerticalPadding = 8f;
@@ -44,6 +45,7 @@ public class MacTextArea : MacElement
     private int _imeCursorIndex;
 
     public event Action<string>? TextChanged;
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacTextArea(string placeholder = "")
     {
@@ -208,16 +210,38 @@ public class MacTextArea : MacElement
         }
     }
 
+    public Func<string, MacValidationResult>? Validator { get; set; }
+
     public MacValidationResult? Validation
     {
         get => _validation;
         set
         {
             if (Equals(_validation, value)) return;
+            MacValidationResult previousState = ValidationState;
             _validation = value;
             InvalidateMeasure();
             InvalidateVisual();
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
         }
+    }
+
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    public MacValidationResult Validate()
+    {
+        Func<string, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(_text) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
     }
 
     public bool CanUndo => _undoStack.CanUndo;
@@ -407,6 +431,16 @@ public class MacTextArea : MacElement
         {
             _isSelectingWithPointer = false;
             e.Handled = true;
+        }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_isSelectingWithPointer)
+        {
+            _isSelectingWithPointer = false;
+            InvalidateVisual();
         }
     }
 

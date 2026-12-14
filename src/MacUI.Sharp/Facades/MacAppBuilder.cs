@@ -1,3 +1,7 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+#endif
 using System.Reflection;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
@@ -41,6 +45,8 @@ public static class MacApp
         if (factory == null)
             throw new ArgumentNullException(nameof(factory));
 
+        MacPlatformRegistry.RegisterWin32HostFactory(factory);
+
         lock (Sync)
         {
             _windowsHostFactory = factory;
@@ -57,6 +63,8 @@ public static class MacApp
         if (factory == null)
             throw new ArgumentNullException(nameof(factory));
 
+        MacPlatformRegistry.RegisterLinuxHostFactory(factory);
+
         lock (Sync)
             _linuxHostFactory = factory;
     }
@@ -65,6 +73,20 @@ public static class MacApp
     {
         if (window == null)
             return;
+
+        if (window is IWindowTitleBarThemeCapability themed)
+        {
+            try
+            {
+                themed.SetDarkTitleBarHint(isDark);
+            }
+            catch
+            {
+                // Non-fatal cosmetic frame hint
+            }
+
+            return;
+        }
 
         Action<IPlatformWindow, bool>? sync;
         lock (Sync)
@@ -80,27 +102,6 @@ public static class MacApp
             {
                 // Non-fatal cosmetic frame hint
             }
-
-            return;
-        }
-
-        if (!PlatformInfo.IsWindows)
-            return;
-
-        try
-        {
-            MethodInfo? method = window.GetType().GetMethod(
-                "SetDarkTitleBarHint",
-                BindingFlags.Public | BindingFlags.Instance,
-                binder: null,
-                types: new[] { typeof(bool) },
-                modifiers: null);
-
-            method?.Invoke(window, new object[] { isDark });
-        }
-        catch
-        {
-            // Non-fatal cosmetic frame hint
         }
     }
 
@@ -108,6 +109,10 @@ public static class MacApp
     {
         if (PlatformInfo.IsWindows)
         {
+            IPlatformHost? registered = MacPlatformRegistry.TryCreateWin32Host();
+            if (registered != null)
+                return registered;
+
             Func<IPlatformHost>? factory;
             lock (Sync)
                 factory = _windowsHostFactory;
@@ -115,16 +120,29 @@ public static class MacApp
             if (factory != null)
                 return factory();
 
+#if NET8_0_OR_GREATER
+            if (RuntimeFeature.IsDynamicCodeSupported)
+            {
+                IPlatformHost? discovered = TryCreateHostByReflection(Win32HostTypeName, Win32AssemblyName);
+                if (discovered != null)
+                    return discovered;
+            }
+#else
             IPlatformHost? discovered = TryCreateHostByReflection(Win32HostTypeName, Win32AssemblyName);
             if (discovered != null)
                 return discovered;
+#endif
 
             throw new InvalidOperationException(
-                "Unable to locate Win32PlatformHost. Reference MacUI.Sharp.Win32 or supply a host via MacApp.Create().UseHost(...).");
+                "Unable to locate Win32PlatformHost. Reference MacUI.Sharp.Win32 (and register via UseWin32()/MacPlatformRegistry for NativeAOT) or supply a host via MacApp.Create().UseHost(...).");
         }
 
         if (PlatformInfo.IsLinux)
         {
+            IPlatformHost? registered = MacPlatformRegistry.TryCreateLinuxHost();
+            if (registered != null)
+                return registered;
+
             Func<IPlatformHost>? factory;
             lock (Sync)
                 factory = _linuxHostFactory;
@@ -132,12 +150,21 @@ public static class MacApp
             if (factory != null)
                 return factory();
 
+#if NET8_0_OR_GREATER
+            if (RuntimeFeature.IsDynamicCodeSupported)
+            {
+                IPlatformHost? discovered = TryCreateHostByReflection(LinuxHostTypeName, LinuxAssemblyName);
+                if (discovered != null)
+                    return discovered;
+            }
+#else
             IPlatformHost? discovered = TryCreateHostByReflection(LinuxHostTypeName, LinuxAssemblyName);
             if (discovered != null)
                 return discovered;
+#endif
 
             throw new InvalidOperationException(
-                "Unable to locate LinuxPlatformHost. Reference MacUI.Sharp.Linux or supply a host via MacApp.Create().UseHost(...).");
+                "Unable to locate LinuxPlatformHost. Reference MacUI.Sharp.Linux (and register via UseLinux()/MacPlatformRegistry for NativeAOT) or supply a host via MacApp.Create().UseHost(...).");
         }
 
         throw new PlatformNotSupportedException(
@@ -145,6 +172,20 @@ public static class MacApp
             "Provide a custom platform host via UseHost(...) or UseHostFactory(...).");
     }
 
+#if NET8_0_OR_GREATER
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2026:Members annotated with 'RequiresUnreferencedCodeAttribute' require dynamic access otherwise can break functionality when trimming application code",
+        Justification = "Only invoked in non-AOT JIT fallback when MacPlatformRegistry has no pre-registered factory.")]
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2057:Unrecognized value passed to the parameter of method 'System.Type.GetType(String, Boolean)'",
+        Justification = "Only invoked in non-AOT JIT fallback when MacPlatformRegistry has no pre-registered factory.")]
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2072:Target parameter argument does not satisfy 'DynamicallyAccessedMembersAttribute' in call to 'System.Activator.CreateInstance(Type)'",
+        Justification = "Only invoked in non-AOT JIT fallback when MacPlatformRegistry has no pre-registered factory.")]
+#endif
     private static IPlatformHost? TryCreateHostByReflection(string fullTypeName, string assemblyName)
     {
         Type? hostType = Type.GetType(fullTypeName + ", " + assemblyName, throwOnError: false);
@@ -203,6 +244,14 @@ public sealed class MacAppBuilder
     private int _minHeight = 420;
     private bool _borderlessChrome = true;
     private bool _resizable = true;
+    private bool _topMost;
+    private bool _showInTaskbar = true;
+    private bool _startFullscreen;
+    private float _windowOpacity = 1f;
+    private bool _clickThrough;
+    private MacPoint? _initialPosition;
+    private bool _canMinimize = true;
+    private bool _canMaximize = true;
 
     private MacTheme? _theme;
     private string? _language;
@@ -287,6 +336,62 @@ public sealed class MacAppBuilder
     public MacAppBuilder UseResizable(bool resizable = true)
     {
         _resizable = resizable;
+        return this;
+    }
+
+    public MacAppBuilder UseTopMost(bool topMost = true)
+    {
+        _topMost = topMost;
+        return this;
+    }
+
+    public MacAppBuilder UseShowInTaskbar(bool showInTaskbar = true)
+    {
+        _showInTaskbar = showInTaskbar;
+        return this;
+    }
+
+    public MacAppBuilder UseFullscreen(bool fullscreen = true)
+    {
+        _startFullscreen = fullscreen;
+        return this;
+    }
+
+    public MacAppBuilder UseWindowOpacity(float opacity)
+    {
+        _windowOpacity = float.IsNaN(opacity) || float.IsInfinity(opacity)
+            ? 1f
+            : MathHelper.Clamp(opacity, 0f, 1f);
+        return this;
+    }
+
+    public MacAppBuilder UseClickThrough(bool clickThrough = true)
+    {
+        _clickThrough = clickThrough;
+        return this;
+    }
+
+    public MacAppBuilder UsePosition(float x, float y)
+    {
+        _initialPosition = new MacPoint(x, y);
+        return this;
+    }
+
+    public MacAppBuilder UsePosition(MacPoint position)
+    {
+        _initialPosition = position;
+        return this;
+    }
+
+    public MacAppBuilder UseCanMinimize(bool canMinimize = true)
+    {
+        _canMinimize = canMinimize;
+        return this;
+    }
+
+    public MacAppBuilder UseCanMaximize(bool canMaximize = true)
+    {
+        _canMaximize = canMaximize;
         return this;
     }
 
@@ -559,10 +664,18 @@ public sealed class MacAppBuilder
                 MinHeight = _minHeight,
                 BorderlessCustomChrome = _borderlessChrome,
                 Resizable = _resizable,
-                StartCentered = true,
+                StartCentered = !_initialPosition.HasValue,
                 TitleBarHeight = (int)MacTitleBar.DefaultHeight,
                 Icon = _icon,
                 Backdrop = _backdrop ?? MacConfig.Backdrop,
+                TopMost = _topMost,
+                ShowInTaskbar = _showInTaskbar,
+                CanMinimize = _canMinimize,
+                CanMaximize = _canMaximize,
+                WindowOpacity = _windowOpacity,
+                ClickThrough = _clickThrough,
+                StartFullscreen = _startFullscreen,
+                InitialPosition = _initialPosition,
                 TransitionOptions = new MacWindowTransitionOptions
                 {
                     MinimizeEffect = MacConfig.MinimizeEffect,
@@ -679,6 +792,19 @@ public sealed class MacAppBuilder
         var root = new MacWindowRoot(MacConfig.Theme);
         root.TitleBar.Title = _title;
         root.TitleBar.Subtitle = _subtitle;
+
+        if (_topMost)
+            root.TopMost = true;
+        if (!_showInTaskbar)
+            root.ShowInTaskbar = false;
+        if (_windowOpacity < 0.999f)
+            root.WindowOpacity = _windowOpacity;
+        if (_clickThrough)
+            root.ClickThrough = true;
+        if (!_canMinimize)
+            root.CanMinimize = false;
+        if (!_canMaximize)
+            root.CanMaximize = false;
 
         if (_icon != null)
             root.SetWindowIcon(_icon);

@@ -753,7 +753,7 @@ public static class Win32GenieAnimator
 
             var wc = new Win32Native.WNDCLASSEXW
             {
-                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.WNDCLASSEXW)),
+                cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
                 style = 0,
                 lpfnWndProc = Marshal.GetFunctionPointerForDelegate(overlayWndProc),
                 hInstance = hInstance,
@@ -812,7 +812,7 @@ public static class Win32GenieAnimator
             {
                 bmiHeader = new Win32Native.BITMAPINFOHEADER
                 {
-                    biSize = (uint)Marshal.SizeOf(typeof(Win32Native.BITMAPINFOHEADER)),
+                    biSize = (uint)Marshal.SizeOf<Win32Native.BITMAPINFOHEADER>(),
                     biWidth = overlayW,
                     biHeight = -overlayH, // Negative height = top-down premultiplied BGRA32 DIB
                     biPlanes = 1,
@@ -1075,7 +1075,7 @@ public static class Win32GenieAnimator
 
             var wc = new Win32Native.WNDCLASSEXW
             {
-                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.WNDCLASSEXW)),
+                cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
                 style = 0,
                 lpfnWndProc = Marshal.GetFunctionPointerForDelegate(overlayWndProc),
                 hInstance = hInstance,
@@ -1134,7 +1134,7 @@ public static class Win32GenieAnimator
             {
                 bmiHeader = new Win32Native.BITMAPINFOHEADER
                 {
-                    biSize = (uint)Marshal.SizeOf(typeof(Win32Native.BITMAPINFOHEADER)),
+                    biSize = (uint)Marshal.SizeOf<Win32Native.BITMAPINFOHEADER>(),
                     biWidth = overlayW,
                     biHeight = -overlayH, // Negative height = top-down premultiplied BGRA32 DIB
                     biPlanes = 1,

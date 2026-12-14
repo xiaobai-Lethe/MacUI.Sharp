@@ -15,6 +15,10 @@ public class MacTrafficLights : MacElement
     public const float CircleSpacing = 8f;
 
     private bool _isWindowActive = true;
+    private bool _canMinimize = true;
+    private bool _canMinimizeExplicit;
+    private bool _canMaximize = true;
+    private bool _canMaximizeExplicit;
     private int _pressedButtonIndex = -1;
     private int _hoveredButtonIndex = -1;
 
@@ -40,6 +44,45 @@ public class MacTrafficLights : MacElement
         }
     }
 
+    public bool CanMinimize
+    {
+        get => _canMinimizeExplicit ? _canMinimize : (MacWindowRoot.FindFor(this)?.CanMinimize ?? _canMinimize);
+        set
+        {
+            bool prev = CanMinimize;
+            _canMinimizeExplicit = true;
+            _canMinimize = value;
+            if (!_canMinimize && _pressedButtonIndex == 1)
+                _pressedButtonIndex = -1;
+            if (prev != value)
+                InvalidateVisual();
+        }
+    }
+
+    public bool CanMaximize
+    {
+        get => _canMaximizeExplicit ? _canMaximize : (MacWindowRoot.FindFor(this)?.CanMaximize ?? _canMaximize);
+        set
+        {
+            bool prev = CanMaximize;
+            _canMaximizeExplicit = true;
+            _canMaximize = value;
+            if (!_canMaximize && _pressedButtonIndex == 2)
+                _pressedButtonIndex = -1;
+            if (prev != value)
+                InvalidateVisual();
+        }
+    }
+
+    private bool IsButtonEnabled(int index) =>
+        index switch
+        {
+            0 => true,
+            1 => CanMinimize,
+            2 => CanMaximize,
+            _ => false
+        };
+
     private MacRect GetCircleRect(int index)
     {
         float y = Bounds.Y + (Bounds.Height - CircleDiameter) * 0.5f;
@@ -61,6 +104,8 @@ public class MacTrafficLights : MacElement
     public override void OnPointerMoved(MacPointerEventArgs e)
     {
         int idx = HitTestButton(e.Position);
+        if (idx >= 0 && !IsButtonEnabled(idx))
+            idx = -1;
         if (_hoveredButtonIndex != idx)
         {
             _hoveredButtonIndex = idx;
@@ -80,7 +125,7 @@ public class MacTrafficLights : MacElement
             return;
 
         int idx = HitTestButton(e.Position);
-        if (idx >= 0)
+        if (idx >= 0 && IsButtonEnabled(idx))
         {
             _pressedButtonIndex = idx;
             e.Handled = true;
@@ -99,7 +144,7 @@ public class MacTrafficLights : MacElement
         e.Handled = true;
         InvalidateVisual();
 
-        if (releasedIdx == clicked && IsEnabled)
+        if (releasedIdx == clicked && IsEnabled && IsButtonEnabled(clicked))
         {
             switch (clicked)
             {
@@ -116,6 +161,17 @@ public class MacTrafficLights : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_pressedButtonIndex >= 0 || _hoveredButtonIndex >= 0)
+        {
+            _pressedButtonIndex = -1;
+            _hoveredButtonIndex = -1;
+            InvalidateVisual();
+        }
+    }
+
     protected override MacSize MeasureOverride(MacSize availableSize) =>
         new(CircleDiameter * 3f + CircleSpacing * 2f, CircleDiameter + 4f);
 
@@ -127,11 +183,13 @@ public class MacTrafficLights : MacElement
         for (int i = 0; i < 3; i++)
         {
             MacRect circle = GetCircleRect(i);
+            bool buttonEnabled = IsButtonEnabled(i);
+            bool buttonActiveColor = buttonEnabled && showColor;
             MacColor fill;
             MacColor border;
             MacColor glyphColor;
 
-            if (!showColor)
+            if (!buttonActiveColor)
             {
                 fill = MacSystemColors.TrafficLightInactive.Resolve(theme.IsDark);
                 border = theme.IsDark
@@ -174,7 +232,7 @@ public class MacTrafficLights : MacElement
                 strokeWidth: 0.75f);
 
             // Subtle inner specular highlight dot on active dots
-            if (showColor)
+            if (buttonActiveColor)
             {
                 MacRect specular = new(circle.X + 2.2f, circle.Y + 1.4f, circle.Width - 4.4f, 3.2f);
                 canvas.DrawEllipse(
@@ -183,7 +241,7 @@ public class MacTrafficLights : MacElement
             }
 
             // Group-hover glyphs (×, −, +) matching native macOS AppKit traffic lights
-            if (IsHovered && glyphColor.A > 0)
+            if (IsHovered && buttonEnabled && glyphColor.A > 0)
             {
                 DrawTrafficGlyph(canvas, i, circle, ApplyElementOpacity(glyphColor));
             }

@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.4.0-rc.1</Version>
+    <Version>0.5.0-rc.1</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,18 +24,22 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.4-RC (0.4.0-rc.1): 全面质量与跨平台稳定性大扫除，修复全量 P0/P1/P2 深度审计缺陷并新增 Linux x64 演示包自动发布！核心框架修复 Tab 键被窗口提前截获（恢复编辑器缩进与表格单元格切换）、禁用容器不拦截子控件事件与不变灰、MacDataGrid F2 键码错误、焦点/指针捕获泄漏、弹窗与模态层命中冲突、Alert/Sheet 回车与 Escape 取消回调、多窗策略继承与事件自动解绑、MacDispatcher 退出死锁、7 个编辑控件 Windows IME 预编辑不可见、UTF-16 代理对安全编辑、嵌套滚轮穿透与 MVVM 双向绑定值修正同步；Skia 渲染修复 Emoji 污染 CJK 字体缓存与句柄泄漏、不透明 GPU 窗口恢复 ClearType 亚像素清晰度、Resize 原子化与上下文丢失保护、非零字距 HarfBuzz 塑形与 RTL 光标命中、HiDPI 阴影缓存与神奇效果零分配池化；Windows 后端修复窗口图标空白/花屏、多窗关闭 GL 串扰、软件渲染 Resize UAF、托盘跨线程崩溃与 TaskbarCreated 自恢复、DWMWA_CLOAK 无闪烁最大化过渡、多屏/高刷/自动隐藏任务栏、现代 COM 文件夹选择框、UIA 核心交互模式及 net48 dotnet publish ANGLE 打包；Linux 后端修复共享 EGLDisplay 引用计数、软件渲染 Resize UAF、XSetErrorHandler 防崩溃、Zenity 4.0+ 保存框兼容、统一管道唤醒 poll、UTF-8 标题与 XRandR 多屏、无合成器保护、剪贴板 INCR/Xdnd 防误吞；同时升级模板打包自动版本号注入，并新增 Linux 自动化测试与 Linux x64 Demo 包发布。 | Comprehensive V0.4-RC stability, rendering, and cross-platform polish release fixing all audited P0/P1/P2 defects and adding automated Linux x64 Demo bundles! Core fixes Tab dispatch before focus traversal, disabled ancestor input/opacity blocking, MacDataGrid F2 editing, focus/capture liveness, popup/overlay/titlebar hit-testing, Alert/Sheet keyboard &amp; backdrop callbacks, multi-window policy preservation &amp; event detachment, MacDispatcher shutdown safety, Windows IME visibility across 7 controls, UTF-16 surrogate-pair editing, nested scroll bubbling, and two-way MVVM coercion sync. Skia fixes Emoji-induced CJK typeface cache poisoning &amp; fallback handle leaks, restores ClearType LCD subpixel rendering on opaque GPU retained layers, adds atomic Resize/context-loss handling, enables HarfBuzz with letter-spacing &amp; RTL caret hit-testing, adds HiDPI shadow caching, and pools Genie animation scratch buffers. Win32 fixes SetWindowIcon blank/corrupt HICON, multi-window GL teardown ordering, software Resize UAF, thread-safe TrayIcon with TaskbarCreated recovery, DWMWA_CLOAK transitions, multi-monitor/high-refresh/auto-hide taskbar handling, modern COM IFileOpenDialog folder picker, UIA Invoke/Toggle/Value/RangeValue patterns, and net48 dotnet publish ANGLE staging. Linux fixes ref-counted shared EGLDisplay, software Resize UAF, XSetErrorHandler guard, Zenity 4.0+ Save dialog compatibility, unified pipe wakeup poll, UTF-8 titles, XRandR multi-monitor bounds, compositor/click-through Genie guards, and X11 INCR/Xdnd clipboard handling; templates auto-stamp the active PackageVersion at pack time and release CI now ships Linux x64 Demo bundles.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.5-RC (0.5.0-rc.1): 新增 MacUI.Sharp.Desktop 一键安装聚合 NuGet 包与完整 NativeAOT/裁剪就绪架构！新增 UseDesktopPlatform() 与 [ModuleInitializer] 零反射平台引导，全量库包启用 IsTrimmable、IsAotCompatible 与 GitHub SourceLink 源码调试；跨平台桌面能力全面升级，新增 MacDataObject 富剪贴板与站内/跨进程拖拽（Win32 OLE IDropTarget/DoDragDrop 与 Linux X11 Xdnd）、MacScreen 多显示器与高分屏工作区查询、可跨出窗口边界的原生浮层弹窗（Win32/X11 IOsPopupWindow）、完整窗口几何与外观控制（位置、缩放、全屏、置顶、透明、穿透、任务栏显示、最小化/最大化约束与 OnClosing 拦截）、全局快捷键 UseHotkey 及 MacTransform2D 二维仿射变换与精确逆变换命中测试；同时增强 Linux 原生 Wayland 交互支持与 X11/XWayland 平滑回退、Windows/Linux 渲染API 稳定性与 IME 实时刷新，并修复根路径 PackagePath="" 以彻底兼容 Linux dotnet pack。 | V0.5-RC (0.5.0-rc.1) introduces the single-install MacUI.Sharp.Desktop metapackage and full NativeAOT/trimming readiness! Adds reflection-free UseDesktopPlatform() &amp; [ModuleInitializer] platform bootstrapping, enables IsTrimmable, IsAotCompatible, and GitHub SourceLink across library packages, and expands cross-platform capabilities with MacDataObject rich clipboard &amp; in-app/OS drag-and-drop (Win32 OLE IDropTarget/DoDragDrop &amp; Linux Xdnd), MacScreen multi-monitor discovery, OS top-level floating popups (IOsPopupWindow) extending beyond window bounds, full window geometry &amp; chrome APIs (TopMost, ShowInTaskbar, Fullscreen, WindowOpacity, ClickThrough, CanMinimize/CanMaximize, OnClosing), global hotkeys (UseHotkey), and MacTransform2D render transforms with exact inverse hit-testing. Also strengthens Linux native Wayland interactive support with smooth X11/XWayland fallback, Win32/Linux rendering API stability, live IME composition refresh, and cross-platform NuGet PackagePath="" root packaging for Linux dotnet pack.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
   </PropertyGroup>
 
   <!-- Include bilingual NuGet README, icon, and LICENSE inside NuGet packages -->
   <ItemGroup>
-    <None Include="$(MSBuildThisFileDirectory)NUGET_README.md" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)NUGET_README.md')" />
-    <None Include="$(MSBuildThisFileDirectory)assets\icon.png" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)assets\icon.png')" />
-    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="\" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)LICENSE')" />
+    <None Include="$(MSBuildThisFileDirectory)NUGET_README.md" Pack="true" PackagePath="" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)NUGET_README.md')" />
+    <None Include="$(MSBuildThisFileDirectory)assets/icon.png" Pack="true" PackagePath="" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)assets/icon.png')" />
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)LICENSE')" />
   </ItemGroup>
+
+  <!-- .NET 8+ SDK includes built-in GitHub SourceLink when PublishRepositoryUrl & EmbedUntrackedSources are enabled -->
 
   <!-- Allow building net48 on both Windows and Linux without requiring the local .NET Framework 4.8 Targeting Pack -->
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">

@@ -1,6 +1,10 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
+#if NET8_0_OR_GREATER
+using System.Collections;
+using System.Runtime.CompilerServices;
+#endif
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
@@ -12,7 +16,9 @@ namespace MacUI.Sharp.Win32;
 /// Windows UI Automation provider option flags (<c>UIAutomationCore.h</c>).
 /// </summary>
 [Flags]
+#if !NET8_0_OR_GREATER
 [ComVisible(true)]
+#endif
 public enum UiaProviderOptions
 {
     ClientSideProvider = 0x0001,
@@ -26,7 +32,9 @@ public enum UiaProviderOptions
 /// <summary>
 /// Windows UI Automation fragment tree navigation directions (<c>UIAutomationCore.h</c>).
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComVisible(true)]
+#endif
 public enum UiaNavigateDirection
 {
     Parent = 0,
@@ -39,7 +47,9 @@ public enum UiaNavigateDirection
 /// <summary>
 /// Windows UI Automation toggle state values (<c>UIAutomationCore.h</c>).
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComVisible(true)]
+#endif
 public enum UiaToggleState
 {
     Off = 0,
@@ -51,7 +61,9 @@ public enum UiaToggleState
 /// Windows UI Automation bounding rectangle structure in physical screen coordinates (<c>UIAutomationCore.h</c>).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
+#if !NET8_0_OR_GREATER
 [ComVisible(true)]
+#endif
 public struct UiaRect
 {
     public double left;
@@ -70,16 +82,21 @@ public struct UiaRect
 
 /// <summary>
 /// Standard Windows UI Automation COM interface <c>IRawElementProviderSimple</c>.
+/// Exposed via built-in COM on .NET Framework 4.8 and via NativeAOT-safe <c>ComWrappers</c> vtables on .NET 8+.
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComImport]
 [ComVisible(true)]
 [Guid("D6DD68D1-86FD-4332-8666-9ABEDEA2D24C")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+#endif
 public interface IRawElementProviderSimple
 {
     UiaProviderOptions ProviderOptions { get; }
 
+#if !NET8_0_OR_GREATER
     [return: MarshalAs(UnmanagedType.IUnknown)]
+#endif
     object? GetPatternProvider(int patternId);
 
     object? GetPropertyValue(int propertyId);
@@ -90,20 +107,26 @@ public interface IRawElementProviderSimple
 /// <summary>
 /// Standard Windows UI Automation COM interface <c>IRawElementProviderFragment</c>.
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComImport]
 [ComVisible(true)]
 [Guid("F7063DA8-8359-439C-9297-BBC5299A7D87")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+#endif
 public interface IRawElementProviderFragment
 {
     IRawElementProviderFragment? Navigate(UiaNavigateDirection direction);
 
+#if !NET8_0_OR_GREATER
     [return: MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_I4)]
+#endif
     int[]? GetRuntimeId();
 
     UiaRect BoundingRectangle { get; }
 
+#if !NET8_0_OR_GREATER
     [return: MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_UNKNOWN)]
+#endif
     object[]? GetEmbeddedFragmentRoots();
 
     void SetFocus();
@@ -114,10 +137,12 @@ public interface IRawElementProviderFragment
 /// <summary>
 /// Standard Windows UI Automation COM interface <c>IRawElementProviderFragmentRoot</c>.
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComImport]
 [ComVisible(true)]
 [Guid("620CE2A5-AB8F-40A9-86CB-DE3C75599B58")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+#endif
 public interface IRawElementProviderFragmentRoot
 {
     IRawElementProviderFragment? ElementProviderFromPoint(double x, double y);
@@ -128,10 +153,12 @@ public interface IRawElementProviderFragmentRoot
 /// <summary>
 /// Standard Windows UI Automation COM interface <c>IInvokeProvider</c> (<c>UIA_InvokePatternId = 10000</c>).
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComImport]
 [ComVisible(true)]
 [Guid("54FCB24B-E18E-47A2-B4D3-ECCBE77599A2")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+#endif
 public interface IInvokeProvider
 {
     void Invoke();
@@ -140,10 +167,12 @@ public interface IInvokeProvider
 /// <summary>
 /// Standard Windows UI Automation COM interface <c>IToggleProvider</c> (<c>UIA_TogglePatternId = 10015</c>).
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComImport]
 [ComVisible(true)]
 [Guid("56D00BD0-C4F4-433C-A836-1A52A57E0892")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+#endif
 public interface IToggleProvider
 {
     void Toggle();
@@ -154,34 +183,50 @@ public interface IToggleProvider
 /// <summary>
 /// Standard Windows UI Automation COM interface <c>IValueProvider</c> (<c>UIA_ValuePatternId = 10002</c>).
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComImport]
 [ComVisible(true)]
 [Guid("C7935180-6FB3-4201-B174-7DF73ADBF64A")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+#endif
 public interface IValueProvider
 {
+#if !NET8_0_OR_GREATER
     void SetValue([MarshalAs(UnmanagedType.LPWStr)] string value);
 
     string Value { [return: MarshalAs(UnmanagedType.BStr)] get; }
 
     bool IsReadOnly { [return: MarshalAs(UnmanagedType.Bool)] get; }
+#else
+    void SetValue(string value);
+
+    string Value { get; }
+
+    bool IsReadOnly { get; }
+#endif
 }
 
 /// <summary>
 /// Standard Windows UI Automation COM interface <c>IRangeValueProvider</c> (<c>UIA_RangeValuePatternId = 10003</c>).
 /// Vtable member ordering matches <c>UIAutomationCore.idl</c> exactly.
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComImport]
 [ComVisible(true)]
 [Guid("36DC7AEF-33E6-4691-AFE1-2BE7274B3D33")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+#endif
 public interface IRangeValueProvider
 {
     void SetValue(double value);
 
     double Value { get; }
 
+#if !NET8_0_OR_GREATER
     bool IsReadOnly { [return: MarshalAs(UnmanagedType.Bool)] get; }
+#else
+    bool IsReadOnly { get; }
+#endif
 
     double Maximum { get; }
 
@@ -193,12 +238,15 @@ public interface IRangeValueProvider
 }
 
 /// <summary>
-/// COM-visible Windows UI Automation root provider bridging <see cref="IMacAccessibilityProvider"/>
+/// Windows UI Automation root provider bridging <see cref="IMacAccessibilityProvider"/>
 /// snapshots and <see cref="IMacAccessibilityActionProvider"/> control actions to screen readers
 /// (Windows Narrator, NVDA, Inspect) via <c>WM_GETOBJECT</c> and <c>uiautomationcore.dll</c>.
+/// Uses built-in COM on .NET Framework 4.8 and NativeAOT-safe <c>ComWrappers</c> manual vtables on .NET 8+.
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.None)]
+#endif
 public sealed class Win32AccessibilityProvider :
     IRawElementProviderSimple,
     IRawElementProviderFragment,
@@ -270,6 +318,9 @@ public sealed class Win32AccessibilityProvider :
     private volatile Func<float>? _dpiScaleAccessor;
     private int _disconnectedFlag;
     private volatile bool _disconnected;
+#if NET8_0_OR_GREATER
+    private volatile bool _comExposed;
+#endif
 
     public Win32AccessibilityProvider(
         IntPtr hwnd,
@@ -296,6 +347,43 @@ public sealed class Win32AccessibilityProvider :
     /// </summary>
     public bool IsDisconnected => _disconnected;
 
+#if NET8_0_OR_GREATER
+    internal IntPtr Hwnd => _hwnd;
+
+    internal void MarkComExposed() => _comExposed = true;
+
+    [DllImport(Win32Native.UiAutomationCore, EntryPoint = "UiaReturnRawElementProvider")]
+    private static extern IntPtr UiaReturnRawElementProviderNative(
+        IntPtr hwnd,
+        IntPtr wParam,
+        IntPtr lParam,
+        IntPtr el);
+
+    [DllImport(Win32Native.UiAutomationCore, EntryPoint = "UiaHostProviderFromHwnd")]
+    private static extern int UiaHostProviderFromHwndNative(
+        IntPtr hwnd,
+        out IntPtr ppProvider);
+
+    [DllImport(Win32Native.UiAutomationCore, EntryPoint = "UiaDisconnectProvider")]
+    private static extern int UiaDisconnectProviderNative(IntPtr pProvider);
+
+    internal static int TryGetNativeHostProvider(IntPtr hwnd, out IntPtr hostPtr)
+    {
+        hostPtr = IntPtr.Zero;
+        if (!PlatformInfo.IsWindows || hwnd == IntPtr.Zero)
+            return 0;
+
+        try
+        {
+            return UiaHostProviderFromHwndNative(hwnd, out hostPtr);
+        }
+        catch
+        {
+            hostPtr = IntPtr.Zero;
+            return 0;
+        }
+    }
+#else
     [DllImport(Win32Native.UiAutomationCore)]
     private static extern IntPtr UiaReturnRawElementProvider(
         IntPtr hwnd,
@@ -311,6 +399,7 @@ public sealed class Win32AccessibilityProvider :
     [DllImport(Win32Native.UiAutomationCore)]
     private static extern int UiaDisconnectProvider(
         [MarshalAs(UnmanagedType.Interface)] IRawElementProviderSimple? pProvider);
+#endif
 
     /// <summary>
     /// Maps a semantic <see cref="MacAccessibilityRole"/> to the corresponding Windows UI Automation
@@ -360,7 +449,27 @@ public sealed class Win32AccessibilityProvider :
 
         try
         {
+#if NET8_0_OR_GREATER
+            if (provider is Win32AccessibilityProvider rootProvider)
+                rootProvider.MarkComExposed();
+
+            IntPtr nativePtr = Win32UiaComWrappers.GetComInterfacePointer(
+                provider,
+                Win32UiaComWrappers.IidRawElementProviderSimple);
+            if (nativePtr == IntPtr.Zero)
+                return IntPtr.Zero;
+
+            try
+            {
+                return UiaReturnRawElementProviderNative(hwnd, wParam, lParam, nativePtr);
+            }
+            finally
+            {
+                Marshal.Release(nativePtr);
+            }
+#else
             return UiaReturnRawElementProvider(hwnd, wParam, lParam, provider);
+#endif
         }
         catch
         {
@@ -385,7 +494,27 @@ public sealed class Win32AccessibilityProvider :
         {
             try
             {
+#if NET8_0_OR_GREATER
+                if (_comExposed)
+                {
+                    IntPtr nativePtr = Win32UiaComWrappers.GetComInterfacePointer(
+                        this,
+                        Win32UiaComWrappers.IidRawElementProviderSimple);
+                    if (nativePtr != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            UiaDisconnectProviderNative(nativePtr);
+                        }
+                        finally
+                        {
+                            Marshal.Release(nativePtr);
+                        }
+                    }
+                }
+#else
                 UiaDisconnectProvider(this);
+#endif
             }
             catch
             {
@@ -424,8 +553,15 @@ public sealed class Win32AccessibilityProvider :
 
             try
             {
+#if NET8_0_OR_GREATER
+                int hr = UiaHostProviderFromHwndNative(_hwnd, out IntPtr hostPtr);
+                return hr == 0 && hostPtr != IntPtr.Zero
+                    ? new NativeRawElementProviderProxy(hostPtr)
+                    : null;
+#else
                 int hr = UiaHostProviderFromHwnd(_hwnd, out IRawElementProviderSimple? host);
                 return hr == 0 ? host : null;
+#endif
             }
             catch
             {
@@ -942,8 +1078,10 @@ public sealed class Win32AccessibilityProvider :
 /// within a <see cref="Win32AccessibilityProvider"/> hierarchy and implementing standard
 /// UIA Invoke, Toggle, Value, and RangeValue control patterns.
 /// </summary>
+#if !NET8_0_OR_GREATER
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.None)]
+#endif
 internal sealed class Win32AccessibilityNodeProvider :
     IRawElementProviderSimple,
     IRawElementProviderFragment,
@@ -1223,3 +1361,891 @@ internal sealed class Win32AccessibilityNodeProvider :
     private MacAccessibilityNode GetLiveNode() =>
         _root.TryFindLiveNode(_node.RuntimeId) ?? _node;
 }
+
+#if NET8_0_OR_GREATER
+/// <summary>
+/// Lightweight NativeAOT-safe managed proxy around an unmanaged <c>IRawElementProviderSimple*</c>
+/// obtained from <c>UiaHostProviderFromHwnd</c>.
+/// </summary>
+internal sealed class NativeRawElementProviderProxy : IRawElementProviderSimple
+{
+    private IntPtr _comPtr;
+
+    public NativeRawElementProviderProxy(IntPtr comPtr)
+    {
+        _comPtr = comPtr;
+    }
+
+    ~NativeRawElementProviderProxy()
+    {
+        IntPtr ptr = Interlocked.Exchange(ref _comPtr, IntPtr.Zero);
+        if (ptr != IntPtr.Zero)
+        {
+            try
+            {
+                Marshal.Release(ptr);
+            }
+            catch
+            {
+                // Ignore COM release errors during GC finalization.
+            }
+        }
+    }
+
+    public unsafe UiaProviderOptions ProviderOptions
+    {
+        get
+        {
+            IntPtr ptr = _comPtr;
+            if (ptr == IntPtr.Zero)
+                return UiaProviderOptions.ServerSideProvider;
+
+            try
+            {
+                IntPtr vtable = *(IntPtr*)ptr;
+                var getOptions = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*((IntPtr*)vtable + 3));
+                int options = 0;
+                int hr = getOptions(ptr, &options);
+                GC.KeepAlive(this);
+                return hr == 0 ? (UiaProviderOptions)options : UiaProviderOptions.ServerSideProvider;
+            }
+            catch
+            {
+                return UiaProviderOptions.ServerSideProvider;
+            }
+        }
+    }
+
+    public object? GetPatternProvider(int patternId) => null;
+
+    public object? GetPropertyValue(int propertyId) => null;
+
+    public IRawElementProviderSimple? HostRawElementProvider => null;
+}
+
+/// <summary>
+/// NativeAOT-compatible, zero-reflection <see cref="ComWrappers"/> implementation exposing
+/// <see cref="Win32AccessibilityProvider"/> and <see cref="Win32AccessibilityNodeProvider"/>
+/// over manual <c>UIAutomationCore.idl</c>-compliant COM vtables without built-in COM marshalling.
+/// </summary>
+internal sealed class Win32UiaComWrappers : ComWrappers
+{
+    private const string OleAut32 = "oleaut32.dll";
+    private const int SOk = 0;
+    private const int EFail = unchecked((int)0x80004005);
+    private const int EPointer = unchecked((int)0x80004003);
+
+    private const ushort VtEmpty = 0;
+    private const ushort VtI4 = 3;
+    private const ushort VtR8 = 5;
+    private const ushort VtBstr = 8;
+    private const ushort VtBool = 11;
+    private const ushort VtArray = 0x2000;
+
+    internal static readonly Guid IidRawElementProviderSimple = new("D6DD68D1-86FD-4332-8666-9ABEDEA2D24C");
+    internal static readonly Guid IidRawElementProviderFragment = new("F7063DA8-8359-439C-9297-BBC5299A7D87");
+    internal static readonly Guid IidRawElementProviderFragmentRoot = new("620CE2A5-AB8F-40A9-86CB-DE3C75599B58");
+    internal static readonly Guid IidInvokeProvider = new("54FCB24B-E18E-47A2-B4D3-ECCBE77599A2");
+    internal static readonly Guid IidToggleProvider = new("56D00BD0-C4F4-433C-A836-1A52A57E0892");
+    internal static readonly Guid IidValueProvider = new("C7935180-6FB3-4201-B174-7DF73ADBF64A");
+    internal static readonly Guid IidRangeValueProvider = new("36DC7AEF-33E6-4691-AFE1-2BE7274B3D33");
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeVariant
+    {
+        public ushort vt;
+        public ushort wReserved1;
+        public ushort wReserved2;
+        public ushort wReserved3;
+        public IntPtr data1;
+        public IntPtr data2;
+    }
+
+    [DllImport(OleAut32)]
+    private static extern IntPtr SafeArrayCreateVector(ushort vt, int lLbound, uint cElements);
+
+    [DllImport(OleAut32)]
+    private static extern int SafeArrayAccessData(IntPtr psa, out IntPtr ppvData);
+
+    [DllImport(OleAut32)]
+    private static extern int SafeArrayUnaccessData(IntPtr psa);
+
+    [DllImport(OleAut32)]
+    private static extern int SafeArrayDestroy(IntPtr psa);
+
+    private static readonly Win32UiaComWrappers Instance = new();
+    private static readonly unsafe ComInterfaceEntry* s_rootEntries;
+    private static readonly unsafe ComInterfaceEntry* s_nodeEntries;
+    private static readonly unsafe ComInterfaceEntry* s_simpleOnlyEntries;
+    private const int RootEntryCount = 3;
+    private const int NodeEntryCount = 6;
+
+    static unsafe Win32UiaComWrappers()
+    {
+        GetIUnknownImpl(out IntPtr fpQueryInterface, out IntPtr fpAddRef, out IntPtr fpRelease);
+
+        // IRawElementProviderSimple (7 slots)
+        IntPtr* simpleVtable = AllocateVtable(7, fpQueryInterface, fpAddRef, fpRelease);
+        simpleVtable[3] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int*, int>)&Simple_GetProviderOptions;
+        simpleVtable[4] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int, IntPtr*, int>)&Simple_GetPatternProvider;
+        simpleVtable[5] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int, NativeVariant*, int>)&Simple_GetPropertyValue;
+        simpleVtable[6] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, IntPtr*, int>)&Simple_GetHostRawElementProvider;
+
+        // IRawElementProviderFragment (9 slots)
+        IntPtr* fragmentVtable = AllocateVtable(9, fpQueryInterface, fpAddRef, fpRelease);
+        fragmentVtable[3] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int, IntPtr*, int>)&Fragment_Navigate;
+        fragmentVtable[4] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, IntPtr*, int>)&Fragment_GetRuntimeId;
+        fragmentVtable[5] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, UiaRect*, int>)&Fragment_GetBoundingRectangle;
+        fragmentVtable[6] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, IntPtr*, int>)&Fragment_GetEmbeddedFragmentRoots;
+        fragmentVtable[7] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int>)&Fragment_SetFocus;
+        fragmentVtable[8] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, IntPtr*, int>)&Fragment_GetFragmentRoot;
+
+        // IRawElementProviderFragmentRoot (5 slots)
+        IntPtr* fragmentRootVtable = AllocateVtable(5, fpQueryInterface, fpAddRef, fpRelease);
+        fragmentRootVtable[3] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, double, double, IntPtr*, int>)&FragmentRoot_ElementProviderFromPoint;
+        fragmentRootVtable[4] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, IntPtr*, int>)&FragmentRoot_GetFocus;
+
+        // IInvokeProvider (4 slots)
+        IntPtr* invokeVtable = AllocateVtable(4, fpQueryInterface, fpAddRef, fpRelease);
+        invokeVtable[3] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int>)&Invoke_Invoke;
+
+        // IToggleProvider (5 slots)
+        IntPtr* toggleVtable = AllocateVtable(5, fpQueryInterface, fpAddRef, fpRelease);
+        toggleVtable[3] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int>)&Toggle_Toggle;
+        toggleVtable[4] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int*, int>)&Toggle_GetToggleState;
+
+        // IValueProvider (6 slots)
+        IntPtr* valueVtable = AllocateVtable(6, fpQueryInterface, fpAddRef, fpRelease);
+        valueVtable[3] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, IntPtr, int>)&Value_SetValue;
+        valueVtable[4] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, IntPtr*, int>)&Value_GetValue;
+        valueVtable[5] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int*, int>)&Value_GetIsReadOnly;
+
+        // IRangeValueProvider (10 slots)
+        IntPtr* rangeValueVtable = AllocateVtable(10, fpQueryInterface, fpAddRef, fpRelease);
+        rangeValueVtable[3] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, double, int>)&RangeValue_SetValue;
+        rangeValueVtable[4] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, double*, int>)&RangeValue_GetValue;
+        rangeValueVtable[5] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, int*, int>)&RangeValue_GetIsReadOnly;
+        rangeValueVtable[6] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, double*, int>)&RangeValue_GetMaximum;
+        rangeValueVtable[7] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, double*, int>)&RangeValue_GetMinimum;
+        rangeValueVtable[8] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, double*, int>)&RangeValue_GetLargeChange;
+        rangeValueVtable[9] = (IntPtr)(delegate* unmanaged[Stdcall]<void*, double*, int>)&RangeValue_GetSmallChange;
+
+        s_rootEntries = (ComInterfaceEntry*)RuntimeHelpers.AllocateTypeAssociatedMemory(
+            typeof(Win32UiaComWrappers),
+            sizeof(ComInterfaceEntry) * RootEntryCount);
+        s_rootEntries[0] = new ComInterfaceEntry { IID = IidRawElementProviderSimple, Vtable = (IntPtr)simpleVtable };
+        s_rootEntries[1] = new ComInterfaceEntry { IID = IidRawElementProviderFragment, Vtable = (IntPtr)fragmentVtable };
+        s_rootEntries[2] = new ComInterfaceEntry { IID = IidRawElementProviderFragmentRoot, Vtable = (IntPtr)fragmentRootVtable };
+
+        s_nodeEntries = (ComInterfaceEntry*)RuntimeHelpers.AllocateTypeAssociatedMemory(
+            typeof(Win32UiaComWrappers),
+            sizeof(ComInterfaceEntry) * NodeEntryCount);
+        s_nodeEntries[0] = new ComInterfaceEntry { IID = IidRawElementProviderSimple, Vtable = (IntPtr)simpleVtable };
+        s_nodeEntries[1] = new ComInterfaceEntry { IID = IidRawElementProviderFragment, Vtable = (IntPtr)fragmentVtable };
+        s_nodeEntries[2] = new ComInterfaceEntry { IID = IidInvokeProvider, Vtable = (IntPtr)invokeVtable };
+        s_nodeEntries[3] = new ComInterfaceEntry { IID = IidToggleProvider, Vtable = (IntPtr)toggleVtable };
+        s_nodeEntries[4] = new ComInterfaceEntry { IID = IidValueProvider, Vtable = (IntPtr)valueVtable };
+        s_nodeEntries[5] = new ComInterfaceEntry { IID = IidRangeValueProvider, Vtable = (IntPtr)rangeValueVtable };
+
+        s_simpleOnlyEntries = (ComInterfaceEntry*)RuntimeHelpers.AllocateTypeAssociatedMemory(
+            typeof(Win32UiaComWrappers),
+            sizeof(ComInterfaceEntry));
+        s_simpleOnlyEntries[0] = new ComInterfaceEntry { IID = IidRawElementProviderSimple, Vtable = (IntPtr)simpleVtable };
+    }
+
+    private static unsafe IntPtr* AllocateVtable(int slotCount, IntPtr fpQueryInterface, IntPtr fpAddRef, IntPtr fpRelease)
+    {
+        IntPtr* vtable = (IntPtr*)RuntimeHelpers.AllocateTypeAssociatedMemory(
+            typeof(Win32UiaComWrappers),
+            IntPtr.Size * slotCount);
+        vtable[0] = fpQueryInterface;
+        vtable[1] = fpAddRef;
+        vtable[2] = fpRelease;
+        return vtable;
+    }
+
+    internal static IntPtr GetComInterfacePointer(object instance, Guid iid)
+    {
+        IntPtr unk = Instance.GetOrCreateComInterfaceForObject(instance, CreateComInterfaceFlags.None);
+        if (unk == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        try
+        {
+            Guid targetIid = iid;
+            int hr = Marshal.QueryInterface(unk, in targetIid, out IntPtr ifacePtr);
+            return hr == SOk ? ifacePtr : IntPtr.Zero;
+        }
+        finally
+        {
+            Marshal.Release(unk);
+        }
+    }
+
+    internal static IntPtr GetIUnknownPointer(object instance) =>
+        Instance.GetOrCreateComInterfaceForObject(instance, CreateComInterfaceFlags.None);
+
+    protected override unsafe ComInterfaceEntry* ComputeVtables(
+        object obj,
+        CreateComInterfaceFlags flags,
+        out int count)
+    {
+        if (obj is Win32AccessibilityProvider)
+        {
+            count = RootEntryCount;
+            return s_rootEntries;
+        }
+
+        if (obj is Win32AccessibilityNodeProvider)
+        {
+            count = NodeEntryCount;
+            return s_nodeEntries;
+        }
+
+        if (obj is IRawElementProviderSimple)
+        {
+            count = 1;
+            return s_simpleOnlyEntries;
+        }
+
+        count = 0;
+        return null;
+    }
+
+    protected override object CreateObject(IntPtr externalComObject, CreateObjectFlags flags)
+    {
+        if (externalComObject != IntPtr.Zero)
+            Marshal.AddRef(externalComObject);
+        return new NativeRawElementProviderProxy(externalComObject);
+    }
+
+    protected override void ReleaseObjects(IEnumerable objects)
+    {
+    }
+
+    private static unsafe T? TryGetManaged<T>(void* thisPtr) where T : class =>
+        thisPtr != null ? ComInterfaceDispatch.GetInstance<object>((ComInterfaceDispatch*)thisPtr) as T : null;
+
+    private static int ExceptionToHResult(Exception ex) =>
+        ex.HResult != 0 ? ex.HResult : EFail;
+
+    private static unsafe void WriteVariant(object? value, NativeVariant* destination)
+    {
+        *destination = default;
+        if (value == null)
+        {
+            destination->vt = VtEmpty;
+            return;
+        }
+
+        switch (value)
+        {
+            case string s:
+                destination->vt = VtBstr;
+                destination->data1 = Marshal.StringToBSTR(s);
+                return;
+
+            case int i:
+                destination->vt = VtI4;
+                *(int*)&destination->data1 = i;
+                return;
+
+            case bool b:
+                destination->vt = VtBool;
+                *(short*)&destination->data1 = b ? (short)-1 : (short)0;
+                return;
+
+            case double d:
+                destination->vt = VtR8;
+                *(double*)&destination->data1 = d;
+                return;
+
+            case float f:
+                destination->vt = VtR8;
+                *(double*)&destination->data1 = f;
+                return;
+
+            case double[] doubles:
+            {
+                IntPtr psa = CreateDoubleSafeArray(doubles);
+                if (psa != IntPtr.Zero)
+                {
+                    destination->vt = VtArray | VtR8;
+                    destination->data1 = psa;
+                }
+                return;
+            }
+
+            case int[] ints:
+            {
+                IntPtr psa = CreateIntSafeArray(ints);
+                if (psa != IntPtr.Zero)
+                {
+                    destination->vt = VtArray | VtI4;
+                    destination->data1 = psa;
+                }
+                return;
+            }
+        }
+    }
+
+    private static IntPtr CreateIntSafeArray(int[] values)
+    {
+        IntPtr psa = SafeArrayCreateVector(VtI4, 0, (uint)values.Length);
+        if (psa == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        if (values.Length > 0)
+        {
+            if (SafeArrayAccessData(psa, out IntPtr pvData) != SOk)
+            {
+                SafeArrayDestroy(psa);
+                return IntPtr.Zero;
+            }
+
+            try
+            {
+                Marshal.Copy(values, 0, pvData, values.Length);
+            }
+            finally
+            {
+                SafeArrayUnaccessData(psa);
+            }
+        }
+
+        return psa;
+    }
+
+    private static IntPtr CreateDoubleSafeArray(double[] values)
+    {
+        IntPtr psa = SafeArrayCreateVector(VtR8, 0, (uint)values.Length);
+        if (psa == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        if (values.Length > 0)
+        {
+            if (SafeArrayAccessData(psa, out IntPtr pvData) != SOk)
+            {
+                SafeArrayDestroy(psa);
+                return IntPtr.Zero;
+            }
+
+            try
+            {
+                Marshal.Copy(values, 0, pvData, values.Length);
+            }
+            finally
+            {
+                SafeArrayUnaccessData(psa);
+            }
+        }
+
+        return psa;
+    }
+
+    // -------------------------------------------------------------------------
+    // IRawElementProviderSimple callbacks
+    // -------------------------------------------------------------------------
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Simple_GetProviderOptions(void* thisPtr, int* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IRawElementProviderSimple? target = TryGetManaged<IRawElementProviderSimple>(thisPtr);
+            *pRetVal = target != null ? (int)target.ProviderOptions : 0;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = 0;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Simple_GetPatternProvider(void* thisPtr, int patternId, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        try
+        {
+            IRawElementProviderSimple? target = TryGetManaged<IRawElementProviderSimple>(thisPtr);
+            object? pattern = target?.GetPatternProvider(patternId);
+            if (pattern != null)
+                *pRetVal = GetIUnknownPointer(pattern);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = IntPtr.Zero;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Simple_GetPropertyValue(void* thisPtr, int propertyId, NativeVariant* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = default;
+        try
+        {
+            IRawElementProviderSimple? target = TryGetManaged<IRawElementProviderSimple>(thisPtr);
+            object? value = target?.GetPropertyValue(propertyId);
+            WriteVariant(value, pRetVal);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = default;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Simple_GetHostRawElementProvider(void* thisPtr, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        try
+        {
+            IRawElementProviderSimple? target = TryGetManaged<IRawElementProviderSimple>(thisPtr);
+            if (target is Win32AccessibilityProvider root && !root.IsDisconnected && root.Hwnd != IntPtr.Zero)
+            {
+                int hr = Win32AccessibilityProvider.TryGetNativeHostProvider(root.Hwnd, out IntPtr hostPtr);
+                if (hr == SOk)
+                    *pRetVal = hostPtr;
+            }
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = IntPtr.Zero;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IRawElementProviderFragment callbacks
+    // -------------------------------------------------------------------------
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Fragment_Navigate(void* thisPtr, int direction, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        try
+        {
+            IRawElementProviderFragment? target = TryGetManaged<IRawElementProviderFragment>(thisPtr);
+            IRawElementProviderFragment? navigated = target?.Navigate((UiaNavigateDirection)direction);
+            if (navigated != null)
+                *pRetVal = GetComInterfacePointer(navigated, IidRawElementProviderFragment);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = IntPtr.Zero;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Fragment_GetRuntimeId(void* thisPtr, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        try
+        {
+            IRawElementProviderFragment? target = TryGetManaged<IRawElementProviderFragment>(thisPtr);
+            int[]? runtimeId = target?.GetRuntimeId();
+            if (runtimeId != null && runtimeId.Length > 0)
+                *pRetVal = CreateIntSafeArray(runtimeId);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = IntPtr.Zero;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Fragment_GetBoundingRectangle(void* thisPtr, UiaRect* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = default;
+        try
+        {
+            IRawElementProviderFragment? target = TryGetManaged<IRawElementProviderFragment>(thisPtr);
+            if (target != null)
+                *pRetVal = target.BoundingRectangle;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = default;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Fragment_GetEmbeddedFragmentRoots(void* thisPtr, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        return SOk;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Fragment_SetFocus(void* thisPtr)
+    {
+        try
+        {
+            IRawElementProviderFragment? target = TryGetManaged<IRawElementProviderFragment>(thisPtr);
+            target?.SetFocus();
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Fragment_GetFragmentRoot(void* thisPtr, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        try
+        {
+            IRawElementProviderFragment? target = TryGetManaged<IRawElementProviderFragment>(thisPtr);
+            IRawElementProviderFragmentRoot? root = target?.FragmentRoot;
+            if (root != null)
+                *pRetVal = GetComInterfacePointer(root, IidRawElementProviderFragmentRoot);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = IntPtr.Zero;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IRawElementProviderFragmentRoot callbacks
+    // -------------------------------------------------------------------------
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int FragmentRoot_ElementProviderFromPoint(void* thisPtr, double x, double y, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        try
+        {
+            IRawElementProviderFragmentRoot? target = TryGetManaged<IRawElementProviderFragmentRoot>(thisPtr);
+            IRawElementProviderFragment? hit = target?.ElementProviderFromPoint(x, y);
+            if (hit != null)
+                *pRetVal = GetComInterfacePointer(hit, IidRawElementProviderFragment);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = IntPtr.Zero;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int FragmentRoot_GetFocus(void* thisPtr, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        try
+        {
+            IRawElementProviderFragmentRoot? target = TryGetManaged<IRawElementProviderFragmentRoot>(thisPtr);
+            IRawElementProviderFragment? focused = target?.GetFocus();
+            if (focused != null)
+                *pRetVal = GetComInterfacePointer(focused, IidRawElementProviderFragment);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = IntPtr.Zero;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IInvokeProvider callbacks
+    // -------------------------------------------------------------------------
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Invoke_Invoke(void* thisPtr)
+    {
+        try
+        {
+            IInvokeProvider? target = TryGetManaged<IInvokeProvider>(thisPtr);
+            target?.Invoke();
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IToggleProvider callbacks
+    // -------------------------------------------------------------------------
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Toggle_Toggle(void* thisPtr)
+    {
+        try
+        {
+            IToggleProvider? target = TryGetManaged<IToggleProvider>(thisPtr);
+            target?.Toggle();
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Toggle_GetToggleState(void* thisPtr, int* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IToggleProvider? target = TryGetManaged<IToggleProvider>(thisPtr);
+            *pRetVal = target != null ? (int)target.ToggleState : (int)UiaToggleState.Off;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = (int)UiaToggleState.Off;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IValueProvider callbacks
+    // -------------------------------------------------------------------------
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Value_SetValue(void* thisPtr, IntPtr valuePtr)
+    {
+        try
+        {
+            IValueProvider? target = TryGetManaged<IValueProvider>(thisPtr);
+            string value = valuePtr != IntPtr.Zero ? (Marshal.PtrToStringUni(valuePtr) ?? string.Empty) : string.Empty;
+            target?.SetValue(value);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Value_GetValue(void* thisPtr, IntPtr* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        *pRetVal = IntPtr.Zero;
+        try
+        {
+            IValueProvider? target = TryGetManaged<IValueProvider>(thisPtr);
+            string value = target?.Value ?? string.Empty;
+            *pRetVal = Marshal.StringToBSTR(value);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = IntPtr.Zero;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int Value_GetIsReadOnly(void* thisPtr, int* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IValueProvider? target = TryGetManaged<IValueProvider>(thisPtr);
+            *pRetVal = (target == null || target.IsReadOnly) ? 1 : 0;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = 1;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IRangeValueProvider callbacks
+    // -------------------------------------------------------------------------
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int RangeValue_SetValue(void* thisPtr, double value)
+    {
+        try
+        {
+            IRangeValueProvider? target = TryGetManaged<IRangeValueProvider>(thisPtr);
+            target?.SetValue(value);
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int RangeValue_GetValue(void* thisPtr, double* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IRangeValueProvider? target = TryGetManaged<IRangeValueProvider>(thisPtr);
+            *pRetVal = target != null ? target.Value : 0.0;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = 0.0;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int RangeValue_GetIsReadOnly(void* thisPtr, int* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IRangeValueProvider? target = TryGetManaged<IRangeValueProvider>(thisPtr);
+            *pRetVal = (target == null || target.IsReadOnly) ? 1 : 0;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = 1;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int RangeValue_GetMaximum(void* thisPtr, double* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IRangeValueProvider? target = TryGetManaged<IRangeValueProvider>(thisPtr);
+            *pRetVal = target != null ? target.Maximum : 100.0;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = 100.0;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int RangeValue_GetMinimum(void* thisPtr, double* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IRangeValueProvider? target = TryGetManaged<IRangeValueProvider>(thisPtr);
+            *pRetVal = target != null ? target.Minimum : 0.0;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = 0.0;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int RangeValue_GetLargeChange(void* thisPtr, double* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IRangeValueProvider? target = TryGetManaged<IRangeValueProvider>(thisPtr);
+            *pRetVal = target != null ? target.LargeChange : 10.0;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = 10.0;
+            return ExceptionToHResult(ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static unsafe int RangeValue_GetSmallChange(void* thisPtr, double* pRetVal)
+    {
+        if (pRetVal == null)
+            return EPointer;
+
+        try
+        {
+            IRangeValueProvider? target = TryGetManaged<IRangeValueProvider>(thisPtr);
+            *pRetVal = target != null ? target.SmallChange : 1.0;
+            return SOk;
+        }
+        catch (Exception ex)
+        {
+            *pRetVal = 1.0;
+            return ExceptionToHResult(ex);
+        }
+    }
+}
+#endif

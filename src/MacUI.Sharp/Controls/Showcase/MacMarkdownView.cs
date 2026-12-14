@@ -826,6 +826,7 @@ public sealed class MacMarkdownView : MacElement
     private float _contentExtentHeight;
     private string? _hoveredLinkUrl;
     private string? _pressedLinkUrl;
+    private bool _suppressChildLayoutInvalidation;
 
     public event Action<string>? LinkClicked;
 
@@ -931,9 +932,8 @@ public sealed class MacMarkdownView : MacElement
 
         float before = _scrollOffsetY;
         ScrollTo(_scrollOffsetY - e.DeltaY * ScrollStep);
-        _scrollBar.WakeOverlay();
 
-        if (!MathHelper.Approximately(before, _scrollOffsetY) || Math.Abs(e.DeltaY) > 0.001f)
+        if (!MathHelper.Approximately(before, _scrollOffsetY))
             e.Handled = true;
     }
 
@@ -992,6 +992,15 @@ public sealed class MacMarkdownView : MacElement
             {
                 LinkClicked?.Invoke(pressed);
             }
+        }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        if (_pressedLinkUrl != null)
+        {
+            _pressedLinkUrl = null;
+            InvalidateVisual();
         }
     }
 
@@ -1056,6 +1065,27 @@ public sealed class MacMarkdownView : MacElement
         return new MacSize(desiredW + Padding.Horizontal, desiredH + Padding.Vertical);
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
         MacRect inner = bounds.Deflate(Padding);
@@ -1069,15 +1099,26 @@ public sealed class MacMarkdownView : MacElement
         _maxScrollOffsetY = Math.Max(0f, _contentExtentHeight - inner.Height);
         _scrollOffsetY = MathHelper.Clamp(_scrollOffsetY, 0f, _maxScrollOffsetY);
 
-        _scrollBar.ViewportSize = inner.Height;
-        _scrollBar.ExtentSize = _contentExtentHeight;
-        _scrollBar.Offset = _scrollOffsetY;
-        _scrollBar.IsVisible = _scrollBar.CanScroll;
-        _scrollBar.Arrange(new MacRect(
-            bounds.Right - 11f,
-            bounds.Top + 4f,
-            10f,
-            Math.Max(0f, bounds.Height - 8f)));
+        _suppressChildLayoutInvalidation = true;
+        try
+        {
+            _scrollBar.ViewportSize = inner.Height;
+            _scrollBar.ExtentSize = _contentExtentHeight;
+            _scrollBar.Offset = _scrollOffsetY;
+            _scrollBar.IsVisible = _scrollBar.CanScroll;
+            MacRect barRect = new(
+                bounds.Right - 11f,
+                bounds.Top + 4f,
+                10f,
+                Math.Max(0f, bounds.Height - 8f));
+            if (_scrollBar.IsVisible && _scrollBar.IsMeasureDirty)
+                _scrollBar.Measure(barRect.Size);
+            _scrollBar.Arrange(barRect);
+        }
+        finally
+        {
+            _suppressChildLayoutInvalidation = false;
+        }
     }
 
     protected override void OnRender(IMacCanvas canvas)
@@ -1099,22 +1140,23 @@ public sealed class MacMarkdownView : MacElement
             float renderedExtent = RenderDocument(canvas, theme, inner);
 
             // Keep scroll range accurately synced with actual renderer text metrics
+            // without mutating scrollbar visibility or arranging during OnRender.
             if (!MathHelper.Approximately(_contentExtentHeight, renderedExtent))
             {
                 _contentExtentHeight = renderedExtent;
                 _maxScrollOffsetY = Math.Max(0f, _contentExtentHeight - inner.Height);
                 _scrollOffsetY = MathHelper.Clamp(_scrollOffsetY, 0f, _maxScrollOffsetY);
-                _scrollBar.ViewportSize = inner.Height;
-                _scrollBar.ExtentSize = _contentExtentHeight;
-                _scrollBar.Offset = _scrollOffsetY;
-                _scrollBar.IsVisible = _scrollBar.CanScroll;
-                if (_scrollBar.IsVisible && _scrollBar.Bounds.IsEmpty)
+
+                _suppressChildLayoutInvalidation = true;
+                try
                 {
-                    _scrollBar.Arrange(new MacRect(
-                        Bounds.Right - 11f,
-                        Bounds.Top + 4f,
-                        10f,
-                        Math.Max(0f, Bounds.Height - 8f)));
+                    _scrollBar.ViewportSize = inner.Height;
+                    _scrollBar.ExtentSize = _contentExtentHeight;
+                    _scrollBar.Offset = _scrollOffsetY;
+                }
+                finally
+                {
+                    _suppressChildLayoutInvalidation = false;
                 }
             }
         }

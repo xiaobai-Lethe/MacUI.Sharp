@@ -88,7 +88,7 @@ public class MacSelectableText : MacElement
         }
     }
 
-    public MacVerticalAlignment VerticalAlignment
+    public new MacVerticalAlignment VerticalAlignment
     {
         get => _verticalAlignment;
         set
@@ -208,6 +208,16 @@ public class MacSelectableText : MacElement
         {
             _isDraggingSelection = false;
             e.Handled = true;
+        }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_isDraggingSelection)
+        {
+            _isDraggingSelection = false;
+            InvalidateVisual();
         }
     }
 

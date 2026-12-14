@@ -1,5 +1,6 @@
 using System.Text;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
@@ -12,7 +13,7 @@ namespace MacUI.Sharp.Controls;
 /// Squircle digit boxes, optional 3-3 visual grouping for 6-digit codes, auto-advance typing,
 /// Backspace step-back, full-code clipboard paste, security masking, and a crisp 3px focus ring on the active box.
 /// </summary>
-public class MacOtpInput : MacElement
+public class MacOtpInput : MacElement, IMacValidatable
 {
     private const float DefaultBoxWidth = 42f;
     private const float DefaultBoxHeight = 48f;
@@ -33,6 +34,7 @@ public class MacOtpInput : MacElement
 
     public event Action<string>? CodeChanged;
     public event Action<string>? Completed;
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacOtpInput(int length = 6)
     {
@@ -177,16 +179,38 @@ public class MacOtpInput : MacElement
         }
     }
 
+    public Func<string, MacValidationResult>? Validator { get; set; }
+
     public MacValidationResult? Validation
     {
         get => _validation;
         set
         {
             if (Equals(_validation, value)) return;
+            MacValidationResult previousState = ValidationState;
             _validation = value;
             InvalidateMeasure();
             InvalidateVisual();
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
         }
+    }
+
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    public MacValidationResult Validate()
+    {
+        Func<string, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(Code) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
     }
 
     private bool HasValidationError => _validation != null && !_validation.IsValid;

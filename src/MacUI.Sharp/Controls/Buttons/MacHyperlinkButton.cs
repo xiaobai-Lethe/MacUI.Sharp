@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
@@ -22,6 +23,9 @@ public class MacHyperlinkButton : MacElement
     private bool _isVisited;
     private Theme.ControlSize _controlSize = Theme.ControlSize.Regular;
     private bool _pressedInside;
+    private ICommand? _command;
+    private object? _commandParameter;
+    private bool _isCommandSubscribed;
 
     public event Action<string?>? Navigated;
 
@@ -112,7 +116,46 @@ public class MacHyperlinkButton : MacElement
     }
 
     /// <summary>
-    /// Marks the link as visited and raises <see cref="Navigated"/> with <see cref="Uri"/> when enabled.
+    /// Optional <see cref="ICommand"/> invoked when the hyperlink is clicked or activated via keyboard.
+    /// Automatically synchronizes <see cref="MacElement.IsEnabled"/> with <see cref="ICommand.CanExecute"/>
+    /// and detaches <see cref="ICommand.CanExecuteChanged"/> when removed from the visual tree.
+    /// </summary>
+    public ICommand? Command
+    {
+        get => _command;
+        set
+        {
+            if (ReferenceEquals(_command, value))
+                return;
+
+            DetachCommandSubscription();
+            _command = value;
+            if (_command != null)
+            {
+                AttachCommandSubscription();
+                SyncCommandCanExecute();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Optional parameter passed to <see cref="Command"/> during <see cref="ICommand.CanExecute"/> and <see cref="ICommand.Execute"/>.
+    /// </summary>
+    public object? CommandParameter
+    {
+        get => _commandParameter;
+        set
+        {
+            if (Equals(_commandParameter, value))
+                return;
+
+            _commandParameter = value;
+            SyncCommandCanExecute();
+        }
+    }
+
+    /// <summary>
+    /// Marks the link as visited, raises <see cref="Navigated"/> with <see cref="Uri"/>, and invokes <see cref="Command"/> when enabled.
     /// </summary>
     public void Click()
     {
@@ -121,6 +164,72 @@ public class MacHyperlinkButton : MacElement
 
         IsVisited = true;
         Navigated?.Invoke(_uri);
+        ExecuteCommand();
+    }
+
+    protected override void OnAttachedToVisualTree()
+    {
+        base.OnAttachedToVisualTree();
+        if (_command != null)
+        {
+            AttachCommandSubscription();
+            SyncCommandCanExecute();
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree()
+    {
+        DetachCommandSubscription();
+        base.OnDetachedFromVisualTree();
+    }
+
+    private void AttachCommandSubscription()
+    {
+        if (_command == null || _isCommandSubscribed)
+            return;
+
+        _command.CanExecuteChanged += OnCommandCanExecuteChanged;
+        _isCommandSubscribed = true;
+    }
+
+    private void DetachCommandSubscription()
+    {
+        if (_command == null || !_isCommandSubscribed)
+            return;
+
+        _command.CanExecuteChanged -= OnCommandCanExecuteChanged;
+        _isCommandSubscribed = false;
+    }
+
+    private void OnCommandCanExecuteChanged(object? sender, EventArgs e)
+    {
+        SyncCommandCanExecute();
+    }
+
+    private void SyncCommandCanExecute()
+    {
+        if (_command != null)
+            IsEnabled = _command.CanExecute(_commandParameter);
+    }
+
+    private void ExecuteCommand()
+    {
+        ICommand? command = _command;
+        if (command == null)
+            return;
+
+        object? parameter = _commandParameter;
+        if (command.CanExecute(parameter))
+            command.Execute(parameter);
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        if (_pressedInside)
+        {
+            _pressedInside = false;
+            InvalidateVisual();
+        }
     }
 
     public override void OnPointerPressed(MacPointerEventArgs e)

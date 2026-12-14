@@ -158,8 +158,43 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         // Resolve typeface using the full text context so prefix metrics match SkiaMacCanvas.DrawText(text).
         using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
-        string prefix = clamped == text.Length ? text : text.Substring(0, clamped);
-        return MeasureLineWidth(prefix, fontLease.Font, style);
+        SKFont primaryFont = fontLease.Font;
+
+        if (clamped == text.Length)
+        {
+            return MeasureLineWidth(text, primaryFont, style);
+        }
+
+        float letterSpacing = style.LetterSpacing;
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+
+        if (RequiresComplexShapingOrMarks(text, style))
+        {
+            if (TryMeasurePrefixWidthHarfBuzz(
+                    text,
+                    clamped,
+                    primaryFont,
+                    style,
+                    hasLetterSpacing,
+                    effectiveSpacing,
+                    out float shapedPrefixWidth))
+            {
+                return shapedPrefixWidth;
+            }
+
+            string fallbackPrefix = text.Substring(0, clamped);
+            float fallbackWidth = MeasureLineWidth(fallbackPrefix, primaryFont, style);
+            if (hasLetterSpacing && fallbackWidth > GeometryEpsilon)
+            {
+                float fullWidth = MeasureLineWidth(text, primaryFont, style);
+                fallbackWidth = Math.Min(fullWidth, Math.Max(0f, fallbackWidth + effectiveSpacing));
+            }
+
+            return Math.Max(0f, fallbackWidth);
+        }
+
+        return MeasurePrefixWidthSimple(text, clamped, primaryFont, style, hasLetterSpacing, effectiveSpacing);
     }
 
     /// <inheritdoc />
@@ -192,12 +227,11 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
         SKFont primaryFont = fontLease.Font;
         float letterSpacing = style.LetterSpacing;
-        bool hasLetterSpacing = !float.IsNaN(letterSpacing) &&
-                                !float.IsInfinity(letterSpacing) &&
-                                Math.Abs(letterSpacing) >= GeometryEpsilon;
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
 
         if (needsComplexShaping &&
-            TryHitTestCaretIndexHarfBuzz(text, localX, primaryFont, style, hasLetterSpacing, letterSpacing, out int shapedCaretIndex))
+            TryHitTestCaretIndexHarfBuzz(text, localX, primaryFont, style, hasLetterSpacing, effectiveSpacing, out int shapedCaretIndex))
         {
             return AlignToCodePointBoundary(text, shapedCaretIndex);
         }
@@ -212,7 +246,272 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return text.Length;
         }
 
-        return HitTestCaretIndexSimple(text, localX, primaryFont, style, hasLetterSpacing, letterSpacing);
+        return HitTestCaretIndexSimple(text, localX, primaryFont, style, hasLetterSpacing, effectiveSpacing);
+    }
+
+    private float MeasurePrefixWidthSimple(
+        string text,
+        int clampedLength,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing)
+    {
+        if (!TryGetFallbackRuns(text, primaryFont, style, out List<TextRun>? runs) || runs is null)
+        {
+            return MeasureSimpleRunPrefixWidth(
+                text,
+                clampedLength,
+                primaryFont,
+                hasLetterSpacing,
+                letterSpacing,
+                hasFollowingChars: false);
+        }
+
+        SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
+        float cursorX = 0f;
+
+        for (int r = 0; r < runs.Count; r++)
+        {
+            TextRun run = runs[r];
+            if (clampedLength <= run.Start)
+            {
+                break;
+            }
+
+            int localLen = Math.Min(run.Length, clampedLength - run.Start);
+            string segment = text.Substring(run.Start, run.Length);
+            bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
+            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
+            try
+            {
+                SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
+                bool hasFollowingRun = (r + 1) < runs.Count;
+                cursorX += MeasureSimpleRunPrefixWidth(
+                    segment,
+                    localLen,
+                    activeFont,
+                    hasLetterSpacing,
+                    letterSpacing,
+                    hasFollowingChars: hasFollowingRun);
+            }
+            finally
+            {
+                runLease.Dispose();
+            }
+        }
+
+        return Math.Max(0f, cursorX);
+    }
+
+    private bool TryMeasurePrefixWidthHarfBuzz(
+        string text,
+        int clampedLength,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float letterSpacing,
+        out float prefixWidth)
+    {
+        prefixWidth = 0f;
+        if (!SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable || !SharedHitTestShapers.IsAvailable)
+        {
+            return false;
+        }
+
+        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+
+        if (!TryGetFallbackRuns(text, primaryFont, style, out List<TextRun>? runs) || runs is null)
+        {
+            if (!TryShapeVisualClusters(text, primaryFont, effectiveSpacing, out List<VisualCluster>? clusters, out float runWidth, out bool isRtl) ||
+                clusters is null ||
+                clusters.Count == 0 ||
+                isRtl)
+            {
+                return false;
+            }
+
+            prefixWidth = Math.Max(0f, MeasureLtrPrefixInVisualClusters(text, clusters, clampedLength, runWidth));
+            return true;
+        }
+
+        SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
+        float cursorX = 0f;
+
+        for (int r = 0; r < runs.Count; r++)
+        {
+            TextRun run = runs[r];
+            if (clampedLength <= run.Start)
+            {
+                prefixWidth = Math.Max(0f, cursorX);
+                return true;
+            }
+
+            int runEnd = run.Start + run.Length;
+            string segment = text.Substring(run.Start, run.Length);
+            bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
+            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
+            try
+            {
+                SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
+                bool segmentComplex = RequiresComplexShapingOrMarks(segment, style);
+
+                if (segmentComplex &&
+                    TryShapeVisualClusters(segment, activeFont, effectiveSpacing, out List<VisualCluster>? clusters, out float runWidth, out bool runIsRtl) &&
+                    clusters is not null &&
+                    clusters.Count > 0)
+                {
+                    if (clampedLength < runEnd)
+                    {
+                        if (runIsRtl)
+                        {
+                            return false;
+                        }
+
+                        float localW = MeasureLtrPrefixInVisualClusters(segment, clusters, clampedLength - run.Start, runWidth);
+                        prefixWidth = Math.Max(0f, cursorX + localW);
+                        return true;
+                    }
+
+                    cursorX += runWidth;
+                    if (hasLetterSpacing && r + 1 < runs.Count)
+                    {
+                        cursorX = Math.Max(0f, cursorX + effectiveSpacing);
+                    }
+
+                    if (clampedLength == runEnd)
+                    {
+                        prefixWidth = Math.Max(0f, cursorX);
+                        return true;
+                    }
+                }
+                else
+                {
+                    bool hasFollowingRun = r + 1 < runs.Count;
+                    if (clampedLength < runEnd)
+                    {
+                        float localW = MeasureSimpleRunPrefixWidth(
+                            segment,
+                            clampedLength - run.Start,
+                            activeFont,
+                            hasLetterSpacing,
+                            effectiveSpacing,
+                            hasFollowingChars: true);
+                        prefixWidth = Math.Max(0f, cursorX + localW);
+                        return true;
+                    }
+
+                    float segWidth = MeasureSimpleRunPrefixWidth(
+                        segment,
+                        segment.Length,
+                        activeFont,
+                        hasLetterSpacing,
+                        effectiveSpacing,
+                        hasFollowingChars: hasFollowingRun);
+                    cursorX += segWidth;
+                    if (clampedLength == runEnd)
+                    {
+                        prefixWidth = Math.Max(0f, cursorX);
+                        return true;
+                    }
+                }
+            }
+            finally
+            {
+                runLease.Dispose();
+            }
+        }
+
+        prefixWidth = Math.Max(0f, cursorX);
+        return true;
+    }
+
+    private static float MeasureSimpleRunPrefixWidth(
+        string segment,
+        int localLength,
+        SKFont font,
+        bool hasLetterSpacing,
+        float letterSpacing,
+        bool hasFollowingChars)
+    {
+        if (localLength <= 0 || segment.Length == 0)
+        {
+            return 0f;
+        }
+
+        int clamped = AlignToCodePointBoundary(segment, Math.Min(localLength, segment.Length));
+        if (clamped <= 0)
+        {
+            return 0f;
+        }
+
+        if (!hasLetterSpacing)
+        {
+            string prefix = clamped == segment.Length ? segment : segment.Substring(0, clamped);
+            return Math.Max(0f, font.MeasureText(prefix));
+        }
+
+        float[] widths = font.GetGlyphWidths(segment);
+        float cursorX = 0f;
+        int offset = 0;
+        int glyphIndex = 0;
+
+        while (offset < clamped && offset < segment.Length)
+        {
+            int nextOffset = AdvanceOneCodePoint(segment, offset);
+            float glyphW = glyphIndex < widths.Length
+                ? widths[glyphIndex]
+                : font.MeasureText(segment.Substring(offset, nextOffset - offset));
+            bool hasNext = hasFollowingChars || nextOffset < segment.Length;
+            cursorX += Math.Max(0f, glyphW + (hasNext ? letterSpacing : 0f));
+            glyphIndex++;
+            offset = nextOffset;
+        }
+
+        return Math.Max(0f, cursorX);
+    }
+
+    private static float MeasureLtrPrefixInVisualClusters(
+        string segment,
+        List<VisualCluster> clusters,
+        int localLength,
+        float runWidth)
+    {
+        if (localLength <= 0 || clusters.Count == 0)
+        {
+            return 0f;
+        }
+
+        if (localLength >= segment.Length)
+        {
+            return runWidth;
+        }
+
+        for (int i = 0; i < clusters.Count; i++)
+        {
+            VisualCluster c = clusters[i];
+            if (localLength <= c.ClusterStart)
+            {
+                return c.StartX;
+            }
+
+            if (localLength < c.ClusterEnd)
+            {
+                float hitSpan = Math.Min(c.AdvanceWidth, c.Width);
+                if (c.ClusterEnd - c.ClusterStart > 1 &&
+                    IsPureAsciiSpan(segment, c.ClusterStart, c.ClusterEnd))
+                {
+                    float fraction = (float)(localLength - c.ClusterStart) / (c.ClusterEnd - c.ClusterStart);
+                    return c.StartX + (hitSpan * fraction);
+                }
+
+                // Atomic grapheme cluster (combining marks, Indic conjuncts, Emoji ZWJ):
+                // clamp to the cluster's glyph advance without overshooting into the next cluster's gap.
+                return c.StartX + hitSpan;
+            }
+        }
+
+        return runWidth;
     }
 
     private int HitTestCaretIndexSimple(
@@ -224,26 +523,28 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         float letterSpacing)
     {
         float cursorX = 0f;
-        int globalGlyphIndex = 0;
 
         if (!TryGetFallbackRuns(text, primaryFont, style, out List<TextRun>? runs) || runs is null)
         {
             float[] widths = primaryFont.GetGlyphWidths(text);
             int charIndex = 0;
+            int glyphIndex = 0;
             while (charIndex < text.Length)
             {
                 int nextIndex = AdvanceOneCodePoint(text, charIndex);
-                float glyphW = globalGlyphIndex < widths.Length
-                    ? widths[globalGlyphIndex]
+                float glyphW = glyphIndex < widths.Length
+                    ? widths[glyphIndex]
                     : primaryFont.MeasureText(text.Substring(charIndex, nextIndex - charIndex));
-                float step = Math.Max(0f, glyphW + (hasLetterSpacing && globalGlyphIndex > 0 ? letterSpacing : 0f));
-                if (localX < cursorX + (step * 0.5f))
+                bool hasNext = nextIndex < text.Length;
+                float step = Math.Max(0f, glyphW + (hasLetterSpacing && hasNext ? letterSpacing : 0f));
+                float splitHalf = Math.Min(Math.Max(0f, glyphW), step) * 0.5f;
+                if (localX < cursorX + splitHalf)
                 {
                     return charIndex;
                 }
 
                 cursorX += step;
-                globalGlyphIndex++;
+                glyphIndex++;
                 charIndex = nextIndex;
             }
 
@@ -270,14 +571,15 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                     float glyphW = localGlyphIndex < runWidths.Length
                         ? runWidths[localGlyphIndex]
                         : activeFont.MeasureText(segment.Substring(segOffset, nextSegOffset - segOffset));
-                    float step = Math.Max(0f, glyphW + (hasLetterSpacing && globalGlyphIndex > 0 ? letterSpacing : 0f));
-                    if (localX < cursorX + (step * 0.5f))
+                    bool hasNext = (run.Start + nextSegOffset) < text.Length;
+                    float step = Math.Max(0f, glyphW + (hasLetterSpacing && hasNext ? letterSpacing : 0f));
+                    float splitHalf = Math.Min(Math.Max(0f, glyphW), step) * 0.5f;
+                    if (localX < cursorX + splitHalf)
                     {
                         return run.Start + segOffset;
                     }
 
                     cursorX += step;
-                    globalGlyphIndex++;
                     localGlyphIndex++;
                     segOffset = nextSegOffset;
                 }
@@ -364,7 +666,11 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                         return true;
                     }
 
-                    if (localX < cursorX + runWidth)
+                    float effectiveRunSpan = hasLetterSpacing && r + 1 < runs.Count && letterSpacing < 0f
+                        ? Math.Max(0f, runWidth + letterSpacing)
+                        : runWidth;
+
+                    if (localX < cursorX + effectiveRunSpan)
                     {
                         caretIndex = HitTestVisualClusters(segment, run.Start, clusters, localX - cursorX, runIsRtl);
                         return true;
@@ -394,6 +700,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                     float[] runWidths = activeFont.GetGlyphWidths(segment);
                     int segOffset = 0;
                     int localGlyphIndex = 0;
+                    bool hasFollowingRun = r + 1 < runs.Count;
+                    bool consumedNegativeInterRunGap = false;
 
                     while (segOffset < segment.Length)
                     {
@@ -401,8 +709,25 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                         float glyphW = localGlyphIndex < runWidths.Length
                             ? runWidths[localGlyphIndex]
                             : activeFont.MeasureText(segment.Substring(segOffset, nextSegOffset - segOffset));
-                        float step = Math.Max(0f, glyphW + (hasLetterSpacing && localGlyphIndex > 0 ? letterSpacing : 0f));
-                        if (localX < cursorX + (step * 0.5f))
+                        bool isLastInRun = nextSegOffset >= segment.Length;
+                        bool applySpacingToGlyph;
+                        if (!isLastInRun)
+                        {
+                            applySpacingToGlyph = hasLetterSpacing;
+                        }
+                        else if (hasLetterSpacing && hasFollowingRun && letterSpacing < 0f)
+                        {
+                            applySpacingToGlyph = true;
+                            consumedNegativeInterRunGap = true;
+                        }
+                        else
+                        {
+                            applySpacingToGlyph = false;
+                        }
+
+                        float step = Math.Max(0f, glyphW + (applySpacingToGlyph ? letterSpacing : 0f));
+                        float splitHalf = Math.Min(Math.Max(0f, glyphW), step) * 0.5f;
+                        if (localX < cursorX + splitHalf)
                         {
                             caretIndex = run.Start + segOffset;
                             return true;
@@ -413,7 +738,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                         segOffset = nextSegOffset;
                     }
 
-                    if (hasLetterSpacing && r + 1 < runs.Count)
+                    if (hasLetterSpacing && hasFollowingRun && !consumedNegativeInterRunGap)
                     {
                         if (letterSpacing > 0f && localX < cursorX + (letterSpacing * 0.5f))
                         {
@@ -464,48 +789,50 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         isRtl = rtl;
         int glyphCount = glyphInfos.Length;
-        bool hasLetterSpacing = Math.Abs(letterSpacing) >= GeometryEpsilon;
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
         float fontScaleX = font.ScaleX != 0f ? font.ScaleX : 1f;
         float hbScaleX = (font.Size * fontScaleX) / HarfBuzzFontSizeScale;
 
-        var rawClusters = new List<VisualCluster>(glyphCount);
+        // Pass 1: group contiguous glyphs belonging to the same HarfBuzz cluster so combining
+        // marks/diacritics stay bound to their base cluster without receiving spurious tracking.
+        var rawClusterStarts = new List<int>(glyphCount);
+        var rawClusterAdvances = new List<float>(glyphCount);
+        var rawClusterHasAdvance = new List<bool>(glyphCount);
         var uniqueStarts = new List<int>(glyphCount);
-        float relX = 0f;
+        int lastAdvancingClusterIndex = -1;
         int g = 0;
 
         while (g < glyphCount)
         {
-            int rawCluster = (int)Math.Min((uint)segment.Length, glyphInfos[g].Cluster);
+            uint rawHbCluster = glyphInfos[g].Cluster;
+            int rawCluster = (int)Math.Min((uint)segment.Length, rawHbCluster);
             int clusterStart = AlignToCodePointBoundary(segment, rawCluster);
-            float clusterStartX = relX;
-            float clusterWidth = 0f;
+            float clusterAdvance = 0f;
+            bool hasAdvance = false;
 
-            while (g < glyphCount)
+            while (g < glyphCount && glyphInfos[g].Cluster == rawHbCluster)
             {
-                int nextRaw = (int)Math.Min((uint)segment.Length, glyphInfos[g].Cluster);
-                if (nextRaw != rawCluster)
+                if (glyphPositions[g].XAdvance > 0)
                 {
-                    break;
+                    hasAdvance = true;
+                    float rawAdv = glyphPositions[g].XAdvance * hbScaleX;
+                    if (!float.IsNaN(rawAdv) && !float.IsInfinity(rawAdv) && rawAdv > 0f)
+                    {
+                        clusterAdvance += rawAdv;
+                    }
                 }
 
-                float rawAdv = glyphPositions[g].XAdvance * hbScaleX;
-                if (float.IsNaN(rawAdv) || float.IsInfinity(rawAdv) || rawAdv < 0f)
-                {
-                    rawAdv = 0f;
-                }
-
-                float glyphStep = rawAdv;
-                if (hasLetterSpacing && g + 1 < glyphCount)
-                {
-                    glyphStep = Math.Max(0f, glyphStep + letterSpacing);
-                }
-
-                clusterWidth += glyphStep;
-                relX += glyphStep;
                 g++;
             }
 
-            rawClusters.Add(new VisualCluster(clusterStart, clusterStart, clusterStartX, clusterWidth));
+            if (hasAdvance)
+            {
+                lastAdvancingClusterIndex = rawClusterStarts.Count;
+            }
+
+            rawClusterStarts.Add(clusterStart);
+            rawClusterAdvances.Add(clusterAdvance);
+            rawClusterHasAdvance.Add(hasAdvance);
             uniqueStarts.Add(clusterStart);
         }
 
@@ -519,14 +846,25 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
         }
 
-        var resolved = new List<VisualCluster>(rawClusters.Count);
-        for (int i = 0; i < rawClusters.Count; i++)
+        // Pass 2: assign visual StartX and cell stride, adding letterSpacing ONLY between
+        // advancing clusters so zero-advance marks/control glyphs never inflate width or detach.
+        var resolved = new List<VisualCluster>(rawClusterStarts.Count);
+        float relX = 0f;
+        for (int i = 0; i < rawClusterStarts.Count; i++)
         {
-            VisualCluster c = rawClusters[i];
-            int pos = uniqueStarts.BinarySearch(0, uniqueCount, c.ClusterStart, Comparer<int>.Default);
+            int clusterStart = rawClusterStarts[i];
+            float advanceWidth = rawClusterAdvances[i];
+            bool applyTrailingSpacing = hasLetterSpacing && rawClusterHasAdvance[i] && i < lastAdvancingClusterIndex;
+            float cellWidth = applyTrailingSpacing
+                ? Math.Max(0f, advanceWidth + letterSpacing)
+                : advanceWidth;
+
+            int pos = uniqueStarts.BinarySearch(0, uniqueCount, clusterStart, Comparer<int>.Default);
             int rawEnd = (pos >= 0 && pos + 1 < uniqueCount) ? uniqueStarts[pos + 1] : segment.Length;
-            int clusterEnd = AlignToCodePointBoundary(segment, Math.Max(c.ClusterStart, rawEnd));
-            resolved.Add(new VisualCluster(c.ClusterStart, clusterEnd, c.StartX, c.Width));
+            int clusterEnd = AlignToCodePointBoundary(segment, Math.Max(clusterStart, rawEnd));
+
+            resolved.Add(new VisualCluster(clusterStart, clusterEnd, relX, advanceWidth, cellWidth));
+            relX += cellWidth;
         }
 
         clusters = resolved;
@@ -559,6 +897,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             float endX = c.StartX + c.Width;
             if (relX < endX || i == clusters.Count - 1)
             {
+                float hitSpan = Math.Min(c.AdvanceWidth, c.Width);
+
                 // Subdivide pure-ASCII multi-character ligatures (e.g. "fi", "->", "===") proportionally
                 // while keeping combining marks, Indic conjuncts, ZWJ emoji, and RTL clusters atomic.
                 if (!isRtl &&
@@ -566,14 +906,14 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                     IsPureAsciiSpan(segment, c.ClusterStart, c.ClusterEnd))
                 {
                     int charCount = c.ClusterEnd - c.ClusterStart;
-                    float fraction = c.Width > GeometryEpsilon
-                        ? MathHelper.Clamp((relX - c.StartX) / c.Width, 0f, 1f)
+                    float fraction = hitSpan > GeometryEpsilon
+                        ? MathHelper.Clamp((relX - c.StartX) / hitSpan, 0f, 1f)
                         : 0f;
                     int subOffset = (int)Math.Round(fraction * charCount, MidpointRounding.AwayFromZero);
                     return runStart + c.ClusterStart + MathHelper.Clamp(subOffset, 0, charCount);
                 }
 
-                bool isLeftHalf = relX < c.StartX + (c.Width * 0.5f);
+                bool isLeftHalf = relX < c.StartX + (hitSpan * 0.5f);
                 int offset = isRtl
                     ? (isLeftHalf ? c.ClusterEnd : c.ClusterStart)
                     : (isLeftHalf ? c.ClusterStart : c.ClusterEnd);
@@ -599,58 +939,10 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         return end > start;
     }
 
-    private static bool TryMeasureHarfBuzzWidth(
-        string text,
-        SKFont font,
-        float letterSpacing,
-        out float advanceWidth,
-        out int glyphCount)
-    {
-        advanceWidth = 0f;
-        glyphCount = 0;
-
-        if (!SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable || !SharedHitTestShapers.IsAvailable)
-        {
-            return false;
-        }
-
-        if (!SharedHitTestShapers.TryShapeUtf16(
-                text,
-                font,
-                out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
-                out HarfBuzzSharp.GlyphPosition[]? glyphPositions,
-                out _))
-        {
-            return false;
-        }
-
-        if (glyphInfos is null || glyphPositions is null || glyphInfos.Length == 0 || glyphInfos.Length != glyphPositions.Length)
-        {
-            return false;
-        }
-
-        glyphCount = glyphInfos.Length;
-        float fontScaleX = font.ScaleX != 0f ? font.ScaleX : 1f;
-        float hbScaleX = (font.Size * fontScaleX) / HarfBuzzFontSizeScale;
-        float total = 0f;
-
-        for (int i = 0; i < glyphCount; i++)
-        {
-            float adv = glyphPositions[i].XAdvance * hbScaleX;
-            if (!float.IsNaN(adv) && !float.IsInfinity(adv) && adv > 0f)
-            {
-                total += adv;
-            }
-        }
-
-        if (Math.Abs(letterSpacing) >= GeometryEpsilon && glyphCount > 1)
-        {
-            total += (glyphCount - 1) * letterSpacing;
-        }
-
-        advanceWidth = Math.Max(0f, total);
-        return true;
-    }
+    private static bool IsFiniteNonZeroLetterSpacing(float letterSpacing) =>
+        !float.IsNaN(letterSpacing) &&
+        !float.IsInfinity(letterSpacing) &&
+        Math.Abs(letterSpacing) >= GeometryEpsilon;
 
     internal static bool RequiresComplexShapingOrMarks(
         string text,
@@ -846,7 +1138,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         }
 
         float letterSpacing = style.LetterSpacing;
-        bool hasLetterSpacing = Math.Abs(letterSpacing) >= GeometryEpsilon;
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
 
         if (!TryGetFallbackRuns(line, primaryFont, style, out List<TextRun>? runs) || runs is null)
         {
@@ -862,7 +1154,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
 
             if (RequiresComplexShapingOrMarks(line, style) &&
-                TryMeasureHarfBuzzWidth(line, primaryFont, letterSpacing, out float shapedSpacedWidth, out _))
+                SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(line, primaryFont, out float shapedSpacedWidth, letterSpacing))
             {
                 return shapedSpacedWidth;
             }
@@ -898,8 +1190,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 else
                 {
                     if (RequiresComplexShapingOrMarks(segment, style) &&
-                        TryMeasureHarfBuzzWidth(segment, activeFont, letterSpacing, out float shapedSegmentSpaced, out int shapedGlyphCount) &&
-                        shapedGlyphCount > 0)
+                        SkiaHarfBuzzTextShaper.Shared.TryMeasureShapedWidth(segment, activeFont, out float shapedSegmentSpaced, letterSpacing))
                     {
                         totalWidth += shapedSegmentSpaced;
                     }
@@ -1852,17 +2143,19 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
     private readonly struct VisualCluster
     {
-        public VisualCluster(int clusterStart, int clusterEnd, float startX, float width)
+        public VisualCluster(int clusterStart, int clusterEnd, float startX, float advanceWidth, float width)
         {
             ClusterStart = clusterStart;
             ClusterEnd = clusterEnd;
             StartX = startX;
+            AdvanceWidth = advanceWidth;
             Width = width;
         }
 
         public int ClusterStart { get; }
         public int ClusterEnd { get; }
         public float StartX { get; }
+        public float AdvanceWidth { get; }
         public float Width { get; }
     }
 

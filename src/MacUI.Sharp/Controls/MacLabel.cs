@@ -100,7 +100,7 @@ public class MacLabel : MacElement
         }
     }
 
-    public MacVerticalAlignment VerticalAlignment
+    public new MacVerticalAlignment VerticalAlignment
     {
         get => _verticalAlignment;
         set

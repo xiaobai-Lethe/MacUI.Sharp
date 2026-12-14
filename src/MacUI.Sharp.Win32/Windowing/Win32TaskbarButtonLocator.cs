@@ -631,7 +631,7 @@ internal static class Win32TaskbarButtonLocator
             {
                 var info = new Win32Native.MONITORINFO
                 {
-                    cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.MONITORINFO))
+                    cbSize = (uint)Marshal.SizeOf<Win32Native.MONITORINFO>()
                 };
                 if (Win32Native.GetMonitorInfoW(hMon, ref info) &&
                     info.rcMonitor.Width > 0 &&

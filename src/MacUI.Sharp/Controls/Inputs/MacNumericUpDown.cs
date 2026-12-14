@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
@@ -14,7 +15,7 @@ namespace MacUI.Sharp.Controls;
 /// Supports direct numeric typing (digits, leading minus sign, decimal point), configurable prefix/suffix,
 /// Up/Down keyboard stepping, mouse-wheel stepping, press-and-hold stepper repetition, selection, and clipboard copy/paste.
 /// </summary>
-public class MacNumericUpDown : MacElement
+public class MacNumericUpDown : MacElement, IMacValidatable
 {
     private const float StepperGap = 4f;
     private const float FieldHorizontalPadding = 8f;
@@ -43,6 +44,7 @@ public class MacNumericUpDown : MacElement
     private bool _caretVisible = true;
 
     public event Action<double>? ValueChanged;
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacNumericUpDown(
         double value = 0.0,
@@ -222,16 +224,38 @@ public class MacNumericUpDown : MacElement
         }
     }
 
+    public Func<double, MacValidationResult>? Validator { get; set; }
+
     public MacValidationResult? Validation
     {
         get => _validation;
         set
         {
             if (Equals(_validation, value)) return;
+            MacValidationResult previousState = ValidationState;
             _validation = value;
             InvalidateMeasure();
             InvalidateVisual();
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
         }
+    }
+
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    public MacValidationResult Validate()
+    {
+        Func<double, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(_value) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
     }
 
     public string DisplayText => _prefix + (_isEditingText ? _editBuffer : FormatNumericValue(_value)) + _suffix;
@@ -360,6 +384,22 @@ public class MacNumericUpDown : MacElement
             _isSelectingWithPointer = false;
             e.Handled = true;
         }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _isSelectingWithPointer || _forwardedPressToStepper;
+        _isSelectingWithPointer = false;
+        if (_forwardedPressToStepper)
+        {
+            _forwardedPressToStepper = false;
+            _stepper.OnPointerCaptureLost();
+            _stepper.OnPointerReleased(new MacPointerEventArgs(new MacPoint(-1f, -1f), MacPointerButton.Left));
+        }
+
+        if (changed)
+            InvalidateVisual();
     }
 
     public override void OnScrollWheel(MacScrollEventArgs e)

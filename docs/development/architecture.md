@@ -1,6 +1,6 @@
 # MacUI.Sharp 架构设计指南
 
-本文介绍 **MacUI.Sharp（V0.4-RC）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译方案，以及仓库目录结构。
+本文介绍 **MacUI.Sharp（V0.5-RC）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译与 NativeAOT / Trimming 方案，以及仓库目录结构。
 
 ---
 
@@ -13,22 +13,22 @@ flowchart TB
     App["应用层 / 官方示例程序<br/>(MacUI.Sharp.Demo · 14 页 / 125 控件)"]
 
     subgraph Core["核心 UI 框架层 (MacUI.Sharp)"]
-        Controls["MacUI.Sharp.Controls<br/>125 个仿 macOS 控件"]
-        Layout["MacUI.Sharp.Layout &amp; Input &amp; Overlay<br/>Stack / Grid / Dock / SplitView / Scroll / PopupLayer / Focus / Pointer"]
-        Element["MacUI.Sharp.Core &amp; Binding &amp; Data<br/>MacElement 脏标志布局树 / 响应式绑定 / O(1) 虚拟化 / MacTextMetrics"]
+        Controls["MacUI.Sharp.Controls<br/>125 个仿 macOS 控件 + 342 矢量图标 (MacIconCatalog) + MacForm"]
+        Layout["MacUI.Sharp.Layout &amp; Input &amp; Overlay<br/>Stack / Grid / Dock / SplitView / Scroll / PopupLayer / IOsPopupWindow / DragDrop / Focus"]
+        Element["MacUI.Sharp.Core &amp; Binding &amp; Data<br/>MacElement 生命周期/RenderTransform/ZIndex / ICommand/MacBindingScope/INotifyDataErrorInfo / 虚拟化"]
         Design["MacUI.Sharp.Design / Theme / Animation / Localization<br/>OKLCH 色彩 / Classic &amp; Liquid Glass / 弹簧物理 / MacLocalization"]
-        Abs["MacUI.Sharp.Abstractions &amp; Primitives<br/>IMacCanvas / IMacTextMeasurer / IMacTrayIcon / MacGenieMeshCalculator / RenderBackend"]
+        Abs["MacUI.Sharp.Abstractions &amp; Primitives<br/>IMacCanvas / IMacTextMeasurer / IRichClipboard / IAdvancedWindowCapability / MacScreen / RenderBackend"]
         Graphics["MacUI.Sharp.Graphics<br/>RecordingCanvas (无头断言画布)"]
     end
 
     subgraph Skia["矢量与光栅渲染层 (MacUI.Sharp.Skia)"]
-        SkiaCanvas["SkiaMacCanvas &amp; SkiaTextMeasurer<br/>SquirclePathCache / FrostedGrainShaderCache / SkiaTypefaceCache / SkiaImageCache"]
-        SkiaHost["SkiaSurfaceHost &amp; MacGenieEffectRenderer &amp; SkiaSnapshotExporter<br/>GPU (GRContext) &amp; CPU 软件位图 / Genie 网格光栅化 / PNG 导出"]
+        SkiaCanvas["SkiaMacCanvas &amp; SkiaTextMeasurer<br/>SquirclePathCache / FrostedGrainShaderCache / SkiaTypefaceCache / SkiaImageCache / HarfBuzz"]
+        SkiaHost["SkiaSurfaceHost &amp; MacGenieEffectRenderer &amp; SkiaSnapshotExporter<br/>持久 GPU 离屏层 (GRContext) &amp; CPU 软件位图 / Genie 网格光栅化 / PNG 导出"]
     end
 
-    subgraph Platform["原生桌面宿主层"]
-        Win32["MacUI.Sharp.Win32<br/>无边框窗口 / Imm32 IME / Win32TrayIcon / Win32GenieAnimator<br/>ANGLE EGL(D3D11) → WGL → Vulkan → DIBSection"]
-        Linux["MacUI.Sharp.Linux<br/>X11 32-bit ARGB / XIM UTF-8 IME / LinuxTrayIcon / X11GenieAnimator<br/>EGL → GLX → Vulkan → XPutImage"]
+    subgraph Platform["原生桌面宿主层 (MacUI.Sharp.Desktop 一键聚合)"]
+        Win32["MacUI.Sharp.Win32<br/>无边框窗口 / Imm32 IME / OLE DragDrop / Win32TrayIcon / IOsPopupWindow / Win32GenieAnimator<br/>ANGLE EGL(D3D11) → WGL → Vulkan → DIBSection"]
+        Linux["MacUI.Sharp.Linux<br/>X11 &amp; 原生 Wayland (xdg_toplevel/wl_seat) / XDG Portal / Xdnd / XIM / LinuxTrayIcon / X11GenieAnimator<br/>WaylandEgl/Shm · EGL → GLX → Vulkan → XPutImage"]
     end
 
     App --> Controls
@@ -52,12 +52,13 @@ flowchart TB
 
 | 项目 | 程序集名 | 职责 | 项目依赖 | 主要 NuGet 依赖 |
 | :--- | :--- | :--- | :--- | :--- |
-| `src/MacUI.Sharp` | `MacUI.Sharp` | 几何原语、OKLCH 色彩、主题系统、多语言 `MacLocalization`、弹簧动画、脏标志可视化树、布局、输入路由、全部 **125 个控件**、`IMacTextMeasurer`、`MacGenieMeshCalculator` 与 `RecordingCanvas` | 无（纯托管零原生依赖） | `net48` 下仅编译期引用 `Microsoft.NETFramework.ReferenceAssemblies.net48` |
-| `src/MacUI.Sharp.Skia` | `MacUI.Sharp.Skia` | `IMacCanvas` 的 SkiaSharp 实现、`SkiaTextMeasurer`、`SquirclePathCache`、`FrostedGrainShaderCache`、`SkiaTypefaceCache`、`SkiaImageCache`、`MacGenieEffectRenderer`、GPU/CPU 离屏宿主与 PNG 快照导出 | `MacUI.Sharp` | `SkiaSharp 3.119.4` + Win32/Linux NativeAssets |
-| `src/MacUI.Sharp.Win32` | `MacUI.Sharp.Win32` | Windows 原生窗口循环（按需休眠）、`WM_NCCALCSIZE` / `WM_NCHITTEST` 无边框自绘、`Imm32` IME 候选跟随、`Win32TrayIcon`、`Win32GenieAnimator`、Per-Monitor V2 DPI、ANGLE/WGL/Vulkan/DIBSection 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives` |
-| `src/MacUI.Sharp.Linux` | `MacUI.Sharp.Linux` | Linux X11 原生事件循环（按需等待）、32 位 ARGB 视觉、`_MOTIF_WM_HINTS` / `_NET_WM_MOVERESIZE`、`XIM` UTF-8 IME、`LinuxTrayIcon`、`X11GenieAnimator`、EGL/GLX/Vulkan/XPutImage 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | 系统原生 `libX11` / `libEGL` / `libGL` |
-| `samples/MacUI.Sharp.Demo` | `MacUI.Sharp.Demo` | 14 页中英文交互式示例程序（展示全部 125 个控件，支持 `--lang`、`--genie`、`--screenshot-all` 与 `--screenshot-genie`） | 上述全部 4 个核心项目 | 继承自项目引用 |
-| `tests/MacUI.Sharp.Tests` | `MacUI.Sharp.Tests` | 覆盖 `.NET Framework 4.8` 及 `.NET 8–11` 的单元测试套件（2,330 项），涵盖色彩、排版、字体测量、脏标志布局、过渡动画、虚拟化、全部 125 个控件、Genie 网格计算、Skia 缓存与驱动降级策略 | 上述全部 4 个核心项目 | `xunit.v3.mtp-v1` (Microsoft Testing Platform) |
+| `src/MacUI.Sharp.Desktop` | `MacUI.Sharp.Desktop` | **一键桌面聚合包（Metapackage）**，将 Core、Skia 渲染API 与 Windows / Linux 桌面后端打包为单一入口，推荐桌面应用直接安装 | `MacUI.Sharp`, `MacUI.Sharp.Skia`, `MacUI.Sharp.Win32`, `MacUI.Sharp.Linux` | 传递聚合上述 4 个包 |
+| `src/MacUI.Sharp` | `MacUI.Sharp` | 几何原语、OKLCH 色彩、主题系统、多语言 `MacLocalization`、弹簧动画、脏标志可视化树（生命周期/`RenderTransform`/`ZIndex`）、布局、输入隧道/冒泡路由、`MacDragDropManager`、`IRichClipboard`、`MacScreen`、`IAdvancedWindowCapability`、`IOsPopupWindow`、**125 个控件**、**342 个内置矢量图标（`MacIconGlyph` / `MacIconCatalog`）**、完整 `ICommand` / `INotifyDataErrorInfo` / `MacForm` 与 `RecordingCanvas` | 无（纯托管零原生依赖） | `net48` 下仅编译期引用 `Microsoft.NETFramework.ReferenceAssemblies.net48` |
+| `src/MacUI.Sharp.Skia` | `MacUI.Sharp.Skia` | `IMacCanvas` 的 SkiaSharp 渲染API实现、`SkiaTextMeasurer`、HarfBuzz 复杂塑形、`SquirclePathCache`、`FrostedGrainShaderCache`、`SkiaTypefaceCache`、`SkiaImageCache`、`MacGenieEffectRenderer`、持久 GPU 离屏宿主与 PNG 快照导出 | `MacUI.Sharp` | `SkiaSharp` + `SkiaSharp.HarfBuzz` + Win32/Linux NativeAssets |
+| `src/MacUI.Sharp.Win32` | `MacUI.Sharp.Win32` | Windows 原生窗口循环（按需休眠）、`WM_NCCALCSIZE` / `WM_NCHITTEST` 无边框自绘、`Imm32` IME 候选跟随、AOT OLE `IDropTarget`/`DoDragDrop`、`IRichClipboard`、`IAdvancedWindowCapability`、`IOsPopupWindow`、`Win32TrayIcon`、`Win32GenieAnimator`、Per-Monitor V2 DPI、ANGLE/WGL/Vulkan/DIBSection 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives` |
+| `src/MacUI.Sharp.Linux` | `MacUI.Sharp.Linux` | Linux X11 与真实原生 Wayland（`wl_compositor`/`xdg_toplevel`/`wl_shm`/`wl_egl_window`/`wl_seat`）事件循环、XDG Desktop Portal 文件框、实时 Xdnd 拖拽、XEmbed/SNI `LinuxTrayIcon`、`XIM` UTF-8 IME、`X11GenieAnimator`、WaylandEgl/Shm 与 EGL/GLX/Vulkan/XPutImage 呈现器 | `MacUI.Sharp`, `MacUI.Sharp.Skia` | 系统原生 `libX11` / `libwayland-client` / `libEGL` / `libGL` |
+| `samples/MacUI.Sharp.Demo` | `MacUI.Sharp.Demo` | 14 页中英文交互式示例程序（展示全部 125 个控件与 342 图标，支持 `--lang`、`--genie`、`--screenshot-all` 与 `--screenshot-genie`） | 上述核心项目 | 继承自项目引用 |
+| `tests/MacUI.Sharp.Tests` | `MacUI.Sharp.Tests` | 覆盖 `.NET Framework 4.8` 及 `.NET 8–11` 全 5 个目标框架的自动化单元测试套件，涵盖色彩、排版、字体测量、脏标志布局、变换与命中、过渡动画、虚拟化、全部 125 个控件、图标库、拖拽与表单校验、Genie 网格、Skia 缓存与平台回归 | 上述核心项目 | `xunit.v3.mtp-v1` (Microsoft Testing Platform) |
 
 ---
 
@@ -81,11 +82,14 @@ flowchart LR
    - `Measure(MacSize availableSize)`：当 `!IsMeasureDirty && _hasMeasured && ApproximatelySize(_lastMeasureAvailable, availableSize)` 时直接 O(1) 返回缓存的 `DesiredSize`，跳过整个子树的重复测量；否则扣除 `Margin`、应用显式 `Width/Height/Min/Max` 约束后调用 `MeasureOverride`，并自动置位 `IsArrangeDirty = true`。
    - `Arrange(MacRect finalRect)`：当 `!IsArrangeDirty && _hasArranged && ApproximatelyRect(_lastArrangeRect, finalRect)` 时直接短路跳过，否则调用 `ArrangeOverride` 更新最终 `Bounds`。
    - 调用 `InvalidateMeasure()` / `InvalidateArrange()` 会精确沿祖先链传播脏标志至 `MacWindowRoot`，保证仅受影响的分支重新布局。
-3. **命中测试、输入路由与 IME 光标同步**：
-   - `HitTest(MacPoint point)` 按逆序（从最顶层 Z-Order 到最底层）遍历 `Children`，尊重 `IsVisible` 与 `IsHitTestVisible` 标志；`MacPopupLayer` 浮层与 `MacAlertDialog` / `MacSheet` 模态遮罩自然拦截底层交互。
-   - `PointerRouter` 统一管理指针悬停（`PointerEntered` / `PointerExited`）、按下捕获（Pointer Capture，保证拖动滑块或分割条移出控件区域时不丢失事件）以及光标形态（`MacCursorType`）向上传播至 `IPlatformWindow.SetCursor`。
-   - `FocusManager` 维护可聚焦控件集合与 `Tab` / `Shift+Tab` 键盘焦点循环，驱动 3pt OKLCH 焦点环（`FocusRingColor`），并在焦点或文本光标变更时通过 `MacWindowRoot.SyncImeCaretRect()` 调用 `IPlatformWindow.SetImeCaretRect(...)` 实时同步系统 IME 输入法候选窗位置。
-4. **事件驱动按需唤醒（`RenderOnDemand`）、脏区局部重绘与子树裁剪**：
+3. **视觉树生命周期、对齐 / `ZIndex` 与 2D `RenderTransform`**：
+   - `MacElement` 提供 `AttachedToVisualTree` / `DetachedFromVisualTree` 生命周期回调与事件，并在布局阶段支持水平/垂直对齐（`HorizontalAlignment` / `VerticalAlignment`）；
+   - 渲染与命中测试均遵循 `ZIndex` 层级排序，并对设置了 2D `RenderTransform` 的节点自动执行正向变换绘制与逆矩阵精确命中换算。
+4. **命中测试、输入路由（含隧道/冒泡）、Popup 焦点闭环与 IME 光标同步**：
+   - `HitTest(MacPoint point)` 按 `ZIndex` 与逆序遍历 `Children`，尊重 `IsVisible`、`IsHitTestVisible` 与 2D 逆变换；`MacPopupLayer`、独立 OS 顶层弹窗（`IOsPopupWindow`）与 `MacAlertDialog` / `MacSheet` 模态遮罩自然拦截底层交互，并在关闭 Popup 后自动恢复打开前的键盘焦点。
+   - `PointerRouter` 统一管理指针悬停（`PointerEntered` / `PointerExited`）、按下捕获与丢失恢复（`OnPointerCaptureLost`）、应用内拖拽（`MacDragDropManager`）以及光标形态（`MacCursorType`）向上传播至 `IPlatformWindow.SetCursor`。
+   - `FocusManager` 维护可聚焦控件集合、键盘事件隧道与冒泡路由（`OnPreviewKeyDown` → `OnKeyDown`）及 `Tab` / `Shift+Tab` 焦点循环，配合 `MacScrollViewer.ScrollIntoView` 自动滚入可视区，并在焦点或文本光标变更时通过 `MacWindowRoot.SyncImeCaretRect()` 实时同步系统 IME 输入法候选窗位置。
+5. **事件驱动按需唤醒（`RenderOnDemand`）、脏区局部重绘与子树裁剪**：
    - `MacPlatformOptions.RenderOnDemand` 默认启用（`true`）。除了 `MacWindowRoot.HasPendingRender` 外，元素树还通过零分配的 **`MacElement.GetNextAnimationWakeDelaySeconds()`** 向平台宿主精确汇报下次唤醒延迟：`0.0` 表示连续满帧动画（如页面过渡、弹簧拖动、平滑滚动），正秒数表示低频事件唤醒（如 `530 ms` 光标闪烁、`12 Hz` 旋转加载环或 Toast 倒计时），`null` 表示完全静止。
    - 当全部节点均静止且无视觉脏区时，宿主平台停止无效重绘并进入内核级阻塞休眠（Win32 `MsgWaitForMultipleObjects` / Linux `TryWaitForDisplayEvent`），待机 CPU 与 GPU 占用趋近于 0%；即便在 `MacFrameRateLimitMode.Unlimited` 解锁动画帧率模式下，静止画面依然立刻回落至 0 FPS 休眠。
    - 绘制时，`MacDirtyRectTracker` 将局部脏矩形合并，配合 `SkiaSurfaceHost` 的**持久 GPU 离屏保留层（Retained GPU Offscreen Layer）**完成无闪烁局部重绘；`MacRenderCullContext` 自动裁剪与脏区或滚屏视口不相交的视觉子树，并在每帧末零分配更新 **`MacWindowRoot.Telemetry`**（`MacFrameTelemetry`）。
@@ -143,7 +147,7 @@ MacUI.Sharp 面向桌面端使用，支持 `.NET Framework 4.8` 及 `.NET 8–11
 <MacUITargetFrameworks>net48;net8.0;net9.0;net10.0;net11.0</MacUITargetFrameworks>
 ```
 
-通过 `Directory.Build.props` 统一启用 `<LangVersion>latest</LangVersion>`、`<Nullable>enable</Nullable>`、`<ImplicitUsings>enable</ImplicitUsings>` 和 `<Deterministic>true</Deterministic>`，同时使用以下兼容层保证单一代码库在全部 5 个 TFM 上零分叉编译：
+通过 `Directory.Build.props` 统一启用 `<LangVersion>latest</LangVersion>`、`<Nullable>enable</Nullable>`、`<ImplicitUsings>enable</ImplicitUsings>` 和 `<Deterministic>true</Deterministic>`；在 `.NET 8–11` 目标框架下全面开启 `<IsAotCompatible>true</IsAotCompatible>`、`<IsTrimmable>true</IsTrimmable>` 与 SourceLink 源码调试支持，同时使用以下兼容层保证单一代码库在全部 5 个 TFM 上零分叉编译：
 
 | 兼容机制 | 所在文件 / 配置 | 解决的问题 |
 | :--- | :--- | :--- |
@@ -192,13 +196,14 @@ MacUI.Sharp/
 │   │   ├── Primitives/            # MacPoint, MacSize, MacRect, MacThickness, MacCornerRadius, MacColor, Brush, Shadow, MacImageSource
 │   │   ├── Text/                  # MacTextSelection, MacUndoRedoStack<T>
 │   │   └── Theme/                 # MacTheme, MacSystemColors, MacTypography, ControlSizeMetrics
-│   ├── MacUI.Sharp.Skia/          # SkiaMacCanvas, SkiaTextMeasurer, SkiaResourceCaches (SquirclePathCache/FrostedGrainShaderCache), MacGenieEffectRenderer, SkiaSnapshotExporter
-│   ├── MacUI.Sharp.Win32/         # Win32 宿主、Imm32 IME、Win32TrayIcon、Win32GenieAnimator 与 ANGLE/WGL/Vulkan/DIBSection 呈现器
-│   └── MacUI.Sharp.Linux/         # Linux X11 宿主、XIM IME、LinuxTrayIcon、X11GenieAnimator 与 EGL/GLX/Vulkan/XPutImage 呈现器
+│   ├── MacUI.Sharp.Desktop/       # 一键桌面聚合包（Metapackage：聚合 Core + Skia + Win32 + Linux）
+│   ├── MacUI.Sharp.Skia/          # SkiaMacCanvas, SkiaTextMeasurer, HarfBuzz, SkiaResourceCaches, MacGenieEffectRenderer, SkiaSnapshotExporter
+│   ├── MacUI.Sharp.Win32/         # Win32 宿主、Imm32 IME、OLE 拖拽、Win32TrayIcon、IOsPopupWindow、Win32GenieAnimator 与 ANGLE/WGL/Vulkan/DIBSection 呈现器
+│   └── MacUI.Sharp.Linux/         # Linux X11 & 原生 Wayland 宿主、XDG Portal、Xdnd、XIM IME、LinuxTrayIcon、X11GenieAnimator 与呈现器
 ├── samples/
-│   └── MacUI.Sharp.Demo/          # 14 页中英文示例程序（125 控件 + Genie/Retina 截图导出）
+│   └── MacUI.Sharp.Demo/          # 14 页中英文示例程序（125 控件 + 342 矢量图标 + Genie/Retina 截图导出）
 ├── tests/
-│   └── MacUI.Sharp.Tests/         # xUnit v3 单元测试套件（支持 net48 及 net8.0–11.0，2,215 项测试）
+│   └── MacUI.Sharp.Tests/         # xUnit v3 自动化单元测试套件（覆盖 net48 及 net8.0–11.0 全部 5 个目标框架）
 └── docs/
     ├── development/               # 架构设计、平台后端、自定义控件开发指南
     ├── usage/                     # 快速上手、统一快捷封装、125 控件百科、专业控件与 Genie、主题与 Liquid Glass、企业级数据与图表

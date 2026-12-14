@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. V0.4-RC or v0.4.0-rc.1)"
+        description: "Release tag to build and publish (e.g. V0.5-RC or v0.5.0-rc.1)"
         required: true
         type: string
 
@@ -44,7 +44,7 @@ jobs:
             $tag = "${{ github.ref_name }}".Trim()
           }
           if (-not $tag.StartsWith("v", [System.StringComparison]::OrdinalIgnoreCase)) {
-            Write-Error "Release tag '$tag' must start with 'v' or 'V' (e.g. V0.4-RC or v0.4.0-rc.1)."
+            Write-Error "Release tag '$tag' must start with 'v' or 'V' (e.g. V0.5-RC or v0.5.0-rc.1)."
             exit 1
           }
 
@@ -61,7 +61,7 @@ jobs:
           if ($core -match '^\d+\.\d+$') {
             $core = "$core.0"
           } elseif ($core -notmatch '^\d+\.\d+\.\d+$') {
-            Write-Error "Release tag '$tag' does not have a valid semantic version core (e.g. V0.4-RC, v0.4.0-rc.1, or v1.0.0)."
+            Write-Error "Release tag '$tag' does not have a valid semantic version core (e.g. V0.5-RC, v0.5.0-rc.1, or v1.0.0)."
             exit 1
           }
 
@@ -139,20 +139,21 @@ jobs:
         shell: pwsh
         run: dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build
 
-      - name: Pack all 5 NuGet packages (.nupkg & .snupkg)
+      - name: Pack all 6 NuGet packages (.nupkg & .snupkg)
         shell: pwsh
         run: |
           $projects = @(
             "src/MacUI.Sharp/MacUI.Sharp.csproj",
             "src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj",
             "src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj",
-            "src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj"
+            "src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj",
+            "src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj"
           )
           foreach ($proj in $projects) {
-            dotnet pack $proj -c Release --no-build -p:Version=${{ needs.prepare.outputs.version }} -o ./nupkgs
+            dotnet pack $proj -c Release --no-build -p:TreatWarningsAsErrors=true -p:Version=${{ needs.prepare.outputs.version }} -o ./nupkgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:Version=${{ needs.prepare.outputs.version }} -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -p:Version=${{ needs.prepare.outputs.version }} -o ./nupkgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem ./nupkgs
 
@@ -255,6 +256,7 @@ jobs:
             Compress-Archive -Path (Join-Path $pubDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
 
             dotnet pack samples/MacUI.Sharp.Demo.Package/MacUI.Sharp.Demo.Package.csproj -c Release `
+              -p:TreatWarningsAsErrors=true `
               -p:Version=$version `
               -p:DemoTargetFramework=$tfm `
               -p:DemoPackageSuffix=$suffix `
@@ -343,10 +345,11 @@ jobs:
             src/MacUI.Sharp/MacUI.Sharp.csproj \
             src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj \
             src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj \
-            src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj; do
-            dotnet pack "$proj" -c Release --no-build -p:Version="$VERSION" -o ./nupkgs
+            src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj \
+            src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj; do
+            dotnet pack "$proj" -c Release --no-build -p:TreatWarningsAsErrors=true -p:Version="$VERSION" -o ./nupkgs
           done
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:Version="$VERSION" -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -p:Version="$VERSION" -o ./nupkgs
 
           local_feed="$(cd ./nupkgs && pwd)"
           pkg_path="$(ls -1 "$local_feed"/MacUI.Sharp.Templates.*.nupkg | head -n 1)"
@@ -550,10 +553,16 @@ jobs:
             "### NuGet 安装 / 升级（$bt$version$bt）",
             "",
             "${fence}bash",
+            "# 推荐：一键安装全套核心、Skia 渲染API 与 Windows / Linux 桌面后端",
+            "dotnet add package MacUI.Sharp.Desktop --version $version",
+            "",
+            "# 或按需单独安装各模块包：",
             "dotnet add package MacUI.Sharp --version $version",
             "dotnet add package MacUI.Sharp.Skia --version $version",
             "dotnet add package MacUI.Sharp.Win32 --version $version",
             "dotnet add package MacUI.Sharp.Linux --version $version",
+            "",
+            "# 官方 dotnet new 项目模板（macui-app / macui-mvvm）：",
             "dotnet new install MacUI.Sharp.Templates::$version",
             $fence,
             "",
@@ -675,6 +684,7 @@ jobs:
             "nupkgs/MacUI.Sharp.Skia.$version.nupkg",
             "nupkgs/MacUI.Sharp.Win32.$version.nupkg",
             "nupkgs/MacUI.Sharp.Linux.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Desktop.$version.nupkg",
             "nupkgs/MacUI.Sharp.Templates.$version.nupkg"
           )
           foreach ($pkg in $packages) {

@@ -226,8 +226,23 @@ public class MacScrollBar : MacElement
         if (_isDragging)
         {
             _isDragging = false;
+            _dragStartAxis = 0f;
+            _dragStartOffset = 0f;
             _idleTimer = 0d;
             e.Handled = true;
+            InvalidateVisual();
+        }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_isDragging)
+        {
+            _isDragging = false;
+            _dragStartAxis = 0f;
+            _dragStartOffset = 0f;
+            _idleTimer = 0d;
             InvalidateVisual();
         }
     }

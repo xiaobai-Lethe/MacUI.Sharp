@@ -184,16 +184,22 @@ internal static class MacInputHelpers
             return 0f;
 
         int len = Math.Min(charIndex, line.Length);
+        if (len > 0 && len < line.Length && char.IsHighSurrogate(line[len - 1]) && char.IsLowSurrogate(line[len]))
+            len--;
+
+        if (len <= 0)
+            return 0f;
+
         MacTextStyle singleLine = style with
         {
             WordWrap = false,
             Trimming = MacTextTrimming.None
         };
 
-        float width = canvas.MeasureText(line.Substring(0, len), singleLine).Width;
-        if (len < line.Length && Math.Abs(style.LetterSpacing) >= 0.001f)
-            width += style.LetterSpacing;
+        if (MacTextMetrics.CustomMeasurer != null)
+            return Math.Max(0f, MacTextMetrics.MeasurePrefixWidth(line, len, singleLine));
 
+        float width = canvas.MeasureText(line.Substring(0, len), singleLine).Width;
         return Math.Max(0f, width);
     }
 
@@ -337,42 +343,168 @@ internal static class MacInputHelpers
         MacTextStyle style,
         List<MacTextLineSpan> output)
     {
+        MacTextStyle singleLineStyle = style with
+        {
+            WordWrap = false,
+            Trimming = MacTextTrimming.None
+        };
+
+        bool monotonicSpacing = style.LetterSpacing >= 0f;
         int cursor = paraStart;
         bool isFirst = true;
 
         while (cursor < paraEnd)
         {
-            float lineWidth = 0f;
-            int lastBreakOpportunity = -1;
-            int idx = cursor;
-
-            while (idx < paraEnd)
+            int remainingLen = paraEnd - cursor;
+            if (MacTextMetrics.MeasureSingleLineWidth(text.Substring(cursor, remainingLen), singleLineStyle) <= maxWidth)
             {
-                char ch = text[idx];
-                float advance = MacTextMetrics.EstimateCharWidth(ch, style.FontSize, style.Weight) +
-                                (idx > cursor ? style.LetterSpacing : 0f);
-
-                if (idx > cursor && lineWidth + advance > maxWidth)
-                    break;
-
-                lineWidth += advance;
-                idx++;
-
-                if (ch == ' ' || ch == '\t' || ch == '-')
-                    lastBreakOpportunity = idx;
-            }
-
-            if (idx >= paraEnd)
-            {
-                output.Add(new MacTextLineSpan(logicalIndex, cursor, paraEnd - cursor, isFirst));
+                output.Add(new MacTextLineSpan(logicalIndex, cursor, remainingLen, isFirst));
                 break;
             }
 
-            int splitAt = lastBreakOpportunity > cursor ? lastBreakOpportunity : Math.Max(cursor + 1, idx);
+            int fitEnd = FindMaxFittingCodePointEnd(text, cursor, paraEnd, maxWidth, singleLineStyle, monotonicSpacing);
+            int lastBreakOpportunity = FindLastBreakOpportunity(text, cursor, fitEnd);
+            int splitAt = lastBreakOpportunity > cursor ? lastBreakOpportunity : fitEnd;
+
             output.Add(new MacTextLineSpan(logicalIndex, cursor, splitAt - cursor, isFirst));
             cursor = splitAt;
             isFirst = false;
         }
+    }
+
+    private static int StepNextCodePointWithin(string text, int index, int limit)
+    {
+        if (index >= limit)
+            return limit;
+
+        int next = StepNextCodePoint(text, index);
+        return next <= limit ? next : limit;
+    }
+
+    private static int FindMaxFittingCodePointEnd(
+        string text,
+        int cursor,
+        int paraEnd,
+        float maxWidth,
+        MacTextStyle singleLineStyle,
+        bool allowBinarySearch)
+    {
+        int firstEnd = StepNextCodePointWithin(text, cursor, paraEnd);
+        if (firstEnd >= paraEnd)
+            return paraEnd;
+
+        if (MacTextMetrics.MeasureSingleLineWidth(text.Substring(cursor, firstEnd - cursor), singleLineStyle) > maxWidth)
+            return firstEnd;
+
+        if (!allowBinarySearch)
+        {
+            int lastFit = firstEnd;
+            int idx = firstEnd;
+            while (idx < paraEnd)
+            {
+                int nextIdx = StepNextCodePointWithin(text, idx, paraEnd);
+                float w = MacTextMetrics.MeasureSingleLineWidth(text.Substring(cursor, nextIdx - cursor), singleLineStyle);
+                if (w > maxWidth)
+                    break;
+                lastFit = nextIdx;
+                idx = nextIdx;
+            }
+
+            return lastFit;
+        }
+
+        // Exponential gallop followed by code-point-aligned binary search keeps real-font wrapping O(log N)
+        // per wrapped line while guaranteeing UTF-16 surrogate pairs (Emoji / CJK Extension-B) are never split.
+        int low = firstEnd;
+        int high = paraEnd;
+        int stepChars = 8;
+
+        while (true)
+        {
+            int probe = low + stepChars;
+            if (probe >= paraEnd)
+            {
+                high = paraEnd;
+                break;
+            }
+
+            if (probe > cursor && char.IsHighSurrogate(text[probe - 1]) && char.IsLowSurrogate(text[probe]))
+                probe++;
+
+            if (probe >= paraEnd)
+            {
+                high = paraEnd;
+                break;
+            }
+
+            float probeW = MacTextMetrics.MeasureSingleLineWidth(text.Substring(cursor, probe - cursor), singleLineStyle);
+            if (probeW <= maxWidth)
+            {
+                low = probe;
+                int remaining = paraEnd - low;
+                stepChars = stepChars >= remaining / 2 ? remaining : stepChars * 2;
+            }
+            else
+            {
+                high = probe;
+                break;
+            }
+        }
+
+        while (true)
+        {
+            int nextLow = StepNextCodePointWithin(text, low, paraEnd);
+            if (nextLow >= high)
+                break;
+
+            int mid = low + (high - low) / 2;
+            if (mid > cursor && mid < paraEnd && char.IsHighSurrogate(text[mid - 1]) && char.IsLowSurrogate(text[mid]))
+            {
+                mid = mid + 1 < high ? mid + 1 : mid - 1;
+            }
+
+            if (mid <= low)
+                mid = nextLow;
+            if (mid >= high)
+                break;
+
+            float midW = MacTextMetrics.MeasureSingleLineWidth(text.Substring(cursor, mid - cursor), singleLineStyle);
+            if (midW <= maxWidth)
+                low = mid;
+            else
+                high = mid;
+        }
+
+        return low;
+    }
+
+    private static int FindLastBreakOpportunity(string text, int cursor, int fitEnd)
+    {
+        int lastBreak = -1;
+        int scan = cursor;
+
+        while (scan < fitEnd)
+        {
+            int nextScan = StepNextCodePointWithin(text, scan, fitEnd);
+            char ch = text[scan];
+
+            if (ch == ' ' || ch == '\t' || ch == '-')
+            {
+                lastBreak = nextScan;
+            }
+            else if (ch >= 0x2E80 || (nextScan - scan) == 2)
+            {
+                lastBreak = nextScan;
+            }
+            else if (nextScan < fitEnd && (text[nextScan] >= 0x2E80 || char.IsHighSurrogate(text[nextScan])))
+            {
+                lastBreak = nextScan;
+            }
+
+            scan = nextScan;
+        }
+
+        return lastBreak;
     }
 
     public static void DrawValidationCaption(

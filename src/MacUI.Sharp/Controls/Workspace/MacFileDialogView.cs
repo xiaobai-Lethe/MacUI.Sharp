@@ -550,6 +550,7 @@ public sealed class MacFileDialogView : MacElement
     private float _scrollOffsetY;
     private float _maxScrollOffsetY;
     private bool _suppressFieldSync;
+    private bool _suppressChildLayoutInvalidation;
     private bool _hasInitializedDirectory;
 
     // Layout rects
@@ -1537,9 +1538,8 @@ public sealed class MacFileDialogView : MacElement
             _scrollBar.Offset = _scrollOffsetY;
             _scrollBar.WakeOverlay();
             InvalidateVisual();
+            e.Handled = true;
         }
-
-        e.Handled = true;
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
@@ -1605,98 +1605,145 @@ public sealed class MacFileDialogView : MacElement
         return new MacSize(w, h);
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
-        SyncLocalizedChrome();
-        MacRect inner = bounds.Deflate(Padding);
-        if (inner.IsEmpty)
-            return;
-
-        float footerH = _mode == MacFileDialogMode.SaveFile ? SaveFooterHeight : OpenFooterHeight;
-        _toolbarRect = new MacRect(inner.X, inner.Y, inner.Width, Math.Min(ToolbarHeight, inner.Height));
-        _footerRect = new MacRect(inner.X, Math.Max(_toolbarRect.Bottom, inner.Bottom - footerH), inner.Width, Math.Min(footerH, Math.Max(0f, inner.Bottom - _toolbarRect.Bottom)));
-
-        // Arrange top toolbar: Back + Up + Breadcrumb + SearchField
-        float toolCenterY = _toolbarRect.CenterY;
-        float btnSize = 26f;
-        float cursorX = _toolbarRect.X + 12f;
-
-        _backButton.Arrange(new MacRect(cursorX, toolCenterY - btnSize * 0.5f, btnSize, btnSize));
-        cursorX += btnSize + 6f;
-
-        _upButtonRect = new MacRect(cursorX, toolCenterY - btnSize * 0.5f, btnSize, btnSize);
-        cursorX += btnSize + 10f;
-
-        float searchW = MathHelper.Clamp(_toolbarRect.Width * 0.25f, 120f, 196f);
-        float searchH = 24f;
-        MacRect searchRect = new(_toolbarRect.Right - 12f - searchW, toolCenterY - searchH * 0.5f, searchW, searchH);
-        _searchField.Arrange(searchRect);
-
-        float crumbW = Math.Max(60f, searchRect.Left - 10f - cursorX);
-        float crumbH = 28f;
-        _breadcrumb.Arrange(new MacRect(cursorX, toolCenterY - crumbH * 0.5f, crumbW, crumbH));
-
-        // Body split: Frosted Favorites sidebar + Finder file list
-        float bodyTop = _toolbarRect.Bottom + 1f;
-        float bodyH = Math.Max(0f, _footerRect.Top - 1f - bodyTop);
-        float sideW = Math.Min(SidebarWidth, inner.Width * 0.34f);
-
-        _sidebarRect = new MacRect(inner.X, bodyTop, sideW, bodyH);
-        _listPaneRect = new MacRect(_sidebarRect.Right + 1f, bodyTop, Math.Max(0f, inner.Right - (_sidebarRect.Right + 1f)), bodyH);
-
-        // Compute favorite sidebar item rects
-        _favoriteRects.Clear();
-        IReadOnlyList<(string Name, string Path, MacIconGlyph Icon)> favs = _fileSystem.GetFavoriteLocations();
-        float favY = _sidebarRect.Top + 32f;
-        for (int i = 0; i < favs.Count; i++)
+        _suppressChildLayoutInvalidation = true;
+        try
         {
-            if (favY + FavoriteRowHeight > _sidebarRect.Bottom - 6f)
-                break;
+            SyncLocalizedChrome();
+            MacRect inner = bounds.Deflate(Padding);
+            if (inner.IsEmpty)
+                return;
 
-            MacRect rect = new(_sidebarRect.X + 8f, favY, Math.Max(0f, _sidebarRect.Width - 16f), FavoriteRowHeight);
-            _favoriteRects.Add((favs[i].Name, favs[i].Path, favs[i].Icon, rect));
-            favY += FavoriteRowHeight + 2f;
+            float footerH = _mode == MacFileDialogMode.SaveFile ? SaveFooterHeight : OpenFooterHeight;
+            _toolbarRect = new MacRect(inner.X, inner.Y, inner.Width, Math.Min(ToolbarHeight, inner.Height));
+            _footerRect = new MacRect(inner.X, Math.Max(_toolbarRect.Bottom, inner.Bottom - footerH), inner.Width, Math.Min(footerH, Math.Max(0f, inner.Bottom - _toolbarRect.Bottom)));
+
+            // Arrange top toolbar: Back + Up + Breadcrumb + SearchField
+            float toolCenterY = _toolbarRect.CenterY;
+            float btnSize = 26f;
+            float cursorX = _toolbarRect.X + 12f;
+
+            MacRect backRect = new(cursorX, toolCenterY - btnSize * 0.5f, btnSize, btnSize);
+            if (_backButton.IsVisible && _backButton.IsMeasureDirty)
+                _backButton.Measure(backRect.Size);
+            _backButton.Arrange(backRect);
+            cursorX += btnSize + 6f;
+
+            _upButtonRect = new MacRect(cursorX, toolCenterY - btnSize * 0.5f, btnSize, btnSize);
+            cursorX += btnSize + 10f;
+
+            float searchW = MathHelper.Clamp(_toolbarRect.Width * 0.25f, 120f, 196f);
+            float searchH = 24f;
+            MacRect searchRect = new(_toolbarRect.Right - 12f - searchW, toolCenterY - searchH * 0.5f, searchW, searchH);
+            if (_searchField.IsVisible && _searchField.IsMeasureDirty)
+                _searchField.Measure(searchRect.Size);
+            _searchField.Arrange(searchRect);
+
+            float crumbW = Math.Max(60f, searchRect.Left - 10f - cursorX);
+            float crumbH = 28f;
+            MacRect crumbRect = new(cursorX, toolCenterY - crumbH * 0.5f, crumbW, crumbH);
+            if (_breadcrumb.IsVisible && _breadcrumb.IsMeasureDirty)
+                _breadcrumb.Measure(crumbRect.Size);
+            _breadcrumb.Arrange(crumbRect);
+
+            // Body split: Frosted Favorites sidebar + Finder file list
+            float bodyTop = _toolbarRect.Bottom + 1f;
+            float bodyH = Math.Max(0f, _footerRect.Top - 1f - bodyTop);
+            float sideW = Math.Min(SidebarWidth, inner.Width * 0.34f);
+
+            _sidebarRect = new MacRect(inner.X, bodyTop, sideW, bodyH);
+            _listPaneRect = new MacRect(_sidebarRect.Right + 1f, bodyTop, Math.Max(0f, inner.Right - (_sidebarRect.Right + 1f)), bodyH);
+
+            // Compute favorite sidebar item rects
+            _favoriteRects.Clear();
+            IReadOnlyList<(string Name, string Path, MacIconGlyph Icon)> favs = _fileSystem.GetFavoriteLocations();
+            float favY = _sidebarRect.Top + 32f;
+            for (int i = 0; i < favs.Count; i++)
+            {
+                if (favY + FavoriteRowHeight > _sidebarRect.Bottom - 6f)
+                    break;
+
+                MacRect rect = new(_sidebarRect.X + 8f, favY, Math.Max(0f, _sidebarRect.Width - 16f), FavoriteRowHeight);
+                _favoriteRects.Add((favs[i].Name, favs[i].Path, favs[i].Icon, rect));
+                favY += FavoriteRowHeight + 2f;
+            }
+
+            // File list column header + viewport
+            float colH = Math.Min(ColumnHeaderHeight, _listPaneRect.Height);
+            _columnHeaderRect = new MacRect(_listPaneRect.X, _listPaneRect.Y, _listPaneRect.Width, colH);
+            _listViewportRect = new MacRect(
+                _listPaneRect.X,
+                _columnHeaderRect.Bottom + 1f,
+                _listPaneRect.Width,
+                Math.Max(0f, _listPaneRect.Bottom - (_columnHeaderRect.Bottom + 1f)));
+
+            ComputeColumnWidths(_listPaneRect.Width);
+            UpdateScrollMetrics();
+
+            MacRect barRect = new(
+                _listViewportRect.Right - 11f,
+                _listViewportRect.Top + 2f,
+                10f,
+                Math.Max(0f, _listViewportRect.Height - 4f));
+            if (_scrollBar.IsVisible && _scrollBar.IsMeasureDirty)
+                _scrollBar.Measure(barRect.Size);
+            _scrollBar.Arrange(barRect);
+
+            // Arrange footer: Save As filename row (in SaveFile mode) + Cancel / Primary buttons
+            if (_mode == MacFileDialogMode.SaveFile)
+            {
+                float saveRowY = _footerRect.Top + 10f;
+                float labelW = 68f;
+                _saveLabelRect = new MacRect(_footerRect.X + 16f, saveRowY, labelW, 28f);
+                float fieldX = _saveLabelRect.Right + 8f;
+                float fieldW = Math.Max(100f, _footerRect.Right - 16f - fieldX);
+                MacRect fieldRect = new(fieldX, saveRowY, fieldW, 28f);
+                if (_fileNameField.IsVisible && _fileNameField.IsMeasureDirty)
+                    _fileNameField.Measure(fieldRect.Size);
+                _fileNameField.Arrange(fieldRect);
+            }
+            else
+            {
+                _saveLabelRect = MacRect.Empty;
+            }
+
+            float actionRowY = _footerRect.Bottom - 12f - 28f;
+            if (_confirmButton.IsVisible && _confirmButton.IsMeasureDirty)
+                _confirmButton.Measure(new MacSize(120f, 28f));
+            if (_cancelButton.IsVisible && _cancelButton.IsMeasureDirty)
+                _cancelButton.Measure(new MacSize(120f, 28f));
+            float confirmW = Math.Max(82f, _confirmButton.DesiredSize.Width);
+            float cancelW = Math.Max(80f, _cancelButton.DesiredSize.Width);
+
+            _confirmButton.Arrange(new MacRect(_footerRect.Right - 14f - confirmW, actionRowY, confirmW, 28f));
+            _cancelButton.Arrange(new MacRect(_confirmButton.Bounds.Left - 10f - cancelW, actionRowY, cancelW, 28f));
         }
-
-        // File list column header + viewport
-        float colH = Math.Min(ColumnHeaderHeight, _listPaneRect.Height);
-        _columnHeaderRect = new MacRect(_listPaneRect.X, _listPaneRect.Y, _listPaneRect.Width, colH);
-        _listViewportRect = new MacRect(
-            _listPaneRect.X,
-            _columnHeaderRect.Bottom + 1f,
-            _listPaneRect.Width,
-            Math.Max(0f, _listPaneRect.Bottom - (_columnHeaderRect.Bottom + 1f)));
-
-        ComputeColumnWidths(_listPaneRect.Width);
-        UpdateScrollMetrics();
-
-        _scrollBar.Arrange(new MacRect(
-            _listViewportRect.Right - 11f,
-            _listViewportRect.Top + 2f,
-            10f,
-            Math.Max(0f, _listViewportRect.Height - 4f)));
-
-        // Arrange footer: Save As filename row (in SaveFile mode) + Cancel / Primary buttons
-        if (_mode == MacFileDialogMode.SaveFile)
+        finally
         {
-            float saveRowY = _footerRect.Top + 10f;
-            float labelW = 68f;
-            _saveLabelRect = new MacRect(_footerRect.X + 16f, saveRowY, labelW, 28f);
-            float fieldX = _saveLabelRect.Right + 8f;
-            float fieldW = Math.Max(100f, _footerRect.Right - 16f - fieldX);
-            _fileNameField.Arrange(new MacRect(fieldX, saveRowY, fieldW, 28f));
+            _suppressChildLayoutInvalidation = false;
         }
-        else
-        {
-            _saveLabelRect = MacRect.Empty;
-        }
-
-        float actionRowY = _footerRect.Bottom - 12f - 28f;
-        float confirmW = Math.Max(82f, _confirmButton.DesiredSize.Width);
-        float cancelW = Math.Max(80f, _cancelButton.DesiredSize.Width);
-
-        _confirmButton.Arrange(new MacRect(_footerRect.Right - 14f - confirmW, actionRowY, confirmW, 28f));
-        _cancelButton.Arrange(new MacRect(_confirmButton.Bounds.Left - 10f - cancelW, actionRowY, cancelW, 28f));
     }
 
     private void ComputeColumnWidths(float listWidth)
@@ -1713,15 +1760,23 @@ public sealed class MacFileDialogView : MacElement
         if (Bounds.IsEmpty)
             return;
 
-        if (SyncLocalizedChrome() && !_footerRect.IsEmpty)
+        _suppressChildLayoutInvalidation = true;
+        try
         {
-            _cancelButton.Measure(new MacSize(120f, 28f));
-            _confirmButton.Measure(new MacSize(120f, 28f));
-            float actionRowY = _footerRect.Bottom - 12f - 28f;
-            float confirmW = Math.Max(82f, _confirmButton.DesiredSize.Width);
-            float cancelW = Math.Max(80f, _cancelButton.DesiredSize.Width);
-            _confirmButton.Arrange(new MacRect(_footerRect.Right - 14f - confirmW, actionRowY, confirmW, 28f));
-            _cancelButton.Arrange(new MacRect(_confirmButton.Bounds.Left - 10f - cancelW, actionRowY, cancelW, 28f));
+            if (SyncLocalizedChrome() && !_footerRect.IsEmpty)
+            {
+                _cancelButton.Measure(new MacSize(120f, 28f));
+                _confirmButton.Measure(new MacSize(120f, 28f));
+                float actionRowY = _footerRect.Bottom - 12f - 28f;
+                float confirmW = Math.Max(82f, _confirmButton.DesiredSize.Width);
+                float cancelW = Math.Max(80f, _cancelButton.DesiredSize.Width);
+                _confirmButton.Arrange(new MacRect(_footerRect.Right - 14f - confirmW, actionRowY, confirmW, 28f));
+                _cancelButton.Arrange(new MacRect(_confirmButton.Bounds.Left - 10f - cancelW, actionRowY, cancelW, 28f));
+            }
+        }
+        finally
+        {
+            _suppressChildLayoutInvalidation = false;
         }
 
         MacTheme theme = EffectiveTheme;

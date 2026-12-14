@@ -65,6 +65,7 @@ public class MacTransfer : MacElement
     private bool _pressedTargetHeader;
     private bool _pressedToTargetBtn;
     private bool _pressedToSourceBtn;
+    private bool _suppressChildLayoutInvalidation;
 
     public event Action<IReadOnlyList<MacSelectOption>, IReadOnlyList<MacSelectOption>>? Transferred;
 
@@ -530,40 +531,55 @@ public class MacTransfer : MacElement
         float listTopOffset = PaneHeaderHeight + (_showSearch ? SearchBarHeight : 0f);
         float viewportH = Math.Max(0f, Bounds.Height - listTopOffset - ListPad * 2f);
 
-        float sourceExtent = _filteredSource.Count * RowHeight;
-        _sourceScrollBar.ViewportSize = viewportH;
-        _sourceScrollBar.ExtentSize = sourceExtent;
-        _sourceScrollOffset = MathHelper.Clamp(_sourceScrollOffset, 0f, Math.Max(0f, sourceExtent - viewportH));
-        _sourceScrollBar.Offset = _sourceScrollOffset;
-
-        float targetExtent = _filteredTarget.Count * RowHeight;
-        _targetScrollBar.ViewportSize = viewportH;
-        _targetScrollBar.ExtentSize = targetExtent;
-        _targetScrollOffset = MathHelper.Clamp(_targetScrollOffset, 0f, Math.Max(0f, targetExtent - viewportH));
-        _targetScrollBar.Offset = _targetScrollOffset;
-
-        ComputeLayoutRects(Bounds);
-
-        if (_sourceScrollBar.CanScroll && viewportH > 0f)
+        bool wasSuppressed = _suppressChildLayoutInvalidation;
+        _suppressChildLayoutInvalidation = true;
+        try
         {
-            _sourceScrollBar.IsVisible = true;
-            _sourceScrollBar.Arrange(new MacRect(_sourcePaneRect.Right - 11f, _sourcePaneRect.Y + listTopOffset + ListPad, 10f, viewportH));
+            float sourceExtent = _filteredSource.Count * RowHeight;
+            _sourceScrollBar.ViewportSize = viewportH;
+            _sourceScrollBar.ExtentSize = sourceExtent;
+            _sourceScrollOffset = MathHelper.Clamp(_sourceScrollOffset, 0f, Math.Max(0f, sourceExtent - viewportH));
+            _sourceScrollBar.Offset = _sourceScrollOffset;
+
+            float targetExtent = _filteredTarget.Count * RowHeight;
+            _targetScrollBar.ViewportSize = viewportH;
+            _targetScrollBar.ExtentSize = targetExtent;
+            _targetScrollOffset = MathHelper.Clamp(_targetScrollOffset, 0f, Math.Max(0f, targetExtent - viewportH));
+            _targetScrollBar.Offset = _targetScrollOffset;
+
+            ComputeLayoutRects(Bounds);
+
+            if (_sourceScrollBar.CanScroll && viewportH > 0f)
+            {
+                MacRect sourceBarRect = new(_sourcePaneRect.Right - 11f, _sourcePaneRect.Y + listTopOffset + ListPad, 10f, viewportH);
+                _sourceScrollBar.IsVisible = true;
+                if (_sourceScrollBar.IsMeasureDirty)
+                    _sourceScrollBar.Measure(sourceBarRect.Size);
+                _sourceScrollBar.Arrange(sourceBarRect);
+            }
+            else
+            {
+                _sourceScrollBar.IsVisible = false;
+                _sourceScrollBar.Arrange(MacRect.Empty);
+            }
+
+            if (_targetScrollBar.CanScroll && viewportH > 0f)
+            {
+                MacRect targetBarRect = new(_targetPaneRect.Right - 11f, _targetPaneRect.Y + listTopOffset + ListPad, 10f, viewportH);
+                _targetScrollBar.IsVisible = true;
+                if (_targetScrollBar.IsMeasureDirty)
+                    _targetScrollBar.Measure(targetBarRect.Size);
+                _targetScrollBar.Arrange(targetBarRect);
+            }
+            else
+            {
+                _targetScrollBar.IsVisible = false;
+                _targetScrollBar.Arrange(MacRect.Empty);
+            }
         }
-        else
+        finally
         {
-            _sourceScrollBar.IsVisible = false;
-            _sourceScrollBar.Arrange(MacRect.Empty);
-        }
-
-        if (_targetScrollBar.CanScroll && viewportH > 0f)
-        {
-            _targetScrollBar.IsVisible = true;
-            _targetScrollBar.Arrange(new MacRect(_targetPaneRect.Right - 11f, _targetPaneRect.Y + listTopOffset + ListPad, 10f, viewportH));
-        }
-        else
-        {
-            _targetScrollBar.IsVisible = false;
-            _targetScrollBar.Arrange(MacRect.Empty);
+            _suppressChildLayoutInvalidation = wasSuppressed;
         }
     }
 
@@ -777,23 +793,34 @@ public class MacTransfer : MacElement
 
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
+        if (!IsEnabled)
+            return;
+
         if (_sourcePaneRect.Contains(e.Position) && _sourceScrollBar.CanScroll)
         {
-            _sourceScrollOffset = MathHelper.Clamp(_sourceScrollOffset - e.DeltaY * 30f, 0f, _sourceScrollBar.MaxOffset);
-            _sourceScrollBar.Offset = _sourceScrollOffset;
-            _sourceScrollBar.WakeOverlay();
-            e.Handled = true;
-            InvalidateVisual();
+            float next = MathHelper.Clamp(_sourceScrollOffset - e.DeltaY * 30f, 0f, _sourceScrollBar.MaxOffset);
+            if (!MathHelper.Approximately(_sourceScrollOffset, next))
+            {
+                _sourceScrollOffset = next;
+                _sourceScrollBar.Offset = _sourceScrollOffset;
+                _sourceScrollBar.WakeOverlay();
+                e.Handled = true;
+                InvalidateVisual();
+            }
             return;
         }
 
         if (_targetPaneRect.Contains(e.Position) && _targetScrollBar.CanScroll)
         {
-            _targetScrollOffset = MathHelper.Clamp(_targetScrollOffset - e.DeltaY * 30f, 0f, _targetScrollBar.MaxOffset);
-            _targetScrollBar.Offset = _targetScrollOffset;
-            _targetScrollBar.WakeOverlay();
-            e.Handled = true;
-            InvalidateVisual();
+            float next = MathHelper.Clamp(_targetScrollOffset - e.DeltaY * 30f, 0f, _targetScrollBar.MaxOffset);
+            if (!MathHelper.Approximately(_targetScrollOffset, next))
+            {
+                _targetScrollOffset = next;
+                _targetScrollBar.Offset = _targetScrollOffset;
+                _targetScrollBar.WakeOverlay();
+                e.Handled = true;
+                InvalidateVisual();
+            }
         }
     }
 
@@ -817,26 +844,61 @@ public class MacTransfer : MacElement
         return new MacSize(w, h);
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
-        ComputeLayoutRects(bounds);
-        SyncScrollMetrics();
-
-        if (_showSearch)
+        _suppressChildLayoutInvalidation = true;
+        try
         {
-            _sourceSearch.IsVisible = true;
-            _targetSearch.IsVisible = true;
+            ComputeLayoutRects(bounds);
+            SyncScrollMetrics();
 
-            float searchY = bounds.Y + PaneHeaderHeight + (SearchBarHeight - 24f) * 0.5f;
-            _sourceSearch.Arrange(new MacRect(_sourcePaneRect.X + 7f, searchY, Math.Max(0f, _sourcePaneRect.Width - 14f), 24f));
-            _targetSearch.Arrange(new MacRect(_targetPaneRect.X + 7f, searchY, Math.Max(0f, _targetPaneRect.Width - 14f), 24f));
+            if (_showSearch)
+            {
+                _sourceSearch.IsVisible = true;
+                _targetSearch.IsVisible = true;
+
+                float searchY = bounds.Y + PaneHeaderHeight + (SearchBarHeight - 24f) * 0.5f;
+                MacRect sourceSearchRect = new(_sourcePaneRect.X + 7f, searchY, Math.Max(0f, _sourcePaneRect.Width - 14f), 24f);
+                MacRect targetSearchRect = new(_targetPaneRect.X + 7f, searchY, Math.Max(0f, _targetPaneRect.Width - 14f), 24f);
+                if (_sourceSearch.IsMeasureDirty)
+                    _sourceSearch.Measure(sourceSearchRect.Size);
+                if (_targetSearch.IsMeasureDirty)
+                    _targetSearch.Measure(targetSearchRect.Size);
+                _sourceSearch.Arrange(sourceSearchRect);
+                _targetSearch.Arrange(targetSearchRect);
+            }
+            else
+            {
+                _sourceSearch.IsVisible = false;
+                _targetSearch.IsVisible = false;
+                _sourceSearch.Arrange(MacRect.Empty);
+                _targetSearch.Arrange(MacRect.Empty);
+            }
         }
-        else
+        finally
         {
-            _sourceSearch.IsVisible = false;
-            _targetSearch.IsVisible = false;
-            _sourceSearch.Arrange(MacRect.Empty);
-            _targetSearch.Arrange(MacRect.Empty);
+            _suppressChildLayoutInvalidation = false;
         }
     }
 

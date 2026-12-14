@@ -25,6 +25,16 @@ public sealed class PointerRouter
     public MacElement? CapturedElement { get; private set; }
 
     /// <summary>
+    /// Most recently observed pointer coordinates in window DIP space.
+    /// </summary>
+    public MacPoint LastPointerPosition { get; private set; } = MacPoint.Zero;
+
+    /// <summary>
+    /// Optional drag-and-drop session coordinator synchronized during pointer moves, releases, and capture loss.
+    /// </summary>
+    public MacDragDropManager? DragDropManager { get; set; }
+
+    /// <summary>
     /// Resolved cursor icon for the current pointer target.
     /// </summary>
     public MacCursorType CurrentCursor { get; private set; } = MacCursorType.Arrow;
@@ -36,31 +46,43 @@ public sealed class PointerRouter
 
     /// <summary>
     /// Forcefully cancels active pointer capture and pressed state (for example when OS capture is lost,
-    /// a modal overlay opens, or the captured element is detached or disabled), clears hover states,
+    /// a modal overlay opens, or the captured element is detached or disabled), invokes
+    /// <see cref="MacElement.OnPointerCaptureLost"/>, cancels any active drag session, clears hover states,
     /// and resets the cursor to <see cref="MacCursorType.Arrow"/>.
     /// </summary>
     public void CancelCapture()
+    {
+        CancelCaptureInternal(cancelDrag: true);
+    }
+
+    private void CancelCaptureInternal(bool cancelDrag)
     {
         _captureGeneration++;
 
         MacElement? captured = CapturedElement;
         MacElement? pressed = _pressedElement;
 
+        // Clear fields BEFORE invoking callbacks so re-entrant calls observe clean state.
         CapturedElement = null;
         _pressedElement = null;
 
-        if (pressed != null)
-        {
-            if (pressed.IsPressed)
-                pressed.IsPressed = false;
-            pressed.InvalidateVisual();
-        }
+        if (cancelDrag)
+            DragDropManager?.CancelDrag();
 
-        if (captured != null && !ReferenceEquals(captured, pressed))
+        if (captured != null)
         {
             if (captured.IsPressed)
                 captured.IsPressed = false;
+            captured.OnPointerCaptureLost();
             captured.InvalidateVisual();
+        }
+
+        if (pressed != null && !ReferenceEquals(pressed, captured))
+        {
+            if (pressed.IsPressed)
+                pressed.IsPressed = false;
+            pressed.OnPointerCaptureLost();
+            pressed.InvalidateVisual();
         }
 
         if (_hoveredChain.Count > 0 || HoveredElement != null)
@@ -85,7 +107,7 @@ public sealed class PointerRouter
     }
 
     /// <summary>
-    /// Routes a pointer move event, updating hover enter/exit states and cursor type.
+    /// Routes a pointer move event, updating hover enter/exit states, active drag sessions, and cursor type.
     /// </summary>
     public void RouteMove(MacElement root, MacPointerEventArgs args)
     {
@@ -93,6 +115,30 @@ public sealed class PointerRouter
             throw new ArgumentNullException(nameof(root));
         if (args == null)
             throw new ArgumentNullException(nameof(args));
+
+        LastPointerPosition = args.Position;
+
+        MacDragDropManager? drag = DragDropManager;
+        if (drag != null)
+        {
+            if (!drag.IsDragging && drag.HasPendingDrag)
+            {
+                if (drag.TryPromotePendingDrag(root, args.Position, args.Modifiers))
+                {
+                    // Release element capture cleanly without cancelling the newly promoted drag session.
+                    CancelCaptureInternal(cancelDrag: false);
+                    SetCursor(drag.CurrentEffects != MacDragDropEffects.None ? MacCursorType.Hand : MacCursorType.Arrow);
+                    return;
+                }
+            }
+
+            if (drag.IsDragging)
+            {
+                MacDragDropEffects effect = drag.UpdateDrag(root, args.Position, args.Modifiers);
+                SetCursor(effect != MacDragDropEffects.None ? MacCursorType.Hand : MacCursorType.Arrow);
+                return;
+            }
+        }
 
         if (CapturedElement != null &&
             (!IsAttachedToRoot(CapturedElement, root) || !IsEffectivelyEnabled(CapturedElement)))
@@ -149,6 +195,11 @@ public sealed class PointerRouter
         if (args == null)
             throw new ArgumentNullException(nameof(args));
 
+        LastPointerPosition = args.Position;
+
+        if (DragDropManager != null && DragDropManager.IsDragging)
+            DragDropManager.CancelDrag();
+
         if (CapturedElement != null &&
             (!IsAttachedToRoot(CapturedElement, root) || !IsEffectivelyEnabled(CapturedElement)))
         {
@@ -161,7 +212,7 @@ public sealed class PointerRouter
         if (focusManager != null)
         {
             MacElement? focusTarget = FindFocusableAncestor(hit);
-            focusManager.SetFocus(focusTarget);
+            focusManager.SetFocus(focusTarget, fromPointer: true);
         }
 
         if (hit == null)
@@ -248,6 +299,28 @@ public sealed class PointerRouter
         if (args == null)
             throw new ArgumentNullException(nameof(args));
 
+        LastPointerPosition = args.Position;
+
+        MacDragDropManager? drag = DragDropManager;
+        if (drag != null)
+        {
+            if (drag.IsDragging)
+            {
+                drag.CompleteDrop(root, args.Position, args.Modifiers);
+                if (CapturedElement != null || _pressedElement != null)
+                    CancelCaptureInternal(cancelDrag: false);
+                MacElement? afterDropHit = root.HitTest(args.Position);
+                UpdateHoverChain(afterDropHit, args);
+                UpdateCursor(afterDropHit);
+                return;
+            }
+
+            if (drag.HasPendingDrag)
+            {
+                drag.CancelPendingDrag();
+            }
+        }
+
         if (CapturedElement != null &&
             (!IsAttachedToRoot(CapturedElement, root) || !IsEffectivelyEnabled(CapturedElement)))
         {
@@ -289,7 +362,7 @@ public sealed class PointerRouter
     /// </summary>
     public void RouteExit(MacElement? root = null)
     {
-        if (CapturedElement != null)
+        if (CapturedElement != null || (DragDropManager?.IsDragging == true))
             return;
 
         var exitArgs = new MacPointerEventArgs(new MacPoint(-1f, -1f));

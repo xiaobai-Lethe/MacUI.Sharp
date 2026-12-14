@@ -200,6 +200,16 @@ public class MacRatingIndicator : MacElement
         InvalidateVisual();
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _isDragging || _hoverPreviewValue.HasValue;
+        _isDragging = false;
+        _hoverPreviewValue = null;
+        if (changed)
+            InvalidateVisual();
+    }
+
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (_isReadOnly || !IsEnabled)

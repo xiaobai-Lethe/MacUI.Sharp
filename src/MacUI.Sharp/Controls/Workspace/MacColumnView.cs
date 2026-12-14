@@ -597,12 +597,25 @@ public class MacColumnView : MacElement
 
         bool shiftHeld = (e.Modifiers & MacKeyModifiers.Shift) != 0;
         float horizDelta = Math.Abs(e.DeltaX) > 0.001f ? e.DeltaX : (shiftHeld ? e.DeltaY : 0f);
-        if (Math.Abs(horizDelta) > 0.001f && MaxHorizontalScrollOffset > 0.5f)
+        if (Math.Abs(horizDelta) > 0.001f)
         {
-            HorizontalScrollOffset = _horizontalScrollOffset - horizDelta * 36f;
-            e.Handled = true;
-            return;
+            if (MaxHorizontalScrollOffset > 0.5f)
+            {
+                float beforeH = _horizontalScrollOffset;
+                HorizontalScrollOffset = _horizontalScrollOffset - horizDelta * 36f;
+                if (!MathHelper.Approximately(beforeH, _horizontalScrollOffset))
+                {
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (shiftHeld || Math.Abs(e.DeltaY) <= 0.001f)
+                return;
         }
+
+        if (Math.Abs(e.DeltaY) <= 0.001f)
+            return;
 
         List<IReadOnlyList<MacColumnItem>> columns = ResolveItemColumns();
         float contentX = e.Position.X - inner.X + _horizontalScrollOffset;
@@ -615,9 +628,14 @@ public class MacColumnView : MacElement
             float maxY = Math.Max(0f, columns[col].Count * _rowHeight - viewportH);
             if (maxY > 0.5f)
             {
-                _columnScrollY[col] = MathHelper.Clamp(_columnScrollY[col] - e.DeltaY * 32f, 0f, maxY);
-                InvalidateVisual();
-                e.Handled = true;
+                float beforeY = _columnScrollY[col];
+                float nextY = MathHelper.Clamp(beforeY - e.DeltaY * 32f, 0f, maxY);
+                if (!MathHelper.Approximately(beforeY, nextY))
+                {
+                    _columnScrollY[col] = nextY;
+                    InvalidateVisual();
+                    e.Handled = true;
+                }
             }
         }
     }

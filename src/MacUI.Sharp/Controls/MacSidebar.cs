@@ -42,6 +42,7 @@ public class MacSidebar : MacElement
         Width = 228f;
         Padding = new MacThickness(10f, 10f, 10f, 10f);
         ClipToBounds = true;
+        IsFocusable = true;
     }
 
     public IReadOnlyList<MacSidebarItem> Items => _items;
@@ -224,6 +225,78 @@ public class MacSidebar : MacElement
         InvalidateVisual();
     }
 
+    public override void OnKeyDown(MacKeyEventArgs e)
+    {
+        if (e == null || e.Handled || !IsEnabled)
+            return;
+
+        MacElement? focused = MacWindowRoot.FindFor(this)?.FocusManager.FocusedElement;
+        if (focused != null && !ReferenceEquals(focused, this))
+            return;
+
+        int count = _itemRects.Count > 0 ? _itemRects.Count : _items.Count;
+        if (count == 0)
+            return;
+
+        MacSidebarItem GetItemAt(int index) => _itemRects.Count > 0 ? _itemRects[index].Item : _items[index];
+
+        int currentIndex = -1;
+        if (!string.IsNullOrEmpty(_selectedId))
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (string.Equals(GetItemAt(i).Id, _selectedId, StringComparison.Ordinal))
+                {
+                    currentIndex = i;
+                    break;
+                }
+            }
+        }
+
+        switch (e.Key)
+        {
+            case MacKey.Down:
+            {
+                int nextIndex = currentIndex < 0 ? 0 : Math.Min(count - 1, currentIndex + 1);
+                Select(GetItemAt(nextIndex).Id);
+                e.Handled = true;
+                break;
+            }
+
+            case MacKey.Up:
+            {
+                int prevIndex = currentIndex < 0 ? count - 1 : Math.Max(0, currentIndex - 1);
+                Select(GetItemAt(prevIndex).Id);
+                e.Handled = true;
+                break;
+            }
+
+            case MacKey.Home:
+                Select(GetItemAt(0).Id);
+                e.Handled = true;
+                break;
+
+            case MacKey.End:
+                Select(GetItemAt(count - 1).Id);
+                e.Handled = true;
+                break;
+
+            case MacKey.Enter:
+            {
+                if (currentIndex >= 0)
+                {
+                    SelectionChanged?.Invoke(GetItemAt(currentIndex));
+                }
+                else
+                {
+                    Select(GetItemAt(0).Id);
+                }
+                e.Handled = true;
+                break;
+            }
+        }
+    }
+
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         MacSize inner = availableSize.Deflate(Padding);
@@ -336,6 +409,8 @@ public class MacSidebar : MacElement
 
             if (isSelected)
             {
+                DrawFocusRing(canvas, rect, cornerRadius);
+
                 if (theme.IsLiquidGlass)
                 {
                     MacColor glassFill = theme.IsDark

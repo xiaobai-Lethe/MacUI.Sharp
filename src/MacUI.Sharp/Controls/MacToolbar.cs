@@ -50,6 +50,7 @@ public class MacToolbar : MacElement
     public MacToolbar()
     {
         Height = 32f;
+        IsFocusable = true;
     }
 
     public float Spacing
@@ -84,6 +85,102 @@ public class MacToolbar : MacElement
     }
 
     protected override bool HitTestSelf(MacPoint point) => false;
+
+    public override void OnKeyDown(MacKeyEventArgs e)
+    {
+        if (e == null || e.Handled || !IsEnabled)
+            return;
+
+        if (e.Key != MacKey.Left && e.Key != MacKey.Right && e.Key != MacKey.Home && e.Key != MacKey.End)
+            return;
+
+        MacWindowRoot? root = MacWindowRoot.FindFor(this);
+        MacElement? currentFocused = root?.FocusManager.FocusedElement;
+        if (currentFocused != null && currentFocused.IsAcceptingTextInput)
+            return;
+
+        var focusables = new List<MacElement>(Children.Count);
+        CollectFocusableToolbarItems(this, focusables);
+        if (focusables.Count == 0)
+            return;
+
+        if (currentFocused == null)
+        {
+            for (int i = 0; i < focusables.Count; i++)
+            {
+                if (focusables[i].IsFocused)
+                {
+                    currentFocused = focusables[i];
+                    break;
+                }
+            }
+        }
+
+        if (currentFocused != null && currentFocused.IsAcceptingTextInput)
+            return;
+
+        int currentIndex = currentFocused != null ? focusables.IndexOf(currentFocused) : -1;
+        int targetIndex = e.Key switch
+        {
+            MacKey.Right => currentIndex < 0 ? 0 : (currentIndex + 1) % focusables.Count,
+            MacKey.Left => currentIndex < 0 ? focusables.Count - 1 : (currentIndex - 1 + focusables.Count) % focusables.Count,
+            MacKey.Home => 0,
+            MacKey.End => focusables.Count - 1,
+            _ => -1
+        };
+
+        if (targetIndex < 0)
+            return;
+
+        MacElement target = focusables[targetIndex];
+        if (root != null)
+        {
+            root.FocusManager.SetFocus(target, fromPointer: false);
+        }
+        else
+        {
+            if (currentFocused != null && !ReferenceEquals(currentFocused, target))
+            {
+                currentFocused.IsFocused = false;
+                currentFocused.IsFocusVisible = false;
+                currentFocused.OnFocusChanged(false);
+                currentFocused.InvalidateVisual();
+            }
+
+            if (!target.IsFocused)
+            {
+                target.IsFocused = true;
+                target.IsFocusVisible = true;
+                target.OnFocusChanged(true);
+                target.InvalidateVisual();
+            }
+        }
+
+        e.Handled = true;
+    }
+
+    private static void CollectFocusableToolbarItems(MacElement container, List<MacElement> target)
+    {
+        IReadOnlyList<MacElement> children = container.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            MacElement child = children[i];
+            if (!child.IsVisible || !child.IsEnabled)
+                continue;
+
+            if (child is ToolbarSpacer || child is ToolbarDivider)
+                continue;
+
+            if (child.IsFocusable)
+            {
+                target.Add(child);
+            }
+            else if (child.Children.Count > 0)
+            {
+                CollectFocusableToolbarItems(child, target);
+            }
+        }
+    }
 
     protected override MacSize MeasureOverride(MacSize availableSize)
     {

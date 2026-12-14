@@ -217,6 +217,8 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         bool isMonospace = IsMonospaceOrCodeFont(style.FontFamily);
         using SkiaFontCache.FontLease primaryLease = _textMeasurer.AcquirePrimaryFont(style, text);
         SKFont primaryFont = primaryLease.Font;
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(style.LetterSpacing);
+        float effectiveSpacing = hasLetterSpacing ? style.LetterSpacing : 0f;
 
         bool usedHarfBuzz = false;
         float advanceWidth = 0f;
@@ -227,26 +229,39 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             if (_textMeasurer.TryGetFallbackRuns(text, primaryFont, style, out List<SkiaTextMeasurer.TextRun>? runs) &&
                 runs is not null)
             {
-                if (TryShapeMultiRun(text, runs, primaryFont, out float multiAdvance, out int multiGlyphs))
+                if (TryShapeMultiRun(text, runs, primaryFont, effectiveSpacing, out float multiAdvance, out int multiGlyphs))
                 {
                     usedHarfBuzz = true;
                     advanceWidth = multiAdvance;
                     glyphCount = multiGlyphs;
                 }
             }
-            else if (TryShapeSingleRun(text, primaryFont, out SKShaper.Result? singleResult) &&
+            else if (TryShapeSingleRun(
+                         text,
+                         primaryFont,
+                         captureGlyphData: hasLetterSpacing,
+                         out SKShaper.Result? singleResult,
+                         out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+                         out HarfBuzzSharp.GlyphPosition[]? glyphPositions) &&
                      singleResult is not null &&
                      singleResult.Codepoints is not null)
             {
                 usedHarfBuzz = true;
-                advanceWidth = SanitizeAdvance(singleResult.Width);
                 glyphCount = singleResult.Codepoints.Length;
+                advanceWidth = hasLetterSpacing &&
+                               glyphCount > 1 &&
+                               glyphInfos is not null &&
+                               glyphPositions is not null &&
+                               glyphInfos.Length == glyphCount &&
+                               glyphPositions.Length == glyphCount
+                    ? ComputeClusterSpacedAdvanceWidth(singleResult.Width, glyphInfos, glyphPositions, effectiveSpacing, out _)
+                    : SanitizeAdvance(singleResult.Width);
             }
         }
 
         if (!usedHarfBuzz)
         {
-            advanceWidth = MeasureFallback(text, primaryFont, style, out glyphCount);
+            advanceWidth = MeasureFallback(text, primaryFont, style, effectiveSpacing, out glyphCount);
             if (glyphCount <= 0)
             {
                 glyphCount = codePointCount;
@@ -322,9 +337,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return default;
         }
 
-        bool hasLetterSpacing = !float.IsNaN(letterSpacing) &&
-                                !float.IsInfinity(letterSpacing) &&
-                                Math.Abs(letterSpacing) >= GeometryEpsilon;
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
         float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
 
         if (text.Length > MaxCachedBlobTextLength)
@@ -457,13 +470,20 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     /// Measures the HarfBuzz-shaped horizontal advance width for a single-typeface run without
     /// allocating an <see cref="SKTextBlob"/>.
     /// </summary>
-    internal bool TryMeasureShapedWidth(string text, SKFont font, out float advanceWidth)
+    internal bool TryMeasureShapedWidth(
+        string text,
+        SKFont font,
+        out float advanceWidth,
+        float letterSpacing = 0f)
     {
         advanceWidth = 0f;
         if (string.IsNullOrEmpty(text) || font is null || Volatile.Read(ref _nativeUnavailable) != 0)
         {
             return false;
         }
+
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
 
         // Fast path: reuse cached shaped advance width if this run is already in the SKTextBlob cache.
         if (text.Length <= MaxCachedBlobTextLength)
@@ -472,7 +492,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             IntPtr handle = typeface.Handle;
             if (handle != IntPtr.Zero)
             {
-                TextBlobCacheKey key = BuildTextBlobKey(text, handle, font, useHarfBuzz: true, letterSpacing: 0f);
+                TextBlobCacheKey key = BuildTextBlobKey(text, handle, font, useHarfBuzz: true, letterSpacing: effectiveSpacing);
                 lock (_blobCacheSync)
                 {
                     if (!_blobsDisposed &&
@@ -488,7 +508,13 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             }
         }
 
-        if (!TryShapeSingleRun(text, font, out SKShaper.Result? shaped) ||
+        if (!TryShapeSingleRun(
+                text,
+                font,
+                captureGlyphData: hasLetterSpacing,
+                out SKShaper.Result? shaped,
+                out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+                out HarfBuzzSharp.GlyphPosition[]? glyphPositions) ||
             shaped is null ||
             shaped.Codepoints is null ||
             shaped.Codepoints.Length == 0)
@@ -496,7 +522,25 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return false;
         }
 
-        advanceWidth = SanitizeAdvance(shaped.Width);
+        if (hasLetterSpacing &&
+            shaped.Codepoints.Length > 1 &&
+            glyphInfos is not null &&
+            glyphPositions is not null &&
+            glyphInfos.Length == shaped.Codepoints.Length &&
+            glyphPositions.Length == shaped.Codepoints.Length)
+        {
+            advanceWidth = ComputeClusterSpacedAdvanceWidth(
+                shaped.Width,
+                glyphInfos,
+                glyphPositions,
+                effectiveSpacing,
+                out _);
+        }
+        else
+        {
+            advanceWidth = SanitizeAdvance(shaped.Width);
+        }
+
         return true;
     }
 
@@ -619,12 +663,14 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         string text,
         List<SkiaTextMeasurer.TextRun> runs,
         SKFont primaryFont,
+        float letterSpacing,
         out float totalAdvanceWidth,
         out int totalGlyphCount)
     {
         totalAdvanceWidth = 0f;
         totalGlyphCount = 0;
 
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
         SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
         for (int r = 0; r < runs.Count; r++)
         {
@@ -635,15 +681,36 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             try
             {
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
-                if (!TryShapeSingleRun(segment, activeFont, out SKShaper.Result? runResult) ||
+                if (!TryShapeSingleRun(
+                        segment,
+                        activeFont,
+                        captureGlyphData: hasLetterSpacing,
+                        out SKShaper.Result? runResult,
+                        out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+                        out HarfBuzzSharp.GlyphPosition[]? glyphPositions) ||
                     runResult is null ||
                     runResult.Codepoints is null)
                 {
                     return false;
                 }
 
-                totalAdvanceWidth += SanitizeAdvance(runResult.Width);
-                totalGlyphCount += runResult.Codepoints.Length;
+                int runGlyphCount = runResult.Codepoints.Length;
+                float runAdvance = hasLetterSpacing &&
+                                   runGlyphCount > 1 &&
+                                   glyphInfos is not null &&
+                                   glyphPositions is not null &&
+                                   glyphInfos.Length == runGlyphCount &&
+                                   glyphPositions.Length == runGlyphCount
+                    ? ComputeClusterSpacedAdvanceWidth(runResult.Width, glyphInfos, glyphPositions, letterSpacing, out _)
+                    : SanitizeAdvance(runResult.Width);
+
+                totalAdvanceWidth += runAdvance;
+                if (hasLetterSpacing && r + 1 < runs.Count)
+                {
+                    totalAdvanceWidth += letterSpacing;
+                }
+
+                totalGlyphCount += runGlyphCount;
             }
             finally
             {
@@ -651,12 +718,22 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             }
         }
 
+        totalAdvanceWidth = Math.Max(0f, totalAdvanceWidth);
         return true;
     }
 
-    private bool TryShapeSingleRun(string text, SKFont font, out SKShaper.Result? result)
+    private bool TryShapeSingleRun(
+        string text,
+        SKFont font,
+        bool captureGlyphData,
+        out SKShaper.Result? result,
+        out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+        out HarfBuzzSharp.GlyphPosition[]? glyphPositions)
     {
         result = null;
+        glyphInfos = null;
+        glyphPositions = null;
+
         if (Volatile.Read(ref _nativeUnavailable) != 0)
         {
             return false;
@@ -676,14 +753,38 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
         try
         {
-            // SKShaper mutates its underlying HarfBuzzSharp.Font scale per font.Size,
-            // so serialize shaping calls per cached SKShaper instance.
-            lock (entry.ShapeLock)
+            if (!captureGlyphData)
             {
-                result = entry.Shaper.Shape(text, font);
+                // SKShaper mutates its underlying HarfBuzzSharp.Font scale per font.Size,
+                // so serialize shaping calls per cached SKShaper instance.
+                lock (entry.ShapeLock)
+                {
+                    result = entry.Shaper.Shape(text, font);
+                }
+
+                return result is not null;
             }
 
-            return result is not null;
+            using var buffer = new HarfBuzzSharp.Buffer();
+            buffer.AddUtf16(text, 0, text.Length);
+            buffer.GuessSegmentProperties();
+
+            lock (entry.ShapeLock)
+            {
+                result = entry.Shaper.Shape(buffer, font);
+            }
+
+            if (result is null || buffer.Length <= 0)
+            {
+                return false;
+            }
+
+            glyphInfos = buffer.GlyphInfos;
+            glyphPositions = buffer.GlyphPositions;
+            return glyphInfos is not null &&
+                   glyphPositions is not null &&
+                   glyphInfos.Length > 0 &&
+                   glyphInfos.Length == glyphPositions.Length;
         }
         catch (Exception ex) when (IsNativeHarfBuzzLoadFailure(ex))
         {
@@ -869,11 +970,25 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         }
     }
 
-    private float MeasureFallback(string text, SKFont primaryFont, MacTextStyle style, out int glyphCount)
+    private float MeasureFallback(
+        string text,
+        SKFont primaryFont,
+        MacTextStyle style,
+        float letterSpacing,
+        out int glyphCount)
     {
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+
         if (!_textMeasurer.TryGetFallbackRuns(text, primaryFont, style, out List<SkiaTextMeasurer.TextRun>? runs) ||
             runs is null)
         {
+            if (hasLetterSpacing)
+            {
+                float[] widths = primaryFont.GetGlyphWidths(text);
+                glyphCount = widths.Length;
+                return SkiaTextMeasurer.ComputeGlyphTotalWidth(widths, letterSpacing);
+            }
+
             ushort[] glyphs = primaryFont.GetGlyphs(text);
             glyphCount = glyphs.Length;
             return SanitizeAdvance(primaryFont.MeasureText(text));
@@ -892,8 +1007,31 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             try
             {
                 SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
-                totalWidth += SanitizeAdvance(activeFont.MeasureText(segment));
-                totalGlyphs += activeFont.GetGlyphs(segment).Length;
+                if (hasLetterSpacing)
+                {
+                    float[] widths = activeFont.GetGlyphWidths(segment);
+                    for (int j = 0; j < widths.Length; j++)
+                    {
+                        totalWidth += widths[j];
+                    }
+
+                    if (widths.Length > 1)
+                    {
+                        totalWidth += (widths.Length - 1) * letterSpacing;
+                    }
+
+                    if (r + 1 < runs.Count)
+                    {
+                        totalWidth += letterSpacing;
+                    }
+
+                    totalGlyphs += widths.Length;
+                }
+                else
+                {
+                    totalWidth += SanitizeAdvance(activeFont.MeasureText(segment));
+                    totalGlyphs += activeFont.GetGlyphs(segment).Length;
+                }
             }
             finally
             {
@@ -902,7 +1040,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         }
 
         glyphCount = totalGlyphs;
-        return totalWidth;
+        return Math.Max(0f, totalWidth);
     }
 
     private static void AnalyzeText(
@@ -1039,6 +1177,61 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                family.IndexOf("Hack", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
+    private static bool IsFiniteNonZeroLetterSpacing(float letterSpacing) =>
+        !float.IsNaN(letterSpacing) &&
+        !float.IsInfinity(letterSpacing) &&
+        Math.Abs(letterSpacing) >= GeometryEpsilon;
+
+    internal static int CountAdvancingClusters(
+        HarfBuzzSharp.GlyphInfo[] glyphInfos,
+        HarfBuzzSharp.GlyphPosition[] glyphPositions)
+    {
+        int count = Math.Min(glyphInfos.Length, glyphPositions.Length);
+        int advancingClusters = 0;
+        int idx = 0;
+
+        while (idx < count)
+        {
+            uint cluster = glyphInfos[idx].Cluster;
+            bool hasAdvance = glyphPositions[idx].XAdvance > 0;
+            idx++;
+
+            while (idx < count && glyphInfos[idx].Cluster == cluster)
+            {
+                if (glyphPositions[idx].XAdvance > 0)
+                {
+                    hasAdvance = true;
+                }
+
+                idx++;
+            }
+
+            if (hasAdvance)
+            {
+                advancingClusters++;
+            }
+        }
+
+        return advancingClusters;
+    }
+
+    internal static float ComputeClusterSpacedAdvanceWidth(
+        float rawWidth,
+        HarfBuzzSharp.GlyphInfo[] glyphInfos,
+        HarfBuzzSharp.GlyphPosition[] glyphPositions,
+        float letterSpacing,
+        out int advancingClusterCount)
+    {
+        advancingClusterCount = CountAdvancingClusters(glyphInfos, glyphPositions);
+        float sanitized = SanitizeAdvance(rawWidth);
+        if (!IsFiniteNonZeroLetterSpacing(letterSpacing) || advancingClusterCount <= 1)
+        {
+            return sanitized;
+        }
+
+        return Math.Max(0f, sanitized + ((advancingClusterCount - 1) * letterSpacing));
+    }
+
     private static float SanitizeAdvance(float width) =>
         float.IsNaN(width) || float.IsInfinity(width) || width < 0f ? 0f : width;
 
@@ -1126,7 +1319,15 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return null;
         }
 
-        if (!TryShapeSingleRun(text, font, out SKShaper.Result? shaped) || shaped is null)
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+        if (!TryShapeSingleRun(
+                text,
+                font,
+                captureGlyphData: hasLetterSpacing,
+                out SKShaper.Result? shaped,
+                out HarfBuzzSharp.GlyphInfo[]? glyphInfos,
+                out HarfBuzzSharp.GlyphPosition[]? glyphPositions) ||
+            shaped is null)
         {
             return null;
         }
@@ -1149,17 +1350,60 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         SKPositionedRunBuffer runBuffer = builder.AllocatePositionedRun(font, count);
         runBuffer.SetGlyphs(glyphs);
 
-        bool hasLetterSpacing = Math.Abs(letterSpacing) >= GeometryEpsilon;
-        if (hasLetterSpacing && count > 1)
+        if (hasLetterSpacing &&
+            count > 1 &&
+            glyphInfos is not null &&
+            glyphPositions is not null &&
+            glyphInfos.Length == count &&
+            glyphPositions.Length == count)
         {
+            // Accumulate inter-cluster tracking only when advancing to a new glyph cluster with
+            // positive advance so zero-advance combining marks/diacritics stay anchored to their
+            // base glyph and never inflate the total run width.
             var adjustedPoints = new SKPoint[count];
-            for (int i = 0; i < count; i++)
+            float extraOffset = 0f;
+            int advancingClusterCount = 0;
+            int idx = 0;
+
+            while (idx < count)
             {
-                adjustedPoints[i] = new SKPoint(points[i].X + (i * letterSpacing), points[i].Y);
+                uint cluster = glyphInfos[idx].Cluster;
+                int clusterEnd = idx + 1;
+                bool clusterHasAdvance = glyphPositions[idx].XAdvance > 0;
+
+                while (clusterEnd < count && glyphInfos[clusterEnd].Cluster == cluster)
+                {
+                    if (glyphPositions[clusterEnd].XAdvance > 0)
+                    {
+                        clusterHasAdvance = true;
+                    }
+
+                    clusterEnd++;
+                }
+
+                if (clusterHasAdvance)
+                {
+                    if (advancingClusterCount > 0)
+                    {
+                        extraOffset += letterSpacing;
+                    }
+
+                    advancingClusterCount++;
+                }
+
+                for (int k = idx; k < clusterEnd; k++)
+                {
+                    adjustedPoints[k] = new SKPoint(points[k].X + extraOffset, points[k].Y);
+                }
+
+                idx = clusterEnd;
             }
 
             runBuffer.SetPositions(adjustedPoints);
-            advanceWidth = Math.Max(0f, SanitizeAdvance(shaped.Width) + ((count - 1) * letterSpacing));
+            float extraWidth = advancingClusterCount > 1
+                ? (advancingClusterCount - 1) * letterSpacing
+                : 0f;
+            advanceWidth = Math.Max(0f, SanitizeAdvance(shaped.Width) + extraWidth);
         }
         else
         {

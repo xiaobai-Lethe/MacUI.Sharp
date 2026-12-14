@@ -378,7 +378,15 @@ public static class MacWindowManager
             Icon = options.Icon,
             Backdrop = options.Backdrop != MacWindowBackdropType.None ? options.Backdrop : MacConfig.Backdrop,
             OwnerHandle = options.OwnerHandle,
-            IsModal = modal || options.IsModal
+            IsModal = modal || options.IsModal,
+            TopMost = options.TopMost,
+            ShowInTaskbar = options.ShowInTaskbar,
+            CanMinimize = options.CanMinimize,
+            CanMaximize = options.CanMaximize,
+            WindowOpacity = options.WindowOpacity,
+            ClickThrough = options.ClickThrough,
+            StartFullscreen = options.StartFullscreen,
+            InitialPosition = options.InitialPosition
         };
 
         if (owner != null && effectiveOptions.OwnerHandle == IntPtr.Zero)
@@ -412,6 +420,19 @@ public static class MacWindowManager
         IPlatformWindow window = host.CreateWindow(effectiveOptions, platformOptions);
         var root = new MacWindowRoot(MacConfig.Theme);
         root.TitleBar.Title = effectiveOptions.Title ?? string.Empty;
+
+        if (effectiveOptions.TopMost)
+            root.TopMost = true;
+        if (!effectiveOptions.ShowInTaskbar)
+            root.ShowInTaskbar = false;
+        if (effectiveOptions.WindowOpacity < 0.999f)
+            root.WindowOpacity = effectiveOptions.WindowOpacity;
+        if (effectiveOptions.ClickThrough)
+            root.ClickThrough = true;
+        if (!effectiveOptions.CanMinimize)
+            root.CanMinimize = false;
+        if (!effectiveOptions.CanMaximize)
+            root.CanMaximize = false;
 
         if (effectiveOptions.Icon != null)
             root.SetWindowIcon(effectiveOptions.Icon);

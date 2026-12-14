@@ -116,7 +116,7 @@ public class MacSearchHighlightText : MacElement
         }
     }
 
-    public MacVerticalAlignment VerticalAlignment
+    public new MacVerticalAlignment VerticalAlignment
     {
         get => _verticalAlignment;
         set

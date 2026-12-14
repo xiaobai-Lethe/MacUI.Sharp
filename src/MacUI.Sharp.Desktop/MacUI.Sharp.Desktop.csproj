@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <RootNamespace>MacUI.Sharp.Desktop</RootNamespace>
+    <AssemblyName>MacUI.Sharp.Desktop</AssemblyName>
+    <PackageId>MacUI.Sharp.Desktop</PackageId>
+    <Title>MacUI.Sharp.Desktop</Title>
+    <Description>MacUI.Sharp 一键安装桌面聚合包（.NET 4.8 及 .NET 8-11），一次引入即可集成 Core 核心框架、SkiaSharp 渲染后端、Windows (Win32) 与 Linux (X11/Wayland) 原生平台宿主，支持 UseDesktopPlatform() 零反射引导与 NativeAOT/裁剪就绪部署。 | Single-install desktop metapackage for MacUI.Sharp (.NET 4.8 &amp; .NET 8-11) bundling Core, SkiaSharp renderer, Windows (Win32), and Linux (X11/Wayland) platform hosts with reflection-free UseDesktopPlatform() bootstrapping and NativeAOT/trimming readiness.</Description>
+    <PackageTags>$(PackageTags);desktop;metapackage;all-in-one;aot;nativeaot;win32;linux;skia</PackageTags>
+    <IsTrimmable Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsTrimmable>
+    <IsAotCompatible Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" />
+    <ProjectReference Include="..\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" />
+    <ProjectReference Include="..\MacUI.Sharp.Win32\MacUI.Sharp.Win32.csproj" />
+    <ProjectReference Include="..\MacUI.Sharp.Linux\MacUI.Sharp.Linux.csproj" />
+  </ItemGroup>
+
+</Project>

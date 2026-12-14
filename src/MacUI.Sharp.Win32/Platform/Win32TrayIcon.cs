@@ -707,11 +707,15 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
     private static unsafe IntPtr CreateHIconFromBitmap(SKBitmap source, int width, int height)
     {
-        var targetInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
-        using var resized = new SKBitmap(targetInfo);
-        using (var canvas = new SKCanvas(resized))
+        // Skia can only rasterize into Premul/Opaque targets (drawing into an Unpremul bitmap produces a blank canvas).
+        var premulInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using SKSurface? surface = SKSurface.Create(premulInfo);
+        if (surface == null)
+            return IntPtr.Zero;
+
         using (SKImage sourceImage = SKImage.FromBitmap(source))
         {
+            SKCanvas canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
             canvas.DrawImage(
                 sourceImage,
@@ -720,22 +724,25 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
             canvas.Flush();
         }
 
+        surface.Flush();
+
         IntPtr hColor = IntPtr.Zero;
         IntPtr hMask = IntPtr.Zero;
 
         try
         {
+            int rowBytes = checked(width * 4);
             var bmi = new Win32Native.BITMAPINFO
             {
                 bmiHeader = new Win32Native.BITMAPINFOHEADER
                 {
-                    biSize = (uint)Marshal.SizeOf(typeof(Win32Native.BITMAPINFOHEADER)),
+                    biSize = (uint)Marshal.SizeOf<Win32Native.BITMAPINFOHEADER>(),
                     biWidth = width,
                     biHeight = -height,
                     biPlanes = 1,
                     biBitCount = 32,
                     biCompression = Win32Native.BI_RGB,
-                    biSizeImage = (uint)(width * height * 4)
+                    biSizeImage = unchecked((uint)(rowBytes * height))
                 }
             };
 
@@ -750,10 +757,24 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
             if (hColor == IntPtr.Zero || dibBits == IntPtr.Zero)
                 return IntPtr.Zero;
 
-            long byteCount = (long)width * height * 4;
-            Buffer.MemoryCopy(resized.GetPixels().ToPointer(), dibBits.ToPointer(), byteCount, byteCount);
+            // Convert scaled Premul pixels to straight (Unpremul) 32bpp BGRA directly into the DIB section
+            // expected by Windows CreateIconIndirect, falling back to Premul if conversion is unavailable.
+            var unpremulInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+            if (!surface.ReadPixels(unpremulInfo, dibBits, rowBytes, 0, 0) &&
+                !surface.ReadPixels(premulInfo, dibBits, rowBytes, 0, 0))
+            {
+                return IntPtr.Zero;
+            }
 
-            hMask = Win32Native.CreateBitmap(width, height, 1, 1, IntPtr.Zero);
+            // Provide a strictly zero-initialized 1bpp AND mask (16-bit word-aligned scanlines per Win32 CreateBitmap)
+            // instead of IntPtr.Zero so uninitialized kernel memory never punches holes in the tray icon.
+            int maskStrideBytes = ((width + 15) / 16) * 2;
+            byte[] maskBytes = new byte[checked(maskStrideBytes * height)];
+            fixed (byte* maskPtr = maskBytes)
+            {
+                hMask = Win32Native.CreateBitmap(width, height, 1, 1, (IntPtr)maskPtr);
+            }
+
             if (hMask == IntPtr.Zero)
                 return IntPtr.Zero;
 
@@ -812,8 +833,8 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
         var wndClass = new Win32Native.WNDCLASSEXW
         {
-            cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.WNDCLASSEXW)),
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate),
+            cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
+            lpfnWndProc = Marshal.GetFunctionPointerForDelegate<Win32Native.WndProcDelegate>(_wndProcDelegate),
             hInstance = _hInstance,
             lpszClassName = _className
         };
@@ -858,7 +879,7 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
     {
         return new Win32Native.NOTIFYICONDATAW
         {
-            cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.NOTIFYICONDATAW)),
+            cbSize = (uint)Marshal.SizeOf<Win32Native.NOTIFYICONDATAW>(),
             hWnd = _messageHwnd,
             uID = _iconId,
             uFlags = flags,

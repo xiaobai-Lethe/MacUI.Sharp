@@ -463,6 +463,19 @@ public class MacSplitView : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _draggingDivider >= 0 || _hoveredDivider >= 0;
+        _draggingDivider = -1;
+        _hoveredDivider = -1;
+        _dragStartCoord = 0f;
+        _dragStartPaneSize = 0f;
+        Cursor = MacCursorType.Arrow;
+        if (changed)
+            InvalidateVisual();
+    }
+
     public override bool HasActiveAnimation => !_leadingOpenSpring.IsSettled || !_middleOpenSpring.IsSettled || base.HasActiveAnimation;
 
     public override void OnAnimationTick(double deltaTime)

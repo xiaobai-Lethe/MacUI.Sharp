@@ -5,7 +5,7 @@
     <DemoTargetFramework Condition="'$(DemoTargetFramework)' == ''">net8.0</DemoTargetFramework>
     <DemoPackageSuffix Condition="'$(DemoPackageSuffix)' == ''">Net8</DemoPackageSuffix>
     <DemoRuntimeLabel Condition="'$(DemoRuntimeLabel)' == ''">.NET 8.0</DemoRuntimeLabel>
-    <DemoPublishDir Condition="'$(DemoPublishDir)' == ''">..\MacUI.Sharp.Demo\bin\Release\$(DemoTargetFramework)</DemoPublishDir>
+    <DemoPublishDir Condition="'$(DemoPublishDir)' == ''">../MacUI.Sharp.Demo/bin/Release/$(DemoTargetFramework)</DemoPublishDir>
 
     <PackageId>MacUI.Sharp.Demo.$(DemoPackageSuffix)</PackageId>
     <Title>MacUI.Sharp Studio Demo ($(DemoRuntimeLabel) · Windows x64)</Title>
@@ -26,8 +26,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="DEMO_PACKAGE_README.md" Pack="true" PackagePath="\" />
-    <None Include="$(DemoPublishDir)\**\*" Exclude="$(DemoPublishDir)\**\*.pdb" Pack="true" PackagePath="tools\$(DemoTargetFramework)\win-x64\" />
+    <None Include="DEMO_PACKAGE_README.md" Pack="true" PackagePath="" />
+    <None Include="$(DemoPublishDir)/**/*" Exclude="$(DemoPublishDir)/**/*.pdb" Pack="true" PackagePath="tools/$(DemoTargetFramework)/win-x64/" />
   </ItemGroup>
 
 </Project>

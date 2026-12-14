@@ -1,4 +1,5 @@
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Localization;
@@ -14,7 +15,7 @@ namespace MacUI.Sharp.Controls;
 /// text selection with translucent accent highlight, undo/redo history, cross-platform
 /// clipboard operations, validation error feedback, and complete keyboard editing.
 /// </summary>
-public class MacTextField : MacElement
+public class MacTextField : MacElement, IMacValidatable
 {
     private readonly MacUndoRedoStack<string> _undoStack = new(100);
     private readonly IMacClipboard _fallbackClipboard = new InMemoryClipboard();
@@ -37,6 +38,7 @@ public class MacTextField : MacElement
 
     public event Action<string>? TextChanged;
     public event Action<string>? Submitted;
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacTextField(string placeholder = "")
     {
@@ -183,16 +185,38 @@ public class MacTextField : MacElement
         }
     }
 
+    public Func<string, MacValidationResult>? Validator { get; set; }
+
     public MacValidationResult? Validation
     {
         get => _validation;
         set
         {
             if (Equals(_validation, value)) return;
+            MacValidationResult previousState = ValidationState;
             _validation = value;
             InvalidateMeasure();
             InvalidateVisual();
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
         }
+    }
+
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    public MacValidationResult Validate()
+    {
+        Func<string, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(_text) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
     }
 
     private bool HasValidationError => _validation != null && !_validation.IsValid;
@@ -416,6 +440,16 @@ public class MacTextField : MacElement
         {
             _isSelectingWithPointer = false;
             e.Handled = true;
+        }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_isSelectingWithPointer)
+        {
+            _isSelectingWithPointer = false;
+            InvalidateVisual();
         }
     }
 

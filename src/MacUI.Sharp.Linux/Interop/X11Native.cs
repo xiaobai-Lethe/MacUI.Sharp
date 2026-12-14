@@ -35,6 +35,8 @@ public static class X11Native
     // XSetWindowAttributes value masks
     public const ulong CWBackPixel = 1UL << 1;
     public const ulong CWBorderPixel = 1UL << 3;
+    public const ulong CWOverrideRedirect = 1UL << 9;
+    public const ulong CWSaveUnder = 1UL << 10;
     public const ulong CWEventMask = 1UL << 11;
     public const ulong CWColormap = 1UL << 13;
 
@@ -125,6 +127,16 @@ public static class X11Native
     public const uint XC_top_left_corner = 134;
     public const uint XC_top_right_corner = 136;
 
+    // Motif WM hints flags & functions
+    public const long MWM_HINTS_FUNCTIONS = 1L << 0;
+    public const long MWM_HINTS_DECORATIONS = 1L << 1;
+    public const long MWM_FUNC_ALL = 1L << 0;
+    public const long MWM_FUNC_RESIZE = 1L << 1;
+    public const long MWM_FUNC_MOVE = 1L << 2;
+    public const long MWM_FUNC_MINIMIZE = 1L << 3;
+    public const long MWM_FUNC_MAXIMIZE = 1L << 4;
+    public const long MWM_FUNC_CLOSE = 1L << 5;
+
     // XSizeHints flags
     public const long PMinSize = 1L << 4;
     public const long PMaxSize = 1L << 5;
@@ -161,6 +173,11 @@ public static class X11Native
     public const int EGL_OPENGL_API = 0x30A2;
     public const int EGL_CONTEXT_CLIENT_VERSION = 0x3098;
     public const int EGL_NATIVE_VISUAL_ID = 0x302E;
+    public const int EGL_SUCCESS = 0x3000;
+    public const int EGL_BAD_CONTEXT = 0x3006;
+    public const int EGL_BAD_NATIVE_WINDOW = 0x300B;
+    public const int EGL_BAD_SURFACE = 0x300D;
+    public const int EGL_CONTEXT_LOST = 0x300E;
 
     // KeySyms
     public const ulong XK_BackSpace = 0xFF08;
@@ -938,6 +955,12 @@ public static class X11Native
     public static extern int XMapWindow(IntPtr display, IntPtr window);
 
     [DllImport(LibX11)]
+    public static extern int XMapRaised(IntPtr display, IntPtr window);
+
+    [DllImport(LibX11)]
+    public static extern int XRaiseWindow(IntPtr display, IntPtr window);
+
+    [DllImport(LibX11)]
     public static extern int XUnmapWindow(IntPtr display, IntPtr window);
 
     [DllImport(LibX11)]
@@ -975,6 +998,9 @@ public static class X11Native
 
     [DllImport(LibX11, CharSet = CharSet.Ansi)]
     public static extern IntPtr XInternAtom(IntPtr display, string atomName, [MarshalAs(UnmanagedType.Bool)] bool onlyIfExists);
+
+    [DllImport(LibX11)]
+    public static extern IntPtr XGetAtomName(IntPtr display, IntPtr atom);
 
     [DllImport(LibX11)]
     public static extern int XSetWMProtocols(IntPtr display, IntPtr window, IntPtr[] protocols, int count);
@@ -1032,6 +1058,10 @@ public static class X11Native
     [DllImport(LibX11)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool XCheckTypedWindowEvent(IntPtr display, IntPtr window, int eventType, out XEvent eventReturn);
+
+    [DllImport(LibX11)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XCheckWindowEvent(IntPtr display, IntPtr window, IntPtr eventMask, out XEvent eventReturn);
 
     [DllImport(LibX11)]
     public static extern int XSendEvent(
@@ -1299,6 +1329,16 @@ public static class X11Native
         int op,
         int ordering);
 
+    [DllImport(LibXext)]
+    public static extern void XShapeCombineMask(
+        IntPtr display,
+        IntPtr dest,
+        int destKind,
+        int xOff,
+        int yOff,
+        IntPtr srcPixmap,
+        int op);
+
     // libXrandr.so.2 (optional XRandR 1.5+ monitor enumeration)
     [DllImport(LibXrandr)]
     public static extern IntPtr XRRGetMonitors(
@@ -1333,6 +1373,9 @@ public static class X11Native
 
     [DllImport(LibEgl, CharSet = CharSet.Ansi)]
     public static extern IntPtr eglGetProcAddress(string procName);
+
+    [DllImport(LibEgl)]
+    public static extern int eglGetError();
 
     public static MacKeyModifiers MapModifiers(uint state)
     {
@@ -1654,6 +1697,33 @@ public static class X11Native
     }
 
     /// <summary>
+    /// Resolves the symbolic name of an X11 atom via <c>XGetAtomName</c> and frees the returned string safely.
+    /// </summary>
+    public static string? TryGetAtomName(IntPtr display, IntPtr atom)
+    {
+        if (!PlatformInfo.IsLinux || display == IntPtr.Zero || atom == IntPtr.Zero)
+            return null;
+
+        IntPtr namePtr = IntPtr.Zero;
+        try
+        {
+            namePtr = XGetAtomName(display, atom);
+            return namePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(namePtr) : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (namePtr != IntPtr.Zero)
+            {
+                try { XFree(namePtr); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
     /// Applies an empty <c>ShapeInput</c> region via <c>libXext.so.6</c> so an overlay window is click-through.
     /// Safely returns <see langword="false"/> if <c>libXext.so.6</c> is unavailable.
     /// </summary>
@@ -1684,6 +1754,44 @@ public static class X11Native
     }
 
     /// <summary>
+    /// Restores the full default <c>ShapeInput</c> region on an X11 window via <c>XShapeCombineMask(..., None, ShapeSet)</c>,
+    /// disabling click-through input transparency. Safely returns <see langword="false"/> if <c>libXext.so.6</c> is unavailable.
+    /// </summary>
+    public static bool TryRestoreFullInputShape(IntPtr display, IntPtr window)
+    {
+        if (!PlatformInfo.IsLinux || s_xshapeUnavailable || display == IntPtr.Zero || window == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            XShapeCombineMask(display, window, ShapeInput, 0, 0, IntPtr.Zero, ShapeSet);
+            return true;
+        }
+        catch (DllNotFoundException)
+        {
+            s_xshapeUnavailable = true;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_xshapeUnavailable = true;
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Toggles click-through input shape on an X11 window via the XShape extension.
+    /// </summary>
+    public static bool TrySetClickThrough(IntPtr display, IntPtr window, bool clickThrough) =>
+        clickThrough
+            ? TrySetClickThroughInputShape(display, window)
+            : TryRestoreFullInputShape(display, window);
+
+    /// <summary>
     /// Enumerates active per-monitor geometry bounds via XRandR 1.5 (<c>XRRGetMonitors</c>).
     /// Safely returns <see langword="false"/> when <c>libXrandr.so.2</c> or XRandR 1.5 is unavailable.
     /// </summary>
@@ -1693,7 +1801,22 @@ public static class X11Native
         out MacRect[] monitors,
         out int primaryIndex)
     {
+        return TryQueryMonitors(display, rootWindow, out monitors, out _, out primaryIndex);
+    }
+
+    /// <summary>
+    /// Enumerates active per-monitor geometry bounds and symbolic output names via XRandR 1.5 (<c>XRRGetMonitors</c>).
+    /// Safely returns <see langword="false"/> when <c>libXrandr.so.2</c> or XRandR 1.5 is unavailable.
+    /// </summary>
+    public static bool TryQueryMonitors(
+        IntPtr display,
+        IntPtr rootWindow,
+        out MacRect[] monitors,
+        out string[] names,
+        out int primaryIndex)
+    {
         monitors = Array.Empty<MacRect>();
+        names = Array.Empty<string>();
         primaryIndex = -1;
 
         if (!PlatformInfo.IsLinux || s_xrandrMonitorsUnavailable || display == IntPtr.Zero || rootWindow == IntPtr.Zero)
@@ -1707,8 +1830,9 @@ public static class X11Native
                 return false;
 
             int safeCount = Math.Min(count, 64);
-            int stride = Marshal.SizeOf(typeof(XRRMonitorInfo));
+            int stride = Marshal.SizeOf<XRRMonitorInfo>();
             var list = new List<MacRect>(safeCount);
+            var nameList = new List<string>(safeCount);
             int resolvedPrimary = -1;
 
             for (int i = 0; i < safeCount; i++)
@@ -1722,12 +1846,17 @@ public static class X11Native
                     resolvedPrimary = list.Count;
 
                 list.Add(new MacRect(info.x, info.y, info.width, info.height));
+                string? atomName = TryGetAtomName(display, info.name);
+                nameList.Add(!string.IsNullOrWhiteSpace(atomName)
+                    ? atomName!
+                    : "Display " + list.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
 
             if (list.Count == 0)
                 return false;
 
             monitors = list.ToArray();
+            names = nameList.ToArray();
             primaryIndex = resolvedPrimary >= 0 ? resolvedPrimary : 0;
             return true;
         }

@@ -3,6 +3,7 @@ using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Facades;
+using MacUI.Sharp.Input;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Layout;
@@ -11,7 +12,7 @@ namespace MacUI.Sharp.Layout;
 /// Bidirectional scrollable viewport with optional smooth exponential wheel damping and
 /// native-style overlay vertical and horizontal <see cref="MacScrollBar"/> controls.
 /// </summary>
-public class MacScrollViewer : MacElement
+public class MacScrollViewer : MacElement, IMacScrollIntoViewHost
 {
     private const float WheelStep = 40f;
     private const float SmoothSnapEpsilon = 0.25f;
@@ -250,6 +251,99 @@ public class MacScrollViewer : MacElement
         if (wakeX) _horizontalScrollBar.WakeOverlay();
         if (wakeY) _scrollBar.WakeOverlay();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Minimally adjusts horizontal and vertical scroll offsets so <paramref name="element"/> is visible
+    /// inside this viewport, respecting <see cref="SmoothScrolling"/> and <see cref="MacConfig.ReduceMotion"/>.
+    /// </summary>
+    public void ScrollIntoView(MacElement element)
+    {
+        if (element == null || !IsVisible || Bounds.IsEmpty || element.Bounds.IsEmpty)
+            return;
+
+        if (!IsContentDescendant(element))
+            return;
+
+        MacRect viewport = Bounds.Deflate(Padding);
+        if (viewport.IsEmpty)
+            return;
+
+        MacRect elemBounds = element.Bounds;
+        bool useSmooth = ShouldUseSmoothScrolling;
+        float baseX = (useSmooth && IsSmoothScrollActive) ? _targetScrollOffsetX : _scrollOffsetX;
+        float baseY = (useSmooth && IsSmoothScrollActive) ? _targetScrollOffsetY : _scrollOffsetY;
+        float nextX = baseX;
+        float nextY = baseY;
+
+        if (_horizontalScrollEnabled && _maxScrollOffsetX > 0.5f)
+        {
+            float elemContentLeft = (elemBounds.Left - viewport.Left) + _scrollOffsetX;
+            float elemContentRight = elemContentLeft + elemBounds.Width;
+
+            if (elemContentLeft < baseX && elemContentRight <= baseX + viewport.Width)
+            {
+                nextX = elemContentLeft;
+            }
+            else if (elemContentRight > baseX + viewport.Width && elemContentLeft >= baseX)
+            {
+                nextX = elemBounds.Width >= viewport.Width
+                    ? elemContentLeft
+                    : elemContentRight - viewport.Width;
+            }
+
+            nextX = MathHelper.Clamp(nextX, 0f, _maxScrollOffsetX);
+        }
+
+        if (_verticalScrollEnabled && _maxScrollOffsetY > 0.5f)
+        {
+            float elemContentTop = (elemBounds.Top - viewport.Top) + _scrollOffsetY;
+            float elemContentBottom = elemContentTop + elemBounds.Height;
+
+            if (elemContentTop < baseY && elemContentBottom <= baseY + viewport.Height)
+            {
+                nextY = elemContentTop;
+            }
+            else if (elemContentBottom > baseY + viewport.Height && elemContentTop >= baseY)
+            {
+                nextY = elemBounds.Height >= viewport.Height
+                    ? elemContentTop
+                    : elemContentBottom - viewport.Height;
+            }
+
+            nextY = MathHelper.Clamp(nextY, 0f, _maxScrollOffsetY);
+        }
+
+        bool changedX = !MathHelper.Approximately(nextX, baseX);
+        bool changedY = !MathHelper.Approximately(nextY, baseY);
+        if (!changedX && !changedY)
+            return;
+
+        if (useSmooth)
+            SmoothScrollTo(nextX, nextY);
+        else
+            ScrollTo(nextX, nextY);
+    }
+
+    /// <inheritdoc />
+    public void ScrollElementIntoView(MacElement element) => ScrollIntoView(element);
+
+    private bool IsContentDescendant(MacElement element)
+    {
+        if (_content == null)
+            return false;
+
+        MacElement? cursor = element;
+        while (cursor != null)
+        {
+            if (ReferenceEquals(cursor, _content))
+                return true;
+            if (ReferenceEquals(cursor, this))
+                return false;
+            cursor = cursor.Parent;
+        }
+
+        return false;
     }
 
     public override void OnScrollWheel(MacScrollEventArgs e)

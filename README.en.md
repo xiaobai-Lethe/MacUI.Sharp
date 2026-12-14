@@ -15,8 +15,8 @@ Includes classic macOS Sequoia and macOS 26 Liquid Glass styles for `.NET Framew
   <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml">
     <img src="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml/badge.svg" alt="Docs" />
   </a>
-  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.4-RC">
-    <img src="https://img.shields.io/badge/Version-V0.4--RC-14B8A6?style=flat-square" alt="Version V0.4-RC" />
+  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.5-RC">
+    <img src="https://img.shields.io/badge/Version-V0.5--RC-14B8A6?style=flat-square" alt="Version V0.5-RC" />
   </a>
   <img src="https://img.shields.io/badge/.NET-4.8%20%7C%208%20%7C%209%20%7C%2010%20%7C%2011-0D9488?style=flat-square" alt=".NET 4.8 - 11" />
   <a href="LICENSE">
@@ -90,7 +90,7 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net11.0 -- --lang en
 
 ### Minimal Example
 
-With unified helpers (`MacApp`, `MacConfig`, and `MacMessage`), launching a cross-platform window takes just a few lines:
+Install the single-package bundle `MacUI.Sharp.Desktop` (`dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.1`), then launch a cross-platform window in just a few lines with `MacApp`, `MacConfig`, and `MacMessage`:
 
 ```csharp
 using MacUI.Sharp.Abstractions;
@@ -115,7 +115,7 @@ MacApp.Create()
         var toastBtn = new MacPushButton("Show Message", MacButtonVariant.Primary);
         toastBtn.Clicked += () => MacMessage.Success("Hello from MacUI.Sharp!");
 
-        return new MacCard("Welcome to MacUI.Sharp", "V0.4-RC")
+        return new MacCard("Welcome to MacUI.Sharp", "V0.5-RC")
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                 .AddRange(darkSwitch, toastBtn)

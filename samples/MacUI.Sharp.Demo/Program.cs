@@ -16,6 +16,7 @@ namespace MacUI.Sharp.Demo;
 
 public static class Program
 {
+    [STAThread]
     public static int Main(string[] args)
     {
         var options = ParseArgs(args ?? Array.Empty<string>());

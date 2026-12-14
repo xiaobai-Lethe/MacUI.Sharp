@@ -261,6 +261,17 @@ public class MacImagePreview : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _draggingImage || _pressedAction != PreviewAction.None || _pressedOnScrim;
+        _draggingImage = false;
+        _pressedAction = PreviewAction.None;
+        _pressedOnScrim = false;
+        if (changed)
+            InvalidateVisual();
+    }
+
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
         if (!IsEnabled)

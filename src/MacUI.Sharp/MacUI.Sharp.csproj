@@ -8,6 +8,8 @@
     <Title>MacUI.Sharp</Title>
     <Description>面向 Windows 与 Linux 的 C# 仿 macOS 桌面 UI 核心框架（.NET 4.8 及 .NET 8-11），包含经典 Sequoia 与液态玻璃双主题、125 个控件、中英文切换与 MacApp/MacConfig/MacMessage 统一封装。 | Core macOS-style C# desktop UI framework for Windows &amp; Linux (.NET 4.8 &amp; .NET 8-11) featuring Classic Sequoia &amp; Liquid Glass themes, 125 controls, bilingual localization, and MacApp/MacConfig/MacMessage facades.</Description>
     <PackageTags>$(PackageTags);controls;theme;oklch;spring-physics;mvvm;cross-platform</PackageTags>
+    <IsTrimmable Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsTrimmable>
+    <IsAotCompatible Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
   </PropertyGroup>
 
 </Project>

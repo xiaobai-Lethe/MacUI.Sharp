@@ -41,6 +41,7 @@ public class MacCheckBoxList : MacElement
     private int _pressedRowIndex = -1;
     private bool _isHeaderHovered;
     private bool _isHeaderPressed;
+    private bool _suppressChildLayoutInvalidation;
 
     public event Action<IReadOnlyList<string>>? CheckedChanged;
 
@@ -519,14 +520,28 @@ public class MacCheckBoxList : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        if (_isHeaderPressed || _pressedRowIndex != -1)
+        {
+            _isHeaderPressed = false;
+            _pressedRowIndex = -1;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
-        if (!_scrollBar.CanScroll)
+        if (!IsEnabled || !_scrollBar.CanScroll)
             return;
 
+        float before = _scrollOffset;
         SetScrollOffset(_scrollOffset - e.DeltaY * 32f);
-        _scrollBar.WakeOverlay();
-        e.Handled = true;
+        if (!MathHelper.Approximately(before, _scrollOffset))
+        {
+            _scrollBar.WakeOverlay();
+            e.Handled = true;
+        }
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
@@ -596,22 +611,54 @@ public class MacCheckBoxList : MacElement
         return new MacSize(Math.Max(140f, w), Math.Max(rh + headerH + Padding.Vertical, finalH));
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
-        SyncScrollMetrics();
-
-        float headerH = _showSelectAll ? SelectAllHeaderHeight : 0f;
-        float trackH = Math.Max(0f, bounds.Height - headerH - Padding.Vertical);
-
-        if (_scrollBar.CanScroll && trackH > 0f)
+        _suppressChildLayoutInvalidation = true;
+        try
         {
-            _scrollBar.IsVisible = true;
-            _scrollBar.Arrange(new MacRect(bounds.Right - 11f, bounds.Y + headerH + Padding.Top, 10f, trackH));
+            SyncScrollMetrics();
+
+            float headerH = _showSelectAll ? SelectAllHeaderHeight : 0f;
+            float trackH = Math.Max(0f, bounds.Height - headerH - Padding.Vertical);
+
+            if (_scrollBar.CanScroll && trackH > 0f)
+            {
+                MacRect barRect = new(bounds.Right - 11f, bounds.Y + headerH + Padding.Top, 10f, trackH);
+                _scrollBar.IsVisible = true;
+                if (_scrollBar.IsMeasureDirty)
+                    _scrollBar.Measure(barRect.Size);
+                _scrollBar.Arrange(barRect);
+            }
+            else
+            {
+                _scrollBar.IsVisible = false;
+                _scrollBar.Arrange(MacRect.Empty);
+            }
         }
-        else
+        finally
         {
-            _scrollBar.IsVisible = false;
-            _scrollBar.Arrange(MacRect.Empty);
+            _suppressChildLayoutInvalidation = false;
         }
     }
 

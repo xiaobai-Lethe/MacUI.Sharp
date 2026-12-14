@@ -97,6 +97,7 @@ public sealed class MacChatView : MacElement
     private float _contentExtentHeight;
     private bool _layoutDirty = true;
     private bool _suppressDraftSync;
+    private bool _suppressChildLayoutInvalidation;
     private float _lastLayoutWidth = -1f;
 
     // Layout geometry
@@ -362,7 +363,16 @@ public sealed class MacChatView : MacElement
         if (!_layoutDirty && MathHelper.Approximately(_lastLayoutWidth, targetWidth))
             return;
 
-        RebuildMessageLayout(targetWidth);
+        bool wasSuppressed = _suppressChildLayoutInvalidation;
+        _suppressChildLayoutInvalidation = true;
+        try
+        {
+            RebuildMessageLayout(targetWidth);
+        }
+        finally
+        {
+            _suppressChildLayoutInvalidation = wasSuppressed;
+        }
     }
 
     private void RebuildMessageLayout(float viewportWidth)
@@ -649,6 +659,16 @@ public sealed class MacChatView : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        if (_isSendPressed || _pressedMessageIndex != -1)
+        {
+            _isSendPressed = false;
+            _pressedMessageIndex = -1;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
         if (!IsEnabled || _maxScrollOffsetY <= 0.5f)
@@ -665,9 +685,8 @@ public sealed class MacChatView : MacElement
             _scrollBar.Offset = _scrollOffsetY;
             _scrollBar.WakeOverlay();
             InvalidateVisual();
+            e.Handled = true;
         }
-
-        e.Handled = true;
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)
@@ -684,6 +703,27 @@ public sealed class MacChatView : MacElement
         return new MacSize(w, h);
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
         MacRect inner = bounds.Deflate(Padding);
@@ -696,30 +736,45 @@ public sealed class MacChatView : MacElement
             ? new MacRect(inner.X, _viewportRect.Bottom, inner.Width, barH)
             : MacRect.Empty;
 
-        _layoutDirty = true;
-        RebuildMessageLayout(_viewportRect.Width);
-
-        _scrollBar.Arrange(new MacRect(
-            _viewportRect.Right - 11f,
-            _viewportRect.Top + 4f,
-            10f,
-            Math.Max(0f, _viewportRect.Height - 8f)));
-
-        if (_showInputBar && !_inputBarRect.IsEmpty)
+        _suppressChildLayoutInvalidation = true;
+        try
         {
-            float padX = 14f;
-            float sendY = _inputBarRect.CenterY - SendButtonSize * 0.5f;
-            _sendButtonRect = new MacRect(_inputBarRect.Right - padX - SendButtonSize, sendY, SendButtonSize, SendButtonSize);
+            _layoutDirty = true;
+            RebuildMessageLayout(_viewportRect.Width);
 
-            float fieldH = 32f;
-            float fieldW = Math.Max(60f, _sendButtonRect.Left - 8f - (_inputBarRect.X + padX));
-            _inputField.IsVisible = true;
-            _inputField.Arrange(new MacRect(_inputBarRect.X + padX, _inputBarRect.CenterY - fieldH * 0.5f, fieldW, fieldH));
+            MacRect barRect = new(
+                _viewportRect.Right - 11f,
+                _viewportRect.Top + 4f,
+                10f,
+                Math.Max(0f, _viewportRect.Height - 8f));
+            if (_scrollBar.IsVisible && _scrollBar.IsMeasureDirty)
+                _scrollBar.Measure(barRect.Size);
+            _scrollBar.Arrange(barRect);
+
+            if (_showInputBar && !_inputBarRect.IsEmpty)
+            {
+                float padX = 14f;
+                float sendY = _inputBarRect.CenterY - SendButtonSize * 0.5f;
+                _sendButtonRect = new MacRect(_inputBarRect.Right - padX - SendButtonSize, sendY, SendButtonSize, SendButtonSize);
+
+                float fieldH = 32f;
+                float fieldW = Math.Max(60f, _sendButtonRect.Left - 8f - (_inputBarRect.X + padX));
+                MacRect fieldRect = new(_inputBarRect.X + padX, _inputBarRect.CenterY - fieldH * 0.5f, fieldW, fieldH);
+                _inputField.IsVisible = true;
+                if (_inputField.IsMeasureDirty)
+                    _inputField.Measure(fieldRect.Size);
+                _inputField.Arrange(fieldRect);
+            }
+            else
+            {
+                _sendButtonRect = MacRect.Empty;
+                _inputField.IsVisible = false;
+                _inputField.Arrange(MacRect.Empty);
+            }
         }
-        else
+        finally
         {
-            _sendButtonRect = MacRect.Empty;
-            _inputField.IsVisible = false;
+            _suppressChildLayoutInvalidation = false;
         }
     }
 
@@ -862,7 +917,18 @@ public sealed class MacChatView : MacElement
                 // Incoming MacAvatar aligned to bottom of bubble
                 if (!item.AvatarRect.IsEmpty && _avatarsByMessage.TryGetValue(item.Message, out MacAvatar? avatar))
                 {
-                    avatar.Arrange(item.AvatarRect.Offset(ox, oy));
+                    MacRect avatarRect = item.AvatarRect.Offset(ox, oy);
+                    _suppressChildLayoutInvalidation = true;
+                    try
+                    {
+                        if (avatar.IsVisible && avatar.IsMeasureDirty)
+                            avatar.Measure(avatarRect.Size);
+                        avatar.Arrange(avatarRect);
+                    }
+                    finally
+                    {
+                        _suppressChildLayoutInvalidation = false;
+                    }
                     avatar.Render(canvas);
                 }
 

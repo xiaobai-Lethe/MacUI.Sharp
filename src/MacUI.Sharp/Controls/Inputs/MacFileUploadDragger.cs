@@ -69,6 +69,7 @@ public class MacFileUploadDragger : MacElement
             _subtitle = subtitle!;
 
         IsFocusable = true;
+        AllowDrop = true;
         Cursor = MacCursorType.Hand;
     }
 
@@ -175,6 +176,61 @@ public class MacFileUploadDragger : MacElement
             AddFiles(e.Files);
             e.Handled = true;
         }
+    }
+
+    public override void OnDragEnter(MacDragEventArgs e)
+    {
+        if (!CanAcceptDrag(e))
+        {
+            IsDragOver = false;
+            return;
+        }
+
+        e.Effects = MacDragDropEffects.Copy;
+        e.Handled = true;
+        IsDragOver = true;
+    }
+
+    public override void OnDragOver(MacDragEventArgs e)
+    {
+        if (!CanAcceptDrag(e))
+        {
+            IsDragOver = false;
+            return;
+        }
+
+        e.Effects = MacDragDropEffects.Copy;
+        e.Handled = true;
+        IsDragOver = true;
+    }
+
+    public override void OnDragLeave()
+    {
+        IsDragOver = false;
+    }
+
+    public override void OnDrop(MacDragEventArgs e)
+    {
+        IsDragOver = false;
+        if (e == null || !IsEnabled)
+            return;
+
+        if (e.Data.Files != null && e.Data.Files.Count > 0)
+        {
+            AddFiles(e.Data.Files);
+            e.Effects = MacDragDropEffects.Copy;
+            e.Handled = true;
+        }
+    }
+
+    private bool CanAcceptDrag(MacDragEventArgs? e)
+    {
+        if (e == null || !IsEnabled)
+            return false;
+
+        return (e.Data.Files != null && e.Data.Files.Count > 0) ||
+               e.Data.ContainsFormat(MacDataFormats.Files) ||
+               e.IsExternalOsDrag;
     }
 
     public bool RemoveFile(string file)
@@ -299,6 +355,16 @@ public class MacFileUploadDragger : MacElement
         {
             BrowseClicked?.Invoke();
         }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _isDropZonePressed || _pressedCloseChipIndex >= 0;
+        _isDropZonePressed = false;
+        _pressedCloseChipIndex = -1;
+        if (changed)
+            InvalidateVisual();
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)

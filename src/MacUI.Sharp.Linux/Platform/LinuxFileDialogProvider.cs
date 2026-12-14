@@ -10,21 +10,41 @@ namespace MacUI.Sharp.Linux;
 
 /// <summary>
 /// Native Linux file and folder dialog provider implementing <see cref="IMacFileDialogProvider"/>.
-/// Probes <c>zenity</c> and <c>kdialog</c> cleanly via <see cref="Process"/> without shell execution,
+/// Prefers the XDG Desktop Portal (<c>org.freedesktop.portal.FileChooser</c> via <c>gdbus</c>) inside
+/// Flatpak/Snap sandboxes or whenever the portal service is available on the session bus, falling back
+/// cleanly to <c>zenity</c> (Zenity 3.x and 4.0+ compatible) and <c>kdialog</c> without shell execution,
 /// and provides pure RFC-8089 <c>file://</c> URI and CLI argument helpers for testing and X11 drag-and-drop.
 /// </summary>
 public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 {
     private const int DefaultProcessTimeoutMs = 10 * 60 * 1000;
     private const int VersionProbeTimeoutMs = 1500;
+    private const int PortalProbeTimeoutMs = 500;
+    private const int PortalCallTimeoutMs = 5000;
     private const int StdoutDrainGraceMs = 500;
 
     private static readonly object s_probeSync = new();
     private static bool s_toolsProbed;
+    private static string? s_gdbusPath;
     private static string? s_zenityPath;
     private static string? s_kdialogPath;
+    private static bool s_portalProbed;
+    private static bool s_portalAvailable;
     private static bool s_zenityVersionProbed;
     private static bool s_zenitySupportsConfirmOverwrite;
+    private static long s_portalTokenCounter;
+
+    /// <summary>
+    /// Gets the resolved <c>gdbus</c> binary path on Linux, or <see langword="null"/> if unavailable.
+    /// </summary>
+    public static string? GdbusPath
+    {
+        get
+        {
+            EnsureToolsProbed();
+            return s_gdbusPath;
+        }
+    }
 
     /// <summary>
     /// Gets the resolved <c>zenity</c> binary path on Linux, or <see langword="null"/> if unavailable.
@@ -51,9 +71,26 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
     }
 
     /// <summary>
-    /// Gets a value indicating whether at least one supported Linux native dialog tool (<c>zenity</c> or <c>kdialog</c>) is available.
+    /// Gets a value indicating whether the process is running inside a Flatpak or Snap Linux sandbox.
     /// </summary>
-    public static bool IsAvailable => PlatformInfo.IsLinux && (!string.IsNullOrEmpty(ZenityPath) || !string.IsNullOrEmpty(KDialogPath));
+    public static bool IsSandboxedEnvironment =>
+        PlatformInfo.IsLinux &&
+        (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FLATPAK_ID")) ||
+         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SNAP")));
+
+    /// <summary>
+    /// Gets a value indicating whether the XDG Desktop Portal (<c>org.freedesktop.portal.Desktop</c>)
+    /// is reachable via <c>gdbus</c> on the active Linux desktop session bus.
+    /// </summary>
+    public static bool IsXdgPortalAvailable => ProbeXdgPortalAvailability();
+
+    /// <summary>
+    /// Gets a value indicating whether at least one supported Linux native dialog backend
+    /// (XDG Desktop Portal, <c>zenity</c>, or <c>kdialog</c>) is available.
+    /// </summary>
+    public static bool IsAvailable =>
+        PlatformInfo.IsLinux &&
+        (IsXdgPortalAvailable || !string.IsNullOrEmpty(ZenityPath) || !string.IsNullOrEmpty(KDialogPath));
 
     /// <summary>
     /// Probes <c>zenity --version</c> once (cached) to determine whether the installed Zenity binary supports
@@ -137,6 +174,22 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 
         EnsureToolsProbed();
 
+        if (ShouldAttemptXdgPortal() &&
+            TryShowViaXdgPortal(
+                methodName: "OpenFile",
+                ownerHandle: options.OwnerHandle,
+                title: options.Title,
+                initialDirectory: options.InitialDirectory,
+                suggestedFileName: null,
+                allowMultiple: options.AllowMultiple,
+                directoryOnly: false,
+                filters: options.Filters,
+                defaultExtension: null,
+                out MacFileDialogResult portalResult))
+        {
+            return portalResult;
+        }
+
         if (!string.IsNullOrEmpty(s_zenityPath))
         {
             IReadOnlyList<string> args = BuildZenityArgs(options);
@@ -162,6 +215,22 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             return MacFileDialogResult.Cancelled;
 
         EnsureToolsProbed();
+
+        if (ShouldAttemptXdgPortal() &&
+            TryShowViaXdgPortal(
+                methodName: "SaveFile",
+                ownerHandle: options.OwnerHandle,
+                title: options.Title,
+                initialDirectory: options.InitialDirectory,
+                suggestedFileName: options.SuggestedFileName,
+                allowMultiple: false,
+                directoryOnly: false,
+                filters: options.Filters,
+                defaultExtension: options.DefaultExtension,
+                out MacFileDialogResult portalResult))
+        {
+            return portalResult;
+        }
 
         if (!string.IsNullOrEmpty(s_zenityPath))
         {
@@ -189,6 +258,22 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 
         EnsureToolsProbed();
 
+        if (ShouldAttemptXdgPortal() &&
+            TryShowViaXdgPortal(
+                methodName: "OpenFile",
+                ownerHandle: options.OwnerHandle,
+                title: options.Title,
+                initialDirectory: options.InitialDirectory,
+                suggestedFileName: null,
+                allowMultiple: false,
+                directoryOnly: true,
+                filters: null,
+                defaultExtension: null,
+                out MacFileDialogResult portalResult))
+        {
+            return portalResult;
+        }
+
         if (!string.IsNullOrEmpty(s_zenityPath))
         {
             IReadOnlyList<string> args = BuildZenityArgs(options);
@@ -202,6 +287,164 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         }
 
         return MacFileDialogResult.Cancelled;
+    }
+
+    /// <summary>
+    /// Builds the GVariant <c>a{sv}</c> options dictionary passed to
+    /// <c>org.freedesktop.portal.FileChooser.OpenFile</c> / <c>SaveFile</c>.
+    /// </summary>
+    public static string BuildXdgPortalOptionsVariant(
+        string handleToken,
+        bool allowMultiple,
+        bool directoryOnly,
+        string? initialDirectory,
+        string? suggestedFileName,
+        string? defaultExtension,
+        IReadOnlyList<MacFileDialogFilter>? filters)
+    {
+        string safeToken = string.IsNullOrWhiteSpace(handleToken) ? "macui_req" : SanitizeArgValue(handleToken);
+        var entries = new List<string>(6)
+        {
+            $"'handle_token': <'{EscapeGVariantSingleQuoted(safeToken)}'>",
+            "'modal': <true>"
+        };
+
+        if (directoryOnly)
+            entries.Add("'directory': <true>");
+        else if (allowMultiple)
+            entries.Add("'multiple': <true>");
+
+        if (!string.IsNullOrWhiteSpace(suggestedFileName))
+        {
+            string name = SanitizeArgValue(suggestedFileName!.Trim());
+            if (!string.IsNullOrWhiteSpace(defaultExtension))
+                name = EnsureDefaultExtension(name, defaultExtension!);
+            if (name.Length > 0)
+                entries.Add($"'current_name': <'{EscapeGVariantSingleQuoted(name)}'>");
+        }
+
+        if (!string.IsNullOrWhiteSpace(initialDirectory))
+        {
+            string cleanDir = SanitizeArgValue(initialDirectory!.Trim());
+            if (cleanDir.Length > 0)
+                entries.Add($"'current_folder': <{FormatGVariantNullTerminatedBytes(cleanDir)}>");
+        }
+
+        if (!directoryOnly && filters != null && filters.Count > 0)
+        {
+            string? filterVariant = FormatXdgPortalFiltersVariant(filters);
+            if (!string.IsNullOrEmpty(filterVariant))
+                entries.Add($"'filters': <{filterVariant}>");
+        }
+
+        return "{" + string.Join(", ", entries) + "}";
+    }
+
+    /// <summary>
+    /// Parses a <c>gdbus monitor</c> signal line emitted by <c>org.freedesktop.portal.Request.Response</c>,
+    /// extracting the portal response code (<c>0</c> = OK, <c>1</c> = Cancel, <c>2</c> = Ended) and
+    /// decoding all returned <c>file://</c> URIs into local filesystem paths.
+    /// </summary>
+    public static bool TryParseXdgPortalResponse(
+        string? responseText,
+        out int responseCode,
+        out IReadOnlyList<string> paths)
+    {
+        responseCode = -1;
+        paths = Array.Empty<string>();
+
+        if (string.IsNullOrWhiteSpace(responseText))
+            return false;
+
+        string text = responseText!;
+        int tupleStart = -1;
+        int respMarker = text.IndexOf("Request.Response", StringComparison.Ordinal);
+        if (respMarker >= 0)
+            tupleStart = text.IndexOf('(', respMarker);
+        else
+            tupleStart = text.IndexOf('(');
+
+        if (tupleStart < 0)
+            return false;
+
+        int pos = tupleStart + 1;
+        while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+            pos++;
+
+        if (pos + 6 <= text.Length &&
+            string.Compare(text, pos, "uint32", 0, 6, StringComparison.OrdinalIgnoreCase) == 0)
+        {
+            pos += 6;
+            while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+                pos++;
+        }
+
+        int numStart = pos;
+        while (pos < text.Length && char.IsDigit(text[pos]))
+            pos++;
+
+        if (pos == numStart)
+            return false;
+
+        if (!int.TryParse(text.Substring(numStart, pos - numStart), NumberStyles.Integer, CultureInfo.InvariantCulture, out responseCode))
+            return false;
+
+        if (responseCode != 0)
+        {
+            paths = Array.Empty<string>();
+            return true;
+        }
+
+        int urisIdx = text.IndexOf("'uris'", pos, StringComparison.OrdinalIgnoreCase);
+        if (urisIdx < 0)
+            urisIdx = text.IndexOf("\"uris\"", pos, StringComparison.OrdinalIgnoreCase);
+        if (urisIdx < 0)
+            return true;
+
+        int arrayStart = text.IndexOf('[', urisIdx);
+        if (arrayStart < 0)
+            return true;
+
+        var decodedPaths = new List<string>();
+        int cursor = arrayStart + 1;
+        while (cursor < text.Length)
+        {
+            char c = text[cursor];
+            if (c == ']')
+                break;
+
+            if (c == '\'' || c == '"')
+            {
+                char quote = c;
+                cursor++;
+                var literal = new StringBuilder();
+                while (cursor < text.Length)
+                {
+                    char ch = text[cursor++];
+                    if (ch == '\\' && cursor < text.Length)
+                    {
+                        literal.Append(text[cursor++]);
+                        continue;
+                    }
+
+                    if (ch == quote)
+                        break;
+
+                    literal.Append(ch);
+                }
+
+                string? decoded = DecodeSingleFileUri(literal.ToString().Trim());
+                if (!string.IsNullOrEmpty(decoded))
+                    decodedPaths.Add(decoded!);
+            }
+            else
+            {
+                cursor++;
+            }
+        }
+
+        paths = decodedPaths;
+        return true;
     }
 
     /// <summary>
@@ -514,6 +757,392 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 
         sb.Append('"');
         return sb.ToString();
+    }
+
+    private static bool ShouldAttemptXdgPortal()
+    {
+        if (!PlatformInfo.IsLinux)
+            return false;
+
+        EnsureToolsProbed();
+        if (string.IsNullOrEmpty(s_gdbusPath))
+            return false;
+
+        return IsSandboxedEnvironment || ProbeXdgPortalAvailability();
+    }
+
+    private static bool ProbeXdgPortalAvailability()
+    {
+        if (!PlatformInfo.IsLinux)
+            return false;
+
+        EnsureToolsProbed();
+
+        string? gdbusPath;
+        lock (s_probeSync)
+        {
+            if (s_portalProbed)
+                return s_portalAvailable;
+
+            gdbusPath = s_gdbusPath;
+            if (string.IsNullOrEmpty(gdbusPath))
+            {
+                s_portalProbed = true;
+                s_portalAvailable = false;
+                return false;
+            }
+        }
+
+        bool available = false;
+        if (RunProcessCaptureStdout(
+                gdbusPath!,
+                new[]
+                {
+                    "call",
+                    "--session",
+                    "--dest", "org.freedesktop.DBus",
+                    "--object-path", "/org/freedesktop/DBus",
+                    "--method", "org.freedesktop.DBus.NameHasOwner",
+                    "org.freedesktop.portal.Desktop"
+                },
+                PortalProbeTimeoutMs,
+                out int exitCode,
+                out string stdout) &&
+            exitCode == 0 &&
+            stdout.IndexOf("true", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            available = true;
+        }
+
+        lock (s_probeSync)
+        {
+            s_portalAvailable = available;
+            s_portalProbed = true;
+            return s_portalAvailable;
+        }
+    }
+
+    private static bool TryShowViaXdgPortal(
+        string methodName,
+        IntPtr ownerHandle,
+        string? title,
+        string? initialDirectory,
+        string? suggestedFileName,
+        bool allowMultiple,
+        bool directoryOnly,
+        IReadOnlyList<MacFileDialogFilter>? filters,
+        string? defaultExtension,
+        out MacFileDialogResult result)
+    {
+        result = MacFileDialogResult.Cancelled;
+
+        if (!PlatformInfo.IsLinux || string.IsNullOrEmpty(s_gdbusPath))
+            return false;
+
+        string gdbus = s_gdbusPath!;
+        int pid;
+        try { pid = Process.GetCurrentProcess().Id; } catch { pid = 1; }
+        long seq = Interlocked.Increment(ref s_portalTokenCounter);
+        string handleToken = $"macui_{pid}_{seq}";
+        string parentWindow = FormatXdgPortalParentWindow(ownerHandle);
+        string safeTitle = SanitizeArgValue(title ?? string.Empty);
+        string optionsVariant = BuildXdgPortalOptionsVariant(
+            handleToken,
+            allowMultiple,
+            directoryOnly,
+            initialDirectory,
+            suggestedFileName,
+            defaultExtension,
+            filters);
+
+        Process? monitorProc = null;
+        try
+        {
+            // Subscribe to org.freedesktop.portal.Desktop signals BEFORE issuing the FileChooser call
+            // so fast Request.Response emissions are never missed.
+            var monitorStartInfo = new ProcessStartInfo
+            {
+                FileName = gdbus,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+
+            string[] monitorArgs =
+            {
+                "monitor",
+                "--session",
+                "--dest", "org.freedesktop.portal.Desktop"
+            };
+            ApplyProcessArguments(monitorStartInfo, monitorArgs);
+
+            monitorProc = Process.Start(monitorStartInfo);
+            if (monitorProc == null)
+                return false;
+
+            var signalSync = new object();
+            string? expectedRequestPath = null;
+            string? matchedResponseLine = null;
+            var bufferedLines = new List<string>(4);
+            int signalDisposed = 0;
+            using var responseReceived = new ManualResetEventSlim(false);
+
+            void TryMatchLineLocked(string line)
+            {
+                if (matchedResponseLine != null)
+                    return;
+
+                if (line.IndexOf("Request.Response", StringComparison.Ordinal) < 0)
+                    return;
+
+                bool pathMatches = !string.IsNullOrEmpty(expectedRequestPath)
+                    ? line.IndexOf(expectedRequestPath!, StringComparison.Ordinal) >= 0
+                    : line.IndexOf(handleToken, StringComparison.Ordinal) >= 0;
+
+                if (pathMatches)
+                {
+                    matchedResponseLine = line;
+                    if (Volatile.Read(ref signalDisposed) == 0)
+                    {
+                        try { responseReceived.Set(); } catch (ObjectDisposedException) { }
+                    }
+                }
+            }
+
+            try
+            {
+                monitorProc.OutputDataReceived += (_, e) =>
+                {
+                    if (e.Data == null)
+                    {
+                        if (Volatile.Read(ref signalDisposed) == 0)
+                        {
+                            try { responseReceived.Set(); } catch (ObjectDisposedException) { }
+                        }
+                        return;
+                    }
+
+                    if (e.Data.Length == 0)
+                        return;
+
+                    lock (signalSync)
+                    {
+                        if (matchedResponseLine != null)
+                            return;
+
+                        if (expectedRequestPath == null)
+                            bufferedLines.Add(e.Data);
+
+                        TryMatchLineLocked(e.Data);
+                    }
+                };
+                monitorProc.ErrorDataReceived += (_, _) => { };
+                monitorProc.BeginOutputReadLine();
+                monitorProc.BeginErrorReadLine();
+
+                // Brief yield so gdbus monitor installs its session-bus match rule before our call.
+                Thread.Sleep(25);
+
+                string[] callArgs =
+                {
+                    "call",
+                    "--session",
+                    "--dest", "org.freedesktop.portal.Desktop",
+                    "--object-path", "/org/freedesktop/portal/desktop",
+                    "--method", "org.freedesktop.portal.FileChooser." + methodName,
+                    parentWindow,
+                    safeTitle,
+                    optionsVariant
+                };
+
+                if (!RunProcessCaptureStdout(gdbus, callArgs, PortalCallTimeoutMs, out int callExitCode, out string callStdout) ||
+                    callExitCode != 0)
+                {
+                    return false;
+                }
+
+                string? requestPath = ExtractXdgPortalRequestPath(callStdout);
+                lock (signalSync)
+                {
+                    expectedRequestPath = requestPath;
+                    for (int i = 0; i < bufferedLines.Count && matchedResponseLine == null; i++)
+                        TryMatchLineLocked(bufferedLines[i]);
+                    bufferedLines.Clear();
+                }
+
+                if (!responseReceived.Wait(DefaultProcessTimeoutMs))
+                {
+                    result = MacFileDialogResult.Cancelled;
+                    return true;
+                }
+
+                string? finalLine;
+                lock (signalSync)
+                    finalLine = matchedResponseLine;
+
+                if (!TryParseXdgPortalResponse(finalLine, out int responseCode, out IReadOnlyList<string> paths))
+                {
+                    result = MacFileDialogResult.Cancelled;
+                    return true;
+                }
+
+                if (responseCode != 0 || paths.Count == 0)
+                {
+                    result = MacFileDialogResult.Cancelled;
+                    return true;
+                }
+
+                if (!allowMultiple && paths.Count > 1)
+                    paths = new[] { paths[0] };
+
+                if (!string.IsNullOrWhiteSpace(defaultExtension) && paths.Count == 1)
+                    paths = new[] { EnsureDefaultExtension(paths[0], defaultExtension!) };
+
+                result = new MacFileDialogResult(true, paths);
+                return true;
+            }
+            finally
+            {
+                Volatile.Write(ref signalDisposed, 1);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (monitorProc != null)
+            {
+                try
+                {
+                    if (!monitorProc.HasExited)
+                        monitorProc.Kill();
+                }
+                catch
+                {
+                }
+
+                try { monitorProc.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private static string? ExtractXdgPortalRequestPath(string? callOutput)
+    {
+        if (string.IsNullOrWhiteSpace(callOutput))
+            return null;
+
+        string text = callOutput!;
+        int pathStart = text.IndexOf("/org/freedesktop/portal/desktop/request/", StringComparison.Ordinal);
+        if (pathStart < 0)
+            return null;
+
+        int pathEnd = pathStart;
+        while (pathEnd < text.Length)
+        {
+            char c = text[pathEnd];
+            if (c == '\'' || c == '"' || c == ',' || c == ')' || char.IsWhiteSpace(c))
+                break;
+            pathEnd++;
+        }
+
+        return pathEnd > pathStart ? text.Substring(pathStart, pathEnd - pathStart) : null;
+    }
+
+    private static string FormatXdgPortalParentWindow(IntPtr ownerHandle)
+    {
+        if (ownerHandle == IntPtr.Zero)
+            return string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY")))
+        {
+            string hex = IntPtr.Size == 4
+                ? unchecked((uint)ownerHandle.ToInt32()).ToString("x", CultureInfo.InvariantCulture)
+                : unchecked((ulong)ownerHandle.ToInt64()).ToString("x", CultureInfo.InvariantCulture);
+            return "x11:" + hex;
+        }
+
+        return string.Empty;
+    }
+
+    private static string EscapeGVariantSingleQuoted(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+
+        var sb = new StringBuilder(value.Length + 4);
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '\\' || c == '\'')
+                sb.Append('\\');
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    private static string FormatGVariantNullTerminatedBytes(string path)
+    {
+        byte[] utf8 = Encoding.UTF8.GetBytes(path);
+        var sb = new StringBuilder(utf8.Length * 6 + 16);
+        sb.Append("@ay [");
+        for (int i = 0; i < utf8.Length; i++)
+        {
+            if (i > 0)
+                sb.Append(", ");
+            sb.Append("0x");
+            sb.Append(utf8[i].ToString("x2", CultureInfo.InvariantCulture));
+        }
+
+        if (utf8.Length > 0)
+            sb.Append(", ");
+        sb.Append("0x00]");
+        return sb.ToString();
+    }
+
+    private static string? FormatXdgPortalFiltersVariant(IReadOnlyList<MacFileDialogFilter> filters)
+    {
+        var filterItems = new List<string>(filters.Count);
+        for (int i = 0; i < filters.Count; i++)
+        {
+            MacFileDialogFilter filter = filters[i];
+            if (filter == null)
+                continue;
+
+            string globs = FormatGlobs(filter.Extensions);
+            string[] tokens = globs.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 0)
+                tokens = new[] { "*" };
+
+            var rules = new List<string>(tokens.Length);
+            for (int j = 0; j < tokens.Length; j++)
+                rules.Add($"(uint32 0, '{EscapeGVariantSingleQuoted(tokens[j])}')");
+
+            string safeName = EscapeGVariantSingleQuoted(SanitizeArgValue(filter.Name));
+            filterItems.Add($"('{safeName}', [{string.Join(", ", rules)}])");
+        }
+
+        return filterItems.Count > 0 ? "@a(sa(us)) [" + string.Join(", ", filterItems) + "]" : null;
+    }
+
+    private static void ApplyProcessArguments(ProcessStartInfo startInfo, IReadOnlyList<string> args)
+    {
+#if NET5_0_OR_GREATER
+        for (int i = 0; i < args.Count; i++)
+            startInfo.ArgumentList.Add(args[i]);
+#else
+        var joined = new StringBuilder();
+        for (int i = 0; i < args.Count; i++)
+        {
+            if (i > 0)
+                joined.Append(' ');
+            joined.Append(EscapeProcessArgument(args[i]));
+        }
+        startInfo.Arguments = joined.ToString();
+#endif
     }
 
     private static MacFileDialogResult ExecuteDialogProcess(
@@ -919,6 +1548,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
                 return;
 
             s_toolsProbed = true;
+            s_gdbusPath = FindExecutableInPath("gdbus");
             s_zenityPath = FindExecutableInPath("zenity");
             s_kdialogPath = FindExecutableInPath("kdialog");
         }

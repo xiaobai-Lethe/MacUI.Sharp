@@ -70,7 +70,12 @@ public sealed class Win32Window :
     IPerformanceWindowCapability,
     IDirtyRectPresentCapability,
     IPointerCaptureLossCapability,
-    IImeCompositionCapability
+    IImeCompositionCapability,
+    IAdvancedWindowCapability,
+    IWindowTitleBarThemeCapability,
+    IImeCompositionRefreshCapability,
+    IOsDragDropCapability,
+    IOsPopupHostCapability
 {
     private const float DefaultResizeBorderDip = 6f;
     private const int ScMaximize = 0xF030;
@@ -99,6 +104,8 @@ public sealed class Win32Window :
     private readonly Win32Native.WndProcDelegate _wndProcDelegate;
     private readonly Stopwatch _clickWatch = Stopwatch.StartNew();
     private readonly object _taskbarProgressSync = new();
+    private readonly Win32SystemThemeProvider _systemThemeProvider = new();
+    private readonly List<Win32OsPopupWindow> _activePopups = new();
 
     private ISurfacePresenter? _presenter;
     private bool _presenterDisposed = true;
@@ -143,6 +150,7 @@ public sealed class Win32Window :
     private bool _isApplyingImePosition;
     private bool _hasLastAppliedImeRect;
     private Win32Native.RECT _lastAppliedImeRect;
+    private bool? _lastAppliedInlineImeMode;
     private MacWindowMinimizeEffect _minimizeEffect;
     private int _minimizeEffectDurationMs;
     private MacWindowMaximizeEffect _maximizeEffect;
@@ -167,6 +175,19 @@ public sealed class Win32Window :
     private MacTaskbarProgressState _pendingTaskbarState;
     private double _pendingTaskbarProgress;
     private Win32AccessibilityProvider? _uiaProvider;
+    private Win32OleDropTarget? _oleDropTarget;
+    private bool _isFullscreen;
+    private Win32Native.RECT _preFullscreenWindowRect;
+    private bool _hasPreFullscreenWindowRect;
+    private bool _wasMaximizedBeforeFullscreen;
+    private uint _preFullscreenStyle;
+    private bool _topMost;
+    private bool _showInTaskbar = true;
+    private float _windowOpacity = 1f;
+    private bool _clickThrough;
+    private bool _canMinimize = true;
+    private bool _canMaximize = true;
+    private MacPoint _lastKnownPositionDip;
 
     internal Win32Window(MacWindowOptions windowOptions, MacPlatformOptions platformOptions)
     {
@@ -195,11 +216,25 @@ public sealed class Win32Window :
 
         RegisterWindowClass();
 
+        _topMost = _windowOptions.TopMost;
+        _showInTaskbar = _windowOptions.ShowInTaskbar;
+        _canMinimize = _windowOptions.CanMinimize;
+        _canMaximize = _windowOptions.CanMaximize;
+        _windowOpacity = SanitizeOpacity(_windowOptions.WindowOpacity);
+        _clickThrough = _windowOptions.ClickThrough;
+
         uint style = Win32Native.WS_OVERLAPPED | Win32Native.WS_CAPTION | Win32Native.WS_SYSMENU |
-                     Win32Native.WS_MINIMIZEBOX | Win32Native.WS_CLIPCHILDREN | Win32Native.WS_CLIPSIBLINGS;
+                     Win32Native.WS_CLIPCHILDREN | Win32Native.WS_CLIPSIBLINGS;
+
+        if (_canMinimize)
+            style |= Win32Native.WS_MINIMIZEBOX;
 
         if (_windowOptions.Resizable)
-            style |= Win32Native.WS_THICKFRAME | Win32Native.WS_MAXIMIZEBOX;
+        {
+            style |= Win32Native.WS_THICKFRAME;
+            if (_canMaximize)
+                style |= Win32Native.WS_MAXIMIZEBOX;
+        }
 
         IntPtr ownerHandle = _windowOptions.OwnerHandle != IntPtr.Zero && Win32Native.IsWindow(_windowOptions.OwnerHandle)
             ? _windowOptions.OwnerHandle
@@ -217,7 +252,20 @@ public sealed class Win32Window :
         int y = 100;
         bool hasCenterWorkArea = false;
         Win32Native.RECT centerWorkArea = default;
-        if (_windowOptions.StartCentered)
+        bool hasExplicitPosition = _windowOptions.InitialPosition.HasValue &&
+                                   !float.IsNaN(_windowOptions.InitialPosition.Value.X) &&
+                                   !float.IsInfinity(_windowOptions.InitialPosition.Value.X) &&
+                                   !float.IsNaN(_windowOptions.InitialPosition.Value.Y) &&
+                                   !float.IsInfinity(_windowOptions.InitialPosition.Value.Y);
+
+        if (hasExplicitPosition)
+        {
+            MacPoint initialPos = _windowOptions.InitialPosition!.Value;
+            x = (int)Math.Round(initialPos.X * _dpiScale);
+            y = (int)Math.Round(initialPos.Y * _dpiScale);
+            _lastKnownPositionDip = initialPos;
+        }
+        else if (_windowOptions.StartCentered)
         {
             hasCenterWorkArea = TryGetInitialCenterWorkArea(ownerHandle, out centerWorkArea);
             if (hasCenterWorkArea)
@@ -234,7 +282,14 @@ public sealed class Win32Window :
             }
         }
 
-        uint exStyle = ownerHandle != IntPtr.Zero ? 0u : Win32Native.WS_EX_APPWINDOW;
+        uint exStyle = 0u;
+        if (!_showInTaskbar)
+            exStyle |= Win32Native.WS_EX_TOOLWINDOW;
+        else if (ownerHandle == IntPtr.Zero)
+            exStyle |= Win32Native.WS_EX_APPWINDOW;
+
+        if (_topMost)
+            exStyle |= Win32Native.WS_EX_TOPMOST;
 
         _hwnd = Win32Native.CreateWindowExW(
             exStyle,
@@ -260,13 +315,25 @@ public sealed class Win32Window :
         Clipboard = new Win32Clipboard(_hwnd);
         NativeChildHost = new Win32NativeChildHost(_hwnd);
 
-        try
+        // Register NativeAOT-safe manual COM IDropTarget first; gracefully fall back to WM_DROPFILES
+        // when OLE initialization is unavailable (e.g., MTA host threads).
+        if (!Win32OleDropTarget.TryCreateAndRegister(
+                _hwnd,
+                () => _dpiScale,
+                HandleOleDragEnter,
+                HandleOleDragOver,
+                HandleOleDragLeave,
+                HandleOleDrop,
+                out _oleDropTarget))
         {
-            Win32Native.DragAcceptFiles(_hwnd, true);
-        }
-        catch
-        {
-            // Ignore shell drag-and-drop registration failures in restricted sessions.
+            try
+            {
+                Win32Native.DragAcceptFiles(_hwnd, true);
+            }
+            catch
+            {
+                // Ignore shell drag-and-drop registration failures in restricted sessions.
+            }
         }
 
         _dpiScale = _platformOptions.EnablePerMonitorDpi ? Win32Native.QueryDpiScaleForWindow(_hwnd) : 1f;
@@ -277,7 +344,12 @@ public sealed class Win32Window :
             int adjustedH = Math.Max(1, (int)Math.Round(_windowOptions.Height * _dpiScale));
             int adjustedX = x;
             int adjustedY = y;
-            if (_windowOptions.StartCentered && hasCenterWorkArea)
+            if (hasExplicitPosition)
+            {
+                adjustedX = (int)Math.Round(_lastKnownPositionDip.X * _dpiScale);
+                adjustedY = (int)Math.Round(_lastKnownPositionDip.Y * _dpiScale);
+            }
+            else if (_windowOptions.StartCentered && hasCenterWorkArea)
             {
                 adjustedX = centerWorkArea.Left + Math.Max(0, (centerWorkArea.Width - adjustedW) / 2);
                 adjustedY = centerWorkArea.Top + Math.Max(0, (centerWorkArea.Height - adjustedH) / 2);
@@ -292,6 +364,15 @@ public sealed class Win32Window :
                 adjustedH,
                 Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
         }
+
+        if (Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT initialRc))
+        {
+            float safeScale = _dpiScale > 0f ? _dpiScale : 1f;
+            _lastKnownPositionDip = new MacPoint(initialRc.Left / safeScale, initialRc.Top / safeScale);
+        }
+
+        if (_windowOpacity < 0.999f || _clickThrough)
+            ApplyLayeredAndClickThroughStyles();
 
         _currentMonitorHandle = Win32Native.MonitorFromWindow(_hwnd, Win32Native.MONITOR_DEFAULTTONEAREST);
         _detectedDisplayHz = Win32Native.QueryMonitorRefreshRate(_hwnd);
@@ -335,6 +416,9 @@ public sealed class Win32Window :
             retained.ApplyPerformanceMode(_performanceMode);
             ApplyResolvedVSync(retained);
         }
+
+        if (_windowOptions.StartFullscreen)
+            SetFullscreen(true);
     }
 
     public IntPtr NativeHandle => _hwnd;
@@ -556,6 +640,495 @@ public sealed class Win32Window :
     public event Action<MacFileDropEventArgs>? FilesDropped;
     public event Action<MacThemeMode>? SystemThemeChanged;
     public event Action? Closed;
+    public event Action<MacDragEventArgs>? OsDragEntered;
+    public event Action<MacDragEventArgs>? OsDragOver;
+    public event Action? OsDragLeft;
+    public event Action<MacDragEventArgs>? OsDropped;
+
+    public bool SupportsOsTopLevelPopups =>
+        !_disposed && !_isClosed && _hwnd != IntPtr.Zero && PlatformInfo.IsWindows;
+
+    public IOsPopupWindow? CreateOsPopup(MacRect dipBoundsRelativeToOwner)
+    {
+        if (!SupportsOsTopLevelPopups)
+            return null;
+
+        var popup = new Win32OsPopupWindow(
+            _hwnd,
+            () => _dpiScale,
+            () => _performanceMode,
+            dipBoundsRelativeToOwner,
+            onDisposed: p => _activePopups.Remove(p));
+
+        if (popup.NativeHandle == IntPtr.Zero)
+        {
+            popup.Dispose();
+            return null;
+        }
+
+        _activePopups.Add(popup);
+        return popup;
+    }
+
+    public MacDragDropEffects StartOsDrag(MacDataObject data, MacDragDropEffects allowedEffects)
+    {
+        if (_disposed || _isClosed || !PlatformInfo.IsWindows || data == null || data.IsEmpty || allowedEffects == MacDragDropEffects.None)
+            return MacDragDropEffects.None;
+
+        return Win32OleDragDrop.StartOsDrag(data, allowedEffects);
+    }
+
+    public MacPoint Position
+    {
+        get
+        {
+            if (!_disposed && _hwnd != IntPtr.Zero && PlatformInfo.IsWindows &&
+                Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT rc))
+            {
+                float scale = _dpiScale > 0f ? _dpiScale : 1f;
+                _lastKnownPositionDip = new MacPoint(rc.Left / scale, rc.Top / scale);
+            }
+
+            return _lastKnownPositionDip;
+        }
+        set
+        {
+            if (float.IsNaN(value.X) || float.IsInfinity(value.X) ||
+                float.IsNaN(value.Y) || float.IsInfinity(value.Y))
+            {
+                return;
+            }
+
+            _lastKnownPositionDip = value;
+            if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+                return;
+
+            float scale = _dpiScale > 0f ? _dpiScale : 1f;
+            int physX = (int)Math.Round(value.X * scale);
+            int physY = (int)Math.Round(value.Y * scale);
+            Win32Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                physX,
+                physY,
+                0,
+                0,
+                Win32Native.SWP_NOSIZE | Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+        }
+    }
+
+    public void Resize(double logicalWidth, double logicalHeight)
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        if (double.IsNaN(logicalWidth) || double.IsInfinity(logicalWidth) ||
+            double.IsNaN(logicalHeight) || double.IsInfinity(logicalHeight))
+        {
+            return;
+        }
+
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        int physW = Math.Max(1, (int)Math.Round(Math.Max(1.0, logicalWidth) * scale));
+        int physH = Math.Max(1, (int)Math.Round(Math.Max(1.0, logicalHeight) * scale));
+        Win32Native.SetWindowPos(
+            _hwnd,
+            IntPtr.Zero,
+            0,
+            0,
+            physW,
+            physH,
+            Win32Native.SWP_NOMOVE | Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+    }
+
+    public void Hide()
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        _isShown = false;
+        DismissActivePopups();
+        Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
+    }
+
+    public void Activate()
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        _isShown = true;
+        if (Win32Native.IsIconic(_hwnd))
+            Win32Native.ShowWindow(_hwnd, Win32Native.SW_RESTORE);
+        else
+            Win32Native.ShowWindow(_hwnd, Win32Native.SW_SHOW);
+
+        Win32Native.SetForegroundWindow(_hwnd);
+    }
+
+    public void Restore()
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        if (_isFullscreen)
+        {
+            SetFullscreen(false);
+            return;
+        }
+
+        _isShown = true;
+        Win32Native.ShowWindow(_hwnd, Win32Native.SW_RESTORE);
+        Win32Native.SetForegroundWindow(_hwnd);
+    }
+
+    public bool IsFullscreen => _isFullscreen;
+
+    public void SetFullscreen(bool fullscreen)
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        if (fullscreen == _isFullscreen)
+            return;
+
+        DismissActivePopups();
+
+        if (fullscreen)
+        {
+            if (Win32Native.IsIconic(_hwnd))
+                Win32Native.ShowWindow(_hwnd, Win32Native.SW_RESTORE);
+
+            _wasMaximizedBeforeFullscreen = Win32Native.IsZoomed(_hwnd);
+            _preFullscreenStyle = unchecked((uint)Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_STYLE).ToInt64());
+
+            if (!_wasMaximizedBeforeFullscreen && Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT curRc) &&
+                curRc.Width > 0 && curRc.Height > 0)
+            {
+                _preFullscreenWindowRect = curRc;
+                _hasPreFullscreenWindowRect = true;
+            }
+            else if (_preMaximizeScreenRect.Width > 0f && _preMaximizeScreenRect.Height > 0f)
+            {
+                _preFullscreenWindowRect = new Win32Native.RECT
+                {
+                    Left = (int)Math.Round(_preMaximizeScreenRect.Left),
+                    Top = (int)Math.Round(_preMaximizeScreenRect.Top),
+                    Right = (int)Math.Round(_preMaximizeScreenRect.Right),
+                    Bottom = (int)Math.Round(_preMaximizeScreenRect.Bottom)
+                };
+                _hasPreFullscreenWindowRect = true;
+            }
+
+            Win32Native.RECT monitorRect = QueryFullMonitorRect(_hwnd);
+            _isFullscreen = true;
+            _windowState = MacWindowState.Fullscreen;
+
+            uint fullscreenStyle = _preFullscreenStyle &
+                ~(Win32Native.WS_CAPTION | Win32Native.WS_THICKFRAME | Win32Native.WS_MAXIMIZE);
+            Win32Native.SetWindowLongPtr(_hwnd, Win32Native.GWL_STYLE, StyleUIntToIntPtr(fullscreenStyle));
+
+            try
+            {
+                int noRound = Win32Native.DWMWCP_DONOTROUND;
+                Win32Native.DwmSetWindowAttribute(_hwnd, Win32Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref noRound, sizeof(int));
+            }
+            catch
+            {
+                // Ignore on pre-Windows 11 builds.
+            }
+
+            uint swpFlags = Win32Native.SWP_FRAMECHANGED |
+                            (_isShown ? Win32Native.SWP_SHOWWINDOW : Win32Native.SWP_NOACTIVATE);
+            Win32Native.SetWindowPos(
+                _hwnd,
+                _topMost ? Win32Native.HWND_TOPMOST : Win32Native.HWND_TOP,
+                monitorRect.Left,
+                monitorRect.Top,
+                Math.Max(1, monitorRect.Width),
+                Math.Max(1, monitorRect.Height),
+                swpFlags);
+
+            UpdateClientMetrics();
+            if (!_presenterDisposed)
+                _presenter?.Resize(_pixelWidth, _pixelHeight);
+            Resized?.Invoke(ClientSize);
+            Invalidate();
+        }
+        else
+        {
+            _isFullscreen = false;
+
+            uint restoredStyle = _preFullscreenStyle != 0
+                ? (_preFullscreenStyle & ~Win32Native.WS_MAXIMIZE)
+                : (Win32Native.WS_OVERLAPPED | Win32Native.WS_CAPTION | Win32Native.WS_SYSMENU |
+                   Win32Native.WS_CLIPCHILDREN | Win32Native.WS_CLIPSIBLINGS);
+
+            if (_canMinimize)
+                restoredStyle |= Win32Native.WS_MINIMIZEBOX;
+            else
+                restoredStyle &= ~Win32Native.WS_MINIMIZEBOX;
+
+            if (_windowOptions.Resizable)
+            {
+                restoredStyle |= Win32Native.WS_THICKFRAME;
+                if (_canMaximize)
+                    restoredStyle |= Win32Native.WS_MAXIMIZEBOX;
+                else
+                    restoredStyle &= ~Win32Native.WS_MAXIMIZEBOX;
+            }
+            else
+            {
+                restoredStyle &= ~(Win32Native.WS_THICKFRAME | Win32Native.WS_MAXIMIZEBOX);
+            }
+
+            Win32Native.SetWindowLongPtr(_hwnd, Win32Native.GWL_STYLE, StyleUIntToIntPtr(restoredStyle));
+
+            if (_windowOptions.BorderlessCustomChrome)
+                Win32Native.ApplyDwmWindowChrome(_hwnd, _isDarkTitleBarHint, roundedCorners: true, _backdrop);
+
+            if (_hasPreFullscreenWindowRect && _preFullscreenWindowRect.Width > 0 && _preFullscreenWindowRect.Height > 0)
+            {
+                Win32Native.SetWindowPos(
+                    _hwnd,
+                    _topMost ? Win32Native.HWND_TOPMOST : Win32Native.HWND_NOTOPMOST,
+                    _preFullscreenWindowRect.Left,
+                    _preFullscreenWindowRect.Top,
+                    _preFullscreenWindowRect.Width,
+                    _preFullscreenWindowRect.Height,
+                    Win32Native.SWP_FRAMECHANGED | Win32Native.SWP_NOACTIVATE);
+            }
+            else
+            {
+                Win32Native.SetWindowPos(
+                    _hwnd,
+                    _topMost ? Win32Native.HWND_TOPMOST : Win32Native.HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_FRAMECHANGED | Win32Native.SWP_NOACTIVATE);
+            }
+
+            if (_wasMaximizedBeforeFullscreen && _canMaximize && _windowOptions.Resizable)
+            {
+                _windowState = MacWindowState.Maximized;
+                Win32Native.ShowWindow(_hwnd, Win32Native.SW_SHOWMAXIMIZED);
+            }
+            else
+            {
+                _windowState = MacWindowState.Normal;
+                if (_isShown)
+                    Win32Native.ShowWindow(_hwnd, Win32Native.SW_SHOWNORMAL);
+            }
+
+            _wasMaximizedBeforeFullscreen = false;
+            UpdateClientMetrics();
+            if (!_presenterDisposed)
+                _presenter?.Resize(_pixelWidth, _pixelHeight);
+            Resized?.Invoke(ClientSize);
+            Invalidate();
+        }
+    }
+
+    public bool TopMost
+    {
+        get => _topMost;
+        set
+        {
+            _topMost = value;
+            if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+                return;
+
+            Win32Native.SetWindowPos(
+                _hwnd,
+                value ? Win32Native.HWND_TOPMOST : Win32Native.HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_NOACTIVATE);
+        }
+    }
+
+    public bool ShowInTaskbar
+    {
+        get => _showInTaskbar;
+        set
+        {
+            if (_showInTaskbar == value)
+                return;
+
+            _showInTaskbar = value;
+            if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+                return;
+
+            bool wasVisible = Win32Native.IsWindowVisible(_hwnd);
+            uint ex = unchecked((uint)Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE).ToInt64());
+            if (value)
+                ex = (ex | Win32Native.WS_EX_APPWINDOW) & ~Win32Native.WS_EX_TOOLWINDOW;
+            else
+                ex = (ex & ~Win32Native.WS_EX_APPWINDOW) | Win32Native.WS_EX_TOOLWINDOW;
+
+            if (wasVisible)
+                Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
+
+            Win32Native.SetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE, StyleUIntToIntPtr(ex));
+            Win32Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_NOZORDER |
+                Win32Native.SWP_NOACTIVATE | Win32Native.SWP_FRAMECHANGED);
+
+            if (wasVisible)
+                Win32Native.ShowWindow(_hwnd, Win32Native.SW_SHOWNOACTIVATE);
+        }
+    }
+
+    public float WindowOpacity
+    {
+        get => _windowOpacity;
+        set
+        {
+            _windowOpacity = SanitizeOpacity(value);
+            ApplyLayeredAndClickThroughStyles();
+        }
+    }
+
+    public bool ClickThrough
+    {
+        get => _clickThrough;
+        set
+        {
+            if (_clickThrough == value)
+                return;
+
+            _clickThrough = value;
+            ApplyLayeredAndClickThroughStyles();
+        }
+    }
+
+    public bool CanMinimize
+    {
+        get => _canMinimize;
+        set
+        {
+            if (_canMinimize == value)
+                return;
+
+            _canMinimize = value;
+            if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+                return;
+
+            uint style = unchecked((uint)Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_STYLE).ToInt64());
+            if (value)
+                style |= Win32Native.WS_MINIMIZEBOX;
+            else
+                style &= ~Win32Native.WS_MINIMIZEBOX;
+
+            Win32Native.SetWindowLongPtr(_hwnd, Win32Native.GWL_STYLE, StyleUIntToIntPtr(style));
+            Win32Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_NOZORDER |
+                Win32Native.SWP_NOACTIVATE | Win32Native.SWP_FRAMECHANGED);
+        }
+    }
+
+    public bool CanMaximize
+    {
+        get => _canMaximize;
+        set
+        {
+            if (_canMaximize == value)
+                return;
+
+            _canMaximize = value;
+            if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+                return;
+
+            uint style = unchecked((uint)Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_STYLE).ToInt64());
+            if (value && _windowOptions.Resizable)
+                style |= Win32Native.WS_MAXIMIZEBOX;
+            else
+                style &= ~Win32Native.WS_MAXIMIZEBOX;
+
+            Win32Native.SetWindowLongPtr(_hwnd, Win32Native.GWL_STYLE, StyleUIntToIntPtr(style));
+            Win32Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_NOZORDER |
+                Win32Native.SWP_NOACTIVATE | Win32Native.SWP_FRAMECHANGED);
+        }
+    }
+
+    public MacThemeMode QueryCurrentSystemThemeMode() =>
+        _systemThemeProvider.DetectSystemThemeMode();
+
+    /// <summary>
+    /// Refreshes native Windows IME composition UI visibility immediately when keyboard focus switches
+    /// between inline-composition controls and non-inline controls inside the same HWND (fixes stale
+    /// <c>WM_IME_SETCONTEXT</c> state without flickering window focus).
+    /// </summary>
+    public void RefreshImeCompositionMode()
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        bool isInline = SupportsInlineImeCompositionProvider?.Invoke() == true;
+        if (_lastAppliedInlineImeMode.HasValue && _lastAppliedInlineImeMode.Value == isInline)
+            return;
+
+        _lastAppliedInlineImeMode = isInline;
+
+        try
+        {
+            IntPtr hImc = Win32Native.ImmGetContext(_hwnd);
+            if (hImc != IntPtr.Zero)
+            {
+                try
+                {
+                    Win32Native.ImmNotifyIME(
+                        hImc,
+                        Win32Native.NI_COMPOSITIONSTR,
+                        Win32Native.CPS_CANCEL,
+                        0);
+                }
+                finally
+                {
+                    Win32Native.ImmReleaseContext(_hwnd, hImc);
+                }
+            }
+
+            long desiredFlags = isInline
+                ? (Win32Native.ISC_SHOWUIALL & ~Win32Native.ISC_SHOWUICOMPOSITIONWINDOW)
+                : Win32Native.ISC_SHOWUIALL;
+            IntPtr desiredLParam = IntPtr.Size == 4
+                ? new IntPtr(unchecked((int)desiredFlags))
+                : new IntPtr(desiredFlags);
+
+            Win32Native.DefWindowProcW(
+                _hwnd,
+                Win32Native.WM_IME_SETCONTEXT,
+                new IntPtr(1),
+                desiredLParam);
+        }
+        catch
+        {
+            // Ignore when IME / imm32 is disabled or unavailable.
+        }
+    }
 
     public void Show()
     {
@@ -592,8 +1165,10 @@ public sealed class Win32Window :
 
     public void Minimize()
     {
-        if (_disposed || _hwnd == IntPtr.Zero || _isPlayingTransition)
+        if (_disposed || _hwnd == IntPtr.Zero || !_canMinimize || _isPlayingTransition)
             return;
+
+        DismissActivePopups();
 
         if (TryPlayAnimatedMinimize())
             return;
@@ -870,8 +1445,19 @@ public sealed class Win32Window :
 
     public void ToggleMaximize()
     {
-        if (_disposed || _hwnd == IntPtr.Zero || !_windowOptions.Resizable || _isPlayingTransition)
+        if (_disposed || _hwnd == IntPtr.Zero || _isPlayingTransition)
             return;
+
+        if (_isFullscreen)
+        {
+            SetFullscreen(false);
+            return;
+        }
+
+        if (!_windowOptions.Resizable || !_canMaximize)
+            return;
+
+        DismissActivePopups();
 
         bool isMax = Win32Native.IsZoomed(_hwnd);
         if (_maximizeEffect == MacWindowMaximizeEffect.None ||
@@ -934,7 +1520,7 @@ public sealed class Win32Window :
     {
         _isDarkTitleBarHint = isDark;
         if (!_disposed && _hwnd != IntPtr.Zero)
-            Win32Native.ApplyDwmWindowChrome(_hwnd, _isDarkTitleBarHint, _windowOptions.BorderlessCustomChrome, _backdrop);
+            Win32Native.ApplyDwmWindowChrome(_hwnd, _isDarkTitleBarHint, _windowOptions.BorderlessCustomChrome && !_isFullscreen, _backdrop);
     }
 
     /// <summary>
@@ -1392,11 +1978,14 @@ public sealed class Win32Window :
             return;
 
         _disposed = true;
+        DisposeActivePopups();
+        RevokeOleDropTarget();
         RestoreModalOwner();
         ReplaceMinimizedSnapshot(null);
         DisconnectUiaProvider();
         ReleaseTaskbarList3();
         DisposePresenterSafely();
+        _systemThemeProvider.Dispose();
 
         if (_hwnd != IntPtr.Zero)
         {
@@ -1426,7 +2015,7 @@ public sealed class Win32Window :
     {
         var wndClass = new Win32Native.WNDCLASSEXW
         {
-            cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.WNDCLASSEXW)),
+            cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
             style = Win32Native.CS_HREDRAW | Win32Native.CS_VREDRAW | Win32Native.CS_DBLCLKS | Win32Native.CS_OWNDC,
             lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate),
             hInstance = _hInstance,
@@ -1460,6 +2049,9 @@ public sealed class Win32Window :
         switch (msg)
         {
             case Win32Native.WM_NCCALCSIZE:
+                if (_isFullscreen && wParam != IntPtr.Zero)
+                    return IntPtr.Zero;
+
                 if (_windowOptions.BorderlessCustomChrome && wParam != IntPtr.Zero)
                 {
                     if (Win32Native.IsZoomed(hWnd))
@@ -1470,12 +2062,12 @@ public sealed class Win32Window :
                         {
                             var monitorInfo = new Win32Native.MONITORINFO
                             {
-                                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.MONITORINFO))
+                                cbSize = (uint)Marshal.SizeOf<Win32Native.MONITORINFO>()
                             };
                             if (Win32Native.GetMonitorInfoW(monitor, ref monitorInfo))
                             {
                                 ncParams.rgrc0 = AdjustMaximizedRectForAutoHideTaskbar(monitorInfo.rcMonitor, monitorInfo.rcWork);
-                                Marshal.StructureToPtr(ncParams, lParam, false);
+                                Marshal.StructureToPtr<Win32Native.NCCALCSIZE_PARAMS>(ncParams, lParam, false);
                             }
                         }
                     }
@@ -1519,11 +2111,17 @@ public sealed class Win32Window :
                 int command = unchecked((int)(wParam.ToInt64() & 0xFFF0L));
                 if (command == Win32Native.SC_MINIMIZE)
                 {
+                    if (!_canMinimize)
+                        return IntPtr.Zero;
+                    DismissActivePopups();
                     if (_isPlayingTransition || TryPlayAnimatedMinimize())
                         return IntPtr.Zero;
                 }
                 else if (command == ScMaximize)
                 {
+                    if (!_canMaximize || !_windowOptions.Resizable || _isFullscreen)
+                        return IntPtr.Zero;
+                    DismissActivePopups();
                     if (_isPlayingTransition || TryPlayAnimatedMaximizeToggle(targetMaximized: true))
                         return IntPtr.Zero;
                 }
@@ -1531,6 +2129,11 @@ public sealed class Win32Window :
                 {
                     if (_isPlayingTransition)
                         return IntPtr.Zero;
+                    if (_isFullscreen)
+                    {
+                        SetFullscreen(false);
+                        return IntPtr.Zero;
+                    }
                     if (_windowState == MacWindowState.Minimized || Win32Native.IsIconic(_hwnd))
                     {
                         if (TryPlayAnimatedRestore())
@@ -1544,6 +2147,15 @@ public sealed class Win32Window :
                 }
                 break;
             }
+
+            case Win32Native.WM_MOVE:
+                if (!Win32Native.IsIconic(hWnd) && Win32Native.GetWindowRect(hWnd, out Win32Native.RECT movedRc))
+                {
+                    float scale = _dpiScale > 0f ? _dpiScale : 1f;
+                    _lastKnownPositionDip = new MacPoint(movedRc.Left / scale, movedRc.Top / scale);
+                }
+                DismissActivePopups();
+                break;
 
             case Win32Native.WM_WINDOWPOSCHANGED:
                 RefreshMonitorRefreshRate(forceQuery: false);
@@ -1577,9 +2189,11 @@ public sealed class Win32Window :
                 _windowState = sizeType switch
                 {
                     Win32Native.SIZE_MINIMIZED => MacWindowState.Minimized,
-                    Win32Native.SIZE_MAXIMIZED => MacWindowState.Maximized,
-                    _ => MacWindowState.Normal
+                    Win32Native.SIZE_MAXIMIZED => _isFullscreen ? MacWindowState.Fullscreen : MacWindowState.Maximized,
+                    _ => _isFullscreen ? MacWindowState.Fullscreen : MacWindowState.Normal
                 };
+
+                DismissActivePopups();
 
                 if (sizeType == Win32Native.SIZE_MINIMIZED)
                 {
@@ -1660,6 +2274,9 @@ public sealed class Win32Window :
             case Win32Native.WM_ACTIVATE:
             {
                 bool active = (Win32Native.LowWord(wParam) & 0xFFFF) != 0;
+                if (!active && (lParam == IntPtr.Zero || !IsOwnedPopupHandle(lParam)))
+                    DismissActivePopups();
+
                 if (_isActive != active)
                 {
                     _isActive = active;
@@ -1816,8 +2433,10 @@ public sealed class Win32Window :
 
             case Win32Native.WM_IME_SETCONTEXT:
             {
+                bool isInline = SupportsInlineImeCompositionProvider?.Invoke() == true;
+                _lastAppliedInlineImeMode = isInline;
                 IntPtr nextLParam = lParam;
-                if (SupportsInlineImeCompositionProvider?.Invoke() == true)
+                if (isInline)
                 {
                     long masked = lParam.ToInt64() & ~Win32Native.ISC_SHOWUICOMPOSITIONWINDOW;
                     nextLParam = IntPtr.Size == 4
@@ -1928,6 +2547,8 @@ public sealed class Win32Window :
             }
 
             case Win32Native.WM_DESTROY:
+                DisposeActivePopups();
+                RevokeOleDropTarget();
                 RestoreModalOwner();
                 DisconnectUiaProvider();
                 // Dispose the GPU presenter synchronously while hWnd and its DC are still valid
@@ -1962,15 +2583,16 @@ public sealed class Win32Window :
         if (HitTestCallback != null)
         {
             MacHitTestResult result = HitTestCallback(dipPt);
-            if (!_windowOptions.Resizable && result >= MacHitTestResult.ResizeLeft)
+            if ((!_windowOptions.Resizable || _isFullscreen || Win32Native.IsZoomed(hWnd)) &&
+                result >= MacHitTestResult.ResizeLeft)
+            {
                 result = MacHitTestResult.Client;
-            if (Win32Native.IsZoomed(hWnd) && result >= MacHitTestResult.ResizeLeft)
-                result = MacHitTestResult.Client;
+            }
             return new IntPtr(Win32Native.MapHitTestResult(result));
         }
 
         MacSize size = ClientSize;
-        if (_windowOptions.Resizable && !Win32Native.IsZoomed(hWnd))
+        if (_windowOptions.Resizable && !_isFullscreen && !Win32Native.IsZoomed(hWnd))
         {
             bool left = dipPt.X < DefaultResizeBorderDip;
             bool right = dipPt.X >= size.Width - DefaultResizeBorderDip;
@@ -2006,7 +2628,7 @@ public sealed class Win32Window :
             {
                 var monitorInfo = new Win32Native.MONITORINFO
                 {
-                    cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.MONITORINFO))
+                    cbSize = (uint)Marshal.SizeOf<Win32Native.MONITORINFO>()
                 };
                 if (Win32Native.GetMonitorInfoW(monitor, ref monitorInfo) &&
                     monitorInfo.rcWork.Width > 0 &&
@@ -2021,7 +2643,7 @@ public sealed class Win32Window :
             }
         }
 
-        Marshal.StructureToPtr(mmi, lParam, false);
+        Marshal.StructureToPtr<Win32Native.MINMAXINFO>(mmi, lParam, false);
     }
 
     private static bool TryGetInitialCenterWorkArea(IntPtr ownerHandle, out Win32Native.RECT workArea)
@@ -2047,7 +2669,7 @@ public sealed class Win32Window :
             {
                 var info = new Win32Native.MONITORINFO
                 {
-                    cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.MONITORINFO))
+                    cbSize = (uint)Marshal.SizeOf<Win32Native.MONITORINFO>()
                 };
                 if (Win32Native.GetMonitorInfoW(monitor, ref info) &&
                     info.rcWork.Width > 0 &&
@@ -2087,7 +2709,7 @@ public sealed class Win32Window :
         {
             var stateData = new Win32Native.APPBARDATA
             {
-                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.APPBARDATA))
+                cbSize = (uint)Marshal.SizeOf<Win32Native.APPBARDATA>()
             };
             ulong state = Win32Native.SHAppBarMessage(Win32Native.ABM_GETSTATE, ref stateData).ToUInt64();
             if ((state & Win32Native.ABS_AUTOHIDE) == 0)
@@ -2095,7 +2717,7 @@ public sealed class Win32Window :
 
             var posData = new Win32Native.APPBARDATA
             {
-                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.APPBARDATA))
+                cbSize = (uint)Marshal.SizeOf<Win32Native.APPBARDATA>()
             };
             if (Win32Native.SHAppBarMessage(Win32Native.ABM_GETTASKBARPOS, ref posData) == UIntPtr.Zero)
                 return workRect;
@@ -2277,7 +2899,7 @@ public sealed class Win32Window :
 
         var tme = new Win32Native.TRACKMOUSEEVENT
         {
-            cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.TRACKMOUSEEVENT)),
+            cbSize = (uint)Marshal.SizeOf<Win32Native.TRACKMOUSEEVENT>(),
             dwFlags = Win32Native.TME_LEAVE,
             hwndTrack = hWnd,
             dwHoverTime = 0
@@ -2769,7 +3391,7 @@ public sealed class Win32Window :
 
             var monitorInfo = new Win32Native.MONITORINFO
             {
-                cbSize = (uint)Marshal.SizeOf(typeof(Win32Native.MONITORINFO))
+                cbSize = (uint)Marshal.SizeOf<Win32Native.MONITORINFO>()
             };
 
             if (Win32Native.GetMonitorInfoW(monitor, ref monitorInfo) &&
@@ -2927,7 +3549,7 @@ public sealed class Win32Window :
             {
                 bmiHeader = new Win32Native.BITMAPINFOHEADER
                 {
-                    biSize = (uint)Marshal.SizeOf(typeof(Win32Native.BITMAPINFOHEADER)),
+                    biSize = (uint)Marshal.SizeOf<Win32Native.BITMAPINFOHEADER>(),
                     biWidth = width,
                     biHeight = -height,
                     biPlanes = 1,
@@ -3084,5 +3706,191 @@ public sealed class Win32Window :
         IntPtr vtable = Marshal.ReadIntPtr(comPtr);
         IntPtr fnPtr = Marshal.ReadIntPtr(vtable, slotIndex * IntPtr.Size);
         return Marshal.GetDelegateForFunctionPointer<T>(fnPtr);
+    }
+
+    private void ApplyLayeredAndClickThroughStyles()
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        bool needsOpacity = _windowOpacity < 0.999f;
+        bool needsLayered = needsOpacity || _clickThrough;
+        uint ex = unchecked((uint)Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE).ToInt64());
+        uint nextEx = ex;
+
+        if (needsLayered)
+            nextEx |= Win32Native.WS_EX_LAYERED;
+        else
+            nextEx &= ~Win32Native.WS_EX_LAYERED;
+
+        if (_clickThrough)
+            nextEx |= Win32Native.WS_EX_TRANSPARENT;
+        else
+            nextEx &= ~Win32Native.WS_EX_TRANSPARENT;
+
+        if (nextEx != ex)
+            Win32Native.SetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE, StyleUIntToIntPtr(nextEx));
+
+        if (needsLayered)
+        {
+            byte alpha = (byte)MathHelper.Clamp((int)Math.Round(_windowOpacity * 255f), 0, 255);
+            Win32Native.SetLayeredWindowAttributes(_hwnd, 0, alpha, Win32Native.LWA_ALPHA);
+        }
+        else if (nextEx != ex)
+        {
+            Win32Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_NOZORDER |
+                Win32Native.SWP_NOACTIVATE | Win32Native.SWP_FRAMECHANGED);
+            Invalidate();
+        }
+    }
+
+    private static float SanitizeOpacity(float value)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value))
+            return 1f;
+        return MathHelper.Clamp(value, 0f, 1f);
+    }
+
+    private static IntPtr StyleUIntToIntPtr(uint value) =>
+        IntPtr.Size == 4 ? new IntPtr(unchecked((int)value)) : new IntPtr((long)value);
+
+    private static Win32Native.RECT QueryFullMonitorRect(IntPtr hwnd)
+    {
+        try
+        {
+            IntPtr monitor = Win32Native.MonitorFromWindow(hwnd, Win32Native.MONITOR_DEFAULTTONEAREST);
+            if (monitor != IntPtr.Zero)
+            {
+                var info = new Win32Native.MONITORINFO
+                {
+                    cbSize = (uint)Marshal.SizeOf<Win32Native.MONITORINFO>()
+                };
+                if (Win32Native.GetMonitorInfoW(monitor, ref info) &&
+                    info.rcMonitor.Width > 0 &&
+                    info.rcMonitor.Height > 0)
+                {
+                    return info.rcMonitor;
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to primary screen metrics.
+        }
+
+        int screenW = Math.Max(1, Win32Native.GetSystemMetrics(Win32Native.SM_CXSCREEN));
+        int screenH = Math.Max(1, Win32Native.GetSystemMetrics(Win32Native.SM_CYSCREEN));
+        return new Win32Native.RECT { Left = 0, Top = 0, Right = screenW, Bottom = screenH };
+    }
+
+    private void RevokeOleDropTarget()
+    {
+        Win32OleDropTarget? target = _oleDropTarget;
+        if (target == null)
+            return;
+
+        _oleDropTarget = null;
+        target.Dispose();
+    }
+
+    private void HandleOleDragEnter(MacDragEventArgs args)
+    {
+        OsDragEntered?.Invoke(args);
+        if (!args.Handled &&
+            args.Effects == MacDragDropEffects.None &&
+            FilesDropped != null &&
+            args.Data.Files is { Count: > 0 })
+        {
+            args.Effects = ResolveFallbackFileDropEffect(args.AllowedEffects);
+        }
+    }
+
+    private void HandleOleDragOver(MacDragEventArgs args)
+    {
+        OsDragOver?.Invoke(args);
+        if (!args.Handled &&
+            args.Effects == MacDragDropEffects.None &&
+            FilesDropped != null &&
+            args.Data.Files is { Count: > 0 })
+        {
+            args.Effects = ResolveFallbackFileDropEffect(args.AllowedEffects);
+        }
+    }
+
+    private void HandleOleDragLeave()
+    {
+        OsDragLeft?.Invoke();
+    }
+
+    private void HandleOleDrop(MacDragEventArgs args)
+    {
+        OsDropped?.Invoke(args);
+        if (!args.Handled &&
+            FilesDropped != null &&
+            args.Data.Files is { Count: > 0 })
+        {
+            FilesDropped?.Invoke(new MacFileDropEventArgs(args.Position, args.Data.Files, args.Modifiers));
+            if (args.Effects == MacDragDropEffects.None)
+                args.Effects = ResolveFallbackFileDropEffect(args.AllowedEffects);
+        }
+    }
+
+    private static MacDragDropEffects ResolveFallbackFileDropEffect(MacDragDropEffects allowed)
+    {
+        if ((allowed & MacDragDropEffects.Copy) != 0)
+            return MacDragDropEffects.Copy;
+        if ((allowed & MacDragDropEffects.Move) != 0)
+            return MacDragDropEffects.Move;
+        if ((allowed & MacDragDropEffects.Link) != 0)
+            return MacDragDropEffects.Link;
+        return MacDragDropEffects.None;
+    }
+
+    private bool IsOwnedPopupHandle(IntPtr candidateHwnd)
+    {
+        for (int i = 0; i < _activePopups.Count; i++)
+        {
+            if (_activePopups[i].NativeHandle == candidateHwnd)
+                return true;
+        }
+
+        return false;
+    }
+
+    private void DismissActivePopups()
+    {
+        if (_activePopups.Count == 0)
+            return;
+
+        Win32OsPopupWindow[] snapshot = _activePopups.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+            snapshot[i].RequestDismissFromOwner();
+    }
+
+    private void DisposeActivePopups()
+    {
+        if (_activePopups.Count == 0)
+            return;
+
+        Win32OsPopupWindow[] snapshot = _activePopups.ToArray();
+        _activePopups.Clear();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            try
+            {
+                snapshot[i].Dispose();
+            }
+            catch
+            {
+                // Ignore popup teardown errors during owner destruction.
+            }
+        }
     }
 }

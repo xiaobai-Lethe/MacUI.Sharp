@@ -1,6 +1,6 @@
 # V0.2 平台能力、引擎升级与项目脚手架
 
-本文介绍 **MacUI.Sharp（V0.2-RC）** 为 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 新增的桌面原生能力、图形渲染API升级、无障碍访问、轻量 MVVM 绑定以及官方 `dotnet new` 项目脚手架模板。
+本文介绍 **MacUI.Sharp** 自 `V0.2-RC` 引入并在 **`V0.5-RC`** 持续演进的 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 桌面原生能力、图形渲染API升级、无障碍访问、轻量 MVVM 绑定以及官方 `dotnet new` 项目脚手架模板。
 
 所有示例均同时兼容 **`.NET Framework 4.8`** 与 **`.NET 8 / 9 / 10 / 11`**，并可在无头自动化测试环境中安全运行。
 
@@ -27,8 +27,8 @@
 ### 1.1 系统原生文件 / 目录选择器（`MacFileDialog`）
 
 `Win32PlatformHost` 与 `LinuxPlatformHost` 启动时会自动向 `MacFileDialog` 注册各自的系统对话框实现：
-- **Windows**：直接调用 `comdlg32.dll`（`GetOpenFileNameW` / `GetSaveFileNameW`）与 `shell32.dll`（`SHBrowseForFolderW`）。
-- **Linux**：自动探测并使用桌面环境的 `zenity` 或 `kdialog`（无 shell 拼接风险）。
+- **Windows**：文件选择调用 `comdlg32.dll`（`GetOpenFileNameW` / `GetSaveFileNameW`），目录选择采用现代 Vista+ COM `IFileOpenDialog`（`FOS_PICKFOLDERS`），并在 MTA 线程调用时自动封送至专用 STA 线程防死锁。
+- **Linux**：优先接入现代桌面的 **XDG Desktop Portal** 原生文件选择器，在无 Portal 环境下自动探测并优雅回退至 `zenity` 或 `kdialog`（无 shell 拼接风险）。
 
 业务代码只需通过统一的 `MacFileDialog` 静态入口调用：
 
@@ -75,9 +75,10 @@ MacFileDialogResult folderResult = MacFileDialog.OpenFolder("选择工作区目�
 
 ### 1.2 操作系统文件拖放（`FilesDropped`）
 
-从 Windows 资源管理器或 Linux 文件管理器直接拖入一个或多个文件到窗口时：
-- **Windows** 通过 `WM_DROPFILES` 解码拖入路径；
-- **Linux** 通过 X11 `XDND` 协议解码 `text/uri-list`（RFC 8089 `file://` URI）。
+从 Windows 资源管理器或 Linux 文件管理器直接拖入一个或多个文件到窗口（或从应用内向外部/控件间拖出）时：
+- **Windows** 支持 NativeAOT 兼容的 OLE `IDropTarget` / `DoDragDrop` 双向拖放并兼容 `WM_DROPFILES`；
+- **Linux** 通过 X11 实时 `XDND` 协议支持双向拖放与 `text/uri-list`（RFC 8089 `file://` URI）解码；
+- **应用内拖拽与富格式剪贴板**：`V0.5-RC` 新增 **`MacDragDropManager`** 应用内拖拽引擎与 **`IRichClipboard`**（支持图片、HTML 片段与文件列表读写）。
 
 拖放事件会先命中鼠标位置下的目标控件，沿视觉树向上调用 `MacElement.OnFilesDropped(MacFileDropEventArgs)`（设置 `e.Handled = true` 可阻止继续冒泡），随后触发窗口级 `root.FilesDropped`：
 
@@ -149,6 +150,8 @@ MacWindowManager.OpenDialog(
 // 查询全部打开的受管窗口，或一键关闭全部子窗口
 int openCount = MacWindowManager.Windows.Count;
 ```
+
+> `V0.5-RC` 进一步扩展了窗口与多屏能力：通过 **`IAdvancedWindowCapability`** 可控制窗口位置、无边框真全屏、置顶（Topmost）、透明度（Opacity）、点击穿透及最小/最大尺寸限制；通过 **`MacScreen`** 可枚举多显示器边界、工作区、DPI 与刷新率；通过 **`IOsPopupWindow`** 支持跨窗体独立 OS 顶层浮层弹窗，不再受主窗边界裁切。
 
 ### 2.2 可取消窗口关闭拦截（`Closing`）
 
@@ -240,7 +243,7 @@ var webViewSlot = new MacNativeControlHost(
 核心行为说明：
 - **Windows**：通过 `Win32NativeChildHost` 自动修正 `WS_CHILD | WS_CLIPSIBLINGS` 样式并调用 `SetParent` + `SetWindowPos`。
 - **Linux X11**：通过 `X11NativeChildHost` 调用 `XReparentWindow`、`XMoveResizeWindow` 与 `XMapWindow` / `XUnmapWindow`。
-- **自动高分屏对齐**：每次布局、窗口缩放或 DPI 变化时，`MacNativeControlHost` 自动按 `DpiScale` 将逻辑 DIP 区域换算为物理像素坐标并同步给原生子句柄。
+- **自动高分屏对齐与可见性同步**：每次布局、窗口缩放或 DPI 变化时，`MacNativeControlHost` 自动按 `DpiScale` 将逻辑 DIP 区域换算为物理像素坐标并同步给原生子句柄；切换页面、父容器隐藏或滚动出视口时会自动隐藏原生子窗，避免悬空穿帮。
 - **离线 / 未挂载预览**：未绑定句柄或运行在无头截图/测试模式时，自动绘制圆角占位卡片，不会抛异常。
 
 ---
@@ -377,7 +380,7 @@ MacApp.Create()
 
 底层行为：
 - 启动时先检查 `WAYLAND_DISPLAY` 会话并探测 `libwayland-client.so.0`；
-- 在 Wayland 环境下按 `WaylandEgl` → `WaylandShm` 选择渲染API，保留透明圆角、高分屏 DPI 缩放、关闭拦截、系统主题监听与 AT-SPI2 桥接；
+- `V0.5-RC` 中 `WaylandWindow` 完整接入真实原生 Wayland 交互协议（`wl_compositor`、`xdg_toplevel`、`wl_shm`、`wl_egl_window`、`wl_seat` 指针与键盘），按 `WaylandEgl` → `WaylandShm` 选择渲染API，保留透明圆角、高分屏 DPI 缩放、关闭拦截、系统主题监听与 AT-SPI2 桥接；同时 `LinuxTrayIcon` 支持 X11 XEmbed 托盘与 StatusNotifierItem（SNI）探测；
 - 若当前环境不是 Wayland 会话（或缺少 `libwayland-client`），会**自动无缝回退至 X11 宿主**，不会报错退出。
 
 ---
@@ -439,7 +442,7 @@ IDisposable sub3 = notifySwitch.BindIsOn(
     (m, on) => m.NotificationsEnabled = on);
 ```
 
-内置支持 `BindText`（`MacLabel` / `MacPushButton` / `MacTextField` / `MacTextArea`）、`BindChecked`（`MacCheckBox`）、`BindIsOn`（`MacSwitch`）、`BindValue`（`MacSlider` / `MacProgressBar`）、`BindEnabled` 与 `BindVisible`。
+内置支持 `BindText`（`MacLabel` / `MacPushButton` / `MacTextField` / `MacTextArea`）、`BindChecked`（`MacCheckBox`）、`BindIsOn`（`MacSwitch`）、`BindValue`（`MacSlider` / `MacProgressBar`）、`BindEnabled` 与 `BindVisible`。`V0.5-RC` 还补齐了全交互控件 `ICommand` 绑定、异步防重入 **`MacAsyncRelayCommand`**、集中管理订阅释放的 **`MacBindingScope`**，以及基于 **`INotifyDataErrorInfo`** 的实时验证与 **`MacForm`** 表单校验组件。
 
 ---
 
@@ -454,9 +457,11 @@ V0.2 同步发布了独立的官方模板 NuGet 包 **`MacUI.Sharp.Templates`**�
 
 ### 安装模板并新建项目
 
+> 提示：如果在现有项目中手动接入 MacUI.Sharp，推荐直接一键安装聚合包 `dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.1`，即可自动拉取核心库、Skia 渲染API 与 Windows / Linux 原生桌面后端。
+
 ```bash
 # 1. 安装官方模板包
-dotnet new install MacUI.Sharp.Templates::0.4.0-rc.1
+dotnet new install MacUI.Sharp.Templates::0.5.0-rc.1
 
 # 2. 创建标准桌面应用（默认 net10.0、简体中文）
 dotnet new macui-app -n MyMacApp

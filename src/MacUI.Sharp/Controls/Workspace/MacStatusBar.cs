@@ -762,6 +762,26 @@ public class MacStatusBar : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _isDraggingZoom ||
+                       _pressedItemId != null ||
+                       _hoveredItemId != null ||
+                       _zoomMinusHovered ||
+                       _zoomPlusHovered ||
+                       _zoomLabelHovered;
+        _isDraggingZoom = false;
+        _pressedItemId = null;
+        _hoveredItemId = null;
+        _zoomMinusHovered = false;
+        _zoomPlusHovered = false;
+        _zoomLabelHovered = false;
+        Cursor = MacCursorType.Arrow;
+        if (changed)
+            InvalidateVisual();
+    }
+
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (!IsEnabled)

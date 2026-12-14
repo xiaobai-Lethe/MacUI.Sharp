@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Globalization;
 using System.Reflection;
 using System.Text;
@@ -28,6 +31,7 @@ public class MacDataGrid : MacElement
     private const int DefaultOverscanRows = 2;
 
     private static readonly ConcurrentDictionary<PropertyCacheKey, PropertyInfo?> PropertyCache = new();
+    private static readonly Func<PropertyCacheKey, PropertyInfo?> ResolvePropertyDelegate = ResolvePropertyCore;
 
     private readonly List<MacDataGridColumn> _columns = new();
     private readonly List<object> _items = new();
@@ -1036,6 +1040,17 @@ public class MacDataGrid : MacElement
             Cursor = resizeIdx >= 0 ? MacCursorType.ResizeHorizontal : MacCursorType.Arrow;
             InvalidateVisual();
             e.Handled = true;
+        }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        if (_resizingColumnIndex >= 0)
+        {
+            _resizingColumnIndex = -1;
+            _hoveredResizeColumnIndex = -1;
+            Cursor = MacCursorType.Arrow;
+            InvalidateVisual();
         }
     }
 
@@ -2521,10 +2536,17 @@ public class MacDataGrid : MacElement
     private static PropertyInfo? ResolveProperty(Type type, string propertyName)
     {
         var key = new PropertyCacheKey(type, propertyName);
-        return PropertyCache.GetOrAdd(
-            key,
-            k => k.OwnerType.GetProperty(k.PropertyName, BindingFlags.Public | BindingFlags.Instance));
+        return PropertyCache.GetOrAdd(key, ResolvePropertyDelegate);
     }
+
+#if NET8_0_OR_GREATER
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2075:'this' argument does not satisfy 'DynamicallyAccessedMemberTypes.PublicProperties' in call to 'System.Type.GetProperty(String, BindingFlags)'",
+        Justification = "Reflection fallback only runs for untyped POCO rows when MacDataGridColumn.ValueSelector/ValueSetter delegates, MacDataGridRow, or IDictionary rows are not supplied. NativeAOT callers should provide ValueSelector/ValueSetter or MacDataGridRow for reflection-free binding.")]
+#endif
+    private static PropertyInfo? ResolvePropertyCore(PropertyCacheKey key) =>
+        key.OwnerType.GetProperty(key.PropertyName, BindingFlags.Public | BindingFlags.Instance);
 
     private MacDataGridColumn? FindColumn(string key)
     {

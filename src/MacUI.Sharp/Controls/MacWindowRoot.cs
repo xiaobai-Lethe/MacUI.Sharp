@@ -50,6 +50,19 @@ public class MacWindowRoot : MacElement
     private MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
     private MacImageSource? _windowIcon;
 
+    private bool _topMost;
+    private bool _topMostSet;
+    private bool _showInTaskbar = true;
+    private bool _showInTaskbarSet;
+    private float _windowOpacity = 1f;
+    private bool _windowOpacitySet;
+    private bool _clickThrough;
+    private bool _clickThroughSet;
+    private bool _canMinimize = true;
+    private bool _canMinimizeSet;
+    private bool _canMaximize = true;
+    private bool _canMaximizeSet;
+
     private int _totalRenderedFrames;
     private long _lastRenderCompletedTimestamp;
     private float _smoothedFps;
@@ -78,6 +91,8 @@ public class MacWindowRoot : MacElement
         _theme = theme ?? MacTheme.Light();
         LocalTheme = _theme;
 
+        SetVisualTreeAttached(true);
+
         TitleBar = new MacTitleBar();
         AddChild(TitleBar);
 
@@ -86,8 +101,28 @@ public class MacWindowRoot : MacElement
 
         PointerRouter = new PointerRouter();
         FocusManager = new FocusManager();
+        DragDropManager = new MacDragDropManager();
+        PointerRouter.DragDropManager = DragDropManager;
         AnimationClock = new AnimationClock();
         Hotkeys = new MacHotkeyManager();
+
+        PopupLayer.PopupOpened += entry =>
+        {
+            if (entry.IsModal)
+            {
+                FocusManager.SaveFocus();
+                FocusManager.ClearFocus();
+            }
+        };
+        PopupLayer.PopupClosed += entry =>
+        {
+            if (entry.IsModal)
+            {
+                if (!FocusManager.RestoreSavedFocus(this))
+                    FocusManager.ValidateFocus(this);
+            }
+        };
+
         _dirtyTracker.MarkFullDirty();
     }
 
@@ -196,6 +231,7 @@ public class MacWindowRoot : MacElement
 
     public PointerRouter PointerRouter { get; }
     public FocusManager FocusManager { get; }
+    public MacDragDropManager DragDropManager { get; }
     public AnimationClock AnimationClock { get; }
     public MacHotkeyManager Hotkeys { get; }
     public MacPopupLayer PopupLayer { get; }
@@ -205,6 +241,169 @@ public class MacWindowRoot : MacElement
     /// Currently attached native desktop window, or <see langword="null"/> when running headless.
     /// </summary>
     public IPlatformWindow? AttachedWindow => _attachedWindow;
+
+    /// <summary>
+    /// Gets or sets the window's virtual desktop position in logical DIPs when the attached platform window
+    /// implements <see cref="IAdvancedWindowCapability"/>.
+    /// </summary>
+    public MacPoint WindowPosition
+    {
+        get => (_attachedWindow as IAdvancedWindowCapability)?.Position ?? MacPoint.Zero;
+        set
+        {
+            if (_attachedWindow is IAdvancedWindowCapability adv)
+                adv.Position = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets whether the attached window is currently in borderless monitor fullscreen mode.
+    /// </summary>
+    public bool IsFullscreen =>
+        (_attachedWindow as IAdvancedWindowCapability)?.IsFullscreen
+        ?? (_attachedWindow?.WindowState == MacWindowState.Fullscreen);
+
+    /// <summary>
+    /// Gets or sets whether this window stays above normal non-topmost desktop windows.
+    /// </summary>
+    public bool TopMost
+    {
+        get => (_attachedWindow as IAdvancedWindowCapability)?.TopMost ?? _topMost;
+        set
+        {
+            _topMost = value;
+            _topMostSet = true;
+            if (_attachedWindow is IAdvancedWindowCapability adv)
+                adv.TopMost = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether this window appears in the OS taskbar / panel.
+    /// </summary>
+    public bool ShowInTaskbar
+    {
+        get => (_attachedWindow as IAdvancedWindowCapability)?.ShowInTaskbar ?? _showInTaskbar;
+        set
+        {
+            _showInTaskbar = value;
+            _showInTaskbarSet = true;
+            if (_attachedWindow is IAdvancedWindowCapability adv)
+                adv.ShowInTaskbar = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the overall OS window opacity in <c>[0.0..1.0]</c>.
+    /// </summary>
+    public float WindowOpacity
+    {
+        get => (_attachedWindow as IAdvancedWindowCapability)?.WindowOpacity ?? _windowOpacity;
+        set
+        {
+            float clamped = float.IsNaN(value) || float.IsInfinity(value)
+                ? 1f
+                : MathHelper.Clamp(value, 0f, 1f);
+            _windowOpacity = clamped;
+            _windowOpacitySet = true;
+            if (_attachedWindow is IAdvancedWindowCapability adv)
+                adv.WindowOpacity = clamped;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether pointer input passes through this window to windows beneath it.
+    /// </summary>
+    public bool ClickThrough
+    {
+        get => (_attachedWindow as IAdvancedWindowCapability)?.ClickThrough ?? _clickThrough;
+        set
+        {
+            _clickThrough = value;
+            _clickThroughSet = true;
+            if (_attachedWindow is IAdvancedWindowCapability adv)
+                adv.ClickThrough = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether minimizing this window is permitted (synchronized with the attached
+    /// <see cref="IAdvancedWindowCapability"/> and traffic-light minimize handling).
+    /// </summary>
+    public bool CanMinimize
+    {
+        get => _canMinimize;
+        set
+        {
+            _canMinimize = value;
+            _canMinimizeSet = true;
+            if (_attachedWindow is IAdvancedWindowCapability adv)
+                adv.CanMinimize = value;
+            TitleBar.TrafficLights.InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether maximizing this window is permitted (synchronized with the attached
+    /// <see cref="IAdvancedWindowCapability"/> and traffic-light maximize handling).
+    /// </summary>
+    public bool CanMaximize
+    {
+        get => _canMaximize;
+        set
+        {
+            _canMaximize = value;
+            _canMaximizeSet = true;
+            if (_attachedWindow is IAdvancedWindowCapability adv)
+                adv.CanMaximize = value;
+            TitleBar.TrafficLights.InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Resizes the attached desktop window to the requested logical DIP dimensions.
+    /// </summary>
+    public void ResizeWindow(double logicalWidth, double logicalHeight)
+    {
+        if (_attachedWindow is IAdvancedWindowCapability adv)
+            adv.Resize(logicalWidth, logicalHeight);
+    }
+
+    /// <summary>
+    /// Enters or exits borderless monitor fullscreen mode on the attached desktop window.
+    /// </summary>
+    public void SetFullscreen(bool fullscreen)
+    {
+        if (_attachedWindow is IAdvancedWindowCapability adv)
+            adv.SetFullscreen(fullscreen);
+    }
+
+    /// <summary>
+    /// Brings the attached desktop window to the foreground and activates it.
+    /// </summary>
+    public void ActivateWindow()
+    {
+        if (_attachedWindow is IAdvancedWindowCapability adv)
+            adv.Activate();
+    }
+
+    /// <summary>
+    /// Restores the attached desktop window from minimized or maximized state.
+    /// </summary>
+    public void RestoreWindow()
+    {
+        if (_attachedWindow is IAdvancedWindowCapability adv)
+            adv.Restore();
+    }
+
+    /// <summary>
+    /// Hides the attached desktop window without destroying it.
+    /// </summary>
+    public void HideWindow()
+    {
+        if (_attachedWindow is IAdvancedWindowCapability adv)
+            adv.Hide();
+    }
 
     /// <summary>
     /// Gets or sets the OS-level translucent window backdrop material (e.g. Mica/Acrylic).
@@ -479,6 +678,7 @@ public class MacWindowRoot : MacElement
         // Immediately cancel any fading-out overlay before presenting a new one.
         CancelExitingOverlay();
 
+        bool hadActiveOverlay = _activeOverlay != null;
         if (_activeOverlay != null)
         {
             _detachOverlayDismiss?.Invoke();
@@ -487,6 +687,9 @@ public class MacWindowRoot : MacElement
             _activeOverlay = null;
             RemoveChild(previous);
         }
+
+        if (!hadActiveOverlay)
+            FocusManager.SaveFocus();
 
         _activeOverlay = overlay;
         AddChild(overlay);
@@ -573,7 +776,8 @@ public class MacWindowRoot : MacElement
             RemoveChild(removed);
         }
 
-        FocusManager.ClearFocus();
+        if (!FocusManager.RestoreSavedFocus(this))
+            FocusManager.ClearFocus();
         FocusManager.ValidateFocus(this);
         InvalidateMeasure();
         InvalidateVisual();
@@ -740,6 +944,8 @@ public class MacWindowRoot : MacElement
         _detachWindowHandlers = null;
         detach?.Invoke();
 
+        PopupLayer.AttachOsPopupHost(null);
+        DragDropManager.CancelDrag();
         _attachedWindow = null;
         _lastReportedImeRect = null;
         PointerRouter.CancelCapture();
@@ -773,6 +979,28 @@ public class MacWindowRoot : MacElement
         if (_backdrop != MacWindowBackdropType.None)
             window.SetBackdrop(_backdrop);
 
+        if (window is IAdvancedWindowCapability advWin)
+        {
+            if (_topMostSet) advWin.TopMost = _topMost; else _topMost = advWin.TopMost;
+            if (_showInTaskbarSet) advWin.ShowInTaskbar = _showInTaskbar; else _showInTaskbar = advWin.ShowInTaskbar;
+            if (_windowOpacitySet) advWin.WindowOpacity = _windowOpacity; else _windowOpacity = advWin.WindowOpacity;
+            if (_clickThroughSet) advWin.ClickThrough = _clickThrough; else _clickThrough = advWin.ClickThrough;
+            if (_canMinimizeSet) advWin.CanMinimize = _canMinimize; else _canMinimize = advWin.CanMinimize;
+            if (_canMaximizeSet) advWin.CanMaximize = _canMaximize; else _canMaximize = advWin.CanMaximize;
+
+            if (MacConfig.FollowSystemTheme)
+            {
+                MacThemeMode systemMode = advWin.QueryCurrentSystemThemeMode();
+                MacConfig.SetDarkMode(systemMode == MacThemeMode.Dark);
+                if (_theme.Mode != systemMode)
+                    Theme = _theme.WithMode(systemMode);
+            }
+
+            TitleBar.TrafficLights.InvalidateVisual();
+        }
+
+        PopupLayer.AttachOsPopupHost(window as IOsPopupHostCapability);
+
         window.AccessibilityProvider = new MacAccessibilityTreeBuilder(this);
 
         _frameWatch.Restart();
@@ -781,11 +1009,24 @@ public class MacWindowRoot : MacElement
         _hadContinuousAnimationLastFrame = false;
 
         Action onClose = window.Close;
-        Action onMinimize = window.Minimize;
-        Action onMaximize = window.ToggleMaximize;
+        Action onMinimize = () =>
+        {
+            if (_canMinimize)
+                window.Minimize();
+        };
+        Action onMaximize = () =>
+        {
+            if (_canMaximize)
+                window.ToggleMaximize();
+        };
         Action<MacCursorType> onCursor = window.SetCursor;
         Action<string> onTitleChanged = title => window.Title = title;
-        Action<MacElement?, MacElement?> onFocusChanged = (_, _) => SyncImeCaretRect();
+        Action<MacElement?, MacElement?> onFocusChanged = (_, _) =>
+        {
+            SyncImeCaretRect();
+            if (_attachedWindow is IImeCompositionRefreshCapability imeRefresh)
+                imeRefresh.RefreshImeCompositionMode();
+        };
 
         TitleBar.TrafficLights.CloseClicked += onClose;
         TitleBar.TrafficLights.MinimizeClicked += onMinimize;
@@ -822,6 +1063,71 @@ public class MacWindowRoot : MacElement
                 InvalidateVisual();
             };
             captureCap.PointerCaptureLost += onCaptureLost;
+        }
+
+        Action<MacDragEventArgs>? onOsDragEntered = null;
+        Action<MacDragEventArgs>? onOsDragOver = null;
+        Action? onOsDragLeft = null;
+        Action<MacDragEventArgs>? onOsDropped = null;
+        if (window is IOsDragDropCapability osDragCap)
+        {
+            onOsDragEntered = e =>
+            {
+                if (e == null) return;
+                DragDropManager.BeginDrag(
+                    source: null,
+                    e.Data,
+                    e.AllowedEffects,
+                    e.Position,
+                    previewLabel: null,
+                    isExternalOsDrag: true);
+                e.Effects = DragDropManager.UpdateDrag(this, e.Position, e.Modifiers);
+                e.Handled = e.Effects != MacDragDropEffects.None;
+                InvalidateVisual();
+            };
+            onOsDragOver = e =>
+            {
+                if (e == null) return;
+                if (!DragDropManager.IsDragging)
+                {
+                    DragDropManager.BeginDrag(
+                        source: null,
+                        e.Data,
+                        e.AllowedEffects,
+                        e.Position,
+                        previewLabel: null,
+                        isExternalOsDrag: true);
+                }
+                e.Effects = DragDropManager.UpdateDrag(this, e.Position, e.Modifiers);
+                e.Handled = e.Effects != MacDragDropEffects.None;
+            };
+            onOsDragLeft = () =>
+            {
+                DragDropManager.CancelDrag();
+                InvalidateVisual();
+            };
+            onOsDropped = e =>
+            {
+                if (e == null) return;
+                if (!DragDropManager.IsDragging)
+                {
+                    DragDropManager.BeginDrag(
+                        source: null,
+                        e.Data,
+                        e.AllowedEffects,
+                        e.Position,
+                        previewLabel: null,
+                        isExternalOsDrag: true);
+                }
+                e.Effects = DragDropManager.CompleteDrop(this, e.Position, e.Modifiers);
+                e.Handled = e.Effects != MacDragDropEffects.None;
+                InvalidateVisual();
+            };
+
+            osDragCap.OsDragEntered += onOsDragEntered;
+            osDragCap.OsDragOver += onOsDragOver;
+            osDragCap.OsDragLeft += onOsDragLeft;
+            osDragCap.OsDropped += onOsDropped;
         }
 
         Action<IMacCanvas, MacSize, float> onRenderFrame = (canvas, size, _) =>
@@ -889,6 +1195,13 @@ public class MacWindowRoot : MacElement
                         PointerRouter.CancelCapture();
                         e.Handled = true;
                         SyncImeCaretRect();
+                        return;
+                    }
+
+                    if (ReferenceEquals(popupHit, PopupLayer))
+                    {
+                        // Modal non-light-dismiss popup backdrop consumes clicks outside its bounds.
+                        e.Handled = true;
                         return;
                     }
                 }
@@ -986,6 +1299,14 @@ public class MacWindowRoot : MacElement
                 detachImeCap.SupportsInlineImeCompositionProvider = null;
             if (window is IPointerCaptureLossCapability detachCaptureCap && onCaptureLost != null)
                 detachCaptureCap.PointerCaptureLost -= onCaptureLost;
+            if (window is IOsDragDropCapability detachOsDragCap)
+            {
+                if (onOsDragEntered != null) detachOsDragCap.OsDragEntered -= onOsDragEntered;
+                if (onOsDragOver != null) detachOsDragCap.OsDragOver -= onOsDragOver;
+                if (onOsDragLeft != null) detachOsDragCap.OsDragLeft -= onOsDragLeft;
+                if (onOsDropped != null) detachOsDragCap.OsDropped -= onOsDropped;
+            }
+            PopupLayer.AttachOsPopupHost(null);
             window.AccessibilityProvider = null;
             window.RenderFrame -= onRenderFrame;
             window.Resized -= onResized;
@@ -1127,6 +1448,7 @@ public class MacWindowRoot : MacElement
             (_activeOverlay != null && _activeOverlay.IsVisible) ||
             (_exitingOverlay != null && _exitingOverlay.IsVisible) ||
             _themeTransitionActive ||
+            DragDropManager.IsDragging ||
             (PopupLayer.HasOpenPopups && PopupLayer.IsVisible);
         bool hasTranslucentWindowBackdrop =
             _backdrop != MacWindowBackdropType.None ||
@@ -1153,7 +1475,7 @@ public class MacWindowRoot : MacElement
         bool transparentCorners = _attachedWindow == null || _attachedWindow.SupportsPerPixelTransparency;
         int culledCount;
 
-        using (MacRenderCullContext.BeginFrame(paddedClip ?? viewportRect))
+        using (MacRenderCullContext.BeginFrame(paddedClip ?? viewportRect, isPartialDirtyClip: paddedClip.HasValue))
         {
             if (paddedClip.HasValue)
             {
@@ -1181,6 +1503,12 @@ public class MacWindowRoot : MacElement
                 bool clearTransparent = transparentCorners || _backdrop != MacWindowBackdropType.None;
                 canvas.Clear(clearTransparent ? MacColor.Transparent : _theme.WindowBackground);
                 Render(canvas);
+            }
+
+            // Render active drag-and-drop ghost pill above all window content, overlays, and popups.
+            if (DragDropManager.IsDragging)
+            {
+                DragDropManager.RenderOverlay(canvas, _theme);
             }
 
             culledCount = MacRenderCullContext.CulledCount;
@@ -1703,6 +2031,14 @@ public class MacWindowRoot : MacElement
         if (e == null)
             return;
 
+        if (DragDropManager.IsDragging && e.Key == MacKey.Escape)
+        {
+            DragDropManager.CancelDrag();
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
         if (PopupLayer.HasOpenPopups && e.Key == MacKey.Escape)
         {
             PopupLayer.OnKeyDown(e);
@@ -1712,17 +2048,75 @@ public class MacWindowRoot : MacElement
 
         FocusManager.ValidateFocus(this);
 
+        MacElement? modalPopup = PopupLayer.ActiveModalPopupContent;
+        MacElement? activeModalScope = modalPopup ?? _activeOverlay;
         MacElement? focused = FocusManager.FocusedElement;
-        if (focused != null && IsFocusedElementInActiveInputScope(focused))
+        bool focusedInScope = focused != null && IsFocusedElementInActiveInputScope(focused);
+        bool overlayVisitedInBubble = false;
+
+        if (focusedInScope && focused != null)
         {
-            focused.OnKeyDown(e);
+            // Build ancestor path from MacWindowRoot down to FocusedElement.
+            var path = new List<MacElement>(12);
+            MacElement? cursor = focused;
+            while (cursor != null)
+            {
+                path.Add(cursor);
+                if (ReferenceEquals(cursor, this))
+                    break;
+                cursor = cursor.Parent;
+            }
+            path.Reverse();
+
+            // 1. Tunnel phase (top-down OnPreviewKeyDown from root down to focused element).
+            for (int i = 0; i < path.Count && !e.Handled; i++)
+            {
+                MacElement node = path[i];
+                if (node.IsEffectivelyEnabled)
+                    node.OnPreviewKeyDown(e);
+            }
+
+            // 2. Bubble phase (bottom-up OnKeyDown from focused element up to Parent within modal scope;
+            // skip MacWindowRoot itself to avoid recursion).
+            if (!e.Handled)
+            {
+                for (int i = path.Count - 1; i >= 0 && !e.Handled; i--)
+                {
+                    MacElement node = path[i];
+                    if (ReferenceEquals(node, this))
+                        break;
+
+                    if (node.IsEffectivelyEnabled)
+                    {
+                        node.OnKeyDown(e);
+                        if (_activeOverlay != null && ReferenceEquals(node, _activeOverlay))
+                            overlayVisitedInBubble = true;
+                    }
+
+                    if (activeModalScope != null && ReferenceEquals(node, activeModalScope))
+                        break;
+                }
+            }
+
             FocusManager.ValidateFocus(this);
+        }
+        else
+        {
+            // No focused element in active scope: still tunnel preview key to root and active modal scope.
+            if (IsEffectivelyEnabled)
+                OnPreviewKeyDown(e);
+
+            if (!e.Handled && activeModalScope != null && activeModalScope.IsEffectivelyEnabled)
+                activeModalScope.OnPreviewKeyDown(e);
+
+            if (!e.Handled && modalPopup != null && modalPopup.IsEffectivelyEnabled)
+                modalPopup.OnKeyDown(e);
         }
 
         bool hasCommandModifier = (e.Modifiers & (MacKeyModifiers.Control | MacKeyModifiers.Alt | MacKeyModifiers.Meta)) != 0;
         if (!e.Handled && e.Key == MacKey.Tab && !hasCommandModifier)
         {
-            MacElement focusScope = _activeOverlay ?? (MacElement)this;
+            MacElement focusScope = PopupLayer.ActiveModalPopupContent ?? _activeOverlay ?? (MacElement)this;
             bool shift = (e.Modifiers & MacKeyModifiers.Shift) != 0;
             if (shift)
                 FocusManager.FocusPrevious(focusScope);
@@ -1734,7 +2128,7 @@ public class MacWindowRoot : MacElement
 
         if (!e.Handled && _activeOverlay != null)
         {
-            if (!ReferenceEquals(focused, _activeOverlay))
+            if (!overlayVisitedInBubble && !ReferenceEquals(focused, _activeOverlay))
                 _activeOverlay.OnKeyDown(e);
 
             if (!e.Handled && e.Key == MacKey.Escape)
@@ -1759,6 +2153,10 @@ public class MacWindowRoot : MacElement
     {
         if (element == null)
             return false;
+
+        MacElement? modalPopup = PopupLayer.ActiveModalPopupContent;
+        if (modalPopup != null)
+            return IsDescendantOrSelf(element, modalPopup) || IsDescendantOrSelf(element, PopupLayer);
 
         if (_activeOverlay == null)
             return true;

@@ -139,6 +139,16 @@ public class MacSlider : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_isDragging)
+        {
+            _isDragging = false;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (!IsEnabled) return;

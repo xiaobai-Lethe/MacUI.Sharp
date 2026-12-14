@@ -403,6 +403,17 @@ public static class ShowcaseWindowFactory
             return;
         }
 
+        if (!ctx.Root.CanMaximize)
+        {
+            ctx.ToastManager.Show(
+                DemoStrings.T(
+                    "当前窗口已关闭最大化权限（CanMaximize = false）。",
+                    "Window maximize is currently disabled (CanMaximize = false)."),
+                MacAlertSeverity.Warning,
+                2.4);
+            return;
+        }
+
         win.MaximizeEffect = MacConfig.MaximizeEffect;
         win.MaximizeEffectDurationMs = MacConfig.MaximizeDurationMs;
         win.ToggleMaximize();
@@ -587,7 +598,11 @@ public static class ShowcaseWindowFactory
             DemoStrings.CurrentLanguage = initialLanguage!;
 
         MacTheme initialTheme = MacTheme.Create(initialMode, initialStyle, initialAccent);
-        var root = new MacWindowRoot(initialTheme);
+        var root = new MacWindowRoot(initialTheme)
+        {
+            CanMinimize = true,
+            CanMaximize = true
+        };
         root.SetWindowIcon(DemoChrome.GetBrandWindowIcon());
 
         string runtimeLabel = GetFriendlyRuntimeLabel();
@@ -661,17 +676,17 @@ public static class ShowcaseWindowFactory
             sidebar
                 .AddItem(new MacSidebarItem(PageOverview, DemoStrings.Get("page.overview"), MacIconGlyph.Overview, Badge: "14", Section: sStudio))
                 .AddItem(new MacSidebarItem(PageProStudio, DemoStrings.Get("page.prostudio"), MacIconGlyph.Sparkles, Badge: DemoStrings.T("新", "NEW"), Section: sStudio))
-                .AddItem(new MacSidebarItem(PageButtons, DemoStrings.Get("page.buttons"), MacIconGlyph.Check, Section: sControls))
-                .AddItem(new MacSidebarItem(PageInputs, DemoStrings.Get("page.inputs"), MacIconGlyph.Search, Section: sControls))
-                .AddItem(new MacSidebarItem(PageMenus, DemoStrings.Get("page.menus"), MacIconGlyph.Settings, Badge: "⌘K", Section: sControls))
-                .AddItem(new MacSidebarItem(PageSelectors, DemoStrings.Get("page.selectors"), MacIconGlyph.Sliders, Section: sControls))
+                .AddItem(new MacSidebarItem(PageButtons, DemoStrings.Get("page.buttons"), MacIconGlyph.CheckCircle, Section: sControls))
+                .AddItem(new MacSidebarItem(PageInputs, DemoStrings.Get("page.inputs"), MacIconGlyph.Edit, Section: sControls))
+                .AddItem(new MacSidebarItem(PageMenus, DemoStrings.Get("page.menus"), MacIconGlyph.Command, Badge: "⌘K", Section: sControls))
+                .AddItem(new MacSidebarItem(PageSelectors, DemoStrings.Get("page.selectors"), MacIconGlyph.SlidersHorizontal, Section: sControls))
                 .AddItem(new MacSidebarItem(PagePickers, DemoStrings.Get("page.pickers"), MacIconGlyph.Palette, Section: sControls))
                 .AddItem(new MacSidebarItem(PageFeedback, DemoStrings.Get("page.feedback"), MacIconGlyph.Bell, Section: sControls))
-                .AddItem(new MacSidebarItem(PageNavigation, DemoStrings.Get("page.navigation"), MacIconGlyph.Info, Section: sData))
-                .AddItem(new MacSidebarItem(PageDataGrid, DemoStrings.Get("page.datagrid"), MacIconGlyph.Layers, Badge: "1M", Section: sData))
-                .AddItem(new MacSidebarItem(PageCharts, DemoStrings.Get("page.charts"), MacIconGlyph.Sliders, Section: sData))
-                .AddItem(new MacSidebarItem(PageWorkspace, DemoStrings.Get("page.workspace"), MacIconGlyph.Folder, Section: sData))
-                .AddItem(new MacSidebarItem(PageLayouts, DemoStrings.Get("page.layouts"), MacIconGlyph.Layers, Badge: "11", Section: sSurfaces))
+                .AddItem(new MacSidebarItem(PageNavigation, DemoStrings.Get("page.navigation"), MacIconGlyph.Compass, Section: sData))
+                .AddItem(new MacSidebarItem(PageDataGrid, DemoStrings.Get("page.datagrid"), MacIconGlyph.Table, Badge: "1M", Section: sData))
+                .AddItem(new MacSidebarItem(PageCharts, DemoStrings.Get("page.charts"), MacIconGlyph.BarChart2, Section: sData))
+                .AddItem(new MacSidebarItem(PageWorkspace, DemoStrings.Get("page.workspace"), MacIconGlyph.FolderTree, Section: sData))
+                .AddItem(new MacSidebarItem(PageLayouts, DemoStrings.Get("page.layouts"), MacIconGlyph.Columns, Badge: "11", Section: sSurfaces))
                 .AddItem(new MacSidebarItem(PageGlass, DemoStrings.Get("page.glass"), MacIconGlyph.Sparkles, Badge: "26", Section: sSurfaces));
         }
 
@@ -1733,9 +1748,10 @@ public static class ShowcaseWindowFactory
 
         var specs = new MacDescriptions(DemoStrings.T("当前环境", "Environment"), columns: 1, bordered: true)
             .AddItem(DemoStrings.T("运行版本", "Runtime"), ctx.RuntimeLabel)
-            .AddItem(DemoStrings.T("图形渲染", "Graphics"), DemoChrome.ShortenBackend(ctx.BackendLabel))
+            .AddItem(DemoStrings.T("渲染API", "Graphics API"), DemoChrome.ShortenBackend(ctx.BackendLabel))
             .AddItem(DemoStrings.T("高分屏模式", "HiDPI Mode"), DemoStrings.T("Per-Monitor V2 + 像素对齐", "Per-Monitor V2 + Pixel Snap"))
             .AddItem(DemoStrings.T("包含内容", "Included"), DemoStrings.T("14 个页面 · 125 个控件", "14 Pages · 125 Controls"))
+            .AddItem(DemoStrings.T("内置图标库", "Icon Catalog"), DemoStrings.F("{0} 个矢量图标", "{0} Vector Icons", MacIconCatalog.All.Count))
             .AddItem(DemoStrings.T("界面语言", "Language"), DemoStrings.Get("app.langName"));
 
         drawerBody.AddRange(
@@ -1811,6 +1827,12 @@ public static class ShowcaseWindowFactory
                 MacConfig.SetPerformanceMode(MacPerformanceMode.Balanced);
                 MacConfig.SetFrameRateLimit(MacFrameRateLimitMode.AutoVSync, 0);
                 ctx.SetPerformanceHudVisible(false, notifyToast: false);
+                ctx.Root.TopMost = false;
+                ctx.Root.WindowOpacity = 1f;
+                ctx.Root.CanMinimize = true;
+                ctx.Root.CanMaximize = true;
+                if (ctx.Root.IsFullscreen)
+                    ctx.Root.SetFullscreen(false);
                 ctx.Root.InvalidateVisual();
             }
             finally
@@ -2001,21 +2023,49 @@ public static class ShowcaseWindowFactory
 
         ctx.CommandPalette.SetItems(new[]
         {
-            new MacCommandPaletteItem("lang-toggle", DemoStrings.T("切换界面语言（中文 ↔ English）", "Switch Language (English ↔ 中文)"), appear, "Ctrl+Shift+L", MacIconGlyph.Palette, () => ctx.ToggleLanguage()),
+            new MacCommandPaletteItem("lang-toggle", DemoStrings.T("切换界面语言（中文 ↔ English）", "Switch Language (English ↔ 中文)"), appear, "Ctrl+Shift+L", MacIconGlyph.Globe, () => ctx.ToggleLanguage()),
             new MacCommandPaletteItem("nav-overview", DemoStrings.T("前往 首页概览", "Go to Overview"), nav, "Ctrl+1", MacIconGlyph.Overview, () => ctx.NavigateToPage(PageOverview)),
             new MacCommandPaletteItem("nav-prostudio", DemoStrings.T("前往 进阶控件与实验功能", "Go to Pro & Experimental"), nav, "Ctrl+0", MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageProStudio)),
-            new MacCommandPaletteItem("nav-buttons", DemoStrings.T("前往 按钮与开关", "Go to Buttons & Toggles"), nav, "Ctrl+2", MacIconGlyph.Check, () => ctx.NavigateToPage(PageButtons)),
-            new MacCommandPaletteItem("nav-inputs", DemoStrings.T("前往 输入与表单", "Go to Inputs & Forms"), nav, "Ctrl+3", MacIconGlyph.Search, () => ctx.NavigateToPage(PageInputs)),
-            new MacCommandPaletteItem("nav-menus", DemoStrings.T("前往 菜单与弹窗", "Go to Menus & Popups"), nav, "Ctrl+4", MacIconGlyph.Settings, () => ctx.NavigateToPage(PageMenus)),
-            new MacCommandPaletteItem("nav-selectors", DemoStrings.T("前往 下拉与标签", "Go to Select & Tags"), nav, "Ctrl+5", MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageSelectors)),
+            new MacCommandPaletteItem("nav-buttons", DemoStrings.T("前往 按钮与开关", "Go to Buttons & Toggles"), nav, "Ctrl+2", MacIconGlyph.CheckCircle, () => ctx.NavigateToPage(PageButtons)),
+            new MacCommandPaletteItem("nav-inputs", DemoStrings.T("前往 输入与表单", "Go to Inputs & Forms"), nav, "Ctrl+3", MacIconGlyph.Edit, () => ctx.NavigateToPage(PageInputs)),
+            new MacCommandPaletteItem("nav-menus", DemoStrings.T("前往 菜单与弹窗", "Go to Menus & Popups"), nav, "Ctrl+4", MacIconGlyph.Command, () => ctx.NavigateToPage(PageMenus)),
+            new MacCommandPaletteItem("nav-selectors", DemoStrings.T("前往 下拉与标签", "Go to Select & Tags"), nav, "Ctrl+5", MacIconGlyph.SlidersHorizontal, () => ctx.NavigateToPage(PageSelectors)),
             new MacCommandPaletteItem("nav-pickers", DemoStrings.T("前往 日期时间与取色", "Go to Date, Time & Color"), nav, "Ctrl+6", MacIconGlyph.Palette, () => ctx.NavigateToPage(PagePickers)),
             new MacCommandPaletteItem("nav-feedback", DemoStrings.T("前往 提示与通知", "Go to Alerts & Notices"), nav, "Ctrl+7", MacIconGlyph.Bell, () => ctx.NavigateToPage(PageFeedback)),
-            new MacCommandPaletteItem("nav-navigation", DemoStrings.T("前往 导航与文档", "Go to Navigation & Docs"), nav, "Ctrl+8", MacIconGlyph.Info, () => ctx.NavigateToPage(PageNavigation)),
-            new MacCommandPaletteItem("nav-datagrid", DemoStrings.T("前往 表格与树列表", "Go to Tables & Trees"), nav, "Ctrl+9", MacIconGlyph.Layers, () => ctx.NavigateToPage(PageDataGrid)),
-            new MacCommandPaletteItem("nav-charts", DemoStrings.T("前往 数据图表", "Go to Charts"), nav, null, MacIconGlyph.Sliders, () => ctx.NavigateToPage(PageCharts)),
-            new MacCommandPaletteItem("nav-workspace", DemoStrings.T("前往 工作区与消息", "Go to Workspace & Chat"), nav, null, MacIconGlyph.Folder, () => ctx.NavigateToPage(PageWorkspace)),
-            new MacCommandPaletteItem("nav-layouts", DemoStrings.T("前往 布局与窗口", "Go to Layouts & Window"), nav, null, MacIconGlyph.Layers, () => ctx.NavigateToPage(PageLayouts)),
+            new MacCommandPaletteItem("nav-navigation", DemoStrings.T("前往 导航与文档", "Go to Navigation & Docs"), nav, "Ctrl+8", MacIconGlyph.Compass, () => ctx.NavigateToPage(PageNavigation)),
+            new MacCommandPaletteItem("nav-datagrid", DemoStrings.T("前往 表格与树列表", "Go to Tables & Trees"), nav, "Ctrl+9", MacIconGlyph.Table, () => ctx.NavigateToPage(PageDataGrid)),
+            new MacCommandPaletteItem("nav-charts", DemoStrings.T("前往 数据图表", "Go to Charts"), nav, null, MacIconGlyph.BarChart2, () => ctx.NavigateToPage(PageCharts)),
+            new MacCommandPaletteItem("nav-workspace", DemoStrings.T("前往 工作区与消息", "Go to Workspace & Chat"), nav, null, MacIconGlyph.FolderTree, () => ctx.NavigateToPage(PageWorkspace)),
+            new MacCommandPaletteItem("nav-layouts", DemoStrings.T("前往 布局与窗口", "Go to Layouts & Window"), nav, null, MacIconGlyph.Columns, () => ctx.NavigateToPage(PageLayouts)),
             new MacCommandPaletteItem("nav-glass", DemoStrings.T("前往 液态玻璃效果", "Go to Liquid Glass"), nav, null, MacIconGlyph.Sparkles, () => ctx.NavigateToPage(PageGlass)),
+            new MacCommandPaletteItem("v05-icons", DemoStrings.F("浏览 V0.5 内置 {0} 矢量图标库", "Browse V0.5 {0}-Icon Vector Gallery", MacIconCatalog.All.Count), labs, null, MacIconGlyph.LayoutGrid,
+                () => ctx.NavigateToPage(PageProStudio)),
+            new MacCommandPaletteItem("v05-topmost", DemoStrings.T("切换窗口置顶（Always On Top）", "Toggle Window Always On Top (TopMost)"), labs, null, MacIconGlyph.Pin,
+                () =>
+                {
+                    bool next = !ctx.Root.TopMost;
+                    ctx.Root.TopMost = next;
+                    ctx.ToastManager.Show(
+                        next
+                            ? DemoStrings.T("窗口已设为置顶（Always On Top）。", "Window set to Always On Top.")
+                            : DemoStrings.T("已取消窗口置顶。", "Window Always On Top disabled."),
+                        MacAlertSeverity.Info,
+                        2.0);
+                }),
+            new MacCommandPaletteItem("v05-fullscreen", DemoStrings.T("切换无边框显示器全屏（SetFullscreen）", "Toggle Borderless Monitor Fullscreen"), labs, null, MacIconGlyph.Maximize,
+                () =>
+                {
+                    bool next = !ctx.Root.IsFullscreen;
+                    ctx.Root.SetFullscreen(next);
+                    ctx.ToastManager.Show(
+                        ctx.Root.AttachedWindow is IAdvancedWindowCapability
+                            ? (next
+                                ? DemoStrings.T("已进入无边框全屏模式。", "Entered borderless fullscreen.")
+                                : DemoStrings.T("已退出无边框全屏模式。", "Exited borderless fullscreen."))
+                            : DemoStrings.T("全屏切换仅在桌面窗口模式下生效。", "Fullscreen requires an interactive desktop window."),
+                        MacAlertSeverity.Info,
+                        2.0);
+                }),
             new MacCommandPaletteItem("exp-genie-toggle", DemoStrings.T("开启/关闭神奇最小化效果", "Toggle Genie Minimize Effect"), labs, "Ctrl+Alt+G", MacIconGlyph.Sparkles,
                 () => MacConfig.SetMinimizeEffect(MacConfig.MinimizeEffect == MacWindowMinimizeEffect.Genie ? MacWindowMinimizeEffect.None : MacWindowMinimizeEffect.Genie)),
             new MacCommandPaletteItem("exp-genie-preview", DemoStrings.T("预览最小化动画", "Preview Minimize Animation"), labs, null, MacIconGlyph.Sparkles,
@@ -2032,7 +2082,7 @@ public static class ShowcaseWindowFactory
                 () => ctx.Root.Theme = ctx.Root.Theme.WithStyle(ctx.Root.Theme.IsLiquidGlass ? MacVisualStyle.Classic : MacVisualStyle.LiquidGlass)),
             new MacCommandPaletteItem("action-settings", DemoStrings.T("打开外观与设置", "Open Appearance & Settings"), overlays, "Ctrl+,", MacIconGlyph.Settings,
                 () => ctx.OpenDrawer()),
-            new MacCommandPaletteItem("perf-hud-toggle", DemoStrings.T("开启/关闭实时性能监控浮窗", "Toggle Performance HUD Overlay"), labs, null, MacIconGlyph.Sliders,
+            new MacCommandPaletteItem("perf-hud-toggle", DemoStrings.T("开启/关闭实时性能监控浮窗", "Toggle Performance HUD Overlay"), labs, null, MacIconGlyph.Gauge,
                 () => ctx.SetPerformanceHudVisible(!ctx.IsPerformanceHudVisible, notifyToast: true)),
             new MacCommandPaletteItem("perf-mode-high", DemoStrings.T("性能模式：极致画质", "Performance Mode: High Quality"), labs, null, MacIconGlyph.Sparkles,
                 () => MacConfig.PerformanceMode = MacPerformanceMode.HighQuality),
@@ -2125,7 +2175,7 @@ public static class ShowcaseWindowFactory
             "workspace" or "xcode" or "dock" or "finder" or "chat" or "imessage" => PageWorkspace,
             "layouts" or "layout" or "chrome" or "tabs" or "split" or "viewbox" => PageLayouts,
             "glass" or "liquidglass" or "tahoe" or "display" => PageGlass,
-            "prostudio" or "pro" or "labs" or "experimental" or "genie" or "transitions" or "animation" or "settings" or "code" or "svg" => PageProStudio,
+            "prostudio" or "pro" or "labs" or "experimental" or "genie" or "transitions" or "animation" or "settings" or "code" or "svg" or "icons" or "dragdrop" or "clipboard" or "form" or "screen" or "v05" => PageProStudio,
             _ => PageOverview
         };
     }

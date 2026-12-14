@@ -58,6 +58,7 @@ public sealed class MacTreeDataGrid : MacElement
     private float _resizeStartX;
     private float _resizeStartWidth;
     private int _suppressNodeChanged;
+    private bool _suppressChildLayoutInvalidation;
 
     /// <summary>
     /// Raised when <see cref="SelectedNode"/> changes.
@@ -969,6 +970,16 @@ public sealed class MacTreeDataGrid : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        if (_resizingColumnIndex >= 0)
+        {
+            _resizingColumnIndex = -1;
+            Cursor = MacCursorType.Arrow;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
         if (!IsEnabled || ComputeMaxScrollOffset() <= 0.5f)
@@ -976,10 +987,13 @@ public sealed class MacTreeDataGrid : MacElement
 
         float step = _rowHeight * 1.5f;
         float before = _scrollOffsetY;
-        SetScrollOffset(_scrollOffsetY - e.DeltaY * step, wakeOverlay: true);
+        SetScrollOffset(_scrollOffsetY - e.DeltaY * step, wakeOverlay: false);
 
-        if (!MathHelper.Approximately(before, _scrollOffsetY) || Math.Abs(e.DeltaY) > 0.001f)
+        if (!MathHelper.Approximately(before, _scrollOffsetY))
+        {
+            _scrollBar.WakeOverlay();
             e.Handled = true;
+        }
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
@@ -1192,12 +1206,44 @@ public sealed class MacTreeDataGrid : MacElement
         return new MacSize(w, h);
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
-        ClampScrollOffset();
-        float bodyTop = bounds.Top + Math.Min(_headerHeight, bounds.Height);
-        float barH = Math.Max(0f, bounds.Bottom - bodyTop - 6f);
-        _scrollBar.Arrange(new MacRect(bounds.Right - 11f, bodyTop + 3f, 10f, barH));
+        _suppressChildLayoutInvalidation = true;
+        try
+        {
+            ClampScrollOffset();
+            float bodyTop = bounds.Top + Math.Min(_headerHeight, bounds.Height);
+            float barH = Math.Max(0f, bounds.Bottom - bodyTop - 6f);
+            MacRect barRect = new(bounds.Right - 11f, bodyTop + 3f, 10f, barH);
+            if (_scrollBar.IsVisible && _scrollBar.IsMeasureDirty)
+                _scrollBar.Measure(barRect.Size);
+            _scrollBar.Arrange(barRect);
+        }
+        finally
+        {
+            _suppressChildLayoutInvalidation = false;
+        }
     }
 
     protected override void OnRender(IMacCanvas canvas)

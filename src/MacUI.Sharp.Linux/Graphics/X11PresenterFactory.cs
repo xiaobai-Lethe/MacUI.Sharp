@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Platform;
 
 namespace MacUI.Sharp.Linux;
 
@@ -76,20 +77,55 @@ public static class X11PresenterFactory
         IReadOnlyList<RenderBackendType> candidates = GetDefaultOrder(options);
 
         IntPtr visualPtr = IntPtr.Zero;
+        IntPtr visualId = IntPtr.Zero;
         int depth = 24;
         if (visualInfo != IntPtr.Zero)
         {
             var vi = Marshal.PtrToStructure<X11Native.XVisualInfo>(visualInfo);
             visualPtr = vi.visual;
-            depth = vi.depth;
+            visualId = vi.visualid;
+            depth = vi.depth > 0 ? vi.depth : 24;
         }
+
+        if (visualId == IntPtr.Zero && visualPtr != IntPtr.Zero && PlatformInfo.IsLinux)
+        {
+            try
+            {
+                visualId = X11Native.XVisualIDFromVisual(visualPtr);
+            }
+            catch
+            {
+                visualId = IntPtr.Zero;
+            }
+        }
+
+        int detectedDisplayHz = PlatformInfo.IsLinux && display != IntPtr.Zero
+            ? X11Native.QueryDisplayRefreshRate(display)
+            : 60;
+        bool requiresPerPixelAlpha = depth == 32;
 
         var (presenter, diagnostics) = BackendFallbackSelector.Select<ISurfacePresenter>(
             candidates,
             backend => backend switch
             {
-                RenderBackendType.Egl => TryCreateEgl(display, window, width, height, options),
-                RenderBackendType.Glx => TryCreateGlx(display, window, visualInfo, width, height, options),
+                RenderBackendType.Egl => TryCreateEgl(
+                    display,
+                    window,
+                    width,
+                    height,
+                    options,
+                    visualId,
+                    detectedDisplayHz,
+                    requiresPerPixelAlpha),
+                RenderBackendType.Glx => TryCreateGlx(
+                    display,
+                    window,
+                    visualInfo,
+                    width,
+                    height,
+                    options,
+                    detectedDisplayHz,
+                    requiresPerPixelAlpha),
                 RenderBackendType.Vulkan => ProbeVulkan(),
                 RenderBackendType.Software => CreateSoftware(display, window, visualPtr, depth, width, height, options),
                 _ => (null, string.Empty, $"Backend '{backend}' is not supported on Linux X11.")
@@ -112,9 +148,20 @@ public static class X11PresenterFactory
         IntPtr window,
         int width,
         int height,
-        MacPlatformOptions options)
+        MacPlatformOptions options,
+        IntPtr visualId,
+        int detectedDisplayHz,
+        bool requiresPerPixelAlpha)
     {
-        var (presenter, description, failure) = X11GlxEglPresenter.TryCreateEgl(display, window, width, height, options);
+        var (presenter, description, failure) = X11GlxEglPresenter.TryCreateEgl(
+            display,
+            window,
+            width,
+            height,
+            options,
+            visualId: visualId,
+            detectedDisplayHz: detectedDisplayHz,
+            requiresPerPixelAlpha: requiresPerPixelAlpha);
         return (presenter, description, failure);
     }
 
@@ -124,9 +171,19 @@ public static class X11PresenterFactory
         IntPtr visualInfo,
         int width,
         int height,
-        MacPlatformOptions options)
+        MacPlatformOptions options,
+        int detectedDisplayHz,
+        bool requiresPerPixelAlpha)
     {
-        var (presenter, description, failure) = X11GlxEglPresenter.TryCreateGlx(display, window, visualInfo, width, height, options);
+        var (presenter, description, failure) = X11GlxEglPresenter.TryCreateGlx(
+            display,
+            window,
+            visualInfo,
+            width,
+            height,
+            options,
+            detectedDisplayHz: detectedDisplayHz,
+            requiresPerPixelAlpha: requiresPerPixelAlpha);
         return (presenter, description, failure);
     }
 

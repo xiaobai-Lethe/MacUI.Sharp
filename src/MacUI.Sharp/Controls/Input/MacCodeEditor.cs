@@ -1787,6 +1787,16 @@ public class MacCodeEditor : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_isSelectingWithPointer)
+        {
+            _isSelectingWithPointer = false;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
         if (!IsEnabled || Math.Abs(e.DeltaY) < 0.001f)

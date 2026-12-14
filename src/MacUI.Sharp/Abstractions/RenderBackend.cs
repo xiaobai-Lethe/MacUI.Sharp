@@ -79,6 +79,30 @@ public sealed class MacWindowOptions
     /// owner window (Win32 <c>EnableWindow</c> / X11 <c>_NET_WM_STATE_MODAL</c>) until this window closes.
     /// </summary>
     public bool IsModal { get; set; }
+
+    /// <summary>Keeps this window above normal non-topmost desktop windows.</summary>
+    public bool TopMost { get; set; }
+
+    /// <summary>Controls whether the window displays an entry in the OS taskbar / panel (default <see langword="true"/>).</summary>
+    public bool ShowInTaskbar { get; set; } = true;
+
+    /// <summary>Allows minimizing this window (default <see langword="true"/>).</summary>
+    public bool CanMinimize { get; set; } = true;
+
+    /// <summary>Allows maximizing this window (default <see langword="true"/>).</summary>
+    public bool CanMaximize { get; set; } = true;
+
+    /// <summary>Initial overall window opacity in <c>[0.0..1.0]</c> (default <c>1.0</c>).</summary>
+    public float WindowOpacity { get; set; } = 1f;
+
+    /// <summary>When <see langword="true"/>, pointer events pass through this window to underlying windows.</summary>
+    public bool ClickThrough { get; set; }
+
+    /// <summary>Launches the window directly in borderless monitor fullscreen mode.</summary>
+    public bool StartFullscreen { get; set; }
+
+    /// <summary>Optional initial virtual screen coordinates in logical DIPs (overrides <see cref="StartCentered"/> when set).</summary>
+    public MacPoint? InitialPosition { get; set; }
 }
 
 public sealed class MacPlatformOptions

@@ -47,6 +47,7 @@ public class MacTabView : MacElement
 
     public MacTabView()
     {
+        IsFocusable = true;
         _segmentedHeader = new MacSegmentedControl();
         _segmentedHeader.SelectedIndexChanged += OnHeaderSelectionChanged;
         AddChild(_segmentedHeader);
@@ -330,6 +331,50 @@ public class MacTabView : MacElement
         if (_renderingOutgoingTab)
             return;
         base.InvalidateVisual(dirtyBounds);
+    }
+
+    public override void OnKeyDown(MacKeyEventArgs e)
+    {
+        if (e == null || e.Handled || !IsEnabled || _tabs.Count == 0)
+            return;
+
+        MacElement? focused = MacWindowRoot.FindFor(this)?.FocusManager.FocusedElement;
+        if (focused != null && !ReferenceEquals(focused, this) && !ReferenceEquals(focused, _segmentedHeader))
+            return;
+
+        switch (e.Key)
+        {
+            case MacKey.Left:
+                SelectTab(_selectedIndex <= 0 ? 0 : _selectedIndex - 1);
+                e.Handled = true;
+                break;
+
+            case MacKey.Right:
+                SelectTab(_selectedIndex < 0 ? 0 : Math.Min(_tabs.Count - 1, _selectedIndex + 1));
+                e.Handled = true;
+                break;
+
+            case MacKey.Home:
+                SelectTab(0);
+                e.Handled = true;
+                break;
+
+            case MacKey.End:
+                SelectTab(_tabs.Count - 1);
+                e.Handled = true;
+                break;
+        }
+    }
+
+    protected override void OnRender(IMacCanvas canvas)
+    {
+        if (IsFocused && IsEnabled && _segmentedHeader.IsVisible && !_segmentedHeader.Bounds.IsEmpty)
+        {
+            float focusRadius = EffectiveTheme.IsLiquidGlass
+                ? _segmentedHeader.Bounds.Height * 0.5f
+                : 7.5f;
+            DrawFocusRing(canvas, _segmentedHeader.Bounds, focusRadius);
+        }
     }
 
     public override MacElement? HitTest(MacPoint point)

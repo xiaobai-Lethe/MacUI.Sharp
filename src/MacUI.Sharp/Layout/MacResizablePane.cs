@@ -198,6 +198,19 @@ public class MacResizablePane : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _isDragging || _isSplitterHovered;
+        _isDragging = false;
+        _isSplitterHovered = false;
+        _dragStartX = 0f;
+        _dragStartPaneWidth = 0f;
+        Cursor = MacCursorType.Arrow;
+        if (changed)
+            InvalidateVisual();
+    }
+
     private void UpdateSplitterHover(MacPoint position)
     {
         bool over = IsPointInSplitter(position);

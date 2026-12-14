@@ -33,10 +33,38 @@ public abstract class MacElement
     private MacSize _lastMeasureAvailable;
     private MacRect _lastArrangeRect;
 
+    private MacLayoutHorizontalAlignment _horizontalAlignment =
+        MacLayoutHorizontalAlignment.Stretch;
+    private MacLayoutVerticalAlignment _verticalAlignment =
+        MacLayoutVerticalAlignment.Stretch;
+    private int _zIndex;
+    private MacTransform2D _renderTransform = MacTransform2D.Identity;
+    private MacPoint _renderTransformOrigin = new(0.5f, 0.5f);
+
+    /// <summary>
+    /// Raised after this element is attached to a live visual tree rooted at a <c>MacWindowRoot</c>.
+    /// </summary>
+    public event Action? AttachedToVisualTree;
+
+    /// <summary>
+    /// Raised after this element is detached from a live visual tree.
+    /// </summary>
+    public event Action? DetachedFromVisualTree;
+
     /// <summary>
     /// Optional identifier for debugging, lookup, and UI automation.
     /// </summary>
     public string? Name { get; set; }
+
+    /// <summary>
+    /// Optional arbitrary user-defined payload associated with this element.
+    /// </summary>
+    public object? Tag { get; set; }
+
+    /// <summary>
+    /// Indicates whether this element is currently attached to a live visual tree rooted at a <c>MacWindowRoot</c>.
+    /// </summary>
+    public bool IsAttachedToVisualTree { get; private set; }
 
     /// <summary>
     /// Parent element in the visual tree, or null for the root element.
@@ -164,6 +192,89 @@ public abstract class MacElement
         }
     }
 
+    public MacLayoutHorizontalAlignment HorizontalAlignment
+    {
+        get => _horizontalAlignment;
+        set
+        {
+            if (_horizontalAlignment == value)
+                return;
+            _horizontalAlignment = value;
+            InvalidateMeasure();
+        }
+    }
+
+    public MacLayoutVerticalAlignment VerticalAlignment
+    {
+        get => _verticalAlignment;
+        set
+        {
+            if (_verticalAlignment == value)
+                return;
+            _verticalAlignment = value;
+            InvalidateMeasure();
+        }
+    }
+
+    /// <summary>
+    /// Controls sibling rendering and hit-testing order within the parent element.
+    /// Elements with higher <see cref="ZIndex"/> values render on top and receive hit-tests first;
+    /// ties preserve visual tree insertion order.
+    /// </summary>
+    public int ZIndex
+    {
+        get => _zIndex;
+        set
+        {
+            if (_zIndex == value)
+                return;
+            _zIndex = value;
+            Parent?.InvalidateVisual();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// 2D affine render transform applied around <see cref="RenderTransformOrigin"/> during painting
+    /// and inverted automatically during pointer hit-testing.
+    /// </summary>
+    public MacTransform2D RenderTransform
+    {
+        get => _renderTransform;
+        set
+        {
+            if (_renderTransform == value)
+                return;
+            _renderTransform = value;
+            if (Parent != null)
+                Parent.InvalidateVisual(null);
+            else
+                InvalidateVisual(null);
+        }
+    }
+
+    /// <summary>
+    /// Normalized pivot point in <c>[0..1]</c> relative to <see cref="Bounds"/> around which
+    /// <see cref="RenderTransform"/> scales and rotates (defaults to center <c>(0.5, 0.5)</c>).
+    /// </summary>
+    public MacPoint RenderTransformOrigin
+    {
+        get => _renderTransformOrigin;
+        set
+        {
+            if (_renderTransformOrigin == value)
+                return;
+            _renderTransformOrigin = value;
+            if (!_renderTransform.IsIdentity)
+            {
+                if (Parent != null)
+                    Parent.InvalidateVisual(null);
+                else
+                    InvalidateVisual(null);
+            }
+        }
+    }
+
     public bool IsVisible
     {
         get => _isVisible;
@@ -171,10 +282,33 @@ public abstract class MacElement
         {
             if (_isVisible == value)
                 return;
+            bool ancestorsVisible = Parent == null || Parent.IsEffectivelyVisible;
             _isVisible = value;
             OnVisibilityChanged(_isVisible);
+            if (ancestorsVisible)
+                NotifyEffectiveVisibilityChanged(_isVisible);
             InvalidateMeasure();
             InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> only when this element and every ancestor in its parent chain
+    /// have <see cref="IsVisible"/> set to <see langword="true"/>.
+    /// </summary>
+    public bool IsEffectivelyVisible
+    {
+        get
+        {
+            MacElement? current = this;
+            while (current != null)
+            {
+                if (!current._isVisible)
+                    return false;
+                current = current.Parent;
+            }
+
+            return true;
         }
     }
 
@@ -218,6 +352,23 @@ public abstract class MacElement
     public bool IsFocusable { get; set; }
 
     /// <summary>
+    /// Keyboard Tab navigation order (default <c>0</c>). Lower values are visited first;
+    /// ties preserve depth-first visual tree order.
+    /// </summary>
+    public int TabIndex { get; set; }
+
+    /// <summary>
+    /// Controls whether this element participates in Tab / Shift+Tab keyboard focus traversal
+    /// (defaults to <see langword="true"/>).
+    /// </summary>
+    public bool IsTabStop { get; set; } = true;
+
+    /// <summary>
+    /// Enables this element to act as a drop target for in-app and OS drag-and-drop operations.
+    /// </summary>
+    public bool AllowDrop { get; set; }
+
+    /// <summary>
     /// Controls whether Apple's soft outer keyboard focus ring halo is rendered when this element has focus.
     /// Defaults to <see langword="true"/>.
     /// </summary>
@@ -242,6 +393,11 @@ public abstract class MacElement
     public bool IsHovered { get; internal set; }
     public bool IsPressed { get; internal set; }
     public bool IsFocused { get; internal set; }
+
+    /// <summary>
+    /// Indicates whether keyboard focus visuals (<c>:focus-visible</c>) should currently be shown on this element.
+    /// </summary>
+    public bool IsFocusVisible { get; internal set; }
 
     public float Opacity
     {
@@ -334,6 +490,8 @@ public abstract class MacElement
         child.IsMeasureDirty = true;
         child.IsArrangeDirty = true;
         _children.Add(child);
+        if (IsAttachedToVisualTree)
+            child.SetVisualTreeAttached(true);
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -354,6 +512,8 @@ public abstract class MacElement
         child.IsArrangeDirty = true;
         int clampedIndex = MathHelper.Clamp(index, 0, _children.Count);
         _children.Insert(clampedIndex, child);
+        if (IsAttachedToVisualTree)
+            child.SetVisualTreeAttached(true);
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -369,7 +529,10 @@ public abstract class MacElement
         if (!_children.Remove(child))
             return false;
 
+        bool wasAttached = child.IsAttachedToVisualTree;
         child.Parent = null;
+        if (wasAttached)
+            child.SetVisualTreeAttached(false);
         OnChildRemoved(child);
         InvalidateMeasure();
         InvalidateVisual();
@@ -384,15 +547,100 @@ public abstract class MacElement
         if (_children.Count == 0)
             return;
 
-        for (int i = 0; i < _children.Count; i++)
+        MacElement[] snapshot = _children.ToArray();
+        _children.Clear();
+
+        for (int i = 0; i < snapshot.Length; i++)
         {
-            _children[i].Parent = null;
+            MacElement child = snapshot[i];
+            bool wasAttached = child.IsAttachedToVisualTree;
+            child.Parent = null;
+            if (wasAttached)
+                child.SetVisualTreeAttached(false);
         }
 
-        _children.Clear();
         OnChildrenCleared();
         InvalidateMeasure();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Recursively marks this element and its descendants as attached to or detached from a live visual tree.
+    /// </summary>
+    internal void SetVisualTreeAttached(bool attached)
+    {
+        if (IsAttachedToVisualTree == attached)
+            return;
+
+        if (attached)
+        {
+            IsAttachedToVisualTree = true;
+            OnAttachedToVisualTree();
+            AttachedToVisualTree?.Invoke();
+
+            if (_children.Count > 0)
+            {
+                MacElement[] snapshot = _children.ToArray();
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    if (ReferenceEquals(snapshot[i].Parent, this))
+                        snapshot[i].SetVisualTreeAttached(true);
+                }
+            }
+        }
+        else
+        {
+            IsAttachedToVisualTree = false;
+
+            if (_children.Count > 0)
+            {
+                MacElement[] snapshot = _children.ToArray();
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    if (ReferenceEquals(snapshot[i].Parent, this))
+                        snapshot[i].SetVisualTreeAttached(false);
+                }
+            }
+
+            OnDetachedFromVisualTree();
+            DetachedFromVisualTree?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Called immediately after this element becomes attached to a live visual tree rooted at a <c>MacWindowRoot</c>.
+    /// </summary>
+    protected virtual void OnAttachedToVisualTree()
+    {
+    }
+
+    /// <summary>
+    /// Called immediately after this element is detached from a live visual tree.
+    /// </summary>
+    protected virtual void OnDetachedFromVisualTree()
+    {
+    }
+
+    /// <summary>
+    /// Called whenever this element's effective visibility (<see cref="IsEffectivelyVisible"/>) changes
+    /// due to toggling <see cref="IsVisible"/> on either this element or any ancestor.
+    /// </summary>
+    protected virtual void OnEffectiveVisibilityChanged(bool isEffectivelyVisible)
+    {
+    }
+
+    private void NotifyEffectiveVisibilityChanged(bool isEffectivelyVisible)
+    {
+        OnEffectiveVisibilityChanged(isEffectivelyVisible);
+        if (_children.Count == 0)
+            return;
+
+        for (int i = 0; i < _children.Count; i++)
+        {
+            MacElement child = _children[i];
+            if (child._isVisible)
+                child.NotifyEffectiveVisibilityChanged(isEffectivelyVisible);
+        }
     }
 
     /// <summary>
@@ -510,8 +758,35 @@ public abstract class MacElement
 
         MacRect inner = finalRect.Deflate(Margin);
 
-        float width = Width.HasValue ? Width.Value : inner.Width;
-        float height = Height.HasValue ? Height.Value : inner.Height;
+        float width;
+        if (Width.HasValue)
+        {
+            width = Width.Value;
+        }
+        else if (_horizontalAlignment != MacLayoutHorizontalAlignment.Stretch && _hasMeasured)
+        {
+            float desiredInnerW = Math.Max(0f, DesiredSize.Width - Margin.Horizontal);
+            width = Math.Min(inner.Width, desiredInnerW);
+        }
+        else
+        {
+            width = inner.Width;
+        }
+
+        float height;
+        if (Height.HasValue)
+        {
+            height = Height.Value;
+        }
+        else if (_verticalAlignment != MacLayoutVerticalAlignment.Stretch && _hasMeasured)
+        {
+            float desiredInnerH = Math.Max(0f, DesiredSize.Height - Margin.Vertical);
+            height = Math.Min(inner.Height, desiredInnerH);
+        }
+        else
+        {
+            height = inner.Height;
+        }
 
         width = MathHelper.Clamp(width, MinWidth, MaxWidth);
         height = MathHelper.Clamp(height, MinHeight, MaxHeight);
@@ -521,7 +796,24 @@ public abstract class MacElement
         if (float.IsNaN(height) || float.IsInfinity(height))
             height = inner.Height;
 
-        Bounds = new MacRect(inner.X, inner.Y, Math.Max(0f, width), Math.Max(0f, height));
+        float finalWidth = Math.Max(0f, width);
+        float finalHeight = Math.Max(0f, height);
+
+        float finalX = _horizontalAlignment switch
+        {
+            MacLayoutHorizontalAlignment.Center => inner.X + (inner.Width - finalWidth) * 0.5f,
+            MacLayoutHorizontalAlignment.Right => inner.Right - finalWidth,
+            _ => inner.X
+        };
+
+        float finalY = _verticalAlignment switch
+        {
+            MacLayoutVerticalAlignment.Center => inner.Y + (inner.Height - finalHeight) * 0.5f,
+            MacLayoutVerticalAlignment.Bottom => inner.Bottom - finalHeight,
+            _ => inner.Y
+        };
+
+        Bounds = new MacRect(finalX, finalY, finalWidth, finalHeight);
         ArrangeOverride(Bounds);
 
         IsArrangeDirty = false;
@@ -559,21 +851,40 @@ public abstract class MacElement
         if (canvas == null || !IsVisible || Opacity <= 0.001f || Bounds.IsEmpty)
             return;
 
-        if (CanCullSubtreeByBounds && MacRenderCullContext.ShouldCull(Bounds, RenderCullSafetyMargin))
+        bool hasTransform = !_renderTransform.IsIdentity;
+        if (!hasTransform && CanCullSubtreeByBounds && MacRenderCullContext.ShouldCull(Bounds, RenderCullSafetyMargin))
             return;
 
-        if (ClipToBounds)
+        bool saved = false;
+        MacRenderCullScope cullScope = default;
+        try
         {
-            canvas.Save();
-            canvas.ClipRect(Bounds);
+            if (hasTransform)
+            {
+                cullScope = MacRenderCullContext.SuspendCulling();
+                canvas.Save();
+                saved = true;
+                _renderTransform.ApplyToCanvas(canvas, GetRenderTransformOriginPoint());
+            }
+
+            if (ClipToBounds)
+            {
+                if (!saved)
+                {
+                    canvas.Save();
+                    saved = true;
+                }
+                canvas.ClipRect(Bounds);
+            }
+
+            OnRender(canvas);
+            RenderChildren(canvas);
         }
-
-        OnRender(canvas);
-        RenderChildren(canvas);
-
-        if (ClipToBounds)
+        finally
         {
-            canvas.Restore();
+            if (saved)
+                canvas.Restore();
+            cullScope.Dispose();
         }
     }
 
@@ -585,32 +896,109 @@ public abstract class MacElement
     }
 
     /// <summary>
-    /// Renders child elements in tree order. Override to insert custom clipping or transforms.
+    /// Renders child elements in ascending <see cref="ZIndex"/> order (preserving tree order for ties).
+    /// Override to insert custom clipping or transforms.
     /// </summary>
     protected virtual void RenderChildren(IMacCanvas canvas)
     {
-        for (int i = 0; i < _children.Count; i++)
+        if (_children.Count == 0)
+            return;
+
+        if (!HasNonZeroChildZIndex())
         {
-            _children[i].Render(canvas);
+            for (int i = 0; i < _children.Count; i++)
+            {
+                _children[i].Render(canvas);
+            }
+            return;
+        }
+
+        MacElement[] ordered = GetZOrderedChildrenSnapshot();
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            ordered[i].Render(canvas);
         }
     }
 
     /// <summary>
-    /// Performs top-down hit testing at the specified point in window coordinates.
+    /// Performs top-down hit testing at the specified point in window coordinates,
+    /// inverting <see cref="RenderTransform"/> and respecting reverse <see cref="ZIndex"/> order.
     /// </summary>
     public virtual MacElement? HitTest(MacPoint point)
     {
-        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(point))
+        if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty)
             return null;
 
-        for (int i = _children.Count - 1; i >= 0; i--)
+        MacPoint localPoint = point;
+        if (!_renderTransform.IsIdentity)
         {
-            MacElement? hit = _children[i].HitTest(point);
-            if (hit != null)
-                return hit;
+            if (!_renderTransform.TryInverseTransformPoint(point, GetRenderTransformOriginPoint(), out localPoint))
+                return null;
         }
 
-        return HitTestSelf(point) ? this : null;
+        if (!Bounds.Contains(localPoint))
+            return null;
+
+        if (!HasNonZeroChildZIndex())
+        {
+            for (int i = _children.Count - 1; i >= 0; i--)
+            {
+                MacElement? hit = _children[i].HitTest(localPoint);
+                if (hit != null)
+                    return hit;
+            }
+        }
+        else
+        {
+            MacElement[] ordered = GetZOrderedChildrenSnapshot();
+            for (int i = ordered.Length - 1; i >= 0; i--)
+            {
+                MacElement? hit = ordered[i].HitTest(localPoint);
+                if (hit != null)
+                    return hit;
+            }
+        }
+
+        return HitTestSelf(localPoint) ? this : null;
+    }
+
+    private MacPoint GetRenderTransformOriginPoint() =>
+        new(Bounds.X + Bounds.Width * _renderTransformOrigin.X,
+            Bounds.Y + Bounds.Height * _renderTransformOrigin.Y);
+
+    private bool HasNonZeroChildZIndex()
+    {
+        for (int i = 0; i < _children.Count; i++)
+        {
+            if (_children[i]._zIndex != 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    private MacElement[] GetZOrderedChildrenSnapshot()
+    {
+        int count = _children.Count;
+        var ordered = new MacElement[count];
+        for (int i = 0; i < count; i++)
+            ordered[i] = _children[i];
+
+        // Stable insertion sort ascending by ZIndex (preserves visual tree order for equal ZIndex values).
+        for (int i = 1; i < count; i++)
+        {
+            MacElement key = ordered[i];
+            int keyZ = key._zIndex;
+            int j = i - 1;
+            while (j >= 0 && ordered[j]._zIndex > keyZ)
+            {
+                ordered[j + 1] = ordered[j];
+                j--;
+            }
+            ordered[j + 1] = key;
+        }
+
+        return ordered;
     }
 
     /// <summary>
@@ -781,6 +1169,9 @@ public abstract class MacElement
         if (canvas == null || !IsFocused || !IsEffectivelyEnabled || !ShowFocusRing || !IsFocusable || rect.IsEmpty)
             return;
 
+        if (!IsFocusVisible && !IsAcceptingTextInput)
+            return;
+
         MacTheme theme = EffectiveTheme;
         float safeRadius = Math.Max(0f, cornerRadius);
         MacRect haloRect = rect.Inflate(2.5f, 2.5f);
@@ -845,7 +1236,24 @@ public abstract class MacElement
     {
     }
 
+    /// <summary>
+    /// Called when active pointer capture is forcefully revoked (for example via OS capture loss,
+    /// window deactivation, modal overlay activation, or element detachment) so dragging controls
+    /// can cleanly reset internal drag flags.
+    /// </summary>
+    public virtual void OnPointerCaptureLost()
+    {
+    }
+
     public virtual void OnScrollWheel(MacScrollEventArgs e)
+    {
+    }
+
+    /// <summary>
+    /// Tunneled top-down from the window root to the focused element before <see cref="OnKeyDown"/> runs.
+    /// Set <see cref="MacKeyEventArgs.Handled"/> to <see langword="true"/> to intercept the keystroke.
+    /// </summary>
+    public virtual void OnPreviewKeyDown(MacKeyEventArgs e)
     {
     }
 
@@ -898,6 +1306,35 @@ public abstract class MacElement
     {
     }
 
+    /// <summary>
+    /// Called when an active in-app or OS drag operation enters this drop target (<see cref="AllowDrop"/> is <see langword="true"/>).
+    /// </summary>
+    public virtual void OnDragEnter(MacDragEventArgs e)
+    {
+    }
+
+    /// <summary>
+    /// Called continuously while an active in-app or OS drag operation moves over this drop target.
+    /// Set <see cref="MacDragEventArgs.Effects"/> to advertise accepted drop operations.
+    /// </summary>
+    public virtual void OnDragOver(MacDragEventArgs e)
+    {
+    }
+
+    /// <summary>
+    /// Called when an active in-app or OS drag operation leaves this drop target or is cancelled.
+    /// </summary>
+    public virtual void OnDragLeave()
+    {
+    }
+
+    /// <summary>
+    /// Called when an active in-app or OS drag payload is dropped onto this target.
+    /// </summary>
+    public virtual void OnDrop(MacDragEventArgs e)
+    {
+    }
+
     public virtual void OnAnimationTick(double deltaTime)
     {
     }
@@ -913,6 +1350,7 @@ internal readonly struct MacRenderCullScope : IDisposable
     private readonly MacRect _previousClip;
     private readonly bool _wasSuspended;
     private readonly bool _wasFrameActive;
+    private readonly bool _wasPartialDirtyClip;
     private readonly bool _restoreCulledCount;
     private readonly int _previousCulledCount;
 
@@ -922,6 +1360,7 @@ internal readonly struct MacRenderCullScope : IDisposable
         MacRect previousClip,
         bool wasSuspended,
         bool wasFrameActive,
+        bool wasPartialDirtyClip = false,
         bool restoreCulledCount = false,
         int previousCulledCount = 0)
     {
@@ -930,6 +1369,7 @@ internal readonly struct MacRenderCullScope : IDisposable
         _previousClip = previousClip;
         _wasSuspended = wasSuspended;
         _wasFrameActive = wasFrameActive;
+        _wasPartialDirtyClip = wasPartialDirtyClip;
         _restoreCulledCount = restoreCulledCount;
         _previousCulledCount = previousCulledCount;
     }
@@ -943,6 +1383,7 @@ internal readonly struct MacRenderCullScope : IDisposable
                 _previousClip,
                 _wasSuspended,
                 _wasFrameActive,
+                _wasPartialDirtyClip,
                 _restoreCulledCount,
                 _previousCulledCount);
         }
@@ -959,15 +1400,18 @@ internal static class MacRenderCullContext
     [ThreadStatic] private static bool _hasActiveClip;
     [ThreadStatic] private static MacRect _activeClipRect;
     [ThreadStatic] private static bool _isSuspended;
+    [ThreadStatic] private static bool _isPartialDirtyClip;
     [ThreadStatic] private static int _culledCount;
 
     internal static MacRect? ActiveClipRect => _hasActiveClip ? _activeClipRect : (MacRect?)null;
 
     internal static bool IsSuspended => _isSuspended;
 
+    internal static bool IsPartialDirtyClip => _isPartialDirtyClip;
+
     internal static int CulledCount => _culledCount;
 
-    internal static MacRenderCullScope BeginFrame(MacRect initialClip)
+    internal static MacRenderCullScope BeginFrame(MacRect initialClip, bool isPartialDirtyClip = false)
     {
         var scope = new MacRenderCullScope(
             isActive: true,
@@ -975,11 +1419,13 @@ internal static class MacRenderCullContext
             previousClip: _activeClipRect,
             wasSuspended: _isSuspended,
             wasFrameActive: _isFrameActive,
+            wasPartialDirtyClip: _isPartialDirtyClip,
             restoreCulledCount: true,
             previousCulledCount: _culledCount);
 
         _culledCount = 0;
         _isSuspended = false;
+        _isPartialDirtyClip = isPartialDirtyClip;
         if (!initialClip.IsEmpty)
         {
             _activeClipRect = initialClip;
@@ -996,10 +1442,11 @@ internal static class MacRenderCullContext
         return scope;
     }
 
-    internal static int ResetAndBeginFrame(MacRect initialClip)
+    internal static int ResetAndBeginFrame(MacRect initialClip, bool isPartialDirtyClip = false)
     {
         _culledCount = 0;
         _isSuspended = false;
+        _isPartialDirtyClip = isPartialDirtyClip;
         if (!initialClip.IsEmpty)
         {
             _activeClipRect = initialClip;
@@ -1024,6 +1471,7 @@ internal static class MacRenderCullContext
         _hasActiveClip = false;
         _activeClipRect = MacRect.Empty;
         _isSuspended = false;
+        _isPartialDirtyClip = false;
         return count;
     }
 
@@ -1037,7 +1485,8 @@ internal static class MacRenderCullContext
             hasPreviousClip: _hasActiveClip,
             previousClip: _activeClipRect,
             wasSuspended: _isSuspended,
-            wasFrameActive: _isFrameActive);
+            wasFrameActive: _isFrameActive,
+            wasPartialDirtyClip: _isPartialDirtyClip);
 
         _activeClipRect = _hasActiveClip ? _activeClipRect.Intersect(clipRect) : clipRect;
         _hasActiveClip = true;
@@ -1055,7 +1504,8 @@ internal static class MacRenderCullContext
             hasPreviousClip: _hasActiveClip,
             previousClip: _activeClipRect,
             wasSuspended: _isSuspended,
-            wasFrameActive: _isFrameActive);
+            wasFrameActive: _isFrameActive,
+            wasPartialDirtyClip: _isPartialDirtyClip);
 
         _isSuspended = true;
         return scope;
@@ -1087,6 +1537,7 @@ internal static class MacRenderCullContext
         MacRect previousClip,
         bool wasSuspended,
         bool wasFrameActive,
+        bool wasPartialDirtyClip,
         bool restoreCulledCount,
         int previousCulledCount)
     {
@@ -1094,6 +1545,7 @@ internal static class MacRenderCullContext
         _activeClipRect = previousClip;
         _isSuspended = wasSuspended;
         _isFrameActive = wasFrameActive;
+        _isPartialDirtyClip = wasPartialDirtyClip;
         if (restoreCulledCount)
             _culledCount = previousCulledCount;
     }

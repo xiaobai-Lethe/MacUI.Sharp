@@ -281,8 +281,16 @@ public static class MacConfig
         }
         set
         {
+            List<WindowBindingSnapshot>? targets = null;
             lock (Sync)
+            {
                 _followSystemTheme = value;
+                if (value)
+                    targets = SnapshotLiveWindowsLocked();
+            }
+
+            if (value && targets != null)
+                SyncSystemThemeFromWindows(targets);
         }
     }
 
@@ -809,6 +817,7 @@ public static class MacConfig
         int currentTargetFps;
         int currentDuration;
         int currentMaxDuration;
+        bool followSystemTheme;
         int id;
 
         lock (Sync)
@@ -826,6 +835,25 @@ public static class MacConfig
             currentTargetFps = _targetFps;
             currentDuration = _minimizeDurationMs;
             currentMaxDuration = _maximizeDurationMs;
+            followSystemTheme = _followSystemTheme;
+        }
+
+        if (followSystemTheme)
+        {
+            IPlatformWindow? candidate = platformWindow ?? root.AttachedWindow;
+            if (candidate is IAdvancedWindowCapability adv)
+            {
+                try
+                {
+                    MacThemeMode systemMode = adv.QueryCurrentSystemThemeMode();
+                    SetDarkMode(systemMode == MacThemeMode.Dark);
+                    currentTheme = Theme;
+                }
+                catch
+                {
+                    // Best-effort startup system theme detection
+                }
+            }
         }
 
         root.Theme = currentTheme;
@@ -939,6 +967,27 @@ public static class MacConfig
                 {
                     AttachedWindows.RemoveAt(i);
                     break;
+                }
+            }
+        }
+    }
+
+    private static void SyncSystemThemeFromWindows(List<WindowBindingSnapshot> targets)
+    {
+        for (int i = 0; i < targets.Count; i++)
+        {
+            IPlatformWindow? candidate = targets[i].Window ?? targets[i].Root.AttachedWindow;
+            if (candidate is IAdvancedWindowCapability adv)
+            {
+                try
+                {
+                    MacThemeMode systemMode = adv.QueryCurrentSystemThemeMode();
+                    SetDarkMode(systemMode == MacThemeMode.Dark);
+                    return;
+                }
+                catch
+                {
+                    // Best-effort OS theme query
                 }
             }
         }

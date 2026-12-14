@@ -1,5 +1,6 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -95,6 +96,9 @@ public class MacNativeControlHost : MacElement, IDisposable
     /// </summary>
     public MacRect LastPhysicalBounds { get; private set; } = MacRect.Empty;
 
+    /// <inheritdoc />
+    protected override bool CanCullSubtreeByBounds => false;
+
     /// <summary>
     /// Attaches the specified native child handle to the owning window's native child host.
     /// </summary>
@@ -120,6 +124,7 @@ public class MacNativeControlHost : MacElement, IDisposable
 
         if (host != null && handle != IntPtr.Zero)
         {
+            host.UpdateChildBounds(handle, MacRect.Empty, visible: false);
             host.DetachChildHandle(handle);
         }
 
@@ -134,6 +139,13 @@ public class MacNativeControlHost : MacElement, IDisposable
     {
         if (_isDisposed)
             return;
+
+        if (!IsAttachedToVisualTree)
+        {
+            if (_isAttached)
+                Detach();
+            return;
+        }
 
         MacWindowRoot? root = MacWindowRoot.FindFor(this);
         IPlatformWindow? window = root?.AttachedWindow;
@@ -174,7 +186,8 @@ public class MacNativeControlHost : MacElement, IDisposable
                 (float)Math.Round(inner.Width * dpiScale),
                 (float)Math.Round(inner.Height * dpiScale));
 
-        bool visible = IsEffectivelyVisible() && !physical.IsEmpty;
+        bool withinViewport = IsVisibleWithinClipAncestors(inner, root);
+        bool visible = IsAttachedToVisualTree && IsEffectivelyVisible && !physical.IsEmpty && withinViewport;
         host.UpdateChildBounds(_attachedHandle, physical, visible);
         LastPhysicalBounds = physical;
     }
@@ -190,12 +203,31 @@ public class MacNativeControlHost : MacElement, IDisposable
         return _placeholderText;
     }
 
-    protected override void OnVisibilityChanged(bool isVisible)
+    protected override void OnAttachedToVisualTree()
     {
-        base.OnVisibilityChanged(isVisible);
-        if (_isAttached && _attachedHost != null && _attachedHandle != IntPtr.Zero)
+        base.OnAttachedToVisualTree();
+        SyncNativeHost();
+    }
+
+    protected override void OnDetachedFromVisualTree()
+    {
+        base.OnDetachedFromVisualTree();
+        Detach();
+    }
+
+    protected override void OnEffectiveVisibilityChanged(bool isEffectivelyVisible)
+    {
+        base.OnEffectiveVisibilityChanged(isEffectivelyVisible);
+        if (!_isAttached || _attachedHost == null || _attachedHandle == IntPtr.Zero)
+            return;
+
+        if (!isEffectivelyVisible)
         {
-            _attachedHost.UpdateChildBounds(_attachedHandle, LastPhysicalBounds, isVisible && IsEffectivelyVisible() && !LastPhysicalBounds.IsEmpty);
+            _attachedHost.UpdateChildBounds(_attachedHandle, LastPhysicalBounds, visible: false);
+        }
+        else
+        {
+            SyncNativeHost();
         }
     }
 
@@ -289,7 +321,7 @@ public class MacNativeControlHost : MacElement, IDisposable
             {
                 FontSize = 13f,
                 Weight = MacFontWeight.SemiBold,
-                VerticalAlignment = MacVerticalAlignment.Center,
+                VerticalAlignment = MacUI.Sharp.Primitives.MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.CharacterEllipsis
             };
             canvas.DrawText(
@@ -311,7 +343,7 @@ public class MacNativeControlHost : MacElement, IDisposable
                 MacTextAlignment.Center) with
             {
                 FontSize = 11f,
-                VerticalAlignment = MacVerticalAlignment.Center,
+                VerticalAlignment = MacUI.Sharp.Primitives.MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.CharacterEllipsis
             };
             canvas.DrawText(
@@ -332,16 +364,43 @@ public class MacNativeControlHost : MacElement, IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private bool IsEffectivelyVisible()
+    private bool IsVisibleWithinClipAncestors(MacRect innerBounds, MacWindowRoot? root)
     {
-        MacElement? cursor = this;
-        while (cursor != null)
+        if (innerBounds.IsEmpty)
+            return false;
+
+        MacRect clipped = innerBounds;
+
+        MacElement? ancestor = Parent;
+        while (ancestor != null)
         {
-            if (!cursor.IsVisible)
-                return false;
-            cursor = cursor.Parent;
+            if (ancestor.ClipToBounds && !ancestor.Bounds.IsEmpty)
+            {
+                MacRect ancestorClip = ancestor is MacScrollViewer
+                    ? ancestor.Bounds.Deflate(ancestor.Padding)
+                    : ancestor.Bounds;
+                clipped = clipped.Intersect(ancestorClip);
+                if (clipped.IsEmpty)
+                    return false;
+            }
+            else if (ReferenceEquals(ancestor, root) && !ancestor.Bounds.IsEmpty)
+            {
+                clipped = clipped.Intersect(ancestor.Bounds);
+                if (clipped.IsEmpty)
+                    return false;
+            }
+
+            ancestor = ancestor.Parent;
         }
 
-        return true;
+        MacRect? activeClip = MacRenderCullContext.ActiveClipRect;
+        if (!MacRenderCullContext.IsPartialDirtyClip && activeClip.HasValue)
+        {
+            clipped = clipped.Intersect(activeClip.Value);
+            if (clipped.IsEmpty)
+                return false;
+        }
+
+        return !clipped.IsEmpty;
     }
 }

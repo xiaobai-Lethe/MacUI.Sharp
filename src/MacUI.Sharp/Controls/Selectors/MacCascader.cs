@@ -1263,6 +1263,7 @@ public class MacCascader : MacElement
         private int _searchHighlightIndex = -1;
         private float _searchScrollOffset;
         private bool _suppressSearchFeedback;
+        private bool _suppressChildLayoutInvalidation;
 
         public MacCascaderPopupPanel(MacCascader owner)
         {
@@ -1589,6 +1590,9 @@ public class MacCascader : MacElement
 
         public override void OnScrollWheel(MacScrollEventArgs e)
         {
+            if (!IsEnabled)
+                return;
+
             MacRect body = GetBodyRect();
             if (!body.Contains(e.Position))
                 return;
@@ -1596,9 +1600,13 @@ public class MacCascader : MacElement
             if (IsInSearchMode())
             {
                 float maxScroll = Math.Max(0f, _searchMatches.Count * RowHeight - body.Height);
-                _searchScrollOffset = MathHelper.Clamp(_searchScrollOffset - e.DeltaY * 28f, 0f, maxScroll);
-                InvalidateVisual();
-                e.Handled = true;
+                float next = MathHelper.Clamp(_searchScrollOffset - e.DeltaY * 28f, 0f, maxScroll);
+                if (!MathHelper.Approximately(_searchScrollOffset, next))
+                {
+                    _searchScrollOffset = next;
+                    InvalidateVisual();
+                    e.Handled = true;
+                }
                 return;
             }
 
@@ -1607,12 +1615,14 @@ public class MacCascader : MacElement
             if (colIdx >= 0 && colIdx < _columns.Count)
             {
                 float maxScroll = Math.Max(0f, _columns[colIdx].Count * RowHeight - body.Height);
-                _columnScrollOffsets[colIdx] = MathHelper.Clamp(
-                    _columnScrollOffsets[colIdx] - e.DeltaY * 28f,
-                    0f,
-                    maxScroll);
-                InvalidateVisual();
-                e.Handled = true;
+                float before = _columnScrollOffsets[colIdx];
+                float next = MathHelper.Clamp(before - e.DeltaY * 28f, 0f, maxScroll);
+                if (!MathHelper.Approximately(before, next))
+                {
+                    _columnScrollOffsets[colIdx] = next;
+                    InvalidateVisual();
+                    e.Handled = true;
+                }
             }
         }
 
@@ -1678,20 +1688,53 @@ public class MacCascader : MacElement
             return new MacSize(desiredW, desiredH);
         }
 
+        public override void InvalidateMeasure()
+        {
+            if (_suppressChildLayoutInvalidation)
+                return;
+            base.InvalidateMeasure();
+        }
+
+        public override void InvalidateArrange()
+        {
+            if (_suppressChildLayoutInvalidation)
+                return;
+            base.InvalidateArrange();
+        }
+
+        public override void InvalidateVisual(MacRect? dirtyBounds)
+        {
+            if (_suppressChildLayoutInvalidation)
+                return;
+            base.InvalidateVisual(dirtyBounds);
+        }
+
         protected override void ArrangeOverride(MacRect bounds)
         {
-            if (_isSearchable)
+            _suppressChildLayoutInvalidation = true;
+            try
             {
-                _searchField.IsVisible = true;
-                _searchField.Arrange(new MacRect(
-                    bounds.X + OuterPadding + 2f,
-                    bounds.Y + OuterPadding + 1f,
-                    Math.Max(0f, bounds.Width - OuterPadding * 2f - 4f),
-                    SearchBarHeight - 2f));
+                if (_isSearchable)
+                {
+                    MacRect searchRect = new(
+                        bounds.X + OuterPadding + 2f,
+                        bounds.Y + OuterPadding + 1f,
+                        Math.Max(0f, bounds.Width - OuterPadding * 2f - 4f),
+                        SearchBarHeight - 2f);
+                    _searchField.IsVisible = true;
+                    if (_searchField.IsMeasureDirty)
+                        _searchField.Measure(searchRect.Size);
+                    _searchField.Arrange(searchRect);
+                }
+                else
+                {
+                    _searchField.IsVisible = false;
+                    _searchField.Arrange(MacRect.Empty);
+                }
             }
-            else
+            finally
             {
-                _searchField.IsVisible = false;
+                _suppressChildLayoutInvalidation = false;
             }
         }
 

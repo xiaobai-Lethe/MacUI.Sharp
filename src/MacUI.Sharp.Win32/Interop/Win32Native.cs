@@ -22,10 +22,15 @@ public static class Win32Native
     public const string ComDlg32 = "comdlg32.dll";
     public const string Ole32 = "ole32.dll";
     public const string Advapi32 = "advapi32.dll";
+    public const string Shcore = "shcore.dll";
     public const string UiAutomationCore = "uiautomationcore.dll";
     public const string WinMm = "winmm.dll";
 
     // Special HWND constants
+    public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    public static readonly IntPtr HWND_BOTTOM = new(1);
+    public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public static readonly IntPtr HWND_NOTOPMOST = new(-2);
     public static readonly IntPtr HWND_MESSAGE = new(-3);
 
     // Window Styles
@@ -82,8 +87,10 @@ public static class Win32Native
     public const uint WM_QUIT = 0x0012;
     public const uint WM_ERASEBKGND = 0x0014;
     public const uint WM_SETTINGCHANGE = 0x001A;
+    public const uint WM_ACTIVATEAPP = 0x001C;
     public const uint WM_CANCELMODE = 0x001F;
     public const uint WM_SETCURSOR = 0x0020;
+    public const uint WM_MOUSEACTIVATE = 0x0021;
     public const uint WM_GETMINMAXINFO = 0x0024;
     public const uint WM_GETOBJECT = 0x003D;
     public const uint WM_WINDOWPOSCHANGED = 0x0047;
@@ -145,12 +152,18 @@ public static class Win32Native
     public const int HTBOTTOMLEFT = 16;
     public const int HTBOTTOMRIGHT = 17;
 
+    // WM_MOUSEACTIVATE return codes
+    public const int MA_NOACTIVATE = 3;
+    public const int MA_NOACTIVATEANDEAT = 4;
+
     // SetWindowPos flags
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_FRAMECHANGED = 0x0020;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint SWP_HIDEWINDOW = 0x0080;
 
     // PeekMessage flags
     public const uint PM_REMOVE = 0x0001;
@@ -171,6 +184,8 @@ public static class Win32Native
     public const int SM_CYSMICON = 50;
     public const int SM_CXPADDEDBORDER = 92;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
+    public const uint MONITORINFOF_PRIMARY = 0x00000001;
+    public const int MDT_EFFECTIVE_DPI = 0;
 
     // GetWindowLong / SetWindowLong indices
     public const int GWL_STYLE = -16;
@@ -185,7 +200,9 @@ public static class Win32Native
     public const uint DM_DISPLAYFREQUENCY = 0x00400000;
 
     // Clipboard & Global Memory
+    public const uint CF_TEXT = 1;
     public const uint CF_UNICODETEXT = 13;
+    public const uint CF_HDROP = 15;
     public const uint GMEM_MOVEABLE = 0x0002;
     public const uint GMEM_ZEROINIT = 0x0040;
 
@@ -204,6 +221,7 @@ public static class Win32Native
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
+    public const int DWMWCP_DONOTROUND = 1;
     public const int DWMWCP_ROUND = 2;
 
     // DWM System Backdrop Types (Windows 11 22H2+)
@@ -250,6 +268,8 @@ public static class Win32Native
     public const uint INFINITE = 0xFFFFFFFF;
 
     // Layered Window & Per-Pixel Alpha Blending Constants
+    public const uint LWA_COLORKEY = 0x00000001;
+    public const uint LWA_ALPHA = 0x00000002;
     public const uint ULW_ALPHA = 0x00000002;
     public const byte AC_SRC_OVER = 0x00;
     public const byte AC_SRC_ALPHA = 0x01;
@@ -297,7 +317,18 @@ public static class Win32Native
     public const int IMN_SETCOMPOSITIONFONT = 0x000A;
     public const int IMN_SETCOMPOSITIONWINDOW = 0x000B;
 
+    public const long ISC_SHOWUICANDIDATEWINDOW = 0x00000001L;
+    public const long ISC_SHOWUIALLCANDIDATEWINDOW = 0x0000000FL;
+    public const long ISC_SHOWUIGUIDELINE = 0x40000000L;
     public const long ISC_SHOWUICOMPOSITIONWINDOW = 0x80000000L;
+    public const long ISC_SHOWUIALL = 0xC000000FL;
+
+    // ImmNotifyIME action / index constants (imm.h)
+    public const uint NI_COMPOSITIONSTR = 0x0015;
+    public const uint CPS_COMPLETE = 0x0001;
+    public const uint CPS_CONVERT = 0x0002;
+    public const uint CPS_REVERT = 0x0003;
+    public const uint CPS_CANCEL = 0x0004;
 
     // System Tray (Shell_NotifyIconW) & Popup Menu Constants
     public const uint NIM_ADD = 0x00000000;
@@ -387,13 +418,52 @@ public static class Win32Native
 
     public const int WHEEL_DELTA = 120;
 
-    // Mouse button state flags (WM_MOUSEMOVE wParam)
+    // Mouse button & modifier state flags (WM_MOUSEMOVE / OLE grfKeyState)
     public const int MK_LBUTTON = 0x0001;
     public const int MK_RBUTTON = 0x0002;
+    public const int MK_SHIFT = 0x0004;
+    public const int MK_CONTROL = 0x0008;
     public const int MK_MBUTTON = 0x0010;
+    public const int MK_ALT = 0x0020;
+
+    // OLE Drag & Drop & COM HRESULT / FORMATETC / STGMEDIUM constants
+    public const uint DROPEFFECT_NONE = 0x00000000;
+    public const uint DROPEFFECT_COPY = 0x00000001;
+    public const uint DROPEFFECT_MOVE = 0x00000002;
+    public const uint DROPEFFECT_LINK = 0x00000004;
+    public const uint DROPEFFECT_SCROLL = 0x80000000;
+
+    public const int S_OK = 0;
+    public const int S_FALSE = 1;
+    public const int DRAGDROP_S_DROP = 0x00040100;
+    public const int DRAGDROP_S_CANCEL = 0x00040101;
+    public const int DRAGDROP_S_USEDEFAULTCURSORS = 0x00040102;
+    public const int E_NOTIMPL = unchecked((int)0x80004001);
+    public const int E_NOINTERFACE = unchecked((int)0x80004002);
+    public const int E_POINTER = unchecked((int)0x80004003);
+    public const int E_INVALIDARG = unchecked((int)0x80070057);
+    public const int E_OUTOFMEMORY = unchecked((int)0x8007000E);
+    public const int E_UNEXPECTED = unchecked((int)0x8000FFFF);
+    public const int DV_E_FORMATETC = unchecked((int)0x80040064);
+    public const int DV_E_LINDEX = unchecked((int)0x80040068);
+    public const int DV_E_TYMED = unchecked((int)0x80040069);
+    public const int DV_E_DVASPECT = unchecked((int)0x8004006B);
+    public const int OLE_E_ADVISENOTSUPPORTED = unchecked((int)0x80040003);
+    public const int CO_E_NOTINITIALIZED = unchecked((int)0x800401F0);
+    public const int RPC_E_CHANGED_MODE = unchecked((int)0x80010106);
+
+    public const uint DATADIR_GET = 1;
+    public const uint DATADIR_SET = 2;
+    public const uint DVASPECT_CONTENT = 1;
+    public const uint TYMED_NULL = 0;
+    public const uint TYMED_HGLOBAL = 1;
 
     public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     public delegate int BrowseCallbackProc(IntPtr hwnd, uint uMsg, IntPtr lParam, IntPtr lpData);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct WNDCLASSEXW
@@ -417,6 +487,40 @@ public static class Win32Native
     {
         public int X;
         public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINTL
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FORMATETC
+    {
+        public ushort cfFormat;
+        public IntPtr ptd;
+        public uint dwAspect;
+        public int lindex;
+        public uint tymed;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct STGMEDIUM
+    {
+        public uint tymed;
+        public IntPtr unionmember;
+        public IntPtr pUnkForRelease;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DROPFILES
+    {
+        public uint pFiles;
+        public POINT pt;
+        public int fNC;
+        public int fWide;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1005,6 +1109,14 @@ public static class Win32Native
     [DllImport(User32)]
     public static extern int GetSystemMetrics(int nIndex);
 
+    [DllImport(User32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumDisplayMonitors(
+        IntPtr hdc,
+        IntPtr lprcClip,
+        MonitorEnumProc lpfnEnum,
+        IntPtr dwData);
+
     [DllImport(User32)]
     public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
@@ -1071,6 +1183,17 @@ public static class Win32Native
     [DllImport(User32, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsClipboardFormatAvailable(uint format);
+
+    [DllImport(User32, CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint RegisterClipboardFormatW(string lpszFormat);
+
+    [DllImport(User32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetLayeredWindowAttributes(
+        IntPtr hwnd,
+        uint crKey,
+        byte bAlpha,
+        uint dwFlags);
 
     [DllImport(User32, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1208,6 +1331,10 @@ public static class Win32Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ImmSetCandidateWindow(IntPtr hIMC, ref CANDIDATEFORM lpCandidate);
 
+    [DllImport(Imm32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ImmNotifyIME(IntPtr hIMC, uint dwAction, uint dwIndex, uint dwValue);
+
     // SHELL32 (System Tray, Taskbar, Drag & Drop, Folder Picker)
     [DllImport(Shell32, CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1245,7 +1372,7 @@ public static class Win32Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetSaveFileNameW(ref OPENFILENAMEW lpofn);
 
-    // OLE32 (COM Initialization, TaskbarList3, Shell Memory)
+    // OLE32 (COM Initialization, TaskbarList3, Shell Memory, OLE Drag & Drop)
     [DllImport(Ole32)]
     public static extern void CoTaskMemFree(IntPtr pv);
 
@@ -1254,6 +1381,28 @@ public static class Win32Native
 
     [DllImport(Ole32)]
     public static extern void CoUninitialize();
+
+    [DllImport(Ole32)]
+    public static extern int OleInitialize(IntPtr pvReserved);
+
+    [DllImport(Ole32)]
+    public static extern void OleUninitialize();
+
+    [DllImport(Ole32)]
+    public static extern int RegisterDragDrop(IntPtr hwnd, IntPtr pDropTarget);
+
+    [DllImport(Ole32)]
+    public static extern int RevokeDragDrop(IntPtr hwnd);
+
+    [DllImport(Ole32)]
+    public static extern int DoDragDrop(
+        IntPtr pDataObj,
+        IntPtr pDropSource,
+        uint dwOKEffects,
+        out uint pdwEffect);
+
+    [DllImport(Ole32)]
+    public static extern void ReleaseStgMedium(ref STGMEDIUM pmedium);
 
     [DllImport(Ole32)]
     public static extern int CoCreateInstance(
@@ -1293,13 +1442,18 @@ public static class Win32Native
         IntPtr hEvent,
         [MarshalAs(UnmanagedType.Bool)] bool fAsynchronous);
 
-    [DllImport("shcore.dll")]
+    [DllImport(Shcore)]
     private static extern int SetProcessDpiAwareness(int awareness);
 
-    // UIAUTOMATIONCORE (Accessibility Provider Lifecycle)
+    [DllImport(Shcore)]
+    public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+#if !NET8_0_OR_GREATER
+    // UIAUTOMATIONCORE (Accessibility Provider Lifecycle - legacy built-in COM on .NET Framework 4.8)
     [DllImport(UiAutomationCore)]
     public static extern int UiaDisconnectProvider(
         [MarshalAs(UnmanagedType.Interface)] IRawElementProviderSimple? pProvider);
+#endif
 
     /// <summary>
     /// Safely disconnects a COM UI Automation provider from Windows UI Automation during window teardown
@@ -1310,6 +1464,13 @@ public static class Win32Native
         if (!PlatformInfo.IsWindows || provider == null)
             return;
 
+        if (provider is Win32AccessibilityProvider concrete)
+        {
+            concrete.Disconnect();
+            return;
+        }
+
+#if !NET8_0_OR_GREATER
         try
         {
             UiaDisconnectProvider(provider);
@@ -1318,6 +1479,7 @@ public static class Win32Native
         {
             // Ignore on legacy Windows builds where UiaDisconnectProvider is unavailable.
         }
+#endif
     }
 
     public static void TryEnablePerMonitorDpiAwareness()
@@ -1405,7 +1567,7 @@ public static class Win32Native
         {
             var devMode = new DEVMODEW
             {
-                dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW))
+                dmSize = (ushort)Marshal.SizeOf<DEVMODEW>()
             };
 
             if (EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref devMode) &&
@@ -1443,14 +1605,14 @@ public static class Win32Native
                 {
                     var monitorInfo = new MONITORINFOEXW
                     {
-                        cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFOEXW))
+                        cbSize = (uint)Marshal.SizeOf<MONITORINFOEXW>()
                     };
                     if (GetMonitorInfoW(monitor, ref monitorInfo) &&
                         !string.IsNullOrWhiteSpace(monitorInfo.szDevice))
                     {
                         var devMode = new DEVMODEW
                         {
-                            dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW))
+                            dmSize = (ushort)Marshal.SizeOf<DEVMODEW>()
                         };
                         if (EnumDisplaySettingsW(monitorInfo.szDevice, ENUM_CURRENT_SETTINGS, ref devMode) &&
                             devMode.dmDisplayFrequency > 1)
@@ -1665,7 +1827,7 @@ public static class Win32Native
                         hwnd,
                         DWMWA_EXTENDED_FRAME_BOUNDS,
                         out RECT extendedRc,
-                        Marshal.SizeOf(typeof(RECT))) == 0 &&
+                        Marshal.SizeOf<RECT>()) == 0 &&
                     extendedRc.Width > 0 &&
                     extendedRc.Height > 0 &&
                     extendedRc.Left > -30000 &&
@@ -1759,7 +1921,7 @@ public static class Win32Native
             {
                 var abd = new APPBARDATA
                 {
-                    cbSize = (uint)Marshal.SizeOf(typeof(APPBARDATA))
+                    cbSize = (uint)Marshal.SizeOf<APPBARDATA>()
                 };
 
                 if (SHAppBarMessage(ABM_GETTASKBARPOS, ref abd) != UIntPtr.Zero &&
@@ -1902,7 +2064,7 @@ public static class Win32Native
                 {
                     var info = new MONITORINFO
                     {
-                        cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO))
+                        cbSize = (uint)Marshal.SizeOf<MONITORINFO>()
                     };
                     if (GetMonitorInfoW(monitor, ref info) &&
                         info.rcMonitor.Width > 0 &&

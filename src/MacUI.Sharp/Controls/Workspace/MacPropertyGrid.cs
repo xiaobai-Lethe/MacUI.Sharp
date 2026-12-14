@@ -126,6 +126,7 @@ public class MacPropertyGrid : MacElement
     private bool _syncingScrollBar;
     private bool _syncingSearchText;
     private bool _rowsDirty = true;
+    private bool _suppressChildLayoutInvalidation;
 
     private MacRect _searchBarRect = MacRect.Empty;
     private MacRect _listViewportRect = MacRect.Empty;
@@ -831,6 +832,16 @@ public class MacPropertyGrid : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        if (_draggingSliderItem != null)
+        {
+            _draggingSliderItem = null;
+            _draggingSliderTrackRect = MacRect.Empty;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
         if (!IsEnabled || Math.Abs(e.DeltaY) < 0.001f)
@@ -1107,31 +1118,67 @@ public class MacPropertyGrid : MacElement
         return new MacSize(w, h);
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
         ComputeLayoutRects();
         RebuildRowsIfNeeded();
 
-        if (_showSearchBox)
+        _suppressChildLayoutInvalidation = true;
+        try
         {
-            _searchField.IsVisible = true;
-            _searchField.Placeholder = ResolveSearchPlaceholder();
-            float sfH = 26f;
-            float sfY = _searchBarRect.Y + (_searchBarRect.Height - sfH) * 0.5f;
-            _searchField.Arrange(new MacRect(_searchBarRect.X + 8f, sfY, Math.Max(0f, _searchBarRect.Width - 16f), sfH));
+            if (_showSearchBox)
+            {
+                _searchField.IsVisible = true;
+                _searchField.Placeholder = ResolveSearchPlaceholder();
+                float sfH = 26f;
+                float sfY = _searchBarRect.Y + (_searchBarRect.Height - sfH) * 0.5f;
+                MacRect searchRect = new(_searchBarRect.X + 8f, sfY, Math.Max(0f, _searchBarRect.Width - 16f), sfH);
+                if (_searchField.IsMeasureDirty)
+                    _searchField.Measure(searchRect.Size);
+                _searchField.Arrange(searchRect);
+            }
+            else
+            {
+                _searchField.IsVisible = false;
+                _searchField.Arrange(MacRect.Empty);
+            }
+
+            MacRect barRect = new(
+                Bounds.Right - ScrollBarWidth - 2f,
+                _listViewportRect.Y + 2f,
+                ScrollBarWidth,
+                Math.Max(0f, _listViewportRect.Height - 4f));
+            if (_scrollBar.IsVisible && _scrollBar.IsMeasureDirty)
+                _scrollBar.Measure(barRect.Size);
+            _scrollBar.Arrange(barRect);
+
+            SyncScrollMetrics();
         }
-        else
+        finally
         {
-            _searchField.IsVisible = false;
+            _suppressChildLayoutInvalidation = false;
         }
-
-        _scrollBar.Arrange(new MacRect(
-            Bounds.Right - ScrollBarWidth - 2f,
-            _listViewportRect.Y + 2f,
-            ScrollBarWidth,
-            Math.Max(0f, _listViewportRect.Height - 4f)));
-
-        SyncScrollMetrics();
     }
 
     protected override void OnRender(IMacCanvas canvas)
@@ -1141,11 +1188,20 @@ public class MacPropertyGrid : MacElement
 
         ComputeLayoutRects();
         RebuildRowsIfNeeded();
-        SyncScrollMetrics();
 
-        if (_showSearchBox && _searchPlaceholder == null)
+        _suppressChildLayoutInvalidation = true;
+        try
         {
-            _searchField.Placeholder = ResolveSearchPlaceholder();
+            SyncScrollMetrics();
+
+            if (_showSearchBox && _searchPlaceholder == null)
+            {
+                _searchField.Placeholder = ResolveSearchPlaceholder();
+            }
+        }
+        finally
+        {
+            _suppressChildLayoutInvalidation = false;
         }
 
         MacTheme theme = EffectiveTheme;

@@ -553,6 +553,7 @@ internal sealed class MacSelectorDropdownPanel : MacElement
     private float _contentHeight;
     private float _scrollOffset;
     private string _emptyText = "No items";
+    private bool _suppressChildLayoutInvalidation;
 
     public event Action<int>? ItemActivated;
 
@@ -839,12 +840,16 @@ internal sealed class MacSelectorDropdownPanel : MacElement
 
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
-        if (!_scrollBar.CanScroll)
+        if (!IsEnabled || !_scrollBar.CanScroll)
             return;
 
+        float before = _scrollOffset;
         SetScrollOffset(_scrollOffset - e.DeltaY * 26f);
-        _scrollBar.WakeOverlay();
-        e.Handled = true;
+        if (!MathHelper.Approximately(before, _scrollOffset))
+        {
+            _scrollBar.WakeOverlay();
+            e.Handled = true;
+        }
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)
@@ -895,22 +900,54 @@ internal sealed class MacSelectorDropdownPanel : MacElement
         return new MacSize(desiredW, Math.Max(_itemRowHeight + VerticalPadding * 2f, desiredH));
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
-        float viewportH = Math.Max(0f, bounds.Height - VerticalPadding * 2f);
-        _scrollBar.ViewportSize = viewportH;
-        _scrollBar.ExtentSize = _contentHeight;
-        ClampScroll();
+        _suppressChildLayoutInvalidation = true;
+        try
+        {
+            float viewportH = Math.Max(0f, bounds.Height - VerticalPadding * 2f);
+            _scrollBar.ViewportSize = viewportH;
+            _scrollBar.ExtentSize = _contentHeight;
+            ClampScroll();
 
-        if (_scrollBar.CanScroll)
-        {
-            _scrollBar.IsVisible = true;
-            _scrollBar.Arrange(new MacRect(bounds.Right - 11f, bounds.Y + VerticalPadding, 10f, viewportH));
+            if (_scrollBar.CanScroll)
+            {
+                MacRect barRect = new(bounds.Right - 11f, bounds.Y + VerticalPadding, 10f, viewportH);
+                _scrollBar.IsVisible = true;
+                if (_scrollBar.IsMeasureDirty)
+                    _scrollBar.Measure(barRect.Size);
+                _scrollBar.Arrange(barRect);
+            }
+            else
+            {
+                _scrollBar.IsVisible = false;
+                _scrollBar.Arrange(MacRect.Empty);
+            }
         }
-        else
+        finally
         {
-            _scrollBar.IsVisible = false;
-            _scrollBar.Arrange(MacRect.Empty);
+            _suppressChildLayoutInvalidation = false;
         }
     }
 

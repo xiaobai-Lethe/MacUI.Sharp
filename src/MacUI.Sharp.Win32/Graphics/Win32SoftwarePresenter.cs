@@ -333,7 +333,7 @@ public sealed class Win32SoftwarePresenter : ISurfacePresenter, IRetainedSurface
         {
             bmiHeader = new Win32Native.BITMAPINFOHEADER
             {
-                biSize = (uint)Marshal.SizeOf(typeof(Win32Native.BITMAPINFOHEADER)),
+                biSize = (uint)Marshal.SizeOf<Win32Native.BITMAPINFOHEADER>(),
                 biWidth = width,
                 biHeight = -height, // Negative height = top-down DIB matching Skia row order
                 biPlanes = 1,
@@ -394,7 +394,7 @@ public sealed class Win32SoftwarePresenter : ISurfacePresenter, IRetainedSurface
             {
                 bmiHeader = new Win32Native.BITMAPINFOHEADER
                 {
-                    biSize = (uint)Marshal.SizeOf(typeof(Win32Native.BITMAPINFOHEADER)),
+                    biSize = (uint)Marshal.SizeOf<Win32Native.BITMAPINFOHEADER>(),
                     biWidth = _width,
                     biHeight = -_height,
                     biPlanes = 1,

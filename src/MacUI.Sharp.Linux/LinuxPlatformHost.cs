@@ -104,13 +104,16 @@ public sealed class LinuxPlatformHost : IPlatformHost
     {
         RegisterTrayBackend();
         RegisterFileDialogProvider(overwriteExisting: true);
+        RegisterScreenProvider();
         MacApp.RegisterLinuxHostFactory(() => new LinuxPlatformHost());
+        MacPlatformRegistry.RegisterLinuxHostFactory(() => new LinuxPlatformHost());
     }
 
     public LinuxPlatformHost()
     {
         RegisterTrayBackend();
         RegisterFileDialogProvider(overwriteExisting: false);
+        RegisterScreenProvider();
         TryInitializeWakePipe();
     }
 
@@ -259,64 +262,61 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
 
         bool waylandSessionAvailable = WaylandNative.IsWaylandSessionAvailable();
-        bool waylandRequested = effectiveOptions.PreferWayland && waylandSessionAvailable;
+        bool interactiveWaylandAvailable = WaylandNative.IsInteractiveWaylandAvailable();
         bool x11DisplayAvailable = _display != IntPtr.Zero ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
         bool allowHeadlessWayland = IsHeadlessWaylandAllowed();
 
-        if (ShouldUseNativeWayland(effectiveOptions, waylandRequested, x11DisplayAvailable))
+        bool shouldTryInteractiveWayland = interactiveWaylandAvailable &&
+            (effectiveOptions.PreferWayland || !x11DisplayAvailable || ShouldUseNativeWayland(effectiveOptions, waylandSessionAvailable, x11DisplayAvailable));
+        bool shouldTryHeadlessWayland = !shouldTryInteractiveWayland &&
+            allowHeadlessWayland &&
+            ShouldUseNativeWayland(effectiveOptions, waylandSessionAvailable, x11DisplayAvailable);
+
+        if (shouldTryInteractiveWayland || shouldTryHeadlessWayland)
         {
-            if (WaylandNative.SupportsInteractiveSurfaceProtocol || allowHeadlessWayland)
+            bool requireInteractive = shouldTryInteractiveWayland && !allowHeadlessWayland;
+            WaylandWindow? waylandWindow = TryCreateWaylandWindow(windowOptions, effectiveOptions, requireInteractive);
+            if (waylandWindow != null)
             {
-                WaylandWindow? waylandWindow = TryCreateWaylandWindow(windowOptions, effectiveOptions);
-                if (waylandWindow != null)
+                waylandWindow.ApplyPerformanceMode(windowPerfMode);
+                waylandWindow.ApplyFrameRatePolicy(windowFpsMode, windowTargetFps);
+
+                lock (_windowsLock)
                 {
-                    waylandWindow.ApplyPerformanceMode(windowPerfMode);
-                    waylandWindow.ApplyFrameRatePolicy(windowFpsMode, windowTargetFps);
-
-                    lock (_windowsLock)
-                    {
-                        _waylandWindows.Add(waylandWindow);
-                    }
-
-                    waylandWindow.Closed += () => OnTrackedWaylandWindowClosed(waylandWindow);
-                    return waylandWindow;
+                    _waylandWindows.Add(waylandWindow);
                 }
+
+                waylandWindow.Closed += () => OnTrackedWaylandWindowClosed(waylandWindow);
+                return waylandWindow;
             }
-            else if (x11DisplayAvailable)
+
+            if (x11DisplayAvailable)
             {
-                // Always prefer interactive X11/XWayland whenever DISPLAY is available while
-                // native Wayland interactive surface protocol (wl_surface/xdg_wm_base/wl_seat) is unbound.
                 LastWaylandFallbackDiagnostic =
-                    "Native Wayland interactive surface protocol (wl_surface/xdg_wm_base/wl_seat) is not yet bound; " +
-                    "falling back to interactive X11/XWayland via DISPLAY.";
+                    "Native Wayland compositor connection or xdg_wm_base/wl_surface binding failed; " +
+                    "falling back smoothly to interactive X11/XWayland via DISPLAY.";
                 Trace.TraceWarning("[MacUI.Sharp.Linux] " + LastWaylandFallbackDiagnostic);
             }
             else
             {
                 LastWaylandFallbackDiagnostic =
-                    "Pure Wayland session detected without X11/XWayland DISPLAY; native Wayland interactive surface protocol is not yet bound.";
+                    "Pure Wayland session detected without X11/XWayland DISPLAY, and native Wayland surface binding failed.";
                 throw new PlatformNotSupportedException(
-                    "Pure Wayland session detected (WAYLAND_DISPLAY is set) without an X11/XWayland DISPLAY. " +
-                    "Native Wayland interactive surface presentation (wl_surface/xdg_wm_base/wl_seat) is not yet bound, " +
-                    "so launching WaylandWindow would create an invisible surface with no input. " +
-                    "Enable XWayland (ensure DISPLAY is set) for interactive desktop windows, or set " +
+                    "Pure Wayland session detected (WAYLAND_DISPLAY is set) without an X11/XWayland DISPLAY, " +
+                    "and native Wayland interactive surface binding (wl_compositor/xdg_wm_base/wl_shm) failed. " +
+                    "Enable XWayland (ensure DISPLAY is set) for fallback, or set " +
                     "MACUI_ALLOW_HEADLESS_WAYLAND=1 for headless offscreen Wayland testing.");
             }
         }
         else if (!x11DisplayAvailable && waylandSessionAvailable)
         {
             LastWaylandFallbackDiagnostic =
-                "Pure Wayland session detected without X11/XWayland DISPLAY; native Wayland interactive surface protocol is not yet bound.";
+                "Pure Wayland session detected without X11/XWayland DISPLAY, and native Wayland interactive protocol symbols are unavailable.";
             throw new PlatformNotSupportedException(
-                "No X11/XWayland DISPLAY is available in this pure Wayland session (WAYLAND_DISPLAY is set). " +
-                "Native Wayland interactive surface presentation (wl_surface/xdg_wm_base/wl_seat) is not yet bound. " +
+                "No X11/XWayland DISPLAY is available in this pure Wayland session (WAYLAND_DISPLAY is set), " +
+                "and libwayland-client interactive surface protocol symbols could not be loaded. " +
                 "Enable XWayland so DISPLAY is set, or set MACUI_ALLOW_HEADLESS_WAYLAND=1 with PreferWayland=true for headless offscreen testing.");
-        }
-        else if (waylandRequested && x11DisplayAvailable && !WaylandNative.SupportsInteractiveSurfaceProtocol)
-        {
-            LastWaylandFallbackDiagnostic =
-                "PreferWayland was requested while DISPLAY is available; using interactive X11/XWayland because native Wayland wl_surface/xdg_wm_base/wl_seat presentation is not yet bound.";
         }
 
         EnsureDisplayOpen();
@@ -522,7 +522,10 @@ public sealed class LinuxPlatformHost : IPlatformHost
                         _windows.TryGetValue(ev.AnyEvent.window, out target);
                     }
 
-                    target?.ProcessEvent(ref ev);
+                    if (target != null)
+                        target.ProcessEvent(ref ev);
+                    else
+                        X11OsPopupWindow.TryDispatchEvent(ref ev);
                 }
 
                 if (_exitRequested || x11Main.IsClosed)
@@ -711,7 +714,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
         {
             while (!_exitRequested && !waylandMain.IsClosed)
             {
-                DispatchPendingWaylandEvents();
+                DispatchPendingWaylandEvents(activeDisplay);
 
                 if (_exitRequested || waylandMain.IsClosed)
                     break;
@@ -870,7 +873,10 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
     }
 
-    private WaylandWindow? TryCreateWaylandWindow(MacWindowOptions windowOptions, MacPlatformOptions effectiveOptions)
+    private WaylandWindow? TryCreateWaylandWindow(
+        MacWindowOptions windowOptions,
+        MacPlatformOptions effectiveOptions,
+        bool requireInteractiveSurface)
     {
         try
         {
@@ -881,22 +887,34 @@ public sealed class LinuxPlatformHost : IPlatformHost
                     return null;
             }
 
-            return new WaylandWindow(_waylandDisplay, ownsDisplay: false, windowOptions, effectiveOptions);
+            var window = new WaylandWindow(_waylandDisplay, ownsDisplay: false, windowOptions, effectiveOptions);
+            if (requireInteractiveSurface && !window.IsInteractiveSurfaceBound)
+            {
+                try { window.Dispose(); } catch { }
+                CleanupUnusedWaylandDisplay();
+                return null;
+            }
+
+            return window;
         }
         catch
         {
             // Transparently fall back to X11 / XWayland when Wayland setup fails.
-            bool noTrackedWaylandWindows;
-            lock (_windowsLock)
-                noTrackedWaylandWindows = _waylandWindows.Count == 0;
-
-            if (noTrackedWaylandWindows && _waylandDisplay != IntPtr.Zero)
-            {
-                try { WaylandNative.wl_display_disconnect(_waylandDisplay); } catch { }
-                _waylandDisplay = IntPtr.Zero;
-            }
-
+            CleanupUnusedWaylandDisplay();
             return null;
+        }
+    }
+
+    private void CleanupUnusedWaylandDisplay()
+    {
+        bool noTrackedWaylandWindows;
+        lock (_windowsLock)
+            noTrackedWaylandWindows = _waylandWindows.Count == 0;
+
+        if (noTrackedWaylandWindows && _waylandDisplay != IntPtr.Zero)
+        {
+            try { WaylandNative.wl_display_disconnect(_waylandDisplay); } catch { }
+            _waylandDisplay = IntPtr.Zero;
         }
     }
 
@@ -922,6 +940,15 @@ public sealed class LinuxPlatformHost : IPlatformHost
             {
                 _wakeAtom = IntPtr.Zero;
             }
+        }
+
+        if (PlatformInfo.IsLinux)
+        {
+            MacScreen.RegisterProvider(new X11ScreenProvider(() =>
+            {
+                IntPtr active = ActiveHost?._display ?? IntPtr.Zero;
+                return active != IntPtr.Zero ? active : (_disposed ? IntPtr.Zero : _display);
+            }));
         }
     }
 
@@ -1243,6 +1270,12 @@ public sealed class LinuxPlatformHost : IPlatformHost
             MacFileDialog.RegisterProvider(new LinuxFileDialogProvider());
     }
 
+    private static void RegisterScreenProvider()
+    {
+        if (PlatformInfo.IsLinux)
+            MacScreen.RegisterProvider(new X11ScreenProvider(() => ActiveHost?._display ?? IntPtr.Zero));
+    }
+
     private void ApplyActivePolicyToX11Windows(List<X11Window> snapshot)
     {
         MacPerformanceMode perfMode = _performanceMode;
@@ -1344,14 +1377,14 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
     }
 
-    private void DispatchPendingWaylandEvents()
+    private static void DispatchPendingWaylandEvents(IntPtr activeDisplay)
     {
-        if (_waylandDisplay != IntPtr.Zero)
+        if (activeDisplay != IntPtr.Zero)
         {
             try
             {
-                WaylandNative.wl_display_dispatch_pending(_waylandDisplay);
-                WaylandNative.wl_display_flush(_waylandDisplay);
+                WaylandNative.wl_display_dispatch_pending(activeDisplay);
+                WaylandNative.wl_display_flush(activeDisplay);
             }
             catch
             {
@@ -1774,5 +1807,39 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
         if (!polled)
             WaitOnWakeEvent(timeoutMs);
+    }
+}
+
+#if NET8_0_OR_GREATER
+internal static class LinuxPlatformModuleInitializer
+{
+#pragma warning disable CA2255
+    [System.Runtime.CompilerServices.ModuleInitializer]
+#pragma warning restore CA2255
+    internal static void Initialize()
+    {
+        MacPlatformRegistry.RegisterLinuxHostFactory(() => new LinuxPlatformHost());
+        MacApp.RegisterLinuxHostFactory(() => new LinuxPlatformHost());
+    }
+}
+#endif
+
+/// <summary>
+/// NativeAOT-friendly fluent extensions for configuring <see cref="MacAppBuilder"/> with the Linux platform host.
+/// </summary>
+public static class MacLinuxExtensions
+{
+    /// <summary>
+    /// Explicitly binds <see cref="LinuxPlatformHost"/> onto <paramref name="builder"/> without reflection
+    /// (safe for NativeAOT and trimmed .NET 8+ deployments) and registers it in <see cref="MacPlatformRegistry"/>.
+    /// </summary>
+    public static MacAppBuilder UseLinux(this MacAppBuilder builder)
+    {
+        if (builder == null)
+            throw new ArgumentNullException(nameof(builder));
+
+        MacPlatformRegistry.RegisterLinuxHostFactory(() => new LinuxPlatformHost());
+        MacApp.RegisterLinuxHostFactory(() => new LinuxPlatformHost());
+        return builder.UseHostFactory(() => new LinuxPlatformHost());
     }
 }

@@ -47,6 +47,12 @@ public sealed class Win32PlatformHost : IPlatformHost
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfoExW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
 
+    [DllImport(Win32Native.Ole32)]
+    private static extern int OleInitialize(IntPtr pvReserved);
+
+    [DllImport(Win32Native.Ole32)]
+    private static extern void OleUninitialize();
+
     private readonly ConcurrentQueue<Action> _uiQueue = new();
     private readonly object _windowsLock = new();
     private readonly object _policyLock = new();
@@ -73,7 +79,11 @@ public sealed class Win32PlatformHost : IPlatformHost
         Win32Native.TryEnablePerMonitorDpiAwareness();
         RegisterTrayBackend();
         if (PlatformInfo.IsWindows)
+        {
             MacFileDialog.RegisterProvider(new Win32FileDialogProvider());
+            MacScreen.RegisterProvider(new Win32ScreenProvider());
+        }
+        MacPlatformRegistry.RegisterWin32HostFactory(() => new Win32PlatformHost());
         MacApp.RegisterWindowsHostFactory(
             () => new Win32PlatformHost(),
             (win, isDark) =>
@@ -291,20 +301,30 @@ public sealed class Win32PlatformHost : IPlatformHost
             s_activeHost = new WeakReference<Win32PlatformHost>(this);
         }
 
-        // Ensure COM STA is initialized on the Win32 UI thread for Shell dialogs, UI Automation,
-        // ITaskbarList3, and OLE drag-and-drop. Track S_OK (0) / S_FALSE (1) so CoUninitialize()
-        // is strictly paired only when this call incremented the thread's COM refcount.
+        // Initialize OLE (which also initializes STA COM) on the Win32 UI thread for Shell dialogs,
+        // UI Automation, ITaskbarList3, and OLE RegisterDragDrop / DoDragDrop. Track S_OK (0) / S_FALSE (1)
+        // so OleUninitialize() (or fallback CoUninitialize()) is strictly paired only when refcount incremented.
+        bool oleInitialized = false;
         bool comInitialized = false;
         if (PlatformInfo.IsWindows)
         {
             try
             {
-                int hr = Win32Native.CoInitializeEx(IntPtr.Zero, Win32Native.COINIT_APARTMENTTHREADED);
-                comInitialized = hr == 0 || hr == 1;
+                int hr = OleInitialize(IntPtr.Zero);
+                oleInitialized = hr == 0 || hr == 1;
             }
             catch
             {
-                comInitialized = false;
+                oleInitialized = false;
+                try
+                {
+                    int hr = Win32Native.CoInitializeEx(IntPtr.Zero, Win32Native.COINIT_APARTMENTTHREADED);
+                    comInitialized = hr == 0 || hr == 1;
+                }
+                catch
+                {
+                    comInitialized = false;
+                }
             }
         }
 
@@ -380,6 +400,9 @@ public sealed class Win32PlatformHost : IPlatformHost
 
                 DrainUiQueue();
                 DisposePendingClosedWindows();
+
+                if (_exitRequested || win32Main.IsClosed)
+                    break;
 
                 SyncPolicyFromWindowIfChanged(
                     win32Main,
@@ -562,7 +585,18 @@ public sealed class Win32PlatformHost : IPlatformHost
                     s_activeHost = previousActiveHost;
             }
 
-            if (comInitialized)
+            if (oleInitialized)
+            {
+                try
+                {
+                    OleUninitialize();
+                }
+                catch
+                {
+                    // Ignore OLE teardown errors during shutdown.
+                }
+            }
+            else if (comInitialized)
             {
                 try
                 {
@@ -582,30 +616,12 @@ public sealed class Win32PlatformHost : IPlatformHost
         if (!PlatformInfo.IsWindows)
             return;
 
-        int uiManagedId = _uiManagedThreadId;
-        uint uiNativeId = _uiNativeThreadId;
-
-        if (uiManagedId != 0 && Thread.CurrentThread.ManagedThreadId == uiManagedId)
-        {
-            Win32Native.PostQuitMessage(0);
-            return;
-        }
-
-        // Never call PostQuitMessage on a background thread (it only targets the caller thread's queue).
-        // Enqueue PostQuitMessage onto the UI thread and wake the UI message pump safely.
-        PostToUiThread(() => Win32Native.PostQuitMessage(0));
-
-        if (uiNativeId != 0u)
-        {
-            try
-            {
-                PostThreadMessageW(uiNativeId, WmNull, IntPtr.Zero, IntPtr.Zero);
-            }
-            catch
-            {
-                // Ignore wake failures if the UI thread has already exited.
-            }
-        }
+        // Do NOT call or enqueue PostQuitMessage(0): if the message loop exits via _exitRequested
+        // before DrainUiQueue() runs in finally, a queued PostQuitMessage(0) would leave a stale
+        // WM_QUIT on the thread queue and terminate the next message loop prematurely.
+        // Setting _exitRequested and posting a benign wake message (WM_MACUI_WAKE / WM_NULL)
+        // unblocks MsgWaitForMultipleObjects cleanly with zero WM_QUIT pollution.
+        WakeUiThread(alsoPostThreadWake: true);
     }
 
     public void PostToUiThread(Action action)
@@ -614,7 +630,11 @@ public sealed class Win32PlatformHost : IPlatformHost
             return;
 
         _uiQueue.Enqueue(action);
+        WakeUiThread(alsoPostThreadWake: false);
+    }
 
+    private void WakeUiThread(bool alsoPostThreadWake)
+    {
         IntPtr wakeHwnd = IntPtr.Zero;
         Win32Window? mainWindow = _mainWindow;
         if (mainWindow != null && !mainWindow.IsClosed && mainWindow.NativeHandle != IntPtr.Zero)
@@ -641,7 +661,7 @@ public sealed class Win32PlatformHost : IPlatformHost
         if (wakeHwnd != IntPtr.Zero)
             postedWake = Win32Native.PostMessageW(wakeHwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
 
-        if (!postedWake && PlatformInfo.IsWindows)
+        if ((alsoPostThreadWake || !postedWake) && PlatformInfo.IsWindows)
         {
             uint uiNativeId = _uiNativeThreadId;
             if (uiNativeId != 0u)
@@ -996,7 +1016,7 @@ public sealed class Win32PlatformHost : IPlatformHost
             int resolvedHz = fallbackHz;
             var monitorInfo = new MONITORINFOEXW
             {
-                cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFOEXW)),
+                cbSize = (uint)Marshal.SizeOf<MONITORINFOEXW>(),
                 szDevice = string.Empty
             };
 
@@ -1005,7 +1025,7 @@ public sealed class Win32PlatformHost : IPlatformHost
             {
                 var devMode = new Win32Native.DEVMODEW
                 {
-                    dmSize = (ushort)Marshal.SizeOf(typeof(Win32Native.DEVMODEW))
+                    dmSize = (ushort)Marshal.SizeOf<Win32Native.DEVMODEW>()
                 };
 
                 if (Win32Native.EnumDisplaySettingsW(monitorInfo.szDevice, Win32Native.ENUM_CURRENT_SETTINGS, ref devMode) &&
@@ -1062,5 +1082,51 @@ public sealed class Win32PlatformHost : IPlatformHost
         {
             _renderSnapshot.Clear();
         }
+    }
+}
+
+#if NET8_0_OR_GREATER
+internal static class Win32PlatformModuleInitializer
+{
+#pragma warning disable CA2255
+    [System.Runtime.CompilerServices.ModuleInitializer]
+#pragma warning restore CA2255
+    internal static void Initialize()
+    {
+        MacPlatformRegistry.RegisterWin32HostFactory(() => new Win32PlatformHost());
+        MacApp.RegisterWindowsHostFactory(
+            () => new Win32PlatformHost(),
+            (win, isDark) =>
+            {
+                if (win is Win32Window w)
+                    w.SetDarkTitleBarHint(isDark);
+            });
+    }
+}
+#endif
+
+/// <summary>
+/// NativeAOT-friendly fluent extensions for explicitly wiring the Windows (Win32) platform host
+/// into <see cref="MacAppBuilder"/> without runtime reflection.
+/// </summary>
+public static class MacWin32Extensions
+{
+    /// <summary>
+    /// Explicitly registers and selects <see cref="Win32PlatformHost"/> as the desktop platform host.
+    /// </summary>
+    public static MacAppBuilder UseWin32(this MacAppBuilder builder)
+    {
+        if (builder == null)
+            throw new ArgumentNullException(nameof(builder));
+
+        MacPlatformRegistry.RegisterWin32HostFactory(() => new Win32PlatformHost());
+        MacApp.RegisterWindowsHostFactory(
+            () => new Win32PlatformHost(),
+            (win, isDark) =>
+            {
+                if (win is Win32Window w)
+                    w.SetDarkTitleBarHint(isDark);
+            });
+        return builder.UseHostFactory(() => new Win32PlatformHost());
     }
 }

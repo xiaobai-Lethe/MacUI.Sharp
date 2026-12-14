@@ -62,6 +62,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
     private bool? _appliedVsyncEnabled;
     private int _pendingIdlePurge;
     private SkiaMacCanvas? _activeCanvas;
+    private bool _needsSurfaceReset;
     private bool _disposed;
 
     private X11GlxEglPresenter(
@@ -105,14 +106,25 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
     public RenderBackendType BackendType => _backendType;
     public string RendererDescription { get; }
 
-    /// <inheritdoc />
-    public bool SupportsPreservedBackBuffer => !_disposed && _surfaceHost.SupportsPreservedBackBuffer;
+    /// <summary>
+    /// Gets a value indicating whether the underlying EGL/GLX surface or context was lost or failed to resize
+    /// and requires presenter recreation or CPU fallback.
+    /// </summary>
+    public bool NeedsSurfaceReset => _needsSurfaceReset || (!_disposed && _surfaceHost.IsGpuContextLost);
+
+    /// <summary>
+    /// Gets a value indicating whether the EGL/GLX graphics context has been lost.
+    /// </summary>
+    public bool IsContextLost => NeedsSurfaceReset;
 
     /// <inheritdoc />
-    public bool IsRetainedGpuLayerActive => !_disposed && _surfaceHost.IsRetainedGpuLayerActive;
+    public bool SupportsPreservedBackBuffer => !_disposed && !NeedsSurfaceReset && _surfaceHost.SupportsPreservedBackBuffer;
 
     /// <inheritdoc />
-    public long GpuResourceCacheBytes => _disposed ? 0L : _surfaceHost.GpuResourceCacheBytes;
+    public bool IsRetainedGpuLayerActive => !_disposed && !NeedsSurfaceReset && _surfaceHost.IsRetainedGpuLayerActive;
+
+    /// <inheritdoc />
+    public long GpuResourceCacheBytes => _disposed || NeedsSurfaceReset ? 0L : _surfaceHost.GpuResourceCacheBytes;
 
     public static (X11GlxEglPresenter? Presenter, string Description, string? FailureReason) TryCreateEgl(
         IntPtr display,
@@ -471,22 +483,39 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
 
     public IMacCanvas? BeginFrame(int pixelWidth, int pixelHeight, float dpiScale)
     {
-        if (_disposed)
+        if (_disposed || NeedsSurfaceReset)
             return null;
 
         int safeW = Math.Max(1, pixelWidth);
         int safeH = Math.Max(1, pixelHeight);
 
         if (!MakeCurrent())
+        {
+            MarkContextLost();
             return null;
+        }
 
         ApplyPendingContextStateOnCurrentThread();
 
         if (safeW != _width || safeH != _height)
         {
-            _width = safeW;
-            _height = safeH;
-            _surfaceHost.Resize(safeW, safeH, 0);
+            try
+            {
+                _surfaceHost.Resize(safeW, safeH, 0);
+                _width = safeW;
+                _height = safeH;
+            }
+            catch
+            {
+                MarkContextLost();
+                return null;
+            }
+        }
+
+        if (_surfaceHost.IsGpuContextLost)
+        {
+            MarkContextLost();
+            return null;
         }
 
         _activeCanvas = _surfaceHost.BorrowCanvas();
@@ -512,22 +541,41 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
             _activeCanvas = null;
         }
 
-        _surfaceHost.Flush();
+        if (NeedsSurfaceReset)
+            return;
 
-        if (_backendType == RenderBackendType.Egl)
+        if (!MakeCurrent())
         {
-            X11Native.eglSwapBuffers(_eglDisplay, _eglSurface);
+            MarkContextLost();
+            return;
         }
-        else
+
+        try
         {
-            X11Native.glFlush();
-            X11Native.glXSwapBuffers(_x11Display, _x11Window);
+            _surfaceHost.Flush();
+
+            if (_backendType == RenderBackendType.Egl)
+            {
+                if (X11Native.eglSwapBuffers(_eglDisplay, _eglSurface) == 0)
+                {
+                    CheckEglContextLoss(treatUnknownErrorAsLost: true);
+                }
+            }
+            else
+            {
+                X11Native.glFlush();
+                X11Native.glXSwapBuffers(_x11Display, _x11Window);
+            }
+        }
+        catch
+        {
+            MarkContextLost();
         }
     }
 
     public void Resize(int pixelWidth, int pixelHeight)
     {
-        if (_disposed || Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (_disposed || NeedsSurfaceReset || Environment.CurrentManagedThreadId != _ownerThreadId)
             return;
 
         int safeW = Math.Max(1, pixelWidth);
@@ -536,11 +584,21 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
             return;
 
         if (!MakeCurrent())
+        {
+            MarkContextLost();
             return;
+        }
 
-        _width = safeW;
-        _height = safeH;
-        _surfaceHost.Resize(safeW, safeH, 0);
+        try
+        {
+            _surfaceHost.Resize(safeW, safeH, 0);
+            _width = safeW;
+            _height = safeH;
+        }
+        catch
+        {
+            MarkContextLost();
+        }
     }
 
     /// <inheritdoc />
@@ -550,7 +608,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
             return;
 
         _desiredPerformanceMode = (int)mode;
-        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (Environment.CurrentManagedThreadId != _ownerThreadId || NeedsSurfaceReset)
             return;
 
         if (_appliedPerformanceMode == mode)
@@ -560,6 +618,10 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         {
             _surfaceHost.ApplyPerformanceMode(mode);
             _appliedPerformanceMode = mode;
+        }
+        else
+        {
+            MarkContextLost();
         }
     }
 
@@ -572,14 +634,17 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         _desiredVsyncEnabled = enabled;
         _hasDesiredVsync = true;
 
-        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (Environment.CurrentManagedThreadId != _ownerThreadId || NeedsSurfaceReset)
             return;
 
         if (_appliedVsyncEnabled.HasValue && _appliedVsyncEnabled.Value == enabled)
             return;
 
         if (!MakeCurrent())
+        {
+            MarkContextLost();
             return;
+        }
 
         ApplySwapIntervalOnCurrentContext(enabled);
     }
@@ -587,7 +652,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
     /// <inheritdoc />
     public void PurgeIdleResources()
     {
-        if (_disposed)
+        if (_disposed || NeedsSurfaceReset)
             return;
 
         if (Environment.CurrentManagedThreadId != _ownerThreadId)
@@ -599,6 +664,8 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         Interlocked.Exchange(ref _pendingIdlePurge, 0);
         if (MakeCurrent())
             _surfaceHost.PurgeIdleResources();
+        else
+            MarkContextLost();
     }
 
     public void Dispose()
@@ -609,7 +676,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         _disposed = true;
         _activeCanvas = null;
 
-        bool isCurrent = MakeCurrent();
+        bool isCurrent = !_needsSurfaceReset && MakeCurrent();
         if (!isCurrent)
             _surfaceHost.AbandonGpuContext();
 
@@ -632,6 +699,38 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
                 X11Native.glXMakeCurrent(_x11Display, IntPtr.Zero, IntPtr.Zero);
             X11Native.glXDestroyContext(_x11Display, _glxContext);
         }
+    }
+
+    private void CheckEglContextLoss(bool treatUnknownErrorAsLost = false)
+    {
+        int err = 0;
+        try
+        {
+            err = X11Native.eglGetError();
+        }
+        catch
+        {
+            err = 0;
+        }
+
+        if (err == X11Native.EGL_CONTEXT_LOST ||
+            err == X11Native.EGL_BAD_SURFACE ||
+            err == X11Native.EGL_BAD_CONTEXT ||
+            err == X11Native.EGL_BAD_NATIVE_WINDOW ||
+            (treatUnknownErrorAsLost && (err == 0 || err != X11Native.EGL_SUCCESS)))
+        {
+            MarkContextLost();
+        }
+    }
+
+    private void MarkContextLost()
+    {
+        if (_needsSurfaceReset)
+            return;
+
+        _needsSurfaceReset = true;
+        if (!_disposed)
+            _surfaceHost.AbandonGpuContext();
     }
 
     private void ApplyPendingContextStateOnCurrentThread()

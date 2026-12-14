@@ -830,29 +830,47 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     private static IntPtr TryLoadAngleModule()
     {
         Architecture arch = RuntimeInformation.ProcessArchitecture;
-        string baseDir = AppDomain.CurrentDomain.BaseDirectory ?? string.Empty;
-        string assemblyDir = string.Empty;
+        string baseDir = AppContext.BaseDirectory ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(baseDir))
+            baseDir = AppDomain.CurrentDomain.BaseDirectory ?? string.Empty;
+
+        string secondaryDir = string.Empty;
+#if NET8_0_OR_GREATER
+        try
+        {
+            string? processPath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(processPath))
+                secondaryDir = Path.GetDirectoryName(processPath) ?? string.Empty;
+        }
+        catch
+        {
+            // Ignore restricted host environments.
+        }
+#else
         try
         {
             string location = typeof(Win32AngleEglPresenter).Assembly.Location;
             if (!string.IsNullOrWhiteSpace(location))
-                assemblyDir = Path.GetDirectoryName(location) ?? string.Empty;
+                secondaryDir = Path.GetDirectoryName(location) ?? string.Empty;
         }
         catch
         {
-            // Ignore in single-file or dynamic assembly hosts where Location may be empty.
+            // Ignore dynamic assembly hosts where Location may be empty.
         }
+#endif
 
-        // Probe architecture-matched subdirectories across both BaseDirectory and Assembly directory first,
+        // Probe architecture-matched subdirectories across BaseDirectory and secondary directory first,
         // before falling back to root/PATH lookup (prevents a stale root x86 DLL from shadowing x64).
-        IntPtr handle = TryLoadFromCandidateList(GetCandidateAngleLibraryPaths(baseDir, arch), skipBareName: !string.IsNullOrEmpty(assemblyDir));
+        bool hasDistinctSecondaryDir = !string.IsNullOrEmpty(secondaryDir) &&
+            !string.Equals(secondaryDir.TrimEnd('\\', '/'), baseDir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+
+        IntPtr handle = TryLoadFromCandidateList(GetCandidateAngleLibraryPaths(baseDir, arch), skipBareName: hasDistinctSecondaryDir);
         if (handle != IntPtr.Zero)
             return handle;
 
-        if (!string.IsNullOrEmpty(assemblyDir) &&
-            !string.Equals(assemblyDir.TrimEnd('\\', '/'), baseDir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+        if (hasDistinctSecondaryDir)
         {
-            handle = TryLoadFromCandidateList(GetCandidateAngleLibraryPaths(assemblyDir, arch), skipBareName: false);
+            handle = TryLoadFromCandidateList(GetCandidateAngleLibraryPaths(secondaryDir, arch), skipBareName: false);
             if (handle != IntPtr.Zero)
                 return handle;
         }

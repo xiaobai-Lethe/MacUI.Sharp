@@ -101,7 +101,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
             var pfd = new Win32Native.PIXELFORMATDESCRIPTOR
             {
-                nSize = (ushort)Marshal.SizeOf(typeof(Win32Native.PIXELFORMATDESCRIPTOR)),
+                nSize = (ushort)Marshal.SizeOf<Win32Native.PIXELFORMATDESCRIPTOR>(),
                 nVersion = 1,
                 dwFlags = Win32Native.PFD_DRAW_TO_WINDOW | Win32Native.PFD_SUPPORT_OPENGL | Win32Native.PFD_DOUBLEBUFFER,
                 iPixelType = Win32Native.PFD_TYPE_RGBA,

@@ -39,13 +39,13 @@ features:
     details: 可在设置里体验仿 macOS 的窗口最小化/还原曲线动画（Genie Effect），同时提供 Windows 与 Linux 系统托盘和桌面通知。
   - icon: ⬡
     title: 兼顾老项目与最新 .NET
-    details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，单套代码编译运行，配套 2,330 项跨版本自动化单元测试。
+    details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，.NET 8–11 支持 NativeAOT / Trimming 与 SourceLink，单套代码编译运行并配套全框架自动化单元测试。
   - icon: ⚡
     title: 三档性能模式，静止 0% 占用与帧率解锁
     details: 内置极致画质 / 智能均衡 / 极致省电三档配置与持久 GPU 保留层局部重绘，支持自由调节或解锁动画帧率（VSync 开关），静止画面始终 0 FPS 休眠。
   - icon: ⌘
     title: 深度对接 Win32 与 Linux（X11 / Wayland）
-    details: 不依赖第三方窗口库，内置系统文件选择器、文件拖放、多窗口、Mica/Acrylic 材质、UIA/AT-SPI2 无障碍与官方 dotnet new 脚手架。
+    details: 支持 MacUI.Sharp.Desktop 一键安装，内置 342 个矢量图标、双向拖拽与富格式剪贴板、多屏与高级窗口控制、真实原生 Wayland 与 XDG Portal、Mica/Acrylic 材质、UIA/AT-SPI2 无障碍及官方 dotnet new 脚手架。
 ---
 
 <script setup>
@@ -66,7 +66,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp 实验性神奇最小化效果" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.4-RC · 跨平台稳定性与清晰度全面升级</span>
+        <span class="macui-badge">V0.5-RC · 一键桌面包、342 矢量图标与全平台能力跃升</span>
         <h3 class="macui-card-title">仿 macOS 神奇最小化效果与专业新控件</h3>
         <p class="macui-card-desc">
           窗口最小化或从任务栏恢复时沿 S 形曲线流畅吸入与展开，可在 Demo 设置中一键开关并随时预览，同时新增代码编辑器、属性面板与系统托盘等组件。

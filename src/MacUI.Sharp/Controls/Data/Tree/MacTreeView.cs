@@ -45,6 +45,7 @@ public class MacTreeView : MacElement
     private int _hoveredCheckRowIndex = -1;
     private int _pressedCheckRowIndex = -1;
     private int _suppressNodeChanged;
+    private bool _suppressChildLayoutInvalidation;
 
     /// <summary>
     /// Raised when <see cref="SelectedNode"/> changes.
@@ -1021,6 +1022,15 @@ public class MacTreeView : MacElement
         }
     }
 
+    public override void OnPointerCaptureLost()
+    {
+        if (_pressedCheckRowIndex != -1)
+        {
+            _pressedCheckRowIndex = -1;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
         if (!IsEnabled || ComputeMaxScrollOffset() <= 0.5f)
@@ -1028,10 +1038,13 @@ public class MacTreeView : MacElement
 
         float step = _rowHeight * 1.5f;
         float before = _scrollOffsetY;
-        SetScrollOffset(_scrollOffsetY - e.DeltaY * step, wakeOverlay: true);
+        SetScrollOffset(_scrollOffsetY - e.DeltaY * step, wakeOverlay: false);
 
-        if (!MathHelper.Approximately(before, _scrollOffsetY) || Math.Abs(e.DeltaY) > 0.001f)
+        if (!MathHelper.Approximately(before, _scrollOffsetY))
+        {
+            _scrollBar.WakeOverlay();
             e.Handled = true;
+        }
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
@@ -1280,14 +1293,46 @@ public class MacTreeView : MacElement
         return new MacSize(w, h);
     }
 
+    public override void InvalidateMeasure()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateMeasure();
+    }
+
+    public override void InvalidateArrange()
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateArrange();
+    }
+
+    public override void InvalidateVisual(MacRect? dirtyBounds)
+    {
+        if (_suppressChildLayoutInvalidation)
+            return;
+        base.InvalidateVisual(dirtyBounds);
+    }
+
     protected override void ArrangeOverride(MacRect bounds)
     {
-        ClampScrollOffset();
-        _scrollBar.Arrange(new MacRect(
-            bounds.Right - 11f,
-            bounds.Top + 3f,
-            10f,
-            Math.Max(0f, bounds.Height - 6f)));
+        _suppressChildLayoutInvalidation = true;
+        try
+        {
+            ClampScrollOffset();
+            MacRect barRect = new(
+                bounds.Right - 11f,
+                bounds.Top + 3f,
+                10f,
+                Math.Max(0f, bounds.Height - 6f));
+            if (_scrollBar.IsVisible && _scrollBar.IsMeasureDirty)
+                _scrollBar.Measure(barRect.Size);
+            _scrollBar.Arrange(barRect);
+        }
+        finally
+        {
+            _suppressChildLayoutInvalidation = false;
+        }
     }
 
     protected override void OnRender(IMacCanvas canvas)
