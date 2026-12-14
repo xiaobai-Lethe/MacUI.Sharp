@@ -12,14 +12,20 @@ namespace MacUI.Sharp.Win32;
 /// </summary>
 public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
+#if !NET8_0_OR_GREATER
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate int WglSwapIntervalExtDelegate(int interval);
+#endif
 
     private readonly int _ownerThreadId;
     private readonly IntPtr _hwnd;
     private readonly IntPtr _hdc;
     private readonly IntPtr _hglrc;
+#if NET8_0_OR_GREATER
+    private readonly unsafe delegate* unmanaged[Stdcall]<int, int> _wglSwapInterval;
+#else
     private readonly WglSwapIntervalExtDelegate? _wglSwapInterval;
+#endif
     private readonly GRGlInterface _glInterface;
     private readonly SkiaSurfaceHost _surfaceHost;
 
@@ -34,6 +40,39 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
     private int _disposedFlag;
     private volatile bool _disposed;
 
+#if NET8_0_OR_GREATER
+    private Win32WglPresenter(
+        IntPtr hwnd,
+        IntPtr hdc,
+        IntPtr hglrc,
+        IntPtr wglSwapIntervalPtr,
+        bool vsyncEnabled,
+        MacPerformanceMode performanceMode,
+        GRGlInterface glInterface,
+        SkiaSurfaceHost surfaceHost,
+        int width,
+        int height,
+        string rendererDescription)
+    {
+        _ownerThreadId = Environment.CurrentManagedThreadId;
+        _hwnd = hwnd;
+        _hdc = hdc;
+        _hglrc = hglrc;
+        unsafe
+        {
+            _wglSwapInterval = (delegate* unmanaged[Stdcall]<int, int>)wglSwapIntervalPtr;
+        }
+        _desiredVsyncEnabled = vsyncEnabled;
+        _appliedVsyncEnabled = vsyncEnabled;
+        _desiredPerformanceMode = (int)performanceMode;
+        _appliedPerformanceMode = performanceMode;
+        _glInterface = glInterface;
+        _surfaceHost = surfaceHost;
+        _width = width;
+        _height = height;
+        RendererDescription = rendererDescription;
+    }
+#else
     private Win32WglPresenter(
         IntPtr hwnd,
         IntPtr hdc,
@@ -62,6 +101,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
         _height = height;
         RendererDescription = rendererDescription;
     }
+#endif
 
     public RenderBackendType BackendType => RenderBackendType.Wgl;
     public string RendererDescription { get; }
@@ -102,7 +142,11 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
             var pfd = new Win32Native.PIXELFORMATDESCRIPTOR
             {
+#if NET8_0_OR_GREATER
+                nSize = GetPixelFormatDescriptorSize(),
+#else
                 nSize = (ushort)Marshal.SizeOf<Win32Native.PIXELFORMATDESCRIPTOR>(),
+#endif
                 nVersion = 1,
                 dwFlags = Win32Native.PFD_DRAW_TO_WINDOW | Win32Native.PFD_SUPPORT_OPENGL | Win32Native.PFD_DOUBLEBUFFER,
                 iPixelType = Win32Native.PFD_TYPE_RGBA,
@@ -158,7 +202,11 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
             surfaceHost.ApplyPerformanceMode(options.PerformanceMode);
 
+#if NET8_0_OR_GREATER
+            IntPtr wglSwapIntervalPtr = TryResolveSwapIntervalPtr();
+#else
             WglSwapIntervalExtDelegate? wglSwapInterval = TryResolveSwapInterval();
+#endif
             int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(options.TargetFps);
             MacFrameRateLimitMode initialFpsMode =
                 options.FrameRateMode == MacFrameRateLimitMode.AutoVSync && normalizedFps > 0
@@ -169,7 +217,11 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
                 initialFpsMode,
                 normalizedFps,
                 Win32Native.QueryMonitorRefreshRate(hwnd));
+#if NET8_0_OR_GREATER
+            TryApplySwapInterval(wglSwapIntervalPtr, initialVsync);
+#else
             TryApplySwapInterval(wglSwapInterval, initialVsync);
+#endif
 
             IntPtr versionPtr = Win32Native.glGetString(Win32Native.GL_VERSION);
             string version = versionPtr != IntPtr.Zero ? (Marshal.PtrToStringAnsi(versionPtr) ?? string.Empty) : string.Empty;
@@ -179,7 +231,11 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
                 hwnd,
                 hdc,
                 hglrc,
+#if NET8_0_OR_GREATER
+                wglSwapIntervalPtr,
+#else
                 wglSwapInterval,
+#endif
                 initialVsync,
                 options.PerformanceMode,
                 glInterface,
@@ -336,7 +392,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
         if (_appliedVsyncEnabled == enabled)
             return;
 
-        if (_wglSwapInterval == null)
+        if (!HasSwapInterval)
         {
             _appliedVsyncEnabled = enabled;
             return;
@@ -344,7 +400,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
 
         if (Win32Native.wglMakeCurrent(_hdc, _hglrc))
         {
-            TryApplySwapInterval(_wglSwapInterval, enabled);
+            ApplySwapInterval(enabled);
             _appliedVsyncEnabled = enabled;
         }
     }
@@ -370,7 +426,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
         bool desiredVsync = _desiredVsyncEnabled;
         if (_appliedVsyncEnabled != desiredVsync)
         {
-            TryApplySwapInterval(_wglSwapInterval, desiredVsync);
+            ApplySwapInterval(desiredVsync);
             _appliedVsyncEnabled = desiredVsync;
         }
     }
@@ -502,6 +558,64 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
             Win32Native.ReleaseDC(_hwnd, _hdc);
     }
 
+    private bool HasSwapInterval
+    {
+        get
+        {
+#if NET8_0_OR_GREATER
+            unsafe { return _wglSwapInterval != null; }
+#else
+            return _wglSwapInterval != null;
+#endif
+        }
+    }
+
+    private void ApplySwapInterval(bool enabled)
+    {
+#if NET8_0_OR_GREATER
+        unsafe { TryApplySwapInterval((IntPtr)_wglSwapInterval, enabled); }
+#else
+        TryApplySwapInterval(_wglSwapInterval, enabled);
+#endif
+    }
+
+#if NET8_0_OR_GREATER
+    private static unsafe ushort GetPixelFormatDescriptorSize()
+        => (ushort)sizeof(Win32Native.PIXELFORMATDESCRIPTOR);
+
+    private static IntPtr TryResolveSwapIntervalPtr()
+    {
+        try
+        {
+            IntPtr procPtr = Win32Native.wglGetProcAddress("wglSwapIntervalEXT");
+            long addr = procPtr.ToInt64();
+            // wglGetProcAddress returns 0, 1, 2, 3, or -1 on failure.
+            if (addr > 3L || addr < -1L)
+                return procPtr;
+        }
+        catch
+        {
+            // Ignore drivers that do not expose WGL_EXT_swap_control.
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private static unsafe void TryApplySwapInterval(IntPtr swapIntervalPtr, bool enabled)
+    {
+        if (swapIntervalPtr == IntPtr.Zero)
+            return;
+
+        try
+        {
+            ((delegate* unmanaged[Stdcall]<int, int>)swapIntervalPtr)(enabled ? 1 : 0);
+        }
+        catch
+        {
+            // Ignore driver errors when changing WGL swap interval dynamically.
+        }
+    }
+#else
     private static WglSwapIntervalExtDelegate? TryResolveSwapInterval()
     {
         try
@@ -534,4 +648,5 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
             // Ignore driver errors when changing WGL swap interval dynamically.
         }
     }
+#endif
 }

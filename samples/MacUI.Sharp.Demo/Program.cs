@@ -3,6 +3,7 @@ using System.IO;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Demo.Pages;
+using MacUI.Sharp.Desktop;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Linux;
 using MacUI.Sharp.Localization;
@@ -20,6 +21,8 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        MacDesktopApp.EnsurePlatformRegistered();
+
         var options = ParseArgs(args ?? Array.Empty<string>());
 
         if (options.ShowHelp)
@@ -528,6 +531,7 @@ public static class Program
             EnablePerMonitorDpi = true,
             EnableDriverBlacklist = true,
             EnableVulkan = options.EnableVulkan,
+            PreferWayland = options.PreferWayland,
             PreferredBackends = options.ForceSoftware
                 ? new[] { RenderBackendType.Software }
                 : Array.Empty<RenderBackendType>(),
@@ -545,6 +549,7 @@ public static class Program
         {
             MacDispatcher.Bind(host);
             MacWindowManager.BindHost(host);
+            MacWindowManager.SetDefaultPlatformOptions(platformOptions);
 
             var (root, createdContext) = ShowcaseWindowFactory.CreateWithContext(
                 initialMode: options.ThemeMode,
@@ -594,13 +599,13 @@ public static class Program
     private static IPlatformHost CreatePlatformHost()
     {
         if (PlatformInfo.IsWindows)
-            return new Win32PlatformHost();
+            return MacPlatformRegistry.TryCreateWin32Host() ?? new Win32PlatformHost();
 
         if (PlatformInfo.IsLinux)
-            return new LinuxPlatformHost();
+            return MacPlatformRegistry.TryCreateLinuxHost() ?? new LinuxPlatformHost();
 
         throw new PlatformNotSupportedException(
-            "MacUI.Sharp interactive windowing supports Windows (Win32) and Linux (X11). Use --screenshot <path> for headless export.");
+            "MacUI.Sharp interactive windowing supports Windows (Win32) and Linux (X11 / Wayland). Use --screenshot <path> for headless export.");
     }
 
     private static DemoCliOptions ParseArgs(string[] args)
@@ -683,6 +688,10 @@ public static class Program
             {
                 opts.EnableVulkan = true;
             }
+            else if (string.Equals(arg, "--wayland", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.PreferWayland = true;
+            }
             else if (string.Equals(arg, "--help", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(arg, "-h", StringComparison.OrdinalIgnoreCase))
             {
@@ -711,6 +720,7 @@ public static class Program
         Console.WriteLine("  --show-hud                     Show bottom-right real-time Performance HUD overlay");
         Console.WriteLine("  --software                     Force CPU Skia Software rasterizer");
         Console.WriteLine("  --vulkan                       Enable Vulkan probe in backend selection");
+        Console.WriteLine("  --wayland                      Prefer native Wayland on Linux sessions (sets PreferWayland = true)");
         Console.WriteLine("  --screenshot <path.png>        Render single page at 2x Retina PNG offscreen and exit");
         Console.WriteLine("  --screenshot-all <outputDir>   Render all 14 pages to <outputDir>/page-<id>.png at 2x Retina DPI");
         Console.WriteLine("  --screenshot-genie <path.png>  Export 2x Retina Genie Effect visual demonstration PNG (p = 0.45)");
@@ -785,6 +795,7 @@ public static class Program
         public int Height { get; set; } = 820;
         public bool ForceSoftware { get; set; }
         public bool EnableVulkan { get; set; }
+        public bool PreferWayland { get; set; }
         public bool ShowHelp { get; set; }
     }
 }

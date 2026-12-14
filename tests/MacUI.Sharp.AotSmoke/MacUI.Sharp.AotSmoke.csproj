@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>MacUI.Sharp.AotSmoke</RootNamespace>
+    <AssemblyName>MacUI.Sharp.AotSmoke</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <PublishAot Condition="'$(MacUIEnableAotPublish)' == 'true'">true</PublishAot>
+    <PublishTrimmed Condition="'$(MacUIEnableAotPublish)' == 'true'">true</PublishTrimmed>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MacUI.Sharp.Desktop\MacUI.Sharp.Desktop.csproj" />
+  </ItemGroup>
+
+</Project>

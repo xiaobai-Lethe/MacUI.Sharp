@@ -1,7 +1,9 @@
 using System;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Desktop;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Localization;
@@ -17,14 +19,20 @@ internal static class Program
     private static bool _isRefreshing;
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         const string initialLanguage = "zh-CN";
         MacConfig.Language = initialLanguage;
 
         string activePage = PageOverview;
+        var pageHost = new MacTransitionContentControl
+        {
+            FollowGlobalConfig = true,
+            Transition = MacPageTransitionKind.SlideVertical,
+            DurationSeconds = 0.24
+        };
 
-        MacApp.Create()
+        MacDesktopApp.Create()
             .UseTitle("MacUIApp", T("跨平台桌面应用", "Cross-Platform Desktop App"))
             .UseSize(1020, 680, minWidth: 720, minHeight: 480)
             .UseHighDpi(true)
@@ -38,21 +46,45 @@ internal static class Program
 
                 sidebar.SelectionChanged += item =>
                 {
-                    if (_isRefreshing)
+                    if (_isRefreshing || string.Equals(activePage, item.Id, StringComparison.Ordinal))
                         return;
 
+                    MacTransitionDirection direction = GetPageIndex(item.Id) >= GetPageIndex(activePage)
+                        ? MacTransitionDirection.Forward
+                        : MacTransitionDirection.Backward;
                     activePage = item.Id;
-                    RefreshShell(root, sidebar, activePage);
+                    NavigatePage(root, pageHost, activePage, direction);
                 };
 
-                MacConfig.LanguageChanged += _ => RefreshShell(root, sidebar, activePage);
+                Action<string> onLanguageChanged = _ =>
+                    RefreshLocalizedShell(root, sidebar, pageHost, activePage);
+
+                MacConfig.LanguageChanged += onLanguageChanged;
+
+                Action? onDetached = null;
+                onDetached = () =>
+                {
+                    MacConfig.LanguageChanged -= onLanguageChanged;
+                    root.DetachedFromVisualTree -= onDetached;
+                };
+                root.DetachedFromVisualTree += onDetached;
+
                 return sidebar;
             })
-            .UseContent(root => BuildPageContent(root, activePage))
+            .UseContent(root =>
+            {
+                pageHost.TransitionTo(
+                    BuildPageContent(root, activePage),
+                    overrideTransition: MacPageTransitionKind.None);
+                return pageHost;
+            })
             .Run();
     }
 
     private static string T(string zh, string en) => MacLocalization.Current.Pick(zh, en);
+
+    private static int GetPageIndex(string pageId) =>
+        string.Equals(pageId, PageAppearance, StringComparison.Ordinal) ? 1 : 0;
 
     private static void PopulateSidebar(MacSidebar sidebar, string selectedId)
     {
@@ -72,7 +104,24 @@ internal static class Program
         sidebar.SelectedId = selectedId;
     }
 
-    private static void RefreshShell(MacWindowRoot root, MacSidebar sidebar, string activePage)
+    private static void NavigatePage(
+        MacWindowRoot root,
+        MacTransitionContentControl pageHost,
+        string activePage,
+        MacTransitionDirection direction,
+        MacPageTransitionKind? overrideTransition = null)
+    {
+        pageHost.TransitionTo(
+            BuildPageContent(root, activePage),
+            direction,
+            overrideTransition: overrideTransition);
+    }
+
+    private static void RefreshLocalizedShell(
+        MacWindowRoot root,
+        MacSidebar sidebar,
+        MacTransitionContentControl pageHost,
+        string activePage)
     {
         if (_isRefreshing)
             return;
@@ -82,9 +131,12 @@ internal static class Program
         {
             root.TitleBar.Subtitle = T("跨平台桌面应用", "Cross-Platform Desktop App");
             PopulateSidebar(sidebar, activePage);
-
-            if (root.Content is MacFeedbackHost feedbackHost)
-                feedbackHost.Content = BuildPageContent(root, activePage);
+            NavigatePage(
+                root,
+                pageHost,
+                activePage,
+                MacTransitionDirection.Auto,
+                overrideTransition: MacPageTransitionKind.CrossFade);
         }
         finally
         {
@@ -112,8 +164,8 @@ internal static class Program
 
         var lead = new MacLabel(
             T(
-                "基于 SkiaSharp 的跨平台仿 macOS 桌面应用模板，已启用 Per-Monitor V2 高分屏、ClearType 清晰文字与中英文热切换。",
-                "Cross-platform macOS-style desktop starter powered by SkiaSharp with Per-Monitor V2 HiDPI, ClearType text rendering, and live bilingual localization."),
+                "基于 SkiaSharp 渲染API 的跨平台仿 macOS 桌面应用模板，已启用 Per-Monitor V2 高分屏、ClearType 清晰文字、流畅页面过渡与中英文热切换。",
+                "Cross-platform macOS-style desktop starter powered by the SkiaSharp graphics API with Per-Monitor V2 HiDPI, ClearType text rendering, smooth page transitions, and live bilingual localization."),
             MacTypographyRole.Body)
         {
             IsSecondary = true,
@@ -145,7 +197,7 @@ internal static class Program
         notifyBtn.Clicked += () =>
             MacNotification.Info(
                 T("运行环境", "Runtime Info"),
-                T($"当前渲染后端：{root.ActiveBackendLabel}", $"Active renderer: {root.ActiveBackendLabel}"));
+                T($"当前渲染API：{root.ActiveBackendLabel}", $"Active graphics API: {root.ActiveBackendLabel}"));
 
         var dialogBtn = new MacPushButton(T("关于弹窗", "About Modal"), MacButtonVariant.Secondary)
         {
@@ -155,8 +207,8 @@ internal static class Program
             MacModal.Info(
                 "MacUIApp",
                 T(
-                    "面向 Windows (Win32) 与 Linux (X11/Wayland) 的现代 C# 桌面界面框架。",
-                    "Modern C# desktop UI framework targeting Windows (Win32) and Linux (X11/Wayland)."));
+                    "面向 Windows (Win32) 与 Linux (X11/Wayland) 的现代 C# 桌面界面框架（NativeAOT / 裁剪就绪）。",
+                    "Modern C# desktop UI framework targeting Windows (Win32) and Linux (X11/Wayland), NativeAOT & trimming ready."));
 
         var actionRow = new MacStackPanel(MacOrientation.Horizontal, 10f)
         {

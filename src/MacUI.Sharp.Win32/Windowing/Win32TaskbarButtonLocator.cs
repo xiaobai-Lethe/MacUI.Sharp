@@ -317,6 +317,7 @@ internal static class Win32TaskbarButtonLocator
     private static readonly Guid ClsidCUIAutomation = new("FF48DBA4-60EF-4201-AA87-54103EEF594E");
     private static readonly Guid IidIUIAutomation = new("30CBE57D-D9D0-452A-AB13-7AC5AC4825EE");
 
+#if !NET8_0_OR_GREATER
     // IUnknown
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate uint ComReleaseDelegate(IntPtr self);
@@ -362,6 +363,7 @@ internal static class Win32TaskbarButtonLocator
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int ArrayGetElementDelegate(IntPtr self, int index, out IntPtr element);
+#endif
 
     /// <summary>
     /// Attempts to locate the exact screen-space taskbar button rectangle for <paramref name="windowHwnd"/>,
@@ -412,34 +414,27 @@ internal static class Win32TaskbarButtonLocator
             if (hr < 0 || uia == IntPtr.Zero)
                 return false;
 
-            var getCtrlCond = GetVtableDelegate<UiaGetControlViewConditionDelegate>(uia, 18);
-            if (getCtrlCond(uia, out condition) < 0 || condition == IntPtr.Zero)
+            if (UiaGetControlViewCondition(uia, out condition) < 0 || condition == IntPtr.Zero)
                 return false;
 
-            var createCacheReq = GetVtableDelegate<UiaCreateCacheRequestDelegate>(uia, 20);
-            if (createCacheReq(uia, out cacheReq) < 0 || cacheReq == IntPtr.Zero)
+            if (UiaCreateCacheRequest(uia, out cacheReq) < 0 || cacheReq == IntPtr.Zero)
                 return false;
 
-            var addProp = GetVtableDelegate<CacheReqAddPropertyDelegate>(cacheReq, 3);
-            addProp(cacheReq, UiaControlTypePropertyId);
-            addProp(cacheReq, UiaNamePropertyId);
-            addProp(cacheReq, UiaAutomationIdPropertyId);
-            addProp(cacheReq, UiaClassNamePropertyId);
-            addProp(cacheReq, UiaIsOffscreenPropertyId);
-            addProp(cacheReq, UiaBoundingRectanglePropertyId);
+            CacheReqAddProperty(cacheReq, UiaControlTypePropertyId);
+            CacheReqAddProperty(cacheReq, UiaNamePropertyId);
+            CacheReqAddProperty(cacheReq, UiaAutomationIdPropertyId);
+            CacheReqAddProperty(cacheReq, UiaClassNamePropertyId);
+            CacheReqAddProperty(cacheReq, UiaIsOffscreenPropertyId);
+            CacheReqAddProperty(cacheReq, UiaBoundingRectanglePropertyId);
 
             // Disable live proxies so UIA returns pure cached snapshots in a single fast IPC call.
-            var putMode = GetVtableDelegate<CacheReqPutAutomationElementModeDelegate>(cacheReq, 11);
-            putMode(cacheReq, AutomationElementModeNone);
-
-            var elemFromHwnd = GetVtableDelegate<UiaElementFromHandleDelegate>(uia, 6);
+            CacheReqPutAutomationElementMode(cacheReq, AutomationElementModeNone);
 
             for (int t = 0; t < trays.Count; t++)
             {
                 var (trayHwnd, trayRect, trayEdge) = trays[t];
                 if (TryFindButtonOnTray(
                     uia,
-                    elemFromHwnd,
                     trayHwnd,
                     trayRect,
                     condition,
@@ -476,7 +471,6 @@ internal static class Win32TaskbarButtonLocator
 
     private static bool TryFindButtonOnTray(
         IntPtr uia,
-        UiaElementFromHandleDelegate elemFromHwnd,
         IntPtr trayHwnd,
         MacRect trayRect,
         IntPtr condition,
@@ -492,22 +486,19 @@ internal static class Win32TaskbarButtonLocator
 
         try
         {
-            if (elemFromHwnd(uia, trayHwnd, out trayElem) < 0 || trayElem == IntPtr.Zero)
+            if (UiaElementFromHandle(uia, trayHwnd, out trayElem) < 0 || trayElem == IntPtr.Zero)
                 return false;
 
-            var findAllBuildCache = GetVtableDelegate<ElemFindAllBuildCacheDelegate>(trayElem, 8);
-            if (findAllBuildCache(trayElem, TreeScopeDescendants, condition, cacheReq, out elemArray) < 0 ||
+            if (ElemFindAllBuildCache(trayElem, TreeScopeDescendants, condition, cacheReq, out elemArray) < 0 ||
                 elemArray == IntPtr.Zero)
             {
                 return false;
             }
 
-            var getLength = GetVtableDelegate<ArrayGetLengthDelegate>(elemArray, 3);
-            if (getLength(elemArray, out int count) < 0 || count <= 0)
+            if (ArrayGetLength(elemArray, out int count) < 0 || count <= 0)
                 return false;
 
             int safeCount = Math.Min(count, 256);
-            var getElement = GetVtableDelegate<ArrayGetElementDelegate>(elemArray, 4);
             var candidates = new List<Win32TaskbarButtonCandidate>(Math.Min(safeCount, 64));
 
             for (int i = 0; i < safeCount; i++)
@@ -515,11 +506,10 @@ internal static class Win32TaskbarButtonLocator
                 IntPtr elem = IntPtr.Zero;
                 try
                 {
-                    if (getElement(elemArray, i, out elem) < 0 || elem == IntPtr.Zero)
+                    if (ArrayGetElement(elemArray, i, out elem) < 0 || elem == IntPtr.Zero)
                         continue;
 
-                    var getCtrlType = GetVtableDelegate<ElemGetCachedIntDelegate>(elem, 53);
-                    if (getCtrlType(elem, out int ctrlType) < 0)
+                    if (ElemGetCachedInt(elem, 53, out int ctrlType) < 0)
                         continue;
 
                     if (ctrlType != Win32TaskbarButtonMatcher.UiaButtonControlTypeId &&
@@ -529,13 +519,11 @@ internal static class Win32TaskbarButtonLocator
                         continue;
                     }
 
-                    var getIsOffscreen = GetVtableDelegate<ElemGetCachedIntDelegate>(elem, 70);
-                    bool isOffscreen = getIsOffscreen(elem, out int offscreenVal) >= 0 && offscreenVal != 0;
+                    bool isOffscreen = ElemGetCachedInt(elem, 70, out int offscreenVal) >= 0 && offscreenVal != 0;
                     if (isOffscreen)
                         continue;
 
-                    var getRect = GetVtableDelegate<ElemGetCachedRectDelegate>(elem, 75);
-                    if (getRect(elem, out Win32Native.RECT rc) < 0 || rc.Width <= 0 || rc.Height <= 0)
+                    if (ElemGetCachedRect(elem, out Win32Native.RECT rc) < 0 || rc.Width <= 0 || rc.Height <= 0)
                         continue;
 
                     string name = ReadCachedBstr(elem, 55);
@@ -631,7 +619,7 @@ internal static class Win32TaskbarButtonLocator
             {
                 var info = new Win32Native.MONITORINFO
                 {
-                    cbSize = (uint)Marshal.SizeOf<Win32Native.MONITORINFO>()
+                    cbSize = GetMonitorInfoStructSize()
                 };
                 if (Win32Native.GetMonitorInfoW(hMon, ref info) &&
                     info.rcMonitor.Width > 0 &&
@@ -683,7 +671,11 @@ internal static class Win32TaskbarButtonLocator
             processName = proc.ProcessName ?? string.Empty;
             try
             {
+#if NET8_0_OR_GREATER
+                string? fullPath = Environment.ProcessPath;
+#else
                 string? fullPath = proc.MainModule?.FileName;
+#endif
                 if (!string.IsNullOrEmpty(fullPath))
                     executableFileName = Path.GetFileName(fullPath);
             }
@@ -703,8 +695,7 @@ internal static class Win32TaskbarButtonLocator
 
     private static string ReadCachedBstr(IntPtr elem, int slot)
     {
-        var getter = GetVtableDelegate<ElemGetCachedBstrDelegate>(elem, slot);
-        if (getter(elem, out IntPtr bstr) < 0 || bstr == IntPtr.Zero)
+        if (ElemGetCachedBstr(elem, slot, out IntPtr bstr) < 0 || bstr == IntPtr.Zero)
             return string.Empty;
 
         try
@@ -716,6 +707,195 @@ internal static class Win32TaskbarButtonLocator
             Marshal.FreeBSTR(bstr);
         }
     }
+
+    private static unsafe uint GetMonitorInfoStructSize() => (uint)sizeof(Win32Native.MONITORINFO);
+
+#if NET8_0_OR_GREATER
+    private static unsafe IntPtr GetVtableSlot(IntPtr comPtr, int slotIndex)
+    {
+        if (comPtr == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        IntPtr* vtable = *(IntPtr**)comPtr;
+        return vtable != null ? vtable[slotIndex] : IntPtr.Zero;
+    }
+
+    private static unsafe int UiaElementFromHandle(IntPtr uia, IntPtr hwnd, out IntPtr element)
+    {
+        IntPtr result = IntPtr.Zero;
+        IntPtr fn = GetVtableSlot(uia, 6);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)fn)(uia, hwnd, &result)
+            : Win32Native.E_POINTER;
+        element = result;
+        return hr;
+    }
+
+    private static unsafe int UiaGetControlViewCondition(IntPtr uia, out IntPtr condition)
+    {
+        IntPtr result = IntPtr.Zero;
+        IntPtr fn = GetVtableSlot(uia, 18);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)fn)(uia, &result)
+            : Win32Native.E_POINTER;
+        condition = result;
+        return hr;
+    }
+
+    private static unsafe int UiaCreateCacheRequest(IntPtr uia, out IntPtr cacheRequest)
+    {
+        IntPtr result = IntPtr.Zero;
+        IntPtr fn = GetVtableSlot(uia, 20);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)fn)(uia, &result)
+            : Win32Native.E_POINTER;
+        cacheRequest = result;
+        return hr;
+    }
+
+    private static unsafe int CacheReqAddProperty(IntPtr cacheReq, int propertyId)
+    {
+        IntPtr fn = GetVtableSlot(cacheReq, 3);
+        return fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, int, int>)fn)(cacheReq, propertyId)
+            : Win32Native.E_POINTER;
+    }
+
+    private static unsafe int CacheReqPutAutomationElementMode(IntPtr cacheReq, int mode)
+    {
+        IntPtr fn = GetVtableSlot(cacheReq, 11);
+        return fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, int, int>)fn)(cacheReq, mode)
+            : Win32Native.E_POINTER;
+    }
+
+    private static unsafe int ElemFindAllBuildCache(
+        IntPtr elem,
+        int scope,
+        IntPtr condition,
+        IntPtr cacheRequest,
+        out IntPtr foundArray)
+    {
+        IntPtr result = IntPtr.Zero;
+        IntPtr fn = GetVtableSlot(elem, 8);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr, IntPtr, IntPtr*, int>)fn)(elem, scope, condition, cacheRequest, &result)
+            : Win32Native.E_POINTER;
+        foundArray = result;
+        return hr;
+    }
+
+    private static unsafe int ArrayGetLength(IntPtr elemArray, out int length)
+    {
+        int value = 0;
+        IntPtr fn = GetVtableSlot(elemArray, 3);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, int*, int>)fn)(elemArray, &value)
+            : Win32Native.E_POINTER;
+        length = value;
+        return hr;
+    }
+
+    private static unsafe int ArrayGetElement(IntPtr elemArray, int index, out IntPtr element)
+    {
+        IntPtr result = IntPtr.Zero;
+        IntPtr fn = GetVtableSlot(elemArray, 4);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr*, int>)fn)(elemArray, index, &result)
+            : Win32Native.E_POINTER;
+        element = result;
+        return hr;
+    }
+
+    private static unsafe int ElemGetCachedInt(IntPtr elem, int slot, out int value)
+    {
+        int result = 0;
+        IntPtr fn = GetVtableSlot(elem, slot);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, int*, int>)fn)(elem, &result)
+            : Win32Native.E_POINTER;
+        value = result;
+        return hr;
+    }
+
+    private static unsafe int ElemGetCachedBstr(IntPtr elem, int slot, out IntPtr bstr)
+    {
+        IntPtr result = IntPtr.Zero;
+        IntPtr fn = GetVtableSlot(elem, slot);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)fn)(elem, &result)
+            : Win32Native.E_POINTER;
+        bstr = result;
+        return hr;
+    }
+
+    private static unsafe int ElemGetCachedRect(IntPtr elem, out Win32Native.RECT rect)
+    {
+        Win32Native.RECT result = default;
+        IntPtr fn = GetVtableSlot(elem, 75);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, Win32Native.RECT*, int>)fn)(elem, &result)
+            : Win32Native.E_POINTER;
+        rect = result;
+        return hr;
+    }
+
+    private static unsafe void ReleaseCom(ref IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero)
+            return;
+
+        IntPtr toRelease = ptr;
+        ptr = IntPtr.Zero;
+        try
+        {
+            IntPtr fn = GetVtableSlot(toRelease, 2);
+            if (fn != IntPtr.Zero)
+                ((delegate* unmanaged[Stdcall]<IntPtr, uint>)fn)(toRelease);
+        }
+        catch
+        {
+            // Ignore COM teardown failures.
+        }
+    }
+#else
+    private static int UiaElementFromHandle(IntPtr uia, IntPtr hwnd, out IntPtr element) =>
+        GetVtableDelegate<UiaElementFromHandleDelegate>(uia, 6)(uia, hwnd, out element);
+
+    private static int UiaGetControlViewCondition(IntPtr uia, out IntPtr condition) =>
+        GetVtableDelegate<UiaGetControlViewConditionDelegate>(uia, 18)(uia, out condition);
+
+    private static int UiaCreateCacheRequest(IntPtr uia, out IntPtr cacheRequest) =>
+        GetVtableDelegate<UiaCreateCacheRequestDelegate>(uia, 20)(uia, out cacheRequest);
+
+    private static int CacheReqAddProperty(IntPtr cacheReq, int propertyId) =>
+        GetVtableDelegate<CacheReqAddPropertyDelegate>(cacheReq, 3)(cacheReq, propertyId);
+
+    private static int CacheReqPutAutomationElementMode(IntPtr cacheReq, int mode) =>
+        GetVtableDelegate<CacheReqPutAutomationElementModeDelegate>(cacheReq, 11)(cacheReq, mode);
+
+    private static int ElemFindAllBuildCache(
+        IntPtr elem,
+        int scope,
+        IntPtr condition,
+        IntPtr cacheRequest,
+        out IntPtr foundArray) =>
+        GetVtableDelegate<ElemFindAllBuildCacheDelegate>(elem, 8)(elem, scope, condition, cacheRequest, out foundArray);
+
+    private static int ArrayGetLength(IntPtr elemArray, out int length) =>
+        GetVtableDelegate<ArrayGetLengthDelegate>(elemArray, 3)(elemArray, out length);
+
+    private static int ArrayGetElement(IntPtr elemArray, int index, out IntPtr element) =>
+        GetVtableDelegate<ArrayGetElementDelegate>(elemArray, 4)(elemArray, index, out element);
+
+    private static int ElemGetCachedInt(IntPtr elem, int slot, out int value) =>
+        GetVtableDelegate<ElemGetCachedIntDelegate>(elem, slot)(elem, out value);
+
+    private static int ElemGetCachedBstr(IntPtr elem, int slot, out IntPtr bstr) =>
+        GetVtableDelegate<ElemGetCachedBstrDelegate>(elem, slot)(elem, out bstr);
+
+    private static int ElemGetCachedRect(IntPtr elem, out Win32Native.RECT rect) =>
+        GetVtableDelegate<ElemGetCachedRectDelegate>(elem, 75)(elem, out rect);
 
     private static TDelegate GetVtableDelegate<TDelegate>(IntPtr comPtr, int slotIndex) where TDelegate : Delegate
     {
@@ -741,4 +921,5 @@ internal static class Win32TaskbarButtonLocator
             // Ignore COM teardown failures.
         }
     }
+#endif
 }

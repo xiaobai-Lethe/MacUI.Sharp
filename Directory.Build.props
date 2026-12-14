@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.5.0-rc.3</Version>
+    <Version>0.5.0-rc.4</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.5-RC3 (0.5.0-rc.3): 深度治理核心坐标变换、滚动与脏区裁剪、视觉树生命周期、Skia 渲染API、线程安全与 Win32 多屏体验缺陷！重点包括：全面统一全部 26 个容器的 RenderTransform / MacViewbox / MacScrollViewer 坐标变换与 HitTestCore 命中链路；MacScrollViewer 升级为零重排画布平移顺滑滚动与离屏脏矩形精准裁剪；修复 MacWindowRoot 视觉树卸载泄漏并将 FeedbackOverlay 提升至顶层渲染；修复 Skia 渲染API 背景模糊局部重绘接缝、软件玻璃渐变、HiDPI 颗粒纹理缩放与 SaveLayer 离屏层 LCD 次像素残留；强化 MacConfig 线程安全读写与 MVVM 绑定 UI 线程调度；修复 Win32 副屏多显示器最大化边界及独立 OS 浮层弹窗的 DPI 与 TopMost 行为；并完善无障碍语义与双语本地化细节。 | V0.5-RC3 (0.5.0-rc.3) delivers deep architectural, rendering API, layout, lifecycle, threading, and Win32 multi-monitor fixes: unifies RenderTransform / MacViewbox / MacScrollViewer coordinate transforms and HitTestCore across all 26 containers; upgrades MacScrollViewer to zero-arrange canvas-translated smooth scrolling with off-screen dirty-rect clipping; fixes MacWindowRoot visual-tree detachment leaks and elevates FeedbackOverlay to top-level rendering; fixes Skia rendering API backdrop-blur partial repaint artifacts, software glass gradients, HiDPI grain scaling, and SaveLayer LCD subpixel issues; hardens thread-safe MacConfig access and MVVM binding UI-thread dispatch; resolves Win32 multi-monitor maximize bounds and OS popup DPI/TopMost bugs; and polishes accessibility and localization.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.5-RC4 (0.5.0-rc.4): V0.5 系列最终冻结候选版，聚焦真实 NativeAOT 与裁剪门禁、一站式聚合包体验升级与全仓文档收口！重点包括：新增真实 PublishAot=true 与 PublishTrimmed=true 冒烟验证项目并接入 Windows / Linux 双平台 CI 门禁，验证核心控件与 Skia 渲染API 的真实原生发布链路；官方 dotnet new 项目模板（macui-app / macui-mvvm）与 Studio Demo 全面升级为一键安装 MacUI.Sharp.Desktop 与 MacDesktopApp.Create() 启动入口；深度加固 Win32 与 Linux（X11 / 原生 Wayland）平台后端 NativeAOT 互操作安全性；升级 Windows Demo 为 WinExe 无控制台黑框启动并新增 --wayland 命令行参数；修复 Demo 演示包重复打包 NUGET_README.md 的问题；并完成全站中英文文档刷新与 VitePress 死链门禁保护。 | V0.5-RC4 (0.5.0-rc.4) is the Series 0.5 freeze release candidate focusing on real NativeAOT/Trimming verification, unified desktop onboarding, and documentation quality: adds a dedicated real PublishAot=true and PublishTrimmed=true smoke project wired into Windows &amp; Linux CI gates; upgrades official dotnet new templates (macui-app / macui-mvvm) and Studio Demo to single-install MacUI.Sharp.Desktop with MacDesktopApp.Create(); hardens Win32 and Linux (X11 / native Wayland) NativeAOT interop; switches Demo to WinExe zero-console launch on Windows and adds the --wayland CLI option; fixes Demo package double-packing of NUGET_README.md; and refreshes full bilingual docs with a VitePress dead-link guard.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

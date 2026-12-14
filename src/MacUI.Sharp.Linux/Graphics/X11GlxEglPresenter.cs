@@ -17,6 +17,7 @@ namespace MacUI.Sharp.Linux;
 /// </summary>
 public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
+#if !NET8_0_OR_GREATER
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr GlGetStringDelegate(uint name);
 
@@ -28,6 +29,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int GlXSwapIntervalSgiDelegate(int interval);
+#endif
 
     private sealed class EglDisplayRef
     {
@@ -48,9 +50,15 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
     private readonly IntPtr _eglSurface;
     private readonly IntPtr _eglContext;
     private readonly IntPtr _glxContext;
+#if NET8_0_OR_GREATER
+    private readonly IntPtr _glxSwapIntervalExtProc;
+    private readonly IntPtr _glxSwapIntervalMesaProc;
+    private readonly IntPtr _glxSwapIntervalSgiProc;
+#else
     private readonly GlXSwapIntervalExtDelegate? _glxSwapIntervalExt;
     private readonly GlXSwapIntervalMesaDelegate? _glxSwapIntervalMesa;
     private readonly GlXSwapIntervalSgiDelegate? _glxSwapIntervalSgi;
+#endif
     private readonly GRGlInterface _glInterface;
     private readonly SkiaSurfaceHost _surfaceHost;
 
@@ -76,9 +84,15 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         IntPtr eglSurface,
         IntPtr eglContext,
         IntPtr glxContext,
+#if NET8_0_OR_GREATER
+        IntPtr glxSwapIntervalExtProc,
+        IntPtr glxSwapIntervalMesaProc,
+        IntPtr glxSwapIntervalSgiProc,
+#else
         GlXSwapIntervalExtDelegate? glxSwapIntervalExt,
         GlXSwapIntervalMesaDelegate? glxSwapIntervalMesa,
         GlXSwapIntervalSgiDelegate? glxSwapIntervalSgi,
+#endif
         MacPerformanceMode performanceMode,
         GRGlInterface glInterface,
         SkiaSurfaceHost surfaceHost,
@@ -94,9 +108,15 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         _eglSurface = eglSurface;
         _eglContext = eglContext;
         _glxContext = glxContext;
+#if NET8_0_OR_GREATER
+        _glxSwapIntervalExtProc = glxSwapIntervalExtProc;
+        _glxSwapIntervalMesaProc = glxSwapIntervalMesaProc;
+        _glxSwapIntervalSgiProc = glxSwapIntervalSgiProc;
+#else
         _glxSwapIntervalExt = glxSwapIntervalExt;
         _glxSwapIntervalMesa = glxSwapIntervalMesa;
         _glxSwapIntervalSgi = glxSwapIntervalSgi;
+#endif
         _desiredPerformanceMode = (int)performanceMode;
         _appliedPerformanceMode = performanceMode;
         _glInterface = glInterface;
@@ -264,9 +284,15 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
                 eglSurface,
                 eglContext,
                 IntPtr.Zero,
+#if NET8_0_OR_GREATER
+                glxSwapIntervalExtProc: IntPtr.Zero,
+                glxSwapIntervalMesaProc: IntPtr.Zero,
+                glxSwapIntervalSgiProc: IntPtr.Zero,
+#else
                 glxSwapIntervalExt: null,
                 glxSwapIntervalMesa: null,
                 glxSwapIntervalSgi: null,
+#endif
                 options.PerformanceMode,
                 glInterface,
                 surfaceHost,
@@ -382,7 +408,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
             madeCurrent = true;
 
             IntPtr rendererPtr = X11Native.glGetString(X11Native.GL_RENDERER);
-            string renderer = rendererPtr != IntPtr.Zero ? (Marshal.PtrToStringAnsi(rendererPtr) ?? "GLX OpenGL") : "GLX OpenGL";
+            string renderer = PtrToStringNative(rendererPtr) ?? "GLX OpenGL";
 
             if (options.EnableDriverBlacklist &&
                 GpuDriverBlacklist.IsBlacklisted(renderer, options.AdditionalBlacklistedRenderers))
@@ -414,12 +440,21 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
                 ownedVisualInfo = IntPtr.Zero;
             }
 
+#if NET8_0_OR_GREATER
+            ResolveGlxSwapIntervalProcs(
+                display,
+                screen,
+                out IntPtr swapIntervalExt,
+                out IntPtr swapIntervalMesa,
+                out IntPtr swapIntervalSgi);
+#else
             ResolveGlxSwapIntervalProcs(
                 display,
                 screen,
                 out GlXSwapIntervalExtDelegate? swapIntervalExt,
                 out GlXSwapIntervalMesaDelegate? swapIntervalMesa,
                 out GlXSwapIntervalSgiDelegate? swapIntervalSgi);
+#endif
 
             string description = $"X11 GLX ({renderer})";
             var presenter = new X11GlxEglPresenter(
@@ -838,6 +873,29 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
             {
                 X11Native.eglSwapInterval(_eglDisplay, interval);
             }
+#if NET8_0_OR_GREATER
+            else if (_glxSwapIntervalExtProc != IntPtr.Zero)
+            {
+                unsafe
+                {
+                    ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, void>)_glxSwapIntervalExtProc)(_x11Display, _x11Window, interval);
+                }
+            }
+            else if (_glxSwapIntervalMesaProc != IntPtr.Zero)
+            {
+                unsafe
+                {
+                    ((delegate* unmanaged[Cdecl]<uint, int>)_glxSwapIntervalMesaProc)((uint)interval);
+                }
+            }
+            else if (_glxSwapIntervalSgiProc != IntPtr.Zero)
+            {
+                unsafe
+                {
+                    ((delegate* unmanaged[Cdecl]<int, int>)_glxSwapIntervalSgiProc)(interval);
+                }
+            }
+#else
             else if (_glxSwapIntervalExt != null)
             {
                 _glxSwapIntervalExt(_x11Display, _x11Window, interval);
@@ -850,6 +908,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
             {
                 _glxSwapIntervalSgi(interval);
             }
+#endif
 
             _appliedVsyncEnabled = enabled;
         }
@@ -1018,11 +1077,105 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         if (fn == IntPtr.Zero)
             return null;
 
+        IntPtr strPtr;
+#if NET8_0_OR_GREATER
+        unsafe
+        {
+            strPtr = ((delegate* unmanaged[Cdecl]<uint, IntPtr>)fn)(X11Native.GL_RENDERER);
+        }
+#else
         var glGetString = Marshal.GetDelegateForFunctionPointer<GlGetStringDelegate>(fn);
-        IntPtr strPtr = glGetString(X11Native.GL_RENDERER);
-        return strPtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(strPtr) : null;
+        strPtr = glGetString(X11Native.GL_RENDERER);
+#endif
+        return PtrToStringNative(strPtr);
     }
 
+    private static string? PtrToStringNative(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero)
+            return null;
+
+#if NET8_0_OR_GREATER
+        return Marshal.PtrToStringUTF8(ptr);
+#else
+        return Marshal.PtrToStringAnsi(ptr);
+#endif
+    }
+
+    private static string? QueryGlxExtensionsString(IntPtr display, int screen)
+    {
+        try
+        {
+            return PtrToStringNative(X11Native.glXQueryExtensionsString(display, screen));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static IntPtr TryLoadGlxProcAddress(string procName)
+    {
+        IntPtr proc = IntPtr.Zero;
+        try
+        {
+            proc = X11Native.glXGetProcAddressARB(procName);
+        }
+        catch
+        {
+            proc = IntPtr.Zero;
+        }
+
+        if (proc == IntPtr.Zero)
+        {
+            try
+            {
+                proc = X11Native.glXGetProcAddress(procName);
+            }
+            catch
+            {
+                proc = IntPtr.Zero;
+            }
+        }
+
+        return proc;
+    }
+
+#if NET8_0_OR_GREATER
+    private static void ResolveGlxSwapIntervalProcs(
+        IntPtr display,
+        int screen,
+        out IntPtr swapIntervalExtProc,
+        out IntPtr swapIntervalMesaProc,
+        out IntPtr swapIntervalSgiProc)
+    {
+        swapIntervalExtProc = IntPtr.Zero;
+        swapIntervalMesaProc = IntPtr.Zero;
+        swapIntervalSgiProc = IntPtr.Zero;
+
+        string? extensions = QueryGlxExtensionsString(display, screen);
+        bool filterByExtensions = !string.IsNullOrWhiteSpace(extensions);
+
+        if (!filterByExtensions || HasExtensionToken(extensions, "GLX_EXT_swap_control"))
+        {
+            swapIntervalExtProc = TryLoadGlxProcAddress("glXSwapIntervalEXT");
+            if (swapIntervalExtProc != IntPtr.Zero)
+                return;
+        }
+
+        if (!filterByExtensions || HasExtensionToken(extensions, "GLX_MESA_swap_control"))
+        {
+            swapIntervalMesaProc = TryLoadGlxProcAddress("glXSwapIntervalMESA");
+            if (swapIntervalMesaProc != IntPtr.Zero)
+                return;
+        }
+
+        if (!filterByExtensions || HasExtensionToken(extensions, "GLX_SGI_swap_control"))
+        {
+            swapIntervalSgiProc = TryLoadGlxProcAddress("glXSwapIntervalSGI");
+        }
+    }
+#else
     private static void ResolveGlxSwapIntervalProcs(
         IntPtr display,
         int screen,
@@ -1034,18 +1187,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         swapIntervalMesa = null;
         swapIntervalSgi = null;
 
-        string? extensions = null;
-        try
-        {
-            IntPtr extPtr = X11Native.glXQueryExtensionsString(display, screen);
-            if (extPtr != IntPtr.Zero)
-                extensions = Marshal.PtrToStringAnsi(extPtr);
-        }
-        catch
-        {
-            extensions = null;
-        }
-
+        string? extensions = QueryGlxExtensionsString(display, screen);
         bool filterByExtensions = !string.IsNullOrWhiteSpace(extensions);
 
         if (!filterByExtensions || HasExtensionToken(extensions, "GLX_EXT_swap_control"))
@@ -1070,28 +1212,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
 
     private static T? TryLoadGlxDelegate<T>(string procName) where T : Delegate
     {
-        IntPtr proc = IntPtr.Zero;
-        try
-        {
-            proc = X11Native.glXGetProcAddressARB(procName);
-        }
-        catch
-        {
-            proc = IntPtr.Zero;
-        }
-
-        if (proc == IntPtr.Zero)
-        {
-            try
-            {
-                proc = X11Native.glXGetProcAddress(procName);
-            }
-            catch
-            {
-                proc = IntPtr.Zero;
-            }
-        }
-
+        IntPtr proc = TryLoadGlxProcAddress(procName);
         if (proc == IntPtr.Zero)
             return null;
 
@@ -1104,6 +1225,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
             return null;
         }
     }
+#endif
 
     private static bool HasExtensionToken(string? extensions, string token)
     {

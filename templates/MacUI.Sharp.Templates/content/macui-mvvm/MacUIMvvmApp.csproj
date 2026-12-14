@@ -9,14 +9,14 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <ApplicationManifest Condition="'$(OS)' == 'Windows_NT'">app.manifest</ApplicationManifest>
+    <ApplicationManifest Condition="Exists('app.manifest') and (('$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT') or $([System.String]::Copy('$(RuntimeIdentifier)').ToLowerInvariant().StartsWith('win')) or '$(TargetFramework)' == 'net48')">app.manifest</ApplicationManifest>
+    <!--#if (EnableAot) -->
+    <PublishAot Condition="'$(TargetFramework)' != 'net48'">true</PublishAot>
+    <!--#endif -->
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp" Version="0.5.0-rc.3" />
-    <PackageReference Include="MacUI.Sharp.Skia" Version="0.5.0-rc.3" />
-    <PackageReference Include="MacUI.Sharp.Win32" Version="0.5.0-rc.3" />
-    <PackageReference Include="MacUI.Sharp.Linux" Version="0.5.0-rc.3" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.5.0-rc.4" />
   </ItemGroup>
 
   <!-- Allow building net48 cleanly on both Windows and Linux without requiring the local .NET Framework 4.8 Targeting Pack -->

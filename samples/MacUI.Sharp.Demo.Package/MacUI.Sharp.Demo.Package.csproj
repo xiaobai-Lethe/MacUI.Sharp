@@ -26,6 +26,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Exclude repository NUGET_README.md inherited from Directory.Build.props so this package packs only DEMO_PACKAGE_README.md -->
+    <None Remove="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../NUGET_README.md'))" />
     <None Include="DEMO_PACKAGE_README.md" Pack="true" PackagePath="" />
     <None Include="$(DemoPublishDir)/**/*" Exclude="$(DemoPublishDir)/**/*.pdb" Pack="true" PackagePath="tools/$(DemoTargetFramework)/win-x64/" />
   </ItemGroup>

@@ -1,266 +1,336 @@
 # 快速上手指南 (Getting Started)
 
-本指南介绍如何在 **Windows** 或 **Linux** 上将 **MacUI.Sharp（V0.1-RC）** 接入 **`.NET Framework 4.8`** 或 **`.NET 8 / 9 / 10 / 11`** 项目，写出第一个仿 macOS 桌面窗口，并说明无边框窗口、按需渲染（`RenderOnDemand`）、实验性神奇最小化效果、GPU 后端配置以及官方示例程序的运行方式。
+本指南介绍如何在 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 上快速安装并使用 **MacUI.Sharp（V0.5-RC4）**，跑起你的第一个仿 macOS 桌面应用。整个接入过程不再需要手动拼装 4 个模块包或编写冗长的平台宿主代码，一条命令加几十行 C# 即可开始开发。
 
 ---
 
-## 1. 环境准备
+## 1. 一分钟快速开始：单包安装 + `MacDesktopApp.Create()`
 
-| 平台 | 编译与运行环境要求 |
-| :--- | :--- |
-| **Windows 10 / 11** | 安装 .NET 8–11 SDK（构建 `net48` 目标时会自动拉取引用程序集，无需另装 .NET 4.8 Developer Pack）；运行 `net48` 程序需要系统自带的 .NET Framework 4.8 运行时 |
-| **Linux (Ubuntu / Fedora / Arch)** | 安装 .NET 8–11 SDK；运行桌面窗口需 `libx11-6`、`libfontconfig1`、`libfreetype6`、`libegl1` / `libgl1` 及 CJK 字体包（详见[常见问题与排错手册](../help/faq-and-troubleshooting.md)） |
+### 1.1 创建项目并安装一键聚合包
 
----
+新建一个控制台或桌面项目，安装 **`MacUI.Sharp.Desktop`**（版本 **`0.5.0-rc.4`**）。它已经把核心框架、SkiaSharp 渲染API 以及 Windows（Win32）和 Linux（X11 / 原生 Wayland）桌面后端全部打包在一起：
 
-## 2. 项目引用配置
-
-### 2.1 在 `.NET 8 / 9 / 10 / 11` 项目中使用
-
-新建控制台或桌面可执行项目（`<OutputType>Exe</OutputType>` 或 Windows 下 `<OutputType>WinExe</OutputType>`），按需引用以下核心项目（若通过本地打包的 NuGet 包安装，当前预发布版本为 `0.1.0-rc.1`）：
-
-```xml
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
-    <LangVersion>latest</LangVersion>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-  </PropertyGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="..\src\MacUI.Sharp\MacUI.Sharp.csproj" />
-    <ProjectReference Include="..\src\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" />
-    <ProjectReference Include="..\src\MacUI.Sharp.Win32\MacUI.Sharp.Win32.csproj" />
-    <ProjectReference Include="..\src\MacUI.Sharp.Linux\MacUI.Sharp.Linux.csproj" />
-  </ItemGroup>
-</Project>
+```bash
+dotnet new console -n MyMacApp
+cd MyMacApp
+dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4
 ```
 
-### 2.2 在 `.NET Framework 4.8`（`net48`）项目中使用
-
-如果你需要将同一份应用代码同时编译到 `.NET Framework 4.8` 与 `.NET 8–11`，建议使用 SDK-style `.csproj` 多目标配置，并在 `net48` 下显式指定 `<PlatformTarget>x64</PlatformTarget>`（或 `<Prefer32Bit>false</Prefer32Bit>`）以确保原生 `libSkiaSharp.dll` 与 ANGLE DLL 架构一致：
+在 `.csproj` 中按需补充几项常用配置（Windows 下推荐 `WinExe` 隐藏控制台黑框；同时兼容 `.NET Framework 4.8` 时请显式加上 `<Prefer32Bit>false</Prefer32Bit>` 避免 32/64 位原生库错配）：
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFrameworks>net48;net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
+    <OutputType>WinExe</OutputType>
+    <!-- 可按需填写单个或多个目标框架：net48;net8.0;net9.0;net10.0;net11.0 -->
+    <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Prefer32Bit>false</Prefer32Bit>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
-    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" PrivateAssets="all" />
+  <ItemGroup>
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.5.0-rc.4" />
   </ItemGroup>
 
-  <ItemGroup>
-    <ProjectReference Include="..\src\MacUI.Sharp\MacUI.Sharp.csproj" />
-    <ProjectReference Include="..\src\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" />
-    <ProjectReference Include="..\src\MacUI.Sharp.Win32\MacUI.Sharp.Win32.csproj" />
-    <ProjectReference Include="..\src\MacUI.Sharp.Linux\MacUI.Sharp.Linux.csproj" />
+  <!-- 仅在目标包含 net48 时需要：无需本机安装 .NET 4.8 Developer Pack，Windows 与 Linux 均可编译 -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 </Project>
 ```
 
----
+### 1.2 编写 `Program.cs`
 
-## 3. 编写你的第一个 MacUI.Sharp 应用
-
-下面的 `Program.cs` 无需任何平台条件编译即可同时在 Windows 与 Linux、`.NET 4.8` 与 `.NET 8–11` 上运行：
+将下面的代码复制到 `Program.cs`。通过 **`MacDesktopApp.Create()`** 启动应用，框架会自动完成当前操作系统的平台注册，无需手写 `if (IsWindows)` 判断，也没有运行时反射，在 `.NET Framework 4.8` 与 `.NET 8–11`（含 NativeAOT / 代码裁剪）下都能直接运行：
 
 ```csharp
+using System;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Desktop;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
-using MacUI.Sharp.Linux;
-using MacUI.Sharp.Platform;
+using MacUI.Sharp.Localization;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
-using MacUI.Sharp.Win32;
 
-namespace MyFirstMacApp;
+namespace MyMacApp;
 
 internal static class Program
 {
     [STAThread]
     private static void Main()
     {
-        // 1. 按运行时操作系统选择原生平台宿主
-        using IPlatformHost host = PlatformInfo.IsWindows
-            ? new Win32PlatformHost()
-            : new LinuxPlatformHost();
+        MacDesktopApp.Create()
+            .UseTitle("MyMacApp", "MacUI.Sharp V0.5-RC4")
+            .UseSize(980, 640, minWidth: 680, minHeight: 440)
+            .UseHighDpi(true)
+            .UseTextRendering(MacTextRenderingMode.Auto)
+            .UseTheme(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue)
+            .UseLanguage(MacLocalization.ChineseSimplified)
+            .UseSidebar(_ =>
+            {
+                var sidebar = new MacSidebar()
+                    .AddItem(new MacSidebarItem("home", "概览", MacIconGlyph.Overview, Section: "工作区"))
+                    .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "V0.5", Section: "工作区"))
+                    .AddItem(new MacSidebarItem("settings", "偏好设置", MacIconGlyph.Settings, Section: "系统"));
+                sidebar.SelectedId = "home";
+                return sidebar;
+            })
+            .UseContent(root =>
+            {
+                var greeting = new MacLabel("你好，MacUI.Sharp！", MacTypographyRole.LargeTitle);
+                var backendInfo = new MacLabel(
+                    $"当前渲染API：{root.ActiveBackendLabel}",
+                    MacTypographyRole.Callout)
+                {
+                    IsSecondary = true
+                };
 
-        // 2. 配置无边框窗口参数
-        var windowOptions = new MacWindowOptions
-        {
-            Title = "MacUI.Sharp 入门示例",
-            Width = 960,
-            Height = 640,
-            MinWidth = 640,
-            MinHeight = 420,
-            BorderlessCustomChrome = true,
-            Resizable = true,
-            StartCentered = true,
-            TitleBarHeight = 52
-        };
+                int count = 0;
+                var countLabel = new MacLabel("点击计数：0", MacTypographyRole.Body);
 
-        // 3. 配置 GPU 自动探测、按需渲染与驱动降级策略
-        var platformOptions = new MacPlatformOptions
-        {
-            EnableDriverBlacklist = true,
-            EnablePerMonitorDpi = true,
-            RenderOnDemand = true,
-            TargetFps = 60
-        };
+                var actionBtn = new MacPushButton("点击 +1", MacButtonVariant.Primary)
+                {
+                    Icon = MacIconGlyph.Sparkles
+                };
+                actionBtn.Clicked += () =>
+                {
+                    count++;
+                    countLabel.Text = $"点击计数：{count}";
+                    MacMessage.Success($"已点击 {count} 次");
+                };
 
-        using IPlatformWindow window = host.CreateWindow(windowOptions, platformOptions);
+                var darkSwitch = new MacSwitch(false, "深色模式");
+                darkSwitch.Toggled += isDark => MacConfig.SetDarkMode(isDark);
 
-        // 4. 创建 MacWindowRoot 与初始主题（支持 Classic 与 LiquidGlass）
-        var root = new MacWindowRoot
-        {
-            Theme = MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue)
-        };
-        root.TitleBar.Title = "MacUI.Sharp 入门示例";
-        root.TitleBar.Subtitle = $"{host.PlatformName} · {window.ActiveBackend}";
+                var glassSwitch = new MacSwitch(true, "液态玻璃（Liquid Glass）");
+                glassSwitch.Toggled += isGlass =>
+                    MacConfig.SetVisualStyle(isGlass ? MacVisualStyle.LiquidGlass : MacVisualStyle.Classic);
 
-        // 5. 构建左侧边栏 + 右侧主内容卡片
-        var sidebar = new MacSidebar()
-            .AddItem(new MacSidebarItem("home", "概览", MacIconGlyph.Overview, Section: "工作区"))
-            .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "NEW", Section: "工作区"))
-            .AddItem(new MacSidebarItem("settings", "系统设置", MacIconGlyph.Settings, Section: "偏好"));
-
-        var greeting = new MacLabel("你好，MacUI.Sharp！", MacTypographyRole.Title1);
-        var counterLabel = new MacLabel("点击计数：0", MacTypographyRole.Body) { IsSecondary = true };
-        int count = 0;
-
-        var primaryBtn = new MacPushButton("点击 +1", MacButtonVariant.Primary)
-        {
-            Icon = MacIconGlyph.Sparkles
-        };
-        primaryBtn.Clicked += () =>
-        {
-            count++;
-            counterLabel.Text = $"点击计数：{count}";
-        };
-
-        var darkSwitch = new MacSwitch { IsOn = false };
-        darkSwitch.Toggled += isDark =>
-        {
-            root.Theme = root.Theme.WithMode(isDark ? MacThemeMode.Dark : MacThemeMode.Light);
-        };
-
-        var glassSwitch = new MacSwitch { IsOn = true };
-        glassSwitch.Toggled += isGlass =>
-        {
-            root.Theme = root.Theme.WithStyle(isGlass ? MacVisualStyle.LiquidGlass : MacVisualStyle.Classic);
-        };
-
-        var card = new MacCard
-        {
-            Padding = new MacThickness(20),
-            Content = new MacStackPanel(MacOrientation.Vertical, spacing: 14)
-                .AddRange(
-                    greeting,
-                    counterLabel,
-                    new MacStackPanel(MacOrientation.Horizontal, spacing: 12)
+                var card = new MacCard("快速交互演示", "切换主题外观或点击按钮体验即时响应")
+                {
+                    Content = new MacStackPanel(MacOrientation.Vertical, 14f)
                         .AddRange(
-                            primaryBtn,
-                            new MacLabel("深色模式"), darkSwitch,
-                            new MacLabel("Liquid Glass"), glassSwitch))
-        };
+                            countLabel,
+                            new MacStackPanel(MacOrientation.Horizontal, 14f)
+                            {
+                                VerticalChildAlignment = MacVerticalAlignment.Center
+                            }.AddRange(actionBtn, darkSwitch, glassSwitch))
+                };
 
-        var split = new MacResizablePane
-        {
-            PaneWidth = 228f,
-            MinPaneWidth = 180f,
-            MaxPaneWidth = 320f,
-            SidePane = sidebar,
-            MainContent = new MacStackPanel(MacOrientation.Vertical, spacing: 16)
-                .WithPadding(24)
-                .Add(card)
-        };
-
-        root.Content = split;
-        root.AttachPlatformWindow(window);
-
-        // 6. 运行原生消息循环直至窗口关闭
-        host.Run(window);
+                return new MacScrollViewer
+                {
+                    Content = new MacStackPanel(MacOrientation.Vertical, 16f)
+                        .AddRange(greeting, backendInfo, card)
+                        .WithPadding(24f)
+                };
+            })
+            .Run();
     }
 }
 ```
 
----
+执行 `dotnet run` 即可看到带侧边栏、自定义标题栏和实时液态玻璃切换的原生窗口。
 
-## 4. `MacWindowOptions` 与 `MacPlatformOptions` 配置详解
+> **为什么建议保留 `[STAThread]`？**
+> Windows 下的原生文件/目录对话框（COM `IFileOpenDialog`）、剪贴板以及 OLE 双向文件拖放都依赖 STA 线程模型；在 `Main` 上标注 `[STAThread]` 在 Linux 上会被安全忽略，写一份代码即可兼顾双平台。
 
-### `MacWindowOptions`
-
-| 属性 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `Title` | `"MacUI.Sharp"` | 窗口系统任务栏标题 |
-| `Width` / `Height` | `1120` / `740` | 初始逻辑客户区宽高（DIP） |
-| `MinWidth` / `MinHeight` | `640` / `420` | 最小缩放限制（DIP） |
-| `BorderlessCustomChrome` | `true` | 开启无边框自绘模式，由 `MacTitleBar` 接管红黄绿交通灯按钮与标题栏拖动 |
-| `Resizable` | `true` | 允许拖动窗口边缘与四角缩放 |
-| `StartCentered` | `true` | 启动时自动在主显示器工作区居中 |
-| `TitleBarHeight` | `52` | 顶部标题栏高度（DIP） |
-| `TransitionOptions` | `new MacWindowTransitionOptions()` | 实验性窗口最小化/恢复过渡效果（`MacWindowMinimizeEffect.None / Genie / Scale`、时长 `DurationMs` 与网格密度） |
-
-### `MacPlatformOptions`
-
-| 属性 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `PreferredBackends` | 空数组（使用平台默认优先级） | 自定义 GPU/CPU 呈现器尝试顺序；例如传 `new[] { RenderBackendType.Software }` 可强制纯 CPU 软件渲染 |
-| `EnableVulkan` | `false` | 开启时在降级至 `Software` 前探测本机 Vulkan 运行时 |
-| `EnableDriverBlacklist` | `true` | 自动拦截 `llvmpipe`、`SVGA3D`、`softpipe`、`Microsoft Basic Render Driver` 等问题驱动并安全降级至软件渲染 |
-| `AdditionalBlacklistedRenderers` | 空数组 | 追加业务自定义需要跳过的显卡渲染器名称关键字 |
-| `PerformanceMode` | `MacPerformanceMode.Balanced` | 全局性能配置（`HighQuality` 极致画质、`Balanced` 智能均衡、`PowerSaver` 极致省电），控制液态玻璃模糊缩放、阴影缓存、低频指示器频率与 GPU 显存上限 |
-| `FrameRateMode` | `MacFrameRateLimitMode.AutoVSync` | 活动动画帧率策略：`AutoVSync`（跟随显示器 VSync）、`FixedCap`（按 `TargetFps` 限帧）或 `Unlimited`（关闭 VSync 解锁无上限）；静止画面始终 0 FPS 休眠 |
-| `TargetFps` | `0`（自动） | `FixedCap` 下的自定义动画帧率上限（支持 `15–10000` FPS）；设为 `0` 时自动匹配显示器原生刷新率（60 / 120 / 144 / 240 Hz） |
-| `RenderOnDemand` | `true` | 启用按需渲染：界面无布局/绘制更新且没有动画运行时，消息循环进入 0 FPS 低占用待机状态，避免空转重绘 |
-| `EnablePerMonitorDpi` | `true` | 在 Windows 上启用 Per-Monitor V2 高分屏感知 |
+> **按需分包引用（可选）**
+> 如果你的项目只面向单一操作系统，也可以不装聚合包，改为按需安装 `MacUI.Sharp` + `MacUI.Sharp.Skia` + `MacUI.Sharp.Win32`（调用 `MacApp.Create().UseWin32()`）或 `MacUI.Sharp.Linux`（调用 `MacApp.Create().UseLinux()`），版本号同样为 `0.5.0-rc.4`。
 
 ---
 
-## 5. 运行官方示例程序与离屏截图导出
+## 2. 使用官方 `dotnet new` 项目模板
 
-仓库自带交互式示例程序 `samples/MacUI.Sharp.Demo`，用 **14 个分类页面** 展示了全部 **125 个控件**，支持中英文实时切换（`MacLocalization`）、Classic 与 Liquid Glass 两种风格切换、8 种系统强调色、实验性神奇最小化效果（Genie Effect）以及当前渲染后端诊断信息。
+如果你打算从零新建一个完整应用，直接安装官方模板包 **`MacUI.Sharp.Templates`** 是更省心的做法。生成的项目会自动带好 Windows Per-Monitor V2 高分屏清单（`app.manifest`）、`.NET Framework 4.8` 配置文件（`App.config`）以及 `MacUI.Sharp.Desktop` 引用：
+
+```bash
+# 1. 安装官方模板包
+dotnet new install MacUI.Sharp.Templates::0.5.0-rc.4
+
+# 2. 创建标准桌面应用（默认 net10.0、简体中文）
+dotnet new macui-app -n MyMacApp
+
+# 3. 创建带 MVVM 与多窗口管理的桌面应用
+dotnet new macui-mvvm -n MyStudioApp
+
+# 4. 创建时直接启用 NativeAOT 配置，或指定目标框架与初始语言
+dotnet new macui-app -n MyFastApp --aot
+dotnet new macui-mvvm -n MyLegacyApp -f net48 --lang zh-CN
+
+# 5. 进入目录运行
+cd MyMacApp
+dotnet run
+```
+
+| 模板短名称 | 适用场景 | 常用参数 |
+| :--- | :--- | :--- |
+| **`macui-app`** | 标准桌面应用起步（侧边栏导航、主题切换、轻提示与通知） | `-f`：`net48` / `net8.0` / `net9.0` / `net10.0` / `net11.0`<br>`--lang`：`zh-CN` / `en-US`<br>`--aot`：启用 NativeAOT 发布配置（`.NET 8–11`） |
+| **`macui-mvvm`** | MVVM 多窗口工作台（`MacBindableObject`、命令绑定、原生文件框与多窗口管理） | 同上 |
+
+需要卸载模板包时执行 `dotnet new uninstall MacUI.Sharp.Templates` 即可。
+
+---
+
+## 3. 支持平台与目标框架一览
+
+MacUI.Sharp 专注服务 **Windows** 与 **Linux** 桌面场景，同时兼顾存量 `.NET Framework 4.8` 项目和现代 `.NET 8–11`：
+
+| 目标框架 | Windows（Win32） | Linux（X11 + 原生 Wayland） | NativeAOT / 代码裁剪 |
+| :--- | :---: | :---: | :---: |
+| **`.NET Framework 4.8`**（`net48`） | 支持编译与运行 | 仅编译（通过引用程序集） | 不适用（标准 JIT） |
+| **`.NET 8`**（`net8.0`，LTS） | 支持编译与运行 | 支持编译与运行 | 支持 |
+| **`.NET 9`**（`net9.0`） | 支持编译与运行 | 支持编译与运行 | 支持 |
+| **`.NET 10`**（`net10.0`，LTS） | 支持编译与运行 | 支持编译与运行 | 支持 |
+| **`.NET 11`**（`net11.0`） | 支持编译与运行 | 支持编译与运行 | 支持 |
+
+### 运行环境要求
+
+- **Windows 10 / 11（Win32）**：开发期安装 .NET 8–11 SDK 即可（构建 `net48` 会自动拉取引用程序集）；运行 `net48` 程序依赖系统自带的 .NET Framework 4.8 运行时。
+- **Linux（Ubuntu / Debian / Fedora / Arch 等）**：安装 .NET 8–11 SDK；桌面运行需系统具备 `libx11-6`（X11）或 `libwayland-client0`（原生 Wayland）、`libfontconfig1`、`libfreetype6`、`libegl1` / `libgl1` 以及常用中文字体包（具体发行版安装命令见[常见问题与排错手册](../help/faq-and-troubleshooting.md)）。
+
+---
+
+## 4. NativeAOT 与代码裁剪（Trimming）快速指南
+
+在 **`.NET 8 / 9 / 10 / 11`** 上，MacUI.Sharp 全部核心库与平台包都已声明 `IsTrimmable=true` 与 `IsAotCompatible=true`，可以直接编译为无运行时依赖的本机单文件可执行程序。
+
+### 4.1 `.csproj` 配置
+
+在项目文件中打开 `<PublishAot>true</PublishAot>`（若只需裁剪自包含发布而不编译本机 AOT，可改为 `<PublishTrimmed>true</PublishTrimmed>`）：
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.5.0-rc.4" />
+  </ItemGroup>
+</Project>
+```
+
+### 4.2 使用零反射引导入口
+
+只要你的入口写成 **`MacDesktopApp.Create()`**，或在现有 `MacApp.Create()` 链式调用中显式接上 **`.UseDesktopPlatform()`**：
+
+```csharp
+// 写法一（推荐）
+MacDesktopApp.Create()
+    .UseTitle("NativeAOT App")
+    .UseContent(_ => new MacLabel("Hello NativeAOT!"))
+    .Run();
+
+// 写法二（在已有 MacApp.Create() 链上显式绑定）
+MacApp.Create()
+    .UseDesktopPlatform()
+    .UseTitle("NativeAOT App")
+    .UseContent(_ => new MacLabel("Hello NativeAOT!"))
+    .Run();
+```
+
+`UseDesktopPlatform()` 在 `.NET 8+` 上直接基于 `OperatingSystem.IsWindows()` / `OperatingSystem.IsLinux()` 做编译期可折叠判断，不依赖任何反射扫描。发布 Windows 二进制时，ILLink / NativeAOT 会自动把 Linux 后端代码整块裁掉；发布 Linux 二进制时则会把 Win32 后端代码整块裁掉。
+
+### 4.3 发布命令
+
+```bash
+# Windows x64 原生 AOT 发布（需在 Windows 环境中安装 C++ Desktop 开发工具）
+dotnet publish -c Release -r win-x64
+
+# Linux x64 原生 AOT 发布（需在 Linux 环境中安装 clang / zlib1g-dev）
+dotnet publish -c Release -r linux-x64
+```
+
+> 提示：使用 `dotnet new macui-app -n MyApp --aot` 可以直接生成已经配好 NativeAOT 选项的项目模板。
+
+---
+
+## 5. 常用启动配置与渲染API 策略
+
+`MacAppBuilder` 把绝大多数窗口、外观和渲染API 设置都收敛成了直观的链式方法：
+
+| 链式配置方法 | 说明 |
+| :--- | :--- |
+| `UseTitle(title, subtitle?)` / `UseSize(w, h, minW?, minH?)` | 设置窗口标题、副标题、初始逻辑尺寸及最小缩放尺寸（DIP） |
+| `UseBorderlessChrome(bool)` / `UseResizable(bool)` | 控制无边框自绘标题栏（默认开启）与边缘缩放 |
+| `UseTheme(mode, style, accent)` / `FollowSystemTheme(bool)` | 设置初始明暗模式、Classic / Liquid Glass 风格、强调色，或开启跟随系统外观 |
+| `UseBackdrop(MacWindowBackdropType)` / `UseIcon(MacImageSource)` | 设置 Windows 11 Mica / Acrylic / Tabbed 或 Linux 模糊背景，以及任务栏窗口图标 |
+| `UseHighDpi(bool)` / `UseTextRendering(MacTextRenderingMode)` | 控制每显示器高分屏缩放（默认开启）与 ClearType / 灰度清晰文字模式 |
+| `UsePerformanceMode(MacPerformanceMode)` | 切换 `HighQuality`（极致画质）、`Balanced`（默认均衡）或 `PowerSaver`（省电） |
+| `UseFrameRateMode(...)` / `UseTargetFps(int)` / `UseUnlimitedFrameRate(bool)` | 设定动画帧率策略（自动 VSync、固定上限或无上限解锁）；界面静止时始终按需休眠（0 FPS） |
+| `UseRenderOnDemand(bool)` | 默认开启按需渲染，界面无变化和动画时事件循环进入内核等待，保持极低 CPU 占用 |
+| `UseMinimizeEffect(...)` / `UseMaximizeEffect(...)` | 开启实验性 `Genie` 神奇效果或 `Scale` 缩放过渡动画 |
+| `PreferWayland(bool)` | 在 Linux Wayland 会话下优先启用原生 Wayland 窗口；若环境不支持则自动回退到 X11 |
+| `UseSoftwareRenderer(bool)` | 强制使用 CPU 软件渲染API，便于在远程桌面、老旧显卡或虚拟机中快速排查 |
+| `OnClosing(...)` / `UseHotkey(...)` / `ConfigureWindow(...)` | 拦截关闭确认、注册窗口快捷键，或在进入事件循环前访问底层 `IPlatformWindow` |
+
+### 自动渲染API 探测与降级
+
+不需要手工配置显卡后端，框架会按当前操作系统自动探测最优硬件渲染API，并在遇到虚拟机或问题驱动（如 `llvmpipe`、`SVGA3D`、`softpipe`、`Microsoft Basic Render Driver`）时自动安全降级，保证窗口稳定打开：
+
+- **Windows（Win32）**：`ANGLE (Direct3D 11)` → `WGL (OpenGL)` → `CPU 软件渲染API`（开启 Vulkan 探测时会在降级前尝试 `Vulkan`）。
+- **Linux（X11 / 原生 Wayland）**：默认 X11 路径按 `EGL` → `GLX` → `CPU 软件渲染API` 选择；开启 `PreferWayland(true)` 且处于 Wayland 会话时，优先走原生 Wayland（`WaylandEgl` → `WaylandShm`），缺少运行时库或非 Wayland 环境则无感回退至 X11。
+
+---
+
+## 6. 运行官方示例程序（Demo）与常用 CLI 参数
+
+仓库自带 14 页交互式示例程序 **`samples/MacUI.Sharp.Demo`**，完整展示了全部 **125 个控件**、中英文实时切换、经典 Sequoia 与 Liquid Glass 双风格、8 种系统强调色、实验性神奇最小化效果以及实时性能浮窗。
 
 ![MacUI.Sharp 示例程序主界面（浅色液态玻璃风格）](/images/studio-overview-light.png)
 
 ```bash
-# 1. 启动 14 页中文交互式桌面窗口（默认中文 zh-CN，可替换 -f 为 net48 / net8.0 / net9.0 / net10.0 / net11.0）
-dotnet run --project samples/MacUI.Sharp.Demo -f net8.0
+# 1. 启动 14 页交互式桌面窗口（-f 可替换为 net48 / net8.0 / net9.0 / net10.0 / net11.0）
+dotnet run --project samples/MacUI.Sharp.Demo -f net10.0
 
-# 2. 以英文界面启动，并预开启实验性 macOS 神奇最小化效果，直接打开 Pro Studio 实验室页
-dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --lang en --genie --page prostudio
+# 2. 指定深色模式、经典风格、英文界面，并直接打开 Pro Studio 页
+dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --theme dark --style classic --lang en --page prostudio
 
-# 3. 预开启 Scale 缩放最小化效果，或强制以 CPU 软件模式启动（便于虚拟机/驱动排查）
-dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --scale-effect
-dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --software
+# 3. 在 Linux Wayland 桌面上启用原生 Wayland 会话运行
+dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --wayland
 
-# 4. 无头离屏导出 2x Retina PNG 截图（不打开窗口，适用于 CI 视觉回归或文档配图）
-dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --theme dark --style glass --screenshot out/showcase.png
+# 4. 离屏导出单页 2x Retina PNG 截图（不打开窗口，适合 CI 校验或文档配图）
+dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --theme dark --style glass --page overview --screenshot out/showcase.png
 
-# 5. 一键离屏批量导出全部 14 页 2x Retina PNG，或导出 Genie Effect 形变演示图
-dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --screenshot-all out/gallery
-dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --screenshot-genie out/genie.png
+# 5. 批量导出全部 14 页 2x Retina 截图，或导出 Genie 神奇效果演示图
+dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --screenshot-all out/gallery
+dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --screenshot-genie out/genie.png
 ```
 
-常用 CLI 选项：`--lang`（`zh` / `en`）、`--theme`（`light` / `dark`）、`--style`（`classic` / `glass`）、`--accent`（`blue` / `purple` / `pink` / `red` / `orange` / `yellow` / `green` / `graphite`）、`--page`（`overview` / `prostudio` / `buttons` / `inputs` / `menus` / `selectors` / `pickers` / `feedback` / `navigation` / `datagrid` / `charts` / `workspace` / `layouts` / `glass`）、`--perf-mode`（`high` / `balanced` / `powersaver`）、`--fps`（`auto` / `unlimited` / `60` / `120` / `144` / `240` / `360`）、`--show-hud`、`--genie`、`--scale-effect`、`--software`、`--vulkan`。
+### 常用 Demo CLI 参数速查
+
+| 参数 | 可选值 / 用法 | 说明 |
+| :--- | :--- | :--- |
+| `--theme` | `light` \| `dark` | 初始浅色或深色外观（默认 `light`） |
+| `--style` | `classic` \| `glass` | 经典 Sequoia 或 Liquid Glass 液态玻璃风格（默认 `glass`） |
+| `--lang` | `zh` \| `en` | 初始界面语言（默认 `zh`） |
+| `--page` | `overview` \| `prostudio` \| `buttons` \| `inputs` \| `menus` \| `selectors` \| `pickers` \| `feedback` \| `navigation` \| `datagrid` \| `charts` \| `workspace` \| `layouts` \| `glass` | 启动后直接打开指定示例页 |
+| `--wayland` | 开关参数（Linux） | 在 Linux Wayland 桌面会话中优先启用原生 Wayland 后端 |
+| `--screenshot` | `<path.png>` | 无头离屏导出当前页面的 2x Retina PNG 截图并退出 |
+| `--screenshot-all` / `--screenshot-genie` | `<dir>` / `<path.png>` | 批量导出全部 14 页 2x 截图 / 导出 Genie 神奇效果形变图 |
+| `--accent` | `blue` \| `purple` \| `pink` \| `red` \| `orange` \| `yellow` \| `green` \| `graphite` | 初始系统强调色 |
+| `--perf-mode` / `--fps` / `--show-hud` | `high`/`balanced`/`powersaver`、`auto`/`unlimited`/`60`… | 调整性能档位、动画帧率策略或显示右下角实时性能浮窗 |
+| `--genie` / `--scale-effect` | 开关参数 | 预开启实验性神奇效果或缩放最小化过渡动画 |
+| `--software` / `--vulkan` | 开关参数 | 强制使用 CPU 软件渲染API，或启用 Vulkan 探测 |
 
 ---
 
 ## 下一步
 
-- 阅读 [性能模式、帧率解锁与渲染优化](./performance-and-frame-rate.md)，了解三档性能配置、动画帧率解锁、GPU 持久保留层局部重绘与实时性能浮窗。
-- 查阅 [125 控件参考指南](./controls-guide.md)，了解 13 类控件与核心模块的属性和用法示例。
-- 阅读 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)，了解代码编辑器、属性检查器、SVG 图标、系统托盘与神奇最小化动画。
-- 阅读 [主题系统与 Liquid Glass 材质指南](./theming-and-liquid-glass.md)，了解强调色、玻璃材质、多语言词典与 Skia 资源缓存。
-- 查阅 [企业级数据网格、层级树与图表指南](./enterprise-data-and-charts.md)，了解十万行虚拟表格与内置图表。
-- 阅读 [自定义控件开发指南](../development/custom-controls.md)，学习如何继承 `MacElement` 编写自定义控件。
+- 阅读 [统一快捷封装指南](./unified-helpers.md)，系统了解 `MacApp`、`MacConfig`、`MacMessage`、`MacNotification`、`MacModal` 与 `MacDispatcher` 的日常用法。
+- 阅读 [V0.2 平台能力与脚手架](./v02-platform-and-dx.md)，了解原生文件选择器、文件拖放、多窗口管理、快捷键、无障碍与轻量 MVVM 绑定。
+- 查阅 [125 控件百科指南](./controls-guide.md)，快速检索全部内置控件与属性示例。
+- 阅读 [主题、液态玻璃与多语言](./theming-and-liquid-glass.md)，定制主题配色、毛玻璃材质与多语言词典。
+- 阅读 [性能模式、帧率解锁与渲染优化](./performance-and-frame-rate.md)，了解三档性能配置、持久 GPU 保留层局部重绘与帧率控制。
+- 阅读 [专业控件与实验性 Genie 效果](./pro-controls-and-genie.md) 与 [企业表格、树与图表](./enterprise-data-and-charts.md)，了解代码编辑器、系统托盘、十万行虚拟表格与内置图表。
+- 深入 [核心架构与渲染API](../development/architecture.md)、[Win32 与 Linux 平台后端](../development/platform-backends.md) 或 [自定义控件与测试指南](../development/custom-controls.md)。
+- 遇到环境依赖或部署问题时，可随时查看 [常见问题与排错手册](../help/faq-and-troubleshooting.md)。

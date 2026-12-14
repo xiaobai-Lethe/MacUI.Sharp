@@ -165,13 +165,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem ./nupkgs
 
-      - name: Upload release NuGet artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-nupkgs-${{ needs.prepare.outputs.tag }}
-          path: ./nupkgs/*
-          retention-days: 30
-
       - name: Build & package per-.NET-version Windows x64 Demo bundles (.zip & GitHub Packages)
         shell: pwsh
         run: |
@@ -243,7 +236,7 @@ jobs:
 
             $smokePng = Join-Path ([System.IO.Path]::GetTempPath()) "macui-demo-win-smoke-$tfm.png"
             if (Test-Path $smokePng) { Remove-Item -Force $smokePng }
-            & $demoExe --screenshot $smokePng --theme light --style glass
+            & $demoExe --screenshot $smokePng --theme light --style glass | Out-Host
             if ($LASTEXITCODE -ne 0) {
               Write-Error "Demo headless --screenshot smoke test failed for $tfm (exit $LASTEXITCODE)"
               exit $LASTEXITCODE
@@ -278,6 +271,33 @@ jobs:
           Get-ChildItem ./demo-zips | Select-Object Name, Length
           Write-Host "=== GitHub Packages Demo Nupkgs ==="
           Get-ChildItem ./demo-nupkgs | Select-Object Name, Length
+
+      - name: Verify NativeAOT & Trimming (MacUI.Sharp.AotSmoke, Windows x64)
+        shell: pwsh
+        run: |
+          if (Test-Path ./aot-smoke-win) { Remove-Item -Recurse -Force ./aot-smoke-win }
+          dotnet publish tests/MacUI.Sharp.AotSmoke/MacUI.Sharp.AotSmoke.csproj -c Release -f net10.0 -r win-x64 -p:MacUIEnableAotPublish=true -p:TreatWarningsAsErrors=true -o ./aot-smoke-win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $aotExe = ".\aot-smoke-win\MacUI.Sharp.AotSmoke.exe"
+          if (-not (Test-Path $aotExe)) {
+            Write-Error "Missing NativeAOT executable: $aotExe"
+            exit 1
+          }
+
+          & $aotExe --smoke-verify
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Windows NativeAOT --smoke-verify failed (exit $LASTEXITCODE)"
+            exit $LASTEXITCODE
+          }
+          Write-Host "Verified Windows x64 NativeAOT + Trimming smoke binary cleanly."
+
+      - name: Upload release NuGet artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-nupkgs-${{ needs.prepare.outputs.tag }}
+          path: ./nupkgs/*
+          retention-days: 30
 
       - name: Upload Windows Demo bundle artifacts
         uses: actions/upload-artifact@v7
@@ -459,6 +479,28 @@ jobs:
 
           echo "=== Release Linux Demo Tarballs ==="
           ls -lh ./demo-tarballs
+
+      - name: Install NativeAOT native prerequisites (Linux)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Verify NativeAOT & Trimming (MacUI.Sharp.AotSmoke, Linux x64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf ./aot-smoke-linux
+          dotnet publish tests/MacUI.Sharp.AotSmoke/MacUI.Sharp.AotSmoke.csproj -c Release -f net10.0 -r linux-x64 -p:MacUIEnableAotPublish=true -p:TreatWarningsAsErrors=true -o ./aot-smoke-linux
+
+          aot_bin="./aot-smoke-linux/MacUI.Sharp.AotSmoke"
+          if [ ! -f "$aot_bin" ]; then
+            echo "::error::Missing NativeAOT executable: $aot_bin"
+            exit 1
+          fi
+          chmod +x "$aot_bin"
+          "$aot_bin" --smoke-verify
+          echo "Verified Linux x64 NativeAOT + Trimming smoke binary cleanly."
 
       - name: Upload Linux Demo bundle artifacts
         uses: actions/upload-artifact@v7

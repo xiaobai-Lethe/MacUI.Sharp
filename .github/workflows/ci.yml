@@ -57,11 +57,59 @@ jobs:
 
       - name: Build solution (Release, zero warnings)
         shell: pwsh
-        run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true
+        run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true -p:ContinuousIntegrationBuild=true
 
       - name: Run xUnit v3 tests across all 5 TFMs (net48, net8.0–net11.0)
         shell: pwsh
         run: dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build
+
+      - name: Verify Demo headless --screenshot PNG smoke (Windows, net10.0)
+        shell: pwsh
+        run: |
+          $demoDll = "samples/MacUI.Sharp.Demo/bin/Release/net10.0/MacUI.Sharp.Demo.dll"
+          if (-not (Test-Path $demoDll)) {
+            Write-Error "Missing built Demo assembly: $demoDll"
+            exit 1
+          }
+
+          $smokePng = Join-Path ([System.IO.Path]::GetTempPath()) "macui-demo-ci-win-net10.png"
+          try {
+            if (Test-Path $smokePng) { Remove-Item -Force $smokePng }
+
+            dotnet $demoDll --help | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Demo --help smoke test failed (exit $LASTEXITCODE)"
+              exit $LASTEXITCODE
+            }
+
+            dotnet $demoDll --screenshot $smokePng --theme light --style glass
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Demo headless --screenshot smoke test failed (exit $LASTEXITCODE)"
+              exit $LASTEXITCODE
+            }
+
+            if (-not (Test-Path $smokePng)) {
+              Write-Error "Demo headless --screenshot did not produce PNG at $smokePng"
+              exit 1
+            }
+
+            $pngSize = (Get-Item $smokePng).Length
+            if ($pngSize -le 1024) {
+              Write-Error "Demo headless --screenshot produced unexpectedly small PNG ($pngSize bytes) at $smokePng"
+              exit 1
+            }
+
+            $pngHeader = [System.IO.File]::ReadAllBytes($smokePng)[0..7]
+            if ($pngHeader[0] -ne 0x89 -or $pngHeader[1] -ne 0x50 -or $pngHeader[2] -ne 0x4E -or $pngHeader[3] -ne 0x47) {
+              Write-Error "Demo headless --screenshot output is not a valid PNG file (magic mismatch)."
+              exit 1
+            }
+
+            Write-Host "Verified Windows net10.0 Demo headless screenshot smoke PNG: $pngSize bytes"
+          }
+          finally {
+            if (Test-Path $smokePng) { Remove-Item -Force $smokePng }
+          }
 
       - name: Pack all 6 NuGet packages
         shell: pwsh
@@ -79,6 +127,22 @@ jobs:
           }
           dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -o ./nupkgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $expectedPackages = @(
+            "MacUI.Sharp",
+            "MacUI.Sharp.Skia",
+            "MacUI.Sharp.Win32",
+            "MacUI.Sharp.Linux",
+            "MacUI.Sharp.Desktop",
+            "MacUI.Sharp.Templates"
+          )
+          foreach ($pkgId in $expectedPackages) {
+            $matched = Get-ChildItem ./nupkgs -Filter "$pkgId.*.nupkg" | Where-Object { $_.Name -match "^$([regex]::Escape($pkgId))\.\d+\." }
+            if (-not $matched) {
+              Write-Error "Missing expected NuGet package in ./nupkgs: $pkgId"
+              exit 1
+            }
+          }
           Get-ChildItem ./nupkgs
 
       - name: Verify dotnet new templates end-to-end (macui-app & macui-mvvm, net10.0 & net48)
@@ -161,6 +225,26 @@ jobs:
             if (Test-Path $tmpDir) { Remove-Item -Recurse -Force $tmpDir }
           }
 
+      - name: Verify NativeAOT & Trimming (MacUI.Sharp.AotSmoke, Windows x64)
+        shell: pwsh
+        run: |
+          if (Test-Path ./aot-smoke-win) { Remove-Item -Recurse -Force ./aot-smoke-win }
+          dotnet publish tests/MacUI.Sharp.AotSmoke/MacUI.Sharp.AotSmoke.csproj -c Release -f net10.0 -r win-x64 -p:MacUIEnableAotPublish=true -p:TreatWarningsAsErrors=true -o ./aot-smoke-win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $aotExe = ".\aot-smoke-win\MacUI.Sharp.AotSmoke.exe"
+          if (-not (Test-Path $aotExe)) {
+            Write-Error "Missing NativeAOT executable: $aotExe"
+            exit 1
+          }
+
+          & $aotExe --smoke-verify
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Windows NativeAOT --smoke-verify failed (exit $LASTEXITCODE)"
+            exit $LASTEXITCODE
+          }
+          Write-Host "Verified Windows x64 NativeAOT + Trimming smoke binary cleanly."
+
       - name: Upload NuGet packages artifact
         uses: actions/upload-artifact@v7
         with:
@@ -203,7 +287,7 @@ jobs:
 
       - name: Build solution (All 5 libraries + Demo + Tests, Release, zero warnings)
         shell: bash
-        run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true
+        run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true -p:ContinuousIntegrationBuild=true
 
       - name: Run xUnit v3 tests on Linux-supported TFMs (net8.0–net11.0)
         shell: bash
@@ -214,6 +298,42 @@ jobs:
             dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build --framework "$tfm"
             echo "::endgroup::"
           done
+
+      - name: Verify Demo headless --screenshot PNG smoke (Linux, net10.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          demo_dll="samples/MacUI.Sharp.Demo/bin/Release/net10.0/MacUI.Sharp.Demo.dll"
+          if [ ! -f "$demo_dll" ]; then
+            echo "::error::Missing built Demo assembly: $demo_dll"
+            exit 1
+          fi
+
+          smoke_png="/tmp/macui-demo-ci-linux-net10.png"
+          cleanup_png() {
+            rm -f "$smoke_png"
+          }
+          trap cleanup_png EXIT
+          rm -f "$smoke_png"
+
+          dotnet "$demo_dll" --help >/dev/null
+          dotnet "$demo_dll" --screenshot "$smoke_png" --theme light --style glass
+
+          if [ ! -s "$smoke_png" ]; then
+            echo "::error::Linux Demo --screenshot produced missing or empty PNG at $smoke_png"
+            exit 1
+          fi
+          png_size="$(stat -c%s "$smoke_png")"
+          if [ "$png_size" -le 1024 ]; then
+            echo "::error::Linux Demo --screenshot produced unexpectedly small PNG ($png_size bytes)"
+            exit 1
+          fi
+          png_magic="$(od -An -tx1 -N4 "$smoke_png" | tr -d ' \n')"
+          if [ "$png_magic" != "89504e47" ]; then
+            echo "::error::Linux Demo --screenshot output is not a valid PNG (magic=$png_magic)"
+            exit 1
+          fi
+          echo "Verified Linux net10.0 Demo headless screenshot smoke PNG: ${png_size} bytes"
 
       - name: Pack all 6 NuGet packages (Linux)
         shell: bash
@@ -228,6 +348,19 @@ jobs:
             dotnet pack "$proj" -c Release --no-build -p:TreatWarningsAsErrors=true -o ./nupkgs
           done
           dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -o ./nupkgs
+
+          for pkg_id in \
+            MacUI.Sharp \
+            MacUI.Sharp.Skia \
+            MacUI.Sharp.Win32 \
+            MacUI.Sharp.Linux \
+            MacUI.Sharp.Desktop \
+            MacUI.Sharp.Templates; do
+            if ! compgen -G "./nupkgs/${pkg_id}.[0-9]*.nupkg" >/dev/null; then
+              echo "::error::Missing expected NuGet package in ./nupkgs: ${pkg_id}"
+              exit 1
+            fi
+          done
           ls -la ./nupkgs
 
       - name: Verify dotnet new templates end-to-end on Linux (macui-app & macui-mvvm)
@@ -273,3 +406,25 @@ jobs:
 
           NUGET_PACKAGES="$pkg_cache" dotnet new macui-mvvm -o "$tmp_dir/MvvmSmoke" -f net10.0 --lang en-US
           NUGET_PACKAGES="$pkg_cache" dotnet build "$tmp_dir/MvvmSmoke/MvvmSmoke.csproj" -c Release
+
+      - name: Install NativeAOT native prerequisites (Linux)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Verify NativeAOT & Trimming (MacUI.Sharp.AotSmoke, Linux x64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf ./aot-smoke-linux
+          dotnet publish tests/MacUI.Sharp.AotSmoke/MacUI.Sharp.AotSmoke.csproj -c Release -f net10.0 -r linux-x64 -p:MacUIEnableAotPublish=true -p:TreatWarningsAsErrors=true -o ./aot-smoke-linux
+
+          aot_bin="./aot-smoke-linux/MacUI.Sharp.AotSmoke"
+          if [ ! -f "$aot_bin" ]; then
+            echo "::error::Missing NativeAOT executable: $aot_bin"
+            exit 1
+          fi
+          chmod +x "$aot_bin"
+          "$aot_bin" --smoke-verify
+          echo "Verified Linux x64 NativeAOT + Trimming smoke binary cleanly."

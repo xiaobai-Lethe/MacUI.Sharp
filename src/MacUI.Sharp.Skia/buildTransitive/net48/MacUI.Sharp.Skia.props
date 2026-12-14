@@ -8,7 +8,12 @@
     unusable macOS .dylib binaries into every net48 build and publish output.
     Exclude those macOS .dylib assets by default on net48 unless explicitly re-enabled.
   -->
-  <PropertyGroup Condition="'$(TargetFramework)' == 'net48' OR '$(TargetFrameworkIdentifier)' == '.NETFramework'">
+  <!--
+    NuGet imports buildTransitive/net48/*.props before <TargetFramework> is evaluated in SDK-style
+    projects, and only for net48/.NET Framework consumers. Do not gate default properties on
+    $(TargetFramework) here so the exclusion targets below evaluate them cleanly at build time.
+  -->
+  <PropertyGroup>
     <ShouldIncludeNativeSkiaSharpMacOS Condition="'$(ShouldIncludeNativeSkiaSharpMacOS)' == ''">false</ShouldIncludeNativeSkiaSharpMacOS>
     <ShouldIncludeNativeHarfBuzzSharpMacOS Condition="'$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == ''">false</ShouldIncludeNativeHarfBuzzSharpMacOS>
   </PropertyGroup>

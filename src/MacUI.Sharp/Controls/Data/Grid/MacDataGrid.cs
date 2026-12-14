@@ -23,6 +23,13 @@ namespace MacUI.Sharp.Controls;
 /// column headers with sort indicators and resize drag handles, inline cell editing, filtering,
 /// optional pinned summary footer, and an overlay <see cref="MacScrollBar"/>.
 /// </summary>
+/// <remarks>
+/// For NativeAOT and trimmed .NET 8+ applications, prefer explicit <see cref="MacDataGridColumn.ValueSelector"/>
+/// and <see cref="MacDataGridColumn.ValueSetter"/> delegates (or <see cref="MacDataGridRow"/> / dictionary rows)
+/// for zero-reflection binding. When neither delegates nor dictionary rows are provided, reflection lookup by
+/// <see cref="MacDataGridColumn.Key"/> is used as a fallback and gracefully degrades without throwing if property
+/// metadata has been trimmed.
+/// </remarks>
 public class MacDataGrid : MacElement
 {
     private const float ResizeHandleHalfWidth = 5f;
@@ -444,6 +451,11 @@ public class MacDataGrid : MacElement
     /// <summary>
     /// Appends a column definition to the grid.
     /// </summary>
+    /// <remarks>
+    /// In NativeAOT and trimmed applications, prefer setting <see cref="MacDataGridColumn.ValueSelector"/>
+    /// and <see cref="MacDataGridColumn.ValueSetter"/> on <paramref name="column"/> (zero reflection)
+    /// rather than relying on reflection-based property lookup by <see cref="MacDataGridColumn.Key"/>.
+    /// </remarks>
     public MacDataGrid AddColumn(MacDataGridColumn column)
     {
         if (column == null)
@@ -472,6 +484,12 @@ public class MacDataGrid : MacElement
     /// <summary>
     /// Convenience overload creating and appending a <see cref="MacDataGridColumn"/>.
     /// </summary>
+    /// <remarks>
+    /// Works reflection-free with <see cref="MacDataGridRow"/> and dictionary rows. When binding POCO items
+    /// in NativeAOT or trimmed builds, prefer <see cref="AddColumn(MacDataGridColumn)"/> with explicit
+    /// <see cref="MacDataGridColumn.ValueSelector"/> and <see cref="MacDataGridColumn.ValueSetter"/> delegates
+    /// instead of relying on reflection lookup via <paramref name="key"/>.
+    /// </remarks>
     public MacDataGrid AddColumn(
         string key,
         string header,
@@ -511,6 +529,11 @@ public class MacDataGrid : MacElement
     /// Replaces the backing item collection with <paramref name="items"/> and refreshes sorting,
     /// filtering, selection bounds, summary caches, and virtualized scroll extent.
     /// </summary>
+    /// <remarks>
+    /// For NativeAOT and trimmed deployments, bind <see cref="MacDataGridRow"/> items or supply
+    /// <see cref="MacDataGridColumn.ValueSelector"/> and <see cref="MacDataGridColumn.ValueSetter"/>
+    /// on each column for zero-reflection access to POCO rows.
+    /// </remarks>
     public void SetItems(IEnumerable<object> items)
     {
         if (items == null)
@@ -540,6 +563,11 @@ public class MacDataGrid : MacElement
     /// <summary>
     /// Appends a single row or POCO item to the grid efficiently.
     /// </summary>
+    /// <remarks>
+    /// For NativeAOT and trimmed deployments, prefer <see cref="MacDataGridRow"/> items or configure
+    /// <see cref="MacDataGridColumn.ValueSelector"/> and <see cref="MacDataGridColumn.ValueSetter"/>
+    /// on each column to avoid reflection fallback.
+    /// </remarks>
     public void AddItem(object item)
     {
         if (item == null)
@@ -2478,15 +2506,8 @@ public class MacDataGrid : MacElement
         if (item is IDictionary<string, object?> dict)
             return dict.TryGetValue(column.Key, out object? v) && v != null ? v.ToString() ?? string.Empty : string.Empty;
 
-        if (!string.IsNullOrEmpty(column.Key))
-        {
-            PropertyInfo? prop = ResolveProperty(item.GetType(), column.Key);
-            if (prop != null)
-            {
-                object? val = prop.GetValue(item, null);
-                return val is string s ? s : val?.ToString() ?? string.Empty;
-            }
-        }
+        if (!string.IsNullOrEmpty(column.Key) && TryGetReflectionPropertyValue(item, column.Key, out object? val))
+            return val is string s ? s : val?.ToString() ?? string.Empty;
 
         return string.Empty;
     }
@@ -2505,12 +2526,8 @@ public class MacDataGrid : MacElement
         if (item is IDictionary<string, object?> dict)
             return dict.TryGetValue(column.Key, out object? v) ? v : null;
 
-        if (!string.IsNullOrEmpty(column.Key))
-        {
-            PropertyInfo? prop = ResolveProperty(item.GetType(), column.Key);
-            if (prop != null)
-                return prop.GetValue(item, null);
-        }
+        if (!string.IsNullOrEmpty(column.Key) && TryGetReflectionPropertyValue(item, column.Key, out object? val))
+            return val;
 
         return null;
     }
@@ -2537,36 +2554,79 @@ public class MacDataGrid : MacElement
 
         if (!string.IsNullOrEmpty(column.Key))
         {
-            PropertyInfo? prop = ResolveProperty(item.GetType(), column.Key);
-            if (prop != null && prop.CanWrite)
-            {
-                if (prop.PropertyType == typeof(string) || prop.PropertyType == typeof(object))
-                {
-                    prop.SetValue(item, newText, null);
-                }
-                else
-                {
-                    try
-                    {
-                        Type targetType = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
-                        object? converted = string.IsNullOrEmpty(newText) && targetType != prop.PropertyType
-                            ? null
-                            : Convert.ChangeType(newText, targetType, CultureInfo.InvariantCulture);
-                        prop.SetValue(item, converted, null);
-                    }
-                    catch
-                    {
-                        // Ignore incompatible automatic conversion when no explicit ValueSetter is supplied
-                    }
-                }
-            }
+            TrySetReflectionPropertyValue(item, column.Key, newText);
         }
     }
 
-    private static PropertyInfo? ResolveProperty(Type type, string propertyName)
+    private static bool TryGetReflectionProperty(Type type, string propertyName, out PropertyInfo? property)
     {
-        var key = new PropertyCacheKey(type, propertyName);
-        return PropertyCache.GetOrAdd(key, ResolvePropertyDelegate);
+        if (type == null || string.IsNullOrEmpty(propertyName))
+        {
+            property = null;
+            return false;
+        }
+
+        try
+        {
+            var key = new PropertyCacheKey(type, propertyName);
+            property = PropertyCache.GetOrAdd(key, ResolvePropertyDelegate);
+            return property != null;
+        }
+        catch
+        {
+            property = null;
+            return false;
+        }
+    }
+
+    private static bool TryGetReflectionPropertyValue(object item, string propertyName, out object? value)
+    {
+        if (TryGetReflectionProperty(item.GetType(), propertyName, out PropertyInfo? prop) &&
+            prop != null &&
+            prop.CanRead)
+        {
+            try
+            {
+                value = prop.GetValue(item, null);
+                return true;
+            }
+            catch
+            {
+                // Gracefully degrade without throwing when property getters are trimmed or unavailable under NativeAOT.
+            }
+        }
+
+        value = null;
+        return false;
+    }
+
+    private static void TrySetReflectionPropertyValue(object item, string propertyName, string newText)
+    {
+        if (!TryGetReflectionProperty(item.GetType(), propertyName, out PropertyInfo? prop) ||
+            prop == null ||
+            !prop.CanWrite)
+        {
+            return;
+        }
+
+        try
+        {
+            if (prop.PropertyType == typeof(string) || prop.PropertyType == typeof(object))
+            {
+                prop.SetValue(item, newText, null);
+                return;
+            }
+
+            Type targetType = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
+            object? converted = string.IsNullOrEmpty(newText) && targetType != prop.PropertyType
+                ? null
+                : Convert.ChangeType(newText, targetType, CultureInfo.InvariantCulture);
+            prop.SetValue(item, converted, null);
+        }
+        catch
+        {
+            // Gracefully ignore incompatible automatic conversion or trimmed/unavailable reflection setters under NativeAOT.
+        }
     }
 
 #if NET8_0_OR_GREATER
@@ -2575,8 +2635,30 @@ public class MacDataGrid : MacElement
         "IL2075:'this' argument does not satisfy 'DynamicallyAccessedMemberTypes.PublicProperties' in call to 'System.Type.GetProperty(String, BindingFlags)'",
         Justification = "Reflection fallback only runs for untyped POCO rows when MacDataGridColumn.ValueSelector/ValueSetter delegates, MacDataGridRow, or IDictionary rows are not supplied. NativeAOT callers should provide ValueSelector/ValueSetter or MacDataGridRow for reflection-free binding.")]
 #endif
-    private static PropertyInfo? ResolvePropertyCore(PropertyCacheKey key) =>
-        key.OwnerType.GetProperty(key.PropertyName, BindingFlags.Public | BindingFlags.Instance);
+    private static PropertyInfo? ResolvePropertyCore(PropertyCacheKey key)
+    {
+        try
+        {
+            PropertyInfo? prop;
+            try
+            {
+                prop = key.OwnerType.GetProperty(key.PropertyName, BindingFlags.Public | BindingFlags.Instance);
+            }
+            catch (AmbiguousMatchException)
+            {
+                prop = key.OwnerType.GetProperty(
+                    key.PropertyName,
+                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            }
+
+            return prop != null && prop.GetIndexParameters().Length == 0 ? prop : null;
+        }
+        catch
+        {
+            // Gracefully degrade under NativeAOT/trimmed builds when reflection metadata is unavailable.
+            return null;
+        }
+    }
 
     private MacDataGridColumn? FindColumn(string key)
     {

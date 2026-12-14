@@ -1,4 +1,7 @@
 using System.Diagnostics;
+#if NET8_0_OR_GREATER
+using System.Runtime.CompilerServices;
+#endif
 using System.Runtime.InteropServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
@@ -40,6 +43,7 @@ public sealed class WaylandWindow :
     private static readonly object s_eglDisplayLock = new();
     private static readonly Dictionary<IntPtr, int> s_eglDisplayRefCounts = new();
 
+#if !NET8_0_OR_GREATER
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void RegistryGlobalDelegate(IntPtr data, IntPtr registry, uint name, IntPtr ifaceName, uint version);
 
@@ -127,6 +131,7 @@ public sealed class WaylandWindow :
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr GlGetStringDelegate(uint name);
+#endif
 
     private sealed class ShmSlot
     {
@@ -138,8 +143,13 @@ public sealed class WaylandWindow :
         public int Stride;
         public IntPtr WlPool;
         public IntPtr WlBuffer;
+#if NET8_0_OR_GREATER
+        public WaylandWindow? Owner;
+        public GCHandle SlotHandle;
+#else
         public IntPtr ListenerTable;
         public BufferReleaseDelegate? ReleaseDelegate;
+#endif
         public volatile bool Busy;
     }
 
@@ -149,8 +159,12 @@ public sealed class WaylandWindow :
     private readonly InMemoryClipboard _clipboard = new();
     private readonly LinuxAccessibilityBridge _accessibilityBridge;
     private readonly LinuxSystemThemeProvider _systemThemeProvider;
+#if NET8_0_OR_GREATER
+    private GCHandle _selfHandle;
+#else
     private readonly List<Delegate> _pinnedDelegates = new();
     private readonly List<IntPtr> _allocatedListenerTables = new();
+#endif
     private readonly List<ShmSlot> _shmSlots = new(MaxShmBufferCount);
     private bool _shmPresentDeferred;
 
@@ -1386,6 +1400,14 @@ public sealed class WaylandWindow :
             try { WaylandNative.wl_display_flush(_display); } catch { }
         }
 
+#if NET8_0_OR_GREATER
+        // 4. Release self GCHandle ONLY after all proxies are destroyed.
+        if (_selfHandle.IsAllocated)
+        {
+            _selfHandle.Free();
+            _selfHandle = default;
+        }
+#else
         // 4. Free listener function-pointer tables ONLY after all proxies are destroyed.
         for (int i = 0; i < _allocatedListenerTables.Count; i++)
         {
@@ -1395,6 +1417,7 @@ public sealed class WaylandWindow :
         }
         _allocatedListenerTables.Clear();
         _pinnedDelegates.Clear();
+#endif
 
         _xkb?.Dispose();
         _xkb = null;
@@ -1418,12 +1441,16 @@ public sealed class WaylandWindow :
             if (_wlRegistry == IntPtr.Zero)
                 return;
 
+#if NET8_0_OR_GREATER
+            AttachNativeListener(_wlRegistry, NativeListenerTables.Instance.Registry);
+#else
             var onGlobal = new RegistryGlobalDelegate(OnRegistryGlobal);
             var onGlobalRemove = new RegistryGlobalRemoveDelegate(OnRegistryGlobalRemove);
             AttachListenerTable(
                 _wlRegistry,
                 PinCallback(onGlobal, Marshal.GetFunctionPointerForDelegate<RegistryGlobalDelegate>(onGlobal)),
                 PinCallback(onGlobalRemove, Marshal.GetFunctionPointerForDelegate<RegistryGlobalRemoveDelegate>(onGlobalRemove)));
+#endif
 
             if (WaylandNative.wl_display_roundtrip(_display) < 0)
                 return;
@@ -1459,21 +1486,29 @@ public sealed class WaylandWindow :
             if (_xdgSurface == IntPtr.Zero)
                 return;
 
+#if NET8_0_OR_GREATER
+            AttachNativeListener(_xdgSurface, NativeListenerTables.Instance.XdgSurface);
+#else
             var onXdgSurfaceConfigure = new XdgSurfaceConfigureDelegate(OnXdgSurfaceConfigure);
             AttachListenerTable(
                 _xdgSurface,
                 PinCallback(onXdgSurfaceConfigure, Marshal.GetFunctionPointerForDelegate<XdgSurfaceConfigureDelegate>(onXdgSurfaceConfigure)));
+#endif
 
             _xdgToplevel = WaylandNative.XdgSurfaceGetToplevel(_xdgSurface);
             if (_xdgToplevel == IntPtr.Zero)
                 return;
 
+#if NET8_0_OR_GREATER
+            AttachNativeListener(_xdgToplevel, NativeListenerTables.Instance.XdgToplevel);
+#else
             var onToplevelConfigure = new XdgToplevelConfigureDelegate(OnXdgToplevelConfigure);
             var onToplevelClose = new XdgToplevelCloseDelegate(OnXdgToplevelClose);
             AttachListenerTable(
                 _xdgToplevel,
                 PinCallback(onToplevelConfigure, Marshal.GetFunctionPointerForDelegate<XdgToplevelConfigureDelegate>(onToplevelConfigure)),
                 PinCallback(onToplevelClose, Marshal.GetFunctionPointerForDelegate<XdgToplevelCloseDelegate>(onToplevelClose)));
+#endif
 
             ApplyXdgToplevelMetadata();
 
@@ -1495,7 +1530,7 @@ public sealed class WaylandWindow :
             if (_disposed || ifaceNamePtr == IntPtr.Zero)
                 return;
 
-            string ifaceName = WaylandNative.PtrToStringUtf8(ifaceNamePtr);
+            string ifaceName = DecodeUtf8(ifaceNamePtr);
             WaylandNative.WaylandProtocolInterfaces ifaces = WaylandNative.ProtocolInterfaces;
 
             if (string.Equals(ifaceName, "wl_compositor", StringComparison.Ordinal) && _wlCompositor == IntPtr.Zero)
@@ -1509,10 +1544,14 @@ public sealed class WaylandWindow :
                 _wlShm = WaylandNative.RegistryBind(registry, name, ifaces.WlShm, 1u);
                 if (_wlShm != IntPtr.Zero)
                 {
+#if NET8_0_OR_GREATER
+                    AttachNativeListener(_wlShm, NativeListenerTables.Instance.Shm);
+#else
                     var onShmFormat = new ShmFormatDelegate(OnShmFormat);
                     AttachListenerTable(
                         _wlShm,
                         PinCallback(onShmFormat, Marshal.GetFunctionPointerForDelegate<ShmFormatDelegate>(onShmFormat)));
+#endif
                 }
             }
             else if (string.Equals(ifaceName, "xdg_wm_base", StringComparison.Ordinal) && _xdgWmBase == IntPtr.Zero)
@@ -1521,10 +1560,14 @@ public sealed class WaylandWindow :
                 _xdgWmBase = WaylandNative.RegistryBind(registry, name, ifaces.XdgWmBase, bindVer);
                 if (_xdgWmBase != IntPtr.Zero)
                 {
+#if NET8_0_OR_GREATER
+                    AttachNativeListener(_xdgWmBase, NativeListenerTables.Instance.XdgWmBase);
+#else
                     var onPing = new XdgWmBasePingDelegate(OnXdgWmBasePing);
                     AttachListenerTable(
                         _xdgWmBase,
                         PinCallback(onPing, Marshal.GetFunctionPointerForDelegate<XdgWmBasePingDelegate>(onPing)));
+#endif
                 }
             }
             else if (string.Equals(ifaceName, "wl_seat", StringComparison.Ordinal) && _wlSeat == IntPtr.Zero)
@@ -1534,12 +1577,16 @@ public sealed class WaylandWindow :
                 _wlSeatVersion = bindVer;
                 if (_wlSeat != IntPtr.Zero)
                 {
+#if NET8_0_OR_GREATER
+                    AttachNativeListener(_wlSeat, NativeListenerTables.Instance.Seat);
+#else
                     var onCaps = new SeatCapabilitiesDelegate(OnSeatCapabilities);
                     var onName = new SeatNameDelegate(OnSeatName);
                     AttachListenerTable(
                         _wlSeat,
                         PinCallback(onCaps, Marshal.GetFunctionPointerForDelegate<SeatCapabilitiesDelegate>(onCaps)),
                         PinCallback(onName, Marshal.GetFunctionPointerForDelegate<SeatNameDelegate>(onName)));
+#endif
                 }
             }
         }
@@ -1702,6 +1749,9 @@ public sealed class WaylandWindow :
                 _wlPointer = WaylandNative.SeatGetPointer(seat);
                 if (_wlPointer != IntPtr.Zero)
                 {
+#if NET8_0_OR_GREATER
+                    AttachNativeListener(_wlPointer, NativeListenerTables.Instance.Pointer);
+#else
                     var onEnter = new PointerEnterDelegate(OnPointerEnter);
                     var onLeave = new PointerLeaveDelegate(OnPointerLeave);
                     var onMotion = new PointerMotionDelegate(OnPointerMotion);
@@ -1723,6 +1773,7 @@ public sealed class WaylandWindow :
                         PinCallback(onAxisSource, Marshal.GetFunctionPointerForDelegate<PointerAxisSourceDelegate>(onAxisSource)),
                         PinCallback(onAxisStop, Marshal.GetFunctionPointerForDelegate<PointerAxisStopDelegate>(onAxisStop)),
                         PinCallback(onAxisDiscrete, Marshal.GetFunctionPointerForDelegate<PointerAxisDiscreteDelegate>(onAxisDiscrete)));
+#endif
                 }
             }
             else if (!hasPointer && _wlPointer != IntPtr.Zero)
@@ -1740,6 +1791,9 @@ public sealed class WaylandWindow :
                 _wlKeyboard = WaylandNative.SeatGetKeyboard(seat);
                 if (_wlKeyboard != IntPtr.Zero)
                 {
+#if NET8_0_OR_GREATER
+                    AttachNativeListener(_wlKeyboard, NativeListenerTables.Instance.Keyboard);
+#else
                     var onKeymap = new KeyboardKeymapDelegate(OnKeyboardKeymap);
                     var onKbEnter = new KeyboardEnterDelegate(OnKeyboardEnter);
                     var onKbLeave = new KeyboardLeaveDelegate(OnKeyboardLeave);
@@ -1755,6 +1809,7 @@ public sealed class WaylandWindow :
                         PinCallback(onKbKey, Marshal.GetFunctionPointerForDelegate<KeyboardKeyDelegate>(onKbKey)),
                         PinCallback(onKbMods, Marshal.GetFunctionPointerForDelegate<KeyboardModifiersDelegate>(onKbMods)),
                         PinCallback(onRepeat, Marshal.GetFunctionPointerForDelegate<KeyboardRepeatInfoDelegate>(onRepeat)));
+#endif
                 }
             }
             else if (!hasKeyboard && _wlKeyboard != IntPtr.Zero)
@@ -2226,6 +2281,331 @@ public sealed class WaylandWindow :
         return sb.ToString();
     }
 
+    private static string DecodeUtf8(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero)
+            return string.Empty;
+
+#if NET8_0_OR_GREATER
+        return Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
+#else
+        return WaylandNative.PtrToStringUtf8(ptr);
+#endif
+    }
+
+#if NET8_0_OR_GREATER
+    private IntPtr GetSelfUserData()
+    {
+        if (!_selfHandle.IsAllocated)
+            _selfHandle = GCHandle.Alloc(this, GCHandleType.Normal);
+
+        return GCHandle.ToIntPtr(_selfHandle);
+    }
+
+    private void AttachNativeListener(IntPtr proxy, IntPtr listenerTable)
+    {
+        if (proxy == IntPtr.Zero || listenerTable == IntPtr.Zero)
+            return;
+
+        WaylandNative.wl_proxy_add_listener(proxy, listenerTable, GetSelfUserData());
+    }
+
+    private static WaylandWindow? TryGetWindowFromData(IntPtr data)
+    {
+        if (data == IntPtr.Zero)
+            return null;
+
+        GCHandle handle = GCHandle.FromIntPtr(data);
+        return handle.IsAllocated ? handle.Target as WaylandWindow : null;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnRegistryGlobal(IntPtr data, IntPtr registry, uint name, IntPtr ifaceNamePtr, uint version)
+    {
+        try { TryGetWindowFromData(data)?.OnRegistryGlobal(data, registry, name, ifaceNamePtr, version); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnRegistryGlobalRemove(IntPtr data, IntPtr registry, uint name)
+    {
+        try { TryGetWindowFromData(data)?.OnRegistryGlobalRemove(data, registry, name); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnShmFormat(IntPtr data, IntPtr shm, uint format)
+    {
+        try { TryGetWindowFromData(data)?.OnShmFormat(data, shm, format); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnBufferRelease(IntPtr data, IntPtr buffer)
+    {
+        try
+        {
+            if (data == IntPtr.Zero)
+                return;
+
+            GCHandle handle = GCHandle.FromIntPtr(data);
+            if (!handle.IsAllocated || handle.Target is not ShmSlot slot)
+                return;
+
+            slot.Busy = false;
+            WaylandWindow? owner = slot.Owner;
+            if (owner != null && !owner._disposed && owner._shmPresentDeferred)
+            {
+                owner._shmPresentDeferred = false;
+                owner.Invalidate();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnXdgWmBasePing(IntPtr data, IntPtr wmBase, uint serial)
+    {
+        try { TryGetWindowFromData(data)?.OnXdgWmBasePing(data, wmBase, serial); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnXdgSurfaceConfigure(IntPtr data, IntPtr xdgSurface, uint serial)
+    {
+        try { TryGetWindowFromData(data)?.OnXdgSurfaceConfigure(data, xdgSurface, serial); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnXdgToplevelConfigure(IntPtr data, IntPtr toplevel, int width, int height, IntPtr statesArrayPtr)
+    {
+        try { TryGetWindowFromData(data)?.OnXdgToplevelConfigure(data, toplevel, width, height, statesArrayPtr); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnXdgToplevelClose(IntPtr data, IntPtr toplevel)
+    {
+        try { TryGetWindowFromData(data)?.OnXdgToplevelClose(data, toplevel); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnSeatCapabilities(IntPtr data, IntPtr seat, uint capabilities)
+    {
+        try { TryGetWindowFromData(data)?.OnSeatCapabilities(data, seat, capabilities); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnSeatName(IntPtr data, IntPtr seat, IntPtr namePtr)
+    {
+        try { TryGetWindowFromData(data)?.OnSeatName(data, seat, namePtr); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerEnter(IntPtr data, IntPtr pointer, uint serial, IntPtr surface, int sx, int sy)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerEnter(data, pointer, serial, surface, sx, sy); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerLeave(IntPtr data, IntPtr pointer, uint serial, IntPtr surface)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerLeave(data, pointer, serial, surface); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerMotion(IntPtr data, IntPtr pointer, uint time, int sx, int sy)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerMotion(data, pointer, time, sx, sy); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerButton(IntPtr data, IntPtr pointer, uint serial, uint time, uint button, uint state)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerButton(data, pointer, serial, time, button, state); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerAxis(IntPtr data, IntPtr pointer, uint time, uint axis, int value)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerAxis(data, pointer, time, axis, value); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerFrame(IntPtr data, IntPtr pointer)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerFrame(data, pointer); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerAxisSource(IntPtr data, IntPtr pointer, uint axisSource)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerAxisSource(data, pointer, axisSource); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerAxisStop(IntPtr data, IntPtr pointer, uint time, uint axis)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerAxisStop(data, pointer, time, axis); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnPointerAxisDiscrete(IntPtr data, IntPtr pointer, uint axis, int discrete)
+    {
+        try { TryGetWindowFromData(data)?.OnPointerAxisDiscrete(data, pointer, axis, discrete); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnKeyboardKeymap(IntPtr data, IntPtr keyboard, uint format, int fd, uint size)
+    {
+        try
+        {
+            WaylandWindow? window = TryGetWindowFromData(data);
+            if (window != null)
+                window.OnKeyboardKeymap(data, keyboard, format, fd, size);
+            else if (fd >= 0)
+                WaylandNative.CloseFd(fd);
+        }
+        catch
+        {
+            if (fd >= 0)
+                WaylandNative.CloseFd(fd);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnKeyboardEnter(IntPtr data, IntPtr keyboard, uint serial, IntPtr surface, IntPtr keysArray)
+    {
+        try { TryGetWindowFromData(data)?.OnKeyboardEnter(data, keyboard, serial, surface, keysArray); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnKeyboardLeave(IntPtr data, IntPtr keyboard, uint serial, IntPtr surface)
+    {
+        try { TryGetWindowFromData(data)?.OnKeyboardLeave(data, keyboard, serial, surface); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnKeyboardKey(IntPtr data, IntPtr keyboard, uint serial, uint time, uint key, uint state)
+    {
+        try { TryGetWindowFromData(data)?.OnKeyboardKey(data, keyboard, serial, time, key, state); } catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnKeyboardModifiers(
+        IntPtr data,
+        IntPtr keyboard,
+        uint serial,
+        uint modsDepressed,
+        uint modsLatched,
+        uint modsLocked,
+        uint group)
+    {
+        try
+        {
+            TryGetWindowFromData(data)?.OnKeyboardModifiers(
+                data,
+                keyboard,
+                serial,
+                modsDepressed,
+                modsLatched,
+                modsLocked,
+                group);
+        }
+        catch
+        {
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NativeOnKeyboardRepeatInfo(IntPtr data, IntPtr keyboard, int rate, int delay)
+    {
+        try { TryGetWindowFromData(data)?.OnKeyboardRepeatInfo(data, keyboard, rate, delay); } catch { }
+    }
+
+    private sealed class NativeListenerTables
+    {
+        private static readonly object s_lock = new();
+        private static NativeListenerTables? s_instance;
+
+        public readonly IntPtr Registry;
+        public readonly IntPtr Shm;
+        public readonly IntPtr Buffer;
+        public readonly IntPtr XdgWmBase;
+        public readonly IntPtr XdgSurface;
+        public readonly IntPtr XdgToplevel;
+        public readonly IntPtr Seat;
+        public readonly IntPtr Pointer;
+        public readonly IntPtr Keyboard;
+
+        public static NativeListenerTables Instance
+        {
+            get
+            {
+                NativeListenerTables? current = s_instance;
+                if (current != null)
+                    return current;
+
+                lock (s_lock)
+                {
+                    s_instance ??= new NativeListenerTables();
+                    return s_instance;
+                }
+            }
+        }
+
+        private unsafe NativeListenerTables()
+        {
+            Registry = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, uint, void>)&NativeOnRegistryGlobal,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnRegistryGlobalRemove);
+
+            Shm = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnShmFormat);
+
+            Buffer = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&NativeOnBufferRelease);
+
+            XdgWmBase = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnXdgWmBasePing);
+
+            XdgSurface = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnXdgSurfaceConfigure);
+
+            XdgToplevel = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int, IntPtr, void>)&NativeOnXdgToplevelConfigure,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&NativeOnXdgToplevelClose);
+
+            Seat = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnSeatCapabilities,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&NativeOnSeatName);
+
+            Pointer = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, int, int, void>)&NativeOnPointerEnter,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, void>)&NativeOnPointerLeave,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, int, int, void>)&NativeOnPointerMotion,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, uint, uint, uint, void>)&NativeOnPointerButton,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, uint, int, void>)&NativeOnPointerAxis,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&NativeOnPointerFrame,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&NativeOnPointerAxisSource,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, uint, void>)&NativeOnPointerAxisStop,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, int, void>)&NativeOnPointerAxisDiscrete);
+
+            Keyboard = AllocTable(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, int, uint, void>)&NativeOnKeyboardKeymap,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, IntPtr, void>)&NativeOnKeyboardEnter,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, void>)&NativeOnKeyboardLeave,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, uint, uint, uint, void>)&NativeOnKeyboardKey,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, uint, uint, uint, uint, void>)&NativeOnKeyboardModifiers,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int, void>)&NativeOnKeyboardRepeatInfo);
+        }
+
+        private static IntPtr AllocTable(params IntPtr[] entries)
+        {
+            IntPtr table = Marshal.AllocHGlobal(IntPtr.Size * entries.Length);
+            for (int i = 0; i < entries.Length; i++)
+                Marshal.WriteIntPtr(table, i * IntPtr.Size, entries[i]);
+            return table;
+        }
+    }
+#else
     private IntPtr PinCallback(Delegate callback, IntPtr functionPointer)
     {
         _pinnedDelegates.Add(callback);
@@ -2245,6 +2625,7 @@ public sealed class WaylandWindow :
 
         WaylandNative.wl_proxy_add_listener(proxy, table, IntPtr.Zero);
     }
+#endif
 
     private static int ComputeBufferScale(float dpiScale)
     {
@@ -2591,8 +2972,18 @@ public sealed class WaylandWindow :
             IntPtr getPlatformDispPtr = X11Native.eglGetProcAddress("eglGetPlatformDisplayEXT");
             if (getPlatformDispPtr != IntPtr.Zero)
             {
+#if NET8_0_OR_GREATER
+                unsafe
+                {
+                    eglDisplay = ((delegate* unmanaged[Cdecl]<int, IntPtr, IntPtr, IntPtr>)getPlatformDispPtr)(
+                        WaylandNative.EGL_PLATFORM_WAYLAND_KHR,
+                        _display,
+                        IntPtr.Zero);
+                }
+#else
                 var getPlatformDisplay = Marshal.GetDelegateForFunctionPointer<EglGetPlatformDisplayExtDelegate>(getPlatformDispPtr);
                 eglDisplay = getPlatformDisplay(WaylandNative.EGL_PLATFORM_WAYLAND_KHR, _display, IntPtr.Zero);
+#endif
             }
 
             if (eglDisplay == IntPtr.Zero)
@@ -2769,12 +3160,24 @@ public sealed class WaylandWindow :
             if (proc == IntPtr.Zero)
                 return null;
 
+            IntPtr strPtr;
+#if NET8_0_OR_GREATER
+            unsafe
+            {
+                strPtr = ((delegate* unmanaged[Cdecl]<uint, IntPtr>)proc)(X11Native.GL_RENDERER);
+            }
+            if (strPtr == IntPtr.Zero)
+                return null;
+
+            return Marshal.PtrToStringUTF8(strPtr);
+#else
             var glGetString = Marshal.GetDelegateForFunctionPointer<GlGetStringDelegate>(proc);
-            IntPtr strPtr = glGetString(X11Native.GL_RENDERER);
+            strPtr = glGetString(X11Native.GL_RENDERER);
             if (strPtr == IntPtr.Zero)
                 return null;
 
             return Marshal.PtrToStringAnsi(strPtr);
+#endif
         }
         catch
         {
@@ -3014,6 +3417,14 @@ public sealed class WaylandWindow :
             slot.WlBuffer = buffer;
             slot.Busy = false;
 
+#if NET8_0_OR_GREATER
+            slot.Owner = this;
+            slot.SlotHandle = GCHandle.Alloc(slot, GCHandleType.Normal);
+            WaylandNative.wl_proxy_add_listener(
+                buffer,
+                NativeListenerTables.Instance.Buffer,
+                GCHandle.ToIntPtr(slot.SlotHandle));
+#else
             BufferReleaseDelegate releaseCallback = (_, _) =>
             {
                 slot.Busy = false;
@@ -3027,15 +3438,23 @@ public sealed class WaylandWindow :
             slot.ListenerTable = Marshal.AllocHGlobal(IntPtr.Size);
             Marshal.WriteIntPtr(slot.ListenerTable, 0, Marshal.GetFunctionPointerForDelegate<BufferReleaseDelegate>(releaseCallback));
             WaylandNative.wl_proxy_add_listener(buffer, slot.ListenerTable, IntPtr.Zero);
+#endif
             return true;
         }
         catch
         {
-            if (buffer != IntPtr.Zero)
-                try { WaylandNative.BufferDestroy(buffer); } catch { }
-            if (pool != IntPtr.Zero)
-                try { WaylandNative.ShmPoolDestroy(pool); } catch { }
-            WaylandNative.ReleaseShmBufferMemory(fd, mappedPtr, byteSize);
+            if (slot.WlBuffer != IntPtr.Zero || slot.WlPool != IntPtr.Zero || slot.Fd >= 0)
+            {
+                DestroyShmSlot(slot);
+            }
+            else
+            {
+                if (buffer != IntPtr.Zero)
+                    try { WaylandNative.BufferDestroy(buffer); } catch { }
+                if (pool != IntPtr.Zero)
+                    try { WaylandNative.ShmPoolDestroy(pool); } catch { }
+                WaylandNative.ReleaseShmBufferMemory(fd, mappedPtr, byteSize);
+            }
             return false;
         }
     }
@@ -3054,6 +3473,15 @@ public sealed class WaylandWindow :
             slot.WlPool = IntPtr.Zero;
         }
 
+#if NET8_0_OR_GREATER
+        if (slot.SlotHandle.IsAllocated)
+        {
+            slot.SlotHandle.Free();
+            slot.SlotHandle = default;
+        }
+
+        slot.Owner = null;
+#else
         if (slot.ListenerTable != IntPtr.Zero)
         {
             Marshal.FreeHGlobal(slot.ListenerTable);
@@ -3061,6 +3489,7 @@ public sealed class WaylandWindow :
         }
 
         slot.ReleaseDelegate = null;
+#endif
         WaylandNative.ReleaseShmBufferMemory(slot.Fd, slot.MappedPtr, slot.ByteSize);
         slot.Fd = -1;
         slot.MappedPtr = IntPtr.Zero;
@@ -3140,6 +3569,7 @@ public sealed class WaylandWindow :
 
     private sealed class WaylandXkbHelper : IDisposable
     {
+#if !NET8_0_OR_GREATER
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr XkbContextNewDelegate(int flags);
 
@@ -3176,8 +3606,20 @@ public sealed class WaylandWindow :
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int XkbStateModNameIsActiveDelegate(IntPtr state, IntPtr name, int type);
+#endif
 
         private readonly IntPtr _libHandle;
+#if NET8_0_OR_GREATER
+        private readonly IntPtr _contextUnrefProc;
+        private readonly IntPtr _keymapNewFromStringProc;
+        private readonly IntPtr _keymapUnrefProc;
+        private readonly IntPtr _stateNewProc;
+        private readonly IntPtr _stateUnrefProc;
+        private readonly IntPtr _stateUpdateMaskProc;
+        private readonly IntPtr _keyGetOneSymProc;
+        private readonly IntPtr _keyGetUtf8Proc;
+        private readonly IntPtr _modNameIsActiveProc;
+#else
         private readonly XkbContextUnrefDelegate _contextUnref;
         private readonly XkbKeymapNewFromStringDelegate _keymapNewFromString;
         private readonly XkbKeymapUnrefDelegate _keymapUnref;
@@ -3187,6 +3629,7 @@ public sealed class WaylandWindow :
         private readonly XkbStateKeyGetOneSymDelegate _keyGetOneSym;
         private readonly XkbStateKeyGetUtf8Delegate _keyGetUtf8;
         private readonly XkbStateModNameIsActiveDelegate? _modNameIsActive;
+#endif
         private readonly IntPtr _modShiftName;
         private readonly IntPtr _modCtrlName;
         private readonly IntPtr _modAltName;
@@ -3200,6 +3643,17 @@ public sealed class WaylandWindow :
         private WaylandXkbHelper(
             IntPtr libHandle,
             IntPtr context,
+#if NET8_0_OR_GREATER
+            IntPtr contextUnrefProc,
+            IntPtr keymapNewFromStringProc,
+            IntPtr keymapUnrefProc,
+            IntPtr stateNewProc,
+            IntPtr stateUnrefProc,
+            IntPtr stateUpdateMaskProc,
+            IntPtr keyGetOneSymProc,
+            IntPtr keyGetUtf8Proc,
+            IntPtr modNameIsActiveProc)
+#else
             XkbContextUnrefDelegate contextUnref,
             XkbKeymapNewFromStringDelegate keymapNewFromString,
             XkbKeymapUnrefDelegate keymapUnref,
@@ -3209,9 +3663,21 @@ public sealed class WaylandWindow :
             XkbStateKeyGetOneSymDelegate keyGetOneSym,
             XkbStateKeyGetUtf8Delegate keyGetUtf8,
             XkbStateModNameIsActiveDelegate? modNameIsActive)
+#endif
         {
             _libHandle = libHandle;
             _context = context;
+#if NET8_0_OR_GREATER
+            _contextUnrefProc = contextUnrefProc;
+            _keymapNewFromStringProc = keymapNewFromStringProc;
+            _keymapUnrefProc = keymapUnrefProc;
+            _stateNewProc = stateNewProc;
+            _stateUnrefProc = stateUnrefProc;
+            _stateUpdateMaskProc = stateUpdateMaskProc;
+            _keyGetOneSymProc = keyGetOneSymProc;
+            _keyGetUtf8Proc = keyGetUtf8Proc;
+            _modNameIsActiveProc = modNameIsActiveProc;
+#else
             _contextUnref = contextUnref;
             _keymapNewFromString = keymapNewFromString;
             _keymapUnref = keymapUnref;
@@ -3221,6 +3687,7 @@ public sealed class WaylandWindow :
             _keyGetOneSym = keyGetOneSym;
             _keyGetUtf8 = keyGetUtf8;
             _modNameIsActive = modNameIsActive;
+#endif
             _modShiftName = WaylandNative.AllocUtf8String("Shift");
             _modCtrlName = WaylandNative.AllocUtf8String("Control");
             _modAltName = WaylandNative.AllocUtf8String("Mod1");
@@ -3260,6 +3727,31 @@ public sealed class WaylandWindow :
                     return null;
                 }
 
+#if NET8_0_OR_GREATER
+                IntPtr ctx;
+                unsafe
+                {
+                    ctx = ((delegate* unmanaged[Cdecl]<int, IntPtr>)pCtxNew)(0);
+                }
+                if (ctx == IntPtr.Zero)
+                {
+                    X11Native.dlclose(lib);
+                    return null;
+                }
+
+                return new WaylandXkbHelper(
+                    lib,
+                    ctx,
+                    pCtxUnref,
+                    pKmNew,
+                    pKmUnref,
+                    pStNew,
+                    pStUnref,
+                    pStUpd,
+                    pSym,
+                    pUtf8,
+                    pModActive);
+#else
                 var ctxNew = Marshal.GetDelegateForFunctionPointer<XkbContextNewDelegate>(pCtxNew);
                 IntPtr ctx = ctxNew(0);
                 if (ctx == IntPtr.Zero)
@@ -3282,6 +3774,7 @@ public sealed class WaylandWindow :
                     pModActive != IntPtr.Zero
                         ? Marshal.GetDelegateForFunctionPointer<XkbStateModNameIsActiveDelegate>(pModActive)
                         : null);
+#endif
             }
             catch
             {
@@ -3296,6 +3789,33 @@ public sealed class WaylandWindow :
             if (_disposed || _context == IntPtr.Zero || mappedTextPtr == IntPtr.Zero)
                 return;
 
+#if NET8_0_OR_GREATER
+            unsafe
+            {
+                IntPtr nextKeymap = ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int, IntPtr>)_keymapNewFromStringProc)(
+                    _context,
+                    mappedTextPtr,
+                    XkbKeymapFormatTextV1,
+                    0);
+                if (nextKeymap == IntPtr.Zero)
+                    return;
+
+                IntPtr nextState = ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)_stateNewProc)(nextKeymap);
+                if (nextState == IntPtr.Zero)
+                {
+                    ((delegate* unmanaged[Cdecl]<IntPtr, void>)_keymapUnrefProc)(nextKeymap);
+                    return;
+                }
+
+                if (_state != IntPtr.Zero)
+                    ((delegate* unmanaged[Cdecl]<IntPtr, void>)_stateUnrefProc)(_state);
+                if (_keymap != IntPtr.Zero)
+                    ((delegate* unmanaged[Cdecl]<IntPtr, void>)_keymapUnrefProc)(_keymap);
+
+                _keymap = nextKeymap;
+                _state = nextState;
+            }
+#else
             IntPtr nextKeymap = _keymapNewFromString(_context, mappedTextPtr, XkbKeymapFormatTextV1, 0);
             if (nextKeymap == IntPtr.Zero)
                 return;
@@ -3314,17 +3834,44 @@ public sealed class WaylandWindow :
 
             _keymap = nextKeymap;
             _state = nextState;
+#endif
         }
 
         public void UpdateMask(uint depressed, uint latched, uint locked, uint group)
         {
             if (!_disposed && _state != IntPtr.Zero)
+            {
+#if NET8_0_OR_GREATER
+                unsafe
+                {
+                    ((delegate* unmanaged[Cdecl]<IntPtr, uint, uint, uint, uint, uint, uint, uint>)_stateUpdateMaskProc)(
+                        _state,
+                        depressed,
+                        latched,
+                        locked,
+                        0u,
+                        0u,
+                        group);
+                }
+#else
                 _stateUpdateMask(_state, depressed, latched, locked, 0u, 0u, group);
+#endif
+            }
         }
 
         public uint GetOneKeySym(uint xkbKeyCode)
         {
-            return (!_disposed && _state != IntPtr.Zero) ? _keyGetOneSym(_state, xkbKeyCode) : 0u;
+            if (_disposed || _state == IntPtr.Zero)
+                return 0u;
+
+#if NET8_0_OR_GREATER
+            unsafe
+            {
+                return ((delegate* unmanaged[Cdecl]<IntPtr, uint, uint>)_keyGetOneSymProc)(_state, xkbKeyCode);
+            }
+#else
+            return _keyGetOneSym(_state, xkbKeyCode);
+#endif
         }
 
         public unsafe string? GetUtf8String(uint xkbKeyCode)
@@ -3333,6 +3880,18 @@ public sealed class WaylandWindow :
                 return null;
 
             byte* stackBuf = stackalloc byte[64];
+#if NET8_0_OR_GREATER
+            int len = ((delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, UIntPtr, int>)_keyGetUtf8Proc)(
+                _state,
+                xkbKeyCode,
+                new IntPtr(stackBuf),
+                new UIntPtr(64u));
+            if (len <= 0)
+                return null;
+
+            int copyLen = Math.Min(len, 63);
+            return Encoding.UTF8.GetString(stackBuf, copyLen);
+#else
             int len = _keyGetUtf8(_state, xkbKeyCode, new IntPtr(stackBuf), new UIntPtr(64u));
             if (len <= 0)
                 return null;
@@ -3341,10 +3900,26 @@ public sealed class WaylandWindow :
             byte[] managed = new byte[copyLen];
             Marshal.Copy(new IntPtr(stackBuf), managed, 0, copyLen);
             return Encoding.UTF8.GetString(managed);
+#endif
         }
 
         public MacKeyModifiers QueryActiveModifiers()
         {
+#if NET8_0_OR_GREATER
+            if (_disposed || _state == IntPtr.Zero || _modNameIsActiveProc == IntPtr.Zero)
+                return MacKeyModifiers.None;
+
+            MacKeyModifiers mods = MacKeyModifiers.None;
+            unsafe
+            {
+                var modNameIsActive = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int>)_modNameIsActiveProc;
+                if (modNameIsActive(_state, _modShiftName, XkbStateModsEffective) > 0) mods |= MacKeyModifiers.Shift;
+                if (modNameIsActive(_state, _modCtrlName, XkbStateModsEffective) > 0) mods |= MacKeyModifiers.Control;
+                if (modNameIsActive(_state, _modAltName, XkbStateModsEffective) > 0) mods |= MacKeyModifiers.Alt;
+                if (modNameIsActive(_state, _modLogoName, XkbStateModsEffective) > 0) mods |= MacKeyModifiers.Meta;
+            }
+            return mods;
+#else
             if (_disposed || _state == IntPtr.Zero || _modNameIsActive == null)
                 return MacKeyModifiers.None;
 
@@ -3354,6 +3929,7 @@ public sealed class WaylandWindow :
             if (_modNameIsActive(_state, _modAltName, XkbStateModsEffective) > 0) mods |= MacKeyModifiers.Alt;
             if (_modNameIsActive(_state, _modLogoName, XkbStateModsEffective) > 0) mods |= MacKeyModifiers.Meta;
             return mods;
+#endif
         }
 
         public void Dispose()
@@ -3363,9 +3939,27 @@ public sealed class WaylandWindow :
 
             _disposed = true;
 
+#if NET8_0_OR_GREATER
+            if (_state != IntPtr.Zero)
+            {
+                try { unsafe { ((delegate* unmanaged[Cdecl]<IntPtr, void>)_stateUnrefProc)(_state); } } catch { }
+                _state = IntPtr.Zero;
+            }
+            if (_keymap != IntPtr.Zero)
+            {
+                try { unsafe { ((delegate* unmanaged[Cdecl]<IntPtr, void>)_keymapUnrefProc)(_keymap); } } catch { }
+                _keymap = IntPtr.Zero;
+            }
+            if (_context != IntPtr.Zero)
+            {
+                try { unsafe { ((delegate* unmanaged[Cdecl]<IntPtr, void>)_contextUnrefProc)(_context); } } catch { }
+                _context = IntPtr.Zero;
+            }
+#else
             if (_state != IntPtr.Zero) { try { _stateUnref(_state); } catch { } _state = IntPtr.Zero; }
             if (_keymap != IntPtr.Zero) { try { _keymapUnref(_keymap); } catch { } _keymap = IntPtr.Zero; }
             if (_context != IntPtr.Zero) { try { _contextUnref(_context); } catch { } _context = IntPtr.Zero; }
+#endif
 
             if (_modShiftName != IntPtr.Zero) Marshal.FreeHGlobal(_modShiftName);
             if (_modCtrlName != IntPtr.Zero) Marshal.FreeHGlobal(_modCtrlName);

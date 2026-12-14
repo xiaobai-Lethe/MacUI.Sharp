@@ -1,4 +1,6 @@
+#if !NET8_0_OR_GREATER
 using System.Runtime.InteropServices;
+#endif
 using MacUI.Sharp.Platform;
 
 namespace MacUI.Sharp.Linux;
@@ -35,8 +37,10 @@ public sealed class LinuxVulkanDiagnostics
 /// </summary>
 public static class X11VulkanProbe
 {
+#if !NET8_0_OR_GREATER
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int VkEnumerateInstanceVersionDelegate(out uint apiVersion);
+#endif
 
     /// <summary>
     /// Probes whether <c>libvulkan.so.1</c> is installed and queries its Vulkan loader API version
@@ -94,8 +98,17 @@ public static class X11VulkanProbe
                     description: $"Vulkan 1.0 loader present (libvulkan.so.1; {surfaceSummary})");
             }
 
+            int vkResult;
+            uint apiVersion = 0;
+#if NET8_0_OR_GREATER
+            unsafe
+            {
+                vkResult = ((delegate* unmanaged[Cdecl]<uint*, int>)sym)(&apiVersion);
+            }
+#else
             var enumerate = Marshal.GetDelegateForFunctionPointer<VkEnumerateInstanceVersionDelegate>(sym);
-            int vkResult = enumerate(out uint apiVersion);
+            vkResult = enumerate(out apiVersion);
+#endif
             if (vkResult != 0)
             {
                 return new LinuxVulkanDiagnostics(

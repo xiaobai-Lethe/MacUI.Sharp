@@ -4,6 +4,40 @@
 
 ---
 
+## [V0.5-RC4] (0.5.0-rc.4) — 2026-12-15
+
+**MacUI.Sharp** V0.5 系列最终冻结候选版（对应 NuGet 包版本 `0.5.0-rc.4` / Series 0.5 Freeze — Real NativeAOT & Trimming CI Gates, Unified `MacUI.Sharp.Desktop` Onboarding, Interop Hardening & Docs Refresh）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）补齐真实的 `PublishAot=true` 与 `PublishTrimmed=true` 原生发布冒烟工程和双平台 CI 门禁，将官方 `dotnet new` 项目模板与 Studio Demo 全面升级为一键安装 `MacUI.Sharp.Desktop` 与 `MacDesktopApp.Create()` 启动入口，深度加固 Win32 与 Linux 原生后端的 NativeAOT 互操作兼容性，升级 Windows Demo 为无控制台黑框 `WinExe` 启动并新增 `--wayland` 命令行体验参数，修复 Demo 演示包重复打包 `NUGET_README.md` 的问题，并完成全站中英文文档刷新与 VitePress 死链保护门禁。
+
+### 真实 NativeAOT 与裁剪端到端验证及 CI 门禁（Real NativeAOT / Trimming Smoke & CI Gates）
+- **真实 `PublishAot=true` 与 `PublishTrimmed=true` 冒烟验证项目**：
+  - 新增专用 NativeAOT 与全量裁剪冒烟验证工程，覆盖 `MacUI.Sharp` 核心布局与控件树、Skia 渲染API 以及 `MacUI.Sharp.Desktop` 平台引导链路的真实原生二进制发布与运行验证，使 NativeAOT 与裁剪兼容从静态分析跃升为可重复执行的真实产物验证；
+- **Windows / Linux 双平台 CI 门禁接入**：
+  - 在 GitHub Actions Windows 与 Linux 流水线中接入真实 `PublishAot=true` 与 `PublishTrimmed=true` 发布及执行门禁，持续拦截反射、动态代码生成、不安全封送与裁剪告警回归。
+
+### Win32 与 Linux 平台后端 NativeAOT 互操作加固（Win32 & Linux NativeAOT Interop Hardening）
+- **Windows（Win32）与 Linux（X11 / 原生 Wayland）原生互操作硬化**：
+  - 全面审计并加固 `MacUI.Sharp.Win32` 与 `MacUI.Sharp.Linux` 中的底层 P/Invoke、结构体封送、函数指针/回调生命周期及 COM / X11 / 原生 Wayland 互操作路径，在 `.NET 8`–`.NET 11` 严格满足 `IsAotCompatible` 与 `IsTrimmable` 零警告原生发布要求，同时完整保持 `.NET Framework 4.8`（`net48`）兼容。
+
+### 一键桌面聚合包体验、模板、Demo 与打包修复（`MacUI.Sharp.Desktop`, Templates, Demo & Packaging）
+- **官方模板与 Studio Demo 全面升级至 `MacUI.Sharp.Desktop` + `MacDesktopApp.Create()`**：
+  - 官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）及 Studio Demo 全面采用一键安装聚合包 `MacUI.Sharp.Desktop` 与统一的 `MacDesktopApp.Create()` 启动入口，消除多包引用与重复平台引导样板代码；
+- **Demo `WinExe` 零控制台启动与 `--wayland` 命令行参数**：
+  - 将 Windows 端 `MacUI.Sharp.Demo` 升级为 `WinExe` 桌面子系统输出，双击直接以纯净原生桌面窗体启动而不再闪现黑色控制台窗口，同时保留 `--help` 与离屏 `--screenshot` 等 CLI 参数能力；
+  - 为 Studio Demo 新增 `--wayland` 命令行选项，方便在 Linux Wayland 桌面会话中显式切换并验证原生 Wayland 后端与 Skia 渲染API 表现；
+- **修复 Demo 演示包重复打包 `NUGET_README.md`**：
+  - 修复 `samples/MacUI.Sharp.Demo.Package/MacUI.Sharp.Demo.Package.csproj` 继承根级 `Directory.Build.props` 时同时打入 `NUGET_README.md` 与 `DEMO_PACKAGE_README.md` 的问题，确保各 .NET 版本 Demo NuGet 包仅打包专属 `DEMO_PACKAGE_README.md`。
+
+### 全站文档刷新与 VitePress 死链门禁（Documentation Refresh & VitePress Dead-Link Guard）
+- **双语文档全量同步**：
+  - 围绕 V0.5 冻结 API 全面刷新仓库说明、NuGet 展示文档及 VitePress 文档站点，统一呈现 `MacUI.Sharp.Desktop` 一键安装、`MacDesktopApp.Create()` 起步方式、Skia 渲染API、Windows（Win32）与 Linux（X11 / 原生 Wayland）双平台特性及 NativeAOT / 裁剪发布说明；
+- **VitePress 死链保护门禁**：
+  - 强化文档构建流水线的 VitePress 死链检测门禁，杜绝失效相对路径、缺失页面与过期锚点进入发布站点。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本与官方 `dotnet new` 项目模板包引用更新至 `0.5.0-rc.4`。
+
+---
+
 ## [V0.5-RC3] (0.5.0-rc.3) — 2026-12-15
 
 **MacUI.Sharp** V0.5 架构深度治理、渲染API 质量与多屏稳定性候选版（对应 NuGet 包版本 `0.5.0-rc.3` / Architecture, Rendering API, Layout, Lifecycle, Threading & Win32 Multi-Monitor Release）：全面统一全部 26 个容器的坐标变换与命中测试体系，将 `MacScrollViewer` 升级为零重排画布平移顺滑滚动与离屏脏矩形裁剪，根治 `MacWindowRoot` 视觉树卸载泄漏并提升 `FeedbackOverlay` 至顶层，修复 Skia 渲染API 背景模糊局部重绘/软件玻璃渐变/HiDPI 颗粒纹理/SaveLayer LCD 次像素缺陷，并强化 `MacConfig` 线程安全、MVVM 跨线程绑定调度、Win32 多显示器最大化与独立浮层 DPI/TopMost 表现以及无障碍与本地化细节。

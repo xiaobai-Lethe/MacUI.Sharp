@@ -1,105 +1,251 @@
-# V0.2 平台能力、引擎升级与项目脚手架
+# 桌面平台能力、NativeAOT 与项目脚手架
 
-本文介绍 **MacUI.Sharp** 自 `V0.2-RC` 引入并在 **`V0.5-RC`** 持续演进的 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 桌面原生能力、图形渲染API升级、无障碍访问、轻量 MVVM 绑定以及官方 `dotnet new` 项目脚手架模板。
+本文全面介绍 **MacUI.Sharp（V0.5-RC4 / `0.5.0-rc.4`）** 面向 **Windows（Win32）** 与 **Linux（X11 + 原生 Wayland）** 的桌面原生能力、一键安装聚合包与 NativeAOT / 裁剪部署链路、多屏与 OS 顶层浮层窗口、富格式剪贴板与双向拖放、图形渲染API升级、无障碍访问、轻量 MVVM 绑定以及官方 `dotnet new` 项目脚手架模板（含 `--aot` 选项）。
 
-所有示例均同时兼容 **`.NET Framework 4.8`** 与 **`.NET 8 / 9 / 10 / 11`**，并可在无头自动化测试环境中安全运行。
+> 所有核心 API 均同时兼容 **`.NET Framework 4.8`** 与 **`.NET 8 / 9 / 10 / 11`**，并可在无头自动化测试环境中安全运行；NativeAOT 与 IL 裁剪支持适用于 **`.NET 8–11`**。
 
 ---
 
 ## 目录
 
-1. [原生文件选择器与文件拖放](#_1-原生文件选择器与文件拖放)
-2. [多窗口管理与关闭拦截](#_2-多窗口管理与关闭拦截)
-3. [窗口图标、任务栏进度、系统材质与主题跟随](#_3-窗口图标、任务栏进度、系统材质与主题跟随)
-4. [原生子控件嵌入（WebView2 / VLC）](#_4-原生子控件嵌入-webview2-vlc)
-5. [窗口快捷键管理](#_5-窗口快捷键管理)
-6. [脏矩形局部重绘](#_6-脏矩形局部重绘)
-7. [HarfBuzz 排版、多帧动图与彩色 SVG](#_7-harfbuzz-排版、多帧动图与彩色-svg)
-8. [无障碍访问（UIA / AT-SPI2）](#_8-无障碍访问-uia-at-spi2)
-9. [Linux 原生 Wayland 可选启用](#_9-linux-原生-wayland-可选启用)
-10. [零样板 MVVM 绑定（MacBindableObject）](#_10-零样板-mvvm-绑定-macbindableobject)
-11. [官方项目脚手架模板（dotnet new）](#_11-官方项目脚手架模板-dotnet-new)
+1. [一键桌面包与 NativeAOT / 裁剪部署](#_1-一键桌面包与-nativeaot-裁剪部署)
+2. [多显示器发现与高级窗口控制](#_2-多显示器发现与高级窗口控制)
+3. [OS 顶层浮层弹窗窗口](#_3-os-顶层浮层弹窗窗口)
+4. [富格式剪贴板与双向拖放](#_4-富格式剪贴板与双向拖放)
+5. [原生文件选择器、多窗口管理与关闭拦截](#_5-原生文件选择器、多窗口管理与关闭拦截)
+6. [窗口外观集成、原生子控件嵌入与快捷键](#_6-窗口外观集成、原生子控件嵌入与快捷键)
+7. [Linux 原生 Wayland 与 X11 双后端](#_7-linux-原生-wayland-与-x11-双后端)
+8. [图形渲染API升级、局部重绘与无障碍访问](#_8-图形渲染api升级、局部重绘与无障碍访问)
+9. [零样板 MVVM 绑定与异步校验](#_9-零样板-mvvm-绑定与异步校验)
+10. [官方项目脚手架模板与 NativeAOT 选项](#_10-官方项目脚手架模板与-nativeaot-选项)
 
 ---
 
-## 1. 原生文件选择器与文件拖放
+## 1. 一键桌面包与 NativeAOT / 裁剪部署
 
-### 1.1 系统原生文件 / 目录选择器（`MacFileDialog`）
+### 1.1 `MacUI.Sharp.Desktop` 一键安装与 `MacDesktopApp.Create()`
 
-`Win32PlatformHost` 与 `LinuxPlatformHost` 启动时会自动向 `MacFileDialog` 注册各自的系统对话框实现：
-- **Windows**：文件选择调用 `comdlg32.dll`（`GetOpenFileNameW` / `GetSaveFileNameW`），目录选择采用现代 Vista+ COM `IFileOpenDialog`（`FOS_PICKFOLDERS`），并在 MTA 线程调用时自动封送至专用 STA 线程防死锁。
-- **Linux**：优先接入现代桌面的 **XDG Desktop Portal** 原生文件选择器，在无 Portal 环境下自动探测并优雅回退至 `zenity` 或 `kdialog`（无 shell 拼接风险）。
+自 `V0.5` 起，桌面应用不再需要分别手动安装 4 个底层 NuGet 包。只需安装聚合包 **`MacUI.Sharp.Desktop`**，即可一次性引入 `MacUI.Sharp` 核心框架、`MacUI.Sharp.Skia` 渲染API以及 `MacUI.Sharp.Win32` / `MacUI.Sharp.Linux` 原生平台后端：
 
-业务代码只需通过统一的 `MacFileDialog` 静态入口调用：
+```bash
+dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4
+```
+
+应用入口推荐使用 **`MacDesktopApp.Create()`**（或在现有 `MacAppBuilder` 上链式调用 `.UseDesktopPlatform()`）：
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Desktop;
+using MacUI.Sharp.Theme;
+
+MacDesktopApp.Create()
+    .UseTitle("MacUI.Sharp Studio", "V0.5-RC4 · Windows & Linux")
+    .UseSize(1080, 700, minWidth: 720, minHeight: 480)
+    .UseTheme(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue)
+    .UseContent(root => new MacLabel($"当前渲染后端：{root.ActiveBackendLabel}"))
+    .Run();
+```
+
+底层机制：
+- **零反射平台引导**：`MacDesktopApp` 通过 `MacPlatformRegistry` 与 `.NET 8+` `[ModuleInitializer]` 静态注册当前操作系统的平台宿主工厂，完全不依赖运行时反射探测程序集；
+- **对端后端自动裁除**：在 `.NET 8–11` 上通过直接判断 `OperatingSystem.IsWindows()` / `OperatingSystem.IsLinux()`，ILLink 与 NativeAOT 在发布 `win-x64` 时会自动裁剪掉 Linux 后端代码，发布 `linux-x64` 时自动裁剪掉 Win32 后端代码；
+- **`.NET Framework 4.8` 同步兼容**：在 `net48` 上同样直接调用 `MacDesktopApp.Create()` 即可按运行平台绑定宿主。
+
+### 1.2 NativeAOT (`PublishAot`) 与 IL 裁剪 (`PublishTrimmed`)
+
+`V0.5-RC4` 全仓核心库与桌面平台后端均标记 `IsTrimmable=true`、`IsAotCompatible=true`，Win32 互操作（含 OLE 拖放、文件对话框、任务栏进度、UIA）与 Linux 互操作（X11 / 原生 Wayland）均消除 `[ComImport]` 与动态反射，并已在 Windows 与 Linux 双平台 CI 中接入真实 `PublishAot=true` 和 `PublishTrimmed=true` 发布冒烟门禁。
+
+在 `.NET 8–11` 项目的 `.csproj` 中启用 NativeAOT 或自包含裁剪：
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.5.0-rc.4" />
+  </ItemGroup>
+</Project>
+```
+
+发布原生可执行文件：
+
+```bash
+# Windows x64 NativeAOT 发布（需已安装 Visual Studio C++ 桌面构建工具）
+dotnet publish -c Release -r win-x64
+
+# Linux x64 NativeAOT 发布（需已安装 clang / zlib 开发包）
+dotnet publish -c Release -r linux-x64
+
+# 若仅需裁剪发布而非 NativeAOT，可将 <PublishAot> 替换为：
+# dotnet publish -c Release -r win-x64 --self-contained true -p:PublishTrimmed=true
+```
+
+---
+
+## 2. 多显示器发现与高级窗口控制
+
+### 2.1 多显示器查询（`MacScreen` 与 `MacScreenInfo`）
+
+`Win32PlatformHost`（`Win32ScreenProvider`）与 `LinuxPlatformHost`（`X11ScreenProvider`）启动时会自动向 **`MacScreen`** 注册原生多屏提供程序，可实时枚举所有物理显示器及其工作区、DPI 缩放与刷新率；在无头测试环境中自动返回 `1920×1080 @ 60Hz` 安全兜底描述。
 
 ```csharp
 using MacUI.Sharp.Abstractions;
-using MacUI.Sharp.Facades;
+using MacUI.Sharp.Primitives;
 
-// 1. 打开单个文件
-var filters = new[]
+foreach (MacScreenInfo screen in MacScreen.AllScreens)
 {
-    new MacFileDialogFilter("图片文件", "png", "jpg", "jpeg", "gif", "webp", "svg"),
-    new MacFileDialogFilter("所有文件", "*")
-};
-
-MacFileDialogResult openResult = MacFileDialog.OpenFile(
-    title: "选择要导入的图片",
-    filters: filters);
-
-if (openResult.Confirmed && openResult.FirstPath != null)
-{
-    MacMessage.Success($"已选择：{openResult.FirstPath}");
+    Console.WriteLine(
+        $"{screen.DeviceName} | 主屏={screen.IsPrimary} | " +
+        $"物理边界={screen.Bounds.Width}x{screen.Bounds.Height} | " +
+        $"逻辑尺寸={screen.LogicalSize.Width:0}x{screen.LogicalSize.Height:0} | " +
+        $"DPI={screen.DpiScale:0.00}x | {screen.RefreshRateHz}Hz");
 }
 
-// 2. 多选文件
-MacFileDialogResult multiResult = MacFileDialog.OpenFiles(new MacOpenFileOptions
-{
-    Title = "批量导入文档",
-    AllowMultiple = true,
-    Filters = new[] { new MacFileDialogFilter("Markdown 文档", "md", "txt") }
-});
-
-// 3. 保存文件
-MacFileDialogResult saveResult = MacFileDialog.SaveFile(
-    title: "导出报表",
-    suggestedFileName: "summary-2026.json",
-    filters: new[] { new MacFileDialogFilter("JSON 文件", "json") },
-    defaultExtension: "json");
-
-// 4. 选择文件夹
-MacFileDialogResult folderResult = MacFileDialog.OpenFolder("选择工作区目录");
+// 查询当前窗口或指定屏幕坐标所在的显示器
+MacScreenInfo current = MacScreen.FromWindow(root.AttachedWindow);
+MacScreenInfo atPoint = MacScreen.FromPoint(new MacPoint(100f, 100f));
 ```
 
-同时还提供 `OpenFileAsync`、`SaveFileAsync` 与 `OpenFolderAsync` 异步包装；在单元测试中可通过 `MacFileDialog.RegisterProvider(mockProvider)` 注入模拟实现。
+### 2.2 高级窗口控制（`IAdvancedWindowCapability`）
 
-### 1.2 操作系统文件拖放（`FilesDropped`）
-
-从 Windows 资源管理器或 Linux 文件管理器直接拖入一个或多个文件到窗口（或从应用内向外部/控件间拖出）时：
-- **Windows** 支持 NativeAOT 兼容的 OLE `IDropTarget` / `DoDragDrop` 双向拖放并兼容 `WM_DROPFILES`；
-- **Linux** 通过 X11 实时 `XDND` 协议支持双向拖放与 `text/uri-list`（RFC 8089 `file://` URI）解码；
-- **应用内拖拽与富格式剪贴板**：`V0.5-RC` 新增 **`MacDragDropManager`** 应用内拖拽引擎与 **`IRichClipboard`**（支持图片、HTML 片段与文件列表读写）。
-
-拖放事件会先命中鼠标位置下的目标控件，沿视觉树向上调用 `MacElement.OnFilesDropped(MacFileDropEventArgs)`（设置 `e.Handled = true` 可阻止继续冒泡），随后触发窗口级 `root.FilesDropped`：
+桌面原生窗口（Win32、`X11Window` 与 `WaylandWindow`）实现了 **`IAdvancedWindowCapability`**，支持窗口几何定位、无边框真全屏、置顶、任务栏显隐、透明度、鼠标点击穿透以及最小化/最大化按钮约束：
 
 ```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Primitives;
+
+if (root.AttachedWindow is IAdvancedWindowCapability adv)
+{
+    adv.Position = new MacPoint(120f, 80f);
+    adv.Resize(1120, 720);
+    adv.TopMost = true;
+    adv.WindowOpacity = 0.96f;
+    adv.CanMinimize = true;
+    adv.CanMaximize = true;
+    adv.SetFullscreen(true);  // 切换无边框显示器全屏（也可通过 root.SetFullscreen(true)）
+}
+```
+
+---
+
+## 3. OS 顶层浮层弹窗窗口
+
+传统自绘框架中的右键菜单、下拉列表与 Tooltip 一旦超出主窗口客户区就会被生硬裁切。MacUI.Sharp 通过 **`IOsPopupWindow`** 与 **`IOsPopupHostCapability`** 打通了跨窗体 OS 顶层浮层窗口：
+
+- **Windows（`Win32OsPopupWindow`）**：基于 `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED` 分层无边框窗口，使用 Skia 预乘 Alpha BGRA 位图通过 `UpdateLayeredWindow`（`ULW_ALPHA`）合成，支持真正超出主窗边界的圆角毛玻璃与柔和投影，且不抢夺主窗焦点；
+- **Linux X11（`X11OsPopupWindow`）**：基于 32-bit ARGB `override_redirect` 顶层浮层窗口，软件光栅化预乘 BGRA 并自动抑制次像素彩边，完整路由指针与滚轮输入；
+- **自动溢出升级与显式开启**：当非模态浮层超出主窗口边界时，`MacPopupLayer` 会自动将其托管到 OS 顶层浮层窗口；也可通过 `MacPopupOptions` 显式指定始终使用 OS 顶层浮层：
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Overlay;
+using MacUI.Sharp.Primitives;
+
+var popupCard = new MacCard("独立 OS 浮层", "可自然延伸至主窗口边界之外")
+{
+    Content = new MacLabel("支持透明圆角、柔光阴影与 Esc / 外部点击关闭。")
+}.WithSize(280f, 120f);
+
+MacPopupEntry entry = root.PopupLayer.Open(
+    popupCard,
+    anchor: triggerButton.Bounds,
+    options: new MacPopupOptions
+    {
+        Placement = MacPopupPlacement.BottomStart,
+        Offset = 6f,
+        LightDismiss = true,
+        CloseOnEscape = true,
+        UseNativeTopLevelWindow = true
+    });
+```
+
+---
+
+## 4. 富格式剪贴板与双向拖放
+
+### 4.1 富格式剪贴板（`IRichClipboard` 与 `MacDataObject`）
+
+`IRichClipboard` 继承自 `IMacClipboard`，在保持纯文本完全向后兼容的基础上，原生支持 **HTML 片段、图片（`MacImageSource`）、文件列表与自定义格式**：
+- **Windows（`Win32Clipboard`）**：读写 `CF_UNICODETEXT`、`HTML Format`（CF_HTML）、`Rich Text Format`、`PNG` + `CF_DIB`/`CF_DIBV5` 与 `CF_HDROP`，内置瞬态剪贴板锁重试机制；
+- **Linux X11（`X11Clipboard`）**：基于 ICCCM `CLIPBOARD` 选区所有权与 `TARGETS` 协商，支持 `text/plain`、`text/html`、`image/png`、`text/uri-list` / `x-special/gnome-copied-files`，并支持大载荷 ICCCM `INCR` 分片传输；
+- **无头兜底（`InMemoryClipboard`）**：同样实现 `IRichClipboard`，可在单元测试中直接验证富媒体剪贴板读写。
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Primitives;
+
+if (root.Clipboard is IRichClipboard rich)
+{
+    // 1. 写入 HTML（附带纯文本回退）
+    rich.SetHtml("<b>MacUI.Sharp</b> <i>V0.5-RC4</i>", plainTextFallback: "MacUI.Sharp V0.5-RC4");
+
+    // 2. 写入或读取位图与文件列表
+    if (rich.ContainsImage())
+    {
+        MacImageSource? pastedImg = rich.GetImage();
+    }
+
+    rich.SetFiles(new[] { @"C:\Exports\report.png" });
+}
+```
+
+### 4.2 Win32 OLE 与 Linux Xdnd 跨进程双向拖放 + 应用内拖拽
+
+MacUI.Sharp 统一了 **外部 OS 拖入、向外部 OS 拖出** 以及 **应用内控件间拖拽**：
+- **Windows（`Win32OleDragDrop`）**：零 `[ComImport]`、NativeAOT 安全的手工 COM vtable 实现，入站通过 `RegisterDragDrop` / `IDropTarget` 提供实时拖拽悬停反馈，出站通过 `DoDragDrop` / `IDropSource` / `IDataObject` 向资源管理器或其他桌面应用拖出文本、HTML 与文件，同时向下兼容 `WM_DROPFILES`；
+- **Linux X11（Xdnd）**：实现 X11 `Xdnd` 协议双向拖放，实时协商 `XdndPosition` / `XdndStatus` / `XdndDrop` 并解码 RFC 8089 `text/uri-list`；
+- **应用内拖拽协调（`MacDragDrop` / `MacDragDropManager`）**：内置指针移动阈值触发、实时 `AllowDrop` 目标命中测试与半透明 Liquid Glass 拖拽预览胶囊。
+
+接收拖放（兼容外部文件与任意 `MacDataObject`）：
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Facades;
+using MacUI.Sharp.Input;
+
+// 1. 窗口级快速监听外部拖入文件
 root.FilesDropped += e =>
 {
-    if (e.Files.Count == 0)
-        return;
-
-    MacMessage.Info($"拖入了 {e.Files.Count} 个文件：{e.Files[0]}");
+    if (e.Files.Count > 0)
+        MacMessage.Info($"拖入了 {e.Files.Count} 个文件：{e.Files[0]}");
 };
+
+// 2. 发起应用内或跨进程 OS 拖拽（设置 useOsDrag: true 委托给 Win32 OLE / X11 Xdnd）
+MacDataObject payload = MacDataObject.FromText("https://xiaobai-lethe.github.io/MacUI.Sharp/");
+MacDragDropEffects effect = MacDragDrop.DoDragDrop(
+    source: dragChip,
+    data: payload,
+    allowedEffects: MacDragDropEffects.Copy,
+    previewLabel: "文档链接",
+    useOsDrag: true);
 ```
 
-如果自定义控件需要单独接收文件，只需重写 `OnFilesDropped`：
+自定义控件只需设置 `AllowDrop = true` 并重写 `OnDragOver` / `OnDrop`（或简化的 `OnFilesDropped`）：
 
 ```csharp
-protected override void OnFilesDropped(MacFileDropEventArgs e)
+protected override void OnDragOver(MacDragEventArgs e)
 {
-    if (e.Files.Count > 0)
+    if (e.Data.Files != null || e.Data.Text != null)
     {
-        LoadFile(e.Files[0]);
+        e.Effects = MacDragDropEffects.Copy;
+        e.Handled = true;
+    }
+}
+
+protected override void OnDrop(MacDragEventArgs e)
+{
+    if (e.Data.Files is { Count: > 0 } files)
+    {
+        LoadFile(files[0]);
+        e.Effects = MacDragDropEffects.Copy;
         e.Handled = true;
     }
 }
@@ -107,22 +253,49 @@ protected override void OnFilesDropped(MacFileDropEventArgs e)
 
 ---
 
-## 2. 多窗口管理与关闭拦截
+## 5. 原生文件选择器、多窗口管理与关闭拦截
 
-### 2.1 多窗口与模态子窗口（`MacWindowManager`）
+### 5.1 系统原生文件 / 目录选择器（`MacFileDialog`）
 
-通过 `MacApp.Create().Run()` 启动应用后，`MacWindowManager` 会自动绑定当前平台宿主。之后你可以在任意按钮或命令里打开独立工具窗口或居中模态对话框，所有受管窗口都会：
-- 自动同步 `MacConfig` 的深浅色、经典/液态玻璃风格、强调色、语言与窗口背景材质；
-- 在获得焦点时自动切换 `MacUIContext`，让 `MacMessage` / `MacNotification` / `MacModal` 始终显示在当前激活窗口；
-- 在窗口关闭时自动释放配置订阅与底层窗口资源。
+`Win32PlatformHost` 与 `LinuxPlatformHost` 启动时会自动向 `MacFileDialog` 注册各自的系统对话框实现：
+- **Windows**：文件选择调用 `comdlg32.dll`（`GetOpenFileNameW` / `GetSaveFileNameW`），目录选择采用现代 Vista+ COM `IFileOpenDialog`（`FOS_PICKFOLDERS`），并在 MTA 线程调用时自动封送至专用 STA 线程防死锁；
+- **Linux**：优先接入现代桌面的 **XDG Desktop Portal** 原生文件选择器，在无 Portal 环境下自动探测并回退至 `zenity` 或 `kdialog`（无 shell 拼接风险）。
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Facades;
+
+MacFileDialogResult openResult = MacFileDialog.OpenFile(
+    title: "选择要导入的图片",
+    filters: new[]
+    {
+        new MacFileDialogFilter("图片文件", "png", "jpg", "jpeg", "gif", "webp", "svg"),
+        new MacFileDialogFilter("所有文件", "*")
+    });
+
+if (openResult.Confirmed && openResult.FirstPath != null)
+    MacMessage.Success($"已选择：{openResult.FirstPath}");
+
+MacFileDialogResult saveResult = MacFileDialog.SaveFile(
+    title: "导出报表",
+    suggestedFileName: "summary-2026.json",
+    filters: new[] { new MacFileDialogFilter("JSON 文件", "json") },
+    defaultExtension: "json");
+
+MacFileDialogResult folderResult = MacFileDialog.OpenFolder("选择工作区目录");
+```
+
+同时提供 `OpenFileAsync`、`SaveFileAsync` 与 `OpenFolderAsync` 异步包装；在单元测试中可通过 `MacFileDialog.RegisterProvider(mockProvider)` 注入模拟实现。
+
+### 5.2 多窗口与模态子窗口（`MacWindowManager`）
+
+通过 `MacDesktopApp.Create().Run()` 启动后，`MacWindowManager` 自动绑定当前平台宿主。打开的独立工具窗口或居中模态对话框都会自动同步 `MacConfig` 的深浅色、经典/液态玻璃风格、强调色、语言与窗口材质，并在激活时自动切换 `MacUIContext`：
 
 ```csharp
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Facades;
-using MacUI.Sharp.Layout;
 
-// 打开可调整大小的独立工具子窗口
 MacManagedWindow inspector = MacWindowManager.Open(
     new MacWindowOptions
     {
@@ -139,28 +312,22 @@ MacManagedWindow inspector = MacWindowManager.Open(
     }.WithMargin(18f),
     owner: mainRoot);
 
-// 打开固定尺寸的模态对话框窗口
 MacWindowManager.OpenDialog(
     title: "偏好设置",
     contentFactory: dialogRoot => BuildPreferencesView(dialogRoot),
     width: 520,
     height: 380,
     owner: mainRoot);
-
-// 查询全部打开的受管窗口，或一键关闭全部子窗口
-int openCount = MacWindowManager.Windows.Count;
 ```
 
-> `V0.5-RC` 进一步扩展了窗口与多屏能力：通过 **`IAdvancedWindowCapability`** 可控制窗口位置、无边框真全屏、置顶（Topmost）、透明度（Opacity）、点击穿透及最小/最大尺寸限制；通过 **`MacScreen`** 可枚举多显示器边界、工作区、DPI 与刷新率；通过 **`IOsPopupWindow`** 支持跨窗体独立 OS 顶层浮层弹窗，不再受主窗边界裁切。
+### 5.3 可取消窗口关闭拦截（`Closing`）
 
-### 2.2 可取消窗口关闭拦截（`Closing`）
-
-无论是点击左上角红色关闭按钮、按 `Alt+F4`，还是代码调用 `Close()`，关闭前都会先触发 `Closing` 事件。将 `e.Cancel = true` 即可拦截关闭并提示保存：
+点击红色关闭按钮、`Alt+F4` 或代码调用 `Close()` 之前均会先触发 `Closing` 事件，将 `e.Cancel = true` 即可拦截并弹出保存确认：
 
 ```csharp
 bool hasUnsavedChanges = true;
 
-MacApp.Create()
+MacDesktopApp.Create()
     .UseTitle("文档编辑器")
     .OnClosing(e =>
     {
@@ -181,88 +348,61 @@ MacApp.Create()
     .Run();
 ```
 
-也可以直接订阅 `root.Closing += e => { ... }`。
-
 ---
 
-## 3. 窗口图标、任务栏进度、系统材质与主题跟随
+## 6. 窗口外观集成、原生子控件嵌入与快捷键
 
-V0.2 为 `MacWindowRoot`、`MacAppBuilder` 与 `MacConfig` 补齐了一组常用的系统级窗口外观集成 API：
+### 6.1 窗口图标、任务栏进度、系统材质与主题跟随
 
 ```csharp
 using MacUI.Sharp.Abstractions;
-using MacUI.Sharp.Facades;
+using MacUI.Sharp.Desktop;
 using MacUI.Sharp.Primitives;
-using MacUI.Sharp.Theme;
 
 MacImageSource appIcon = MacImageSource.FromFile("assets/icon.png");
 
-MacApp.Create()
+MacDesktopApp.Create()
     .UseTitle("MacUI.Sharp Studio")
-    .UseIcon(appIcon)                           // 设置任务栏与窗口图标
-    .UseBackdrop(MacWindowBackdropType.Mica)    // Windows 11 Mica / Acrylic / Tabbed，Linux KDE Blur
+    .UseIcon(appIcon)                           // Windows HICON / Linux EWMH _NET_WM_ICON
+    .UseBackdrop(MacWindowBackdropType.Mica)    // Windows 11 Mica / MicaAlt / Acrylic / Tabbed，Linux KDE Blur
     .FollowSystemTheme(true)                    // 自动跟随系统浅色 / 深色外观
     .UseContent(root => BuildMainView(root))
     .Run();
 ```
 
-### 3.1 运行时动态控制
+运行时可随时调用 `root.SetWindowIcon(icon)`、`root.SetBackdrop(...)` 与 `root.SetTaskbarProgress(state, progress)`（Windows 通过 `ITaskbarList3` 显示 `Normal` / `Indeterminate` / `Paused` / `Error` / `None` 任务栏进度）。开启 `MacConfig.FollowSystemTheme = true` 后，Windows 监听注册表 `AppsUseLightTheme`，Linux 监听 XDG Desktop Portal / `gsettings` / `GTK_THEME`。
 
-- **窗口图标**：`root.SetWindowIcon(icon)`（Windows 写入大/小 `HICON`，Linux 写入 EWMH `_NET_WM_ICON`）。
-- **任务栏进度条**：`root.SetTaskbarProgress(state, progress)`，Windows 通过 `ITaskbarList3` 显示进度条状态：
-  ```csharp
-  root.SetTaskbarProgress(MacTaskbarProgressState.Normal, 0.65);        // 65% 绿色进度
-  root.SetTaskbarProgress(MacTaskbarProgressState.Indeterminate);       // 不确定进度动画
-  root.SetTaskbarProgress(MacTaskbarProgressState.Paused, 0.65);        // 暂停（黄色）
-  root.SetTaskbarProgress(MacTaskbarProgressState.Error, 0.65);         // 失败（红色）
-  root.SetTaskbarProgress(MacTaskbarProgressState.None);                // 清除任务栏进度
-  ```
-- **窗口背景材质**：支持 `None`、`Mica`、`MicaAlt`、`Acrylic` 与 `Tabbed`，可通过 `MacConfig.SetBackdrop(...)` 一次同步到全部受管窗口，或用 `root.SetBackdrop(...)` 单独设置。
-- **跟随系统深浅色**：打开 `MacConfig.FollowSystemTheme = true` 后，Windows 实时监听注册表 `AppsUseLightTheme` 变更，Linux 监听 XDG Desktop Portal / `gsettings` / `GTK_THEME`，切换系统外观时窗口立即自动刷新。
-
----
-
-## 4. 原生子控件嵌入（WebView2 / VLC）
-
-当业务需要把浏览器内核（如 **WebView2** / CEF）、视频播放器（如 **LibVLC** / mpv）或遗留原生子窗口嵌进 MacUI.Sharp 界面时，可以使用 **`MacNativeControlHost`**：
+### 6.2 原生子控件嵌入（`MacNativeControlHost`：WebView2 / LibVLC）
 
 ```csharp
 using MacUI.Sharp.Controls;
 
-var webViewSlot = new MacNativeControlHost(
-    placeholderText: "正在加载内嵌浏览器...")
+var webViewSlot = new MacNativeControlHost(placeholderText: "正在加载内嵌浏览器...")
 {
     Height = 420f,
     CornerRadius = 12f
 };
-
-// 拿到原生子窗口句柄（Windows HWND 或 Linux X11 Window）后挂载即可：
+// 拿到原生子窗口句柄（Windows HWND 或 Linux X11 Window）后挂载：
 // webViewSlot.Attach(nativeChildHwnd);
 ```
 
-核心行为说明：
-- **Windows**：通过 `Win32NativeChildHost` 自动修正 `WS_CHILD | WS_CLIPSIBLINGS` 样式并调用 `SetParent` + `SetWindowPos`。
-- **Linux X11**：通过 `X11NativeChildHost` 调用 `XReparentWindow`、`XMoveResizeWindow` 与 `XMapWindow` / `XUnmapWindow`。
-- **自动高分屏对齐与可见性同步**：每次布局、窗口缩放或 DPI 变化时，`MacNativeControlHost` 自动按 `DpiScale` 将逻辑 DIP 区域换算为物理像素坐标并同步给原生子句柄；切换页面、父容器隐藏或滚动出视口时会自动隐藏原生子窗，避免悬空穿帮。
-- **离线 / 未挂载预览**：未绑定句柄或运行在无头截图/测试模式时，自动绘制圆角占位卡片，不会抛异常。
+- **Windows**：通过 `Win32NativeChildHost` 自动设置 `WS_CHILD | WS_CLIPSIBLINGS` 并调用 `SetParent` + `SetWindowPos`；
+- **Linux X11**：通过 `X11NativeChildHost` 调用 `XReparentWindow`、`XMoveResizeWindow` 与 `XMapWindow` / `XUnmapWindow`；
+- 布局变化、窗口缩放或 DPI 切换时自动按 `DpiScale` 换算物理像素边界并同步显隐，未挂载或无头测试时自动绘制圆角占位卡片。
 
----
-
-## 5. 窗口快捷键管理
-
-每个 `MacWindowRoot` 都内置了 `Hotkeys`（`MacHotkeyManager`），也可以在 `MacAppBuilder` 链式配置阶段直接注册：
+### 6.3 窗口快捷键管理（`MacHotkeyManager`）
 
 ```csharp
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Desktop;
 using MacUI.Sharp.Facades;
 
-MacApp.Create()
+MacDesktopApp.Create()
     .UseTitle("快捷键示例")
     .UseHotkey(MacKey.D, MacKeyModifiers.Control | MacKeyModifiers.Shift, () => MacConfig.ToggleDarkMode(), id: "toggle-dark")
     .UseHotkey(MacKey.G, MacKeyModifiers.Control | MacKeyModifiers.Shift, () => MacConfig.ToggleLiquidGlass(), id: "toggle-glass")
     .UseContent(root =>
     {
-        // 运行时动态注册并获得 IDisposable 句柄，释放即自动注销
         IDisposable tempHotkey = root.Hotkeys.Register(
             MacKey.S,
             MacKeyModifiers.Control,
@@ -274,125 +414,68 @@ MacApp.Create()
     .Run();
 ```
 
-如果使用相同 `id` 再次注册，会自动替换旧绑定；调用 `root.Hotkeys.Unregister("save-doc")` 或释放返回的 `IDisposable` 即可精准移除。
-
 ---
 
-## 6. 脏矩形局部重绘
+## 7. Linux 原生 Wayland 与 X11 双后端
 
-V0.2 在 `MacWindowRoot` 中引入了 **`MacDirtyRectTracker`** 与默认开启的 **`EnablePartialRepaint`** 局部重绘机制：
+在 Linux 桌面上，`MacUI.Sharp.Linux` 提供完整的 **X11** 与 **原生 Wayland** 双后端实现：
 
-- 控件局部状态更新（如悬浮高亮、开关滑动、光标闪烁或局部文字刷新）会调用 `InvalidateVisual(dirtyBounds)` 将脏矩形上报到根节点；
-- 渲染阶段 `MacDirtyRectTracker` 将同帧多个小更新合并为一个边界矩形，向外安全扩张 4 DIP 抗锯齿余量后通过 `canvas.ClipRect(...)` 裁剪光栅化范围；
-- 当发生窗口缩放、重新布局、打开浮层/弹窗、启用半透明系统材质，或脏区域面积超过视口阈值时，自动无缝回退至全屏重绘，保证画面绝无残影。
+| 维度 | X11 后端（默认） | 原生 Wayland 后端（可选开启） |
+| :--- | :--- | :--- |
+| **适用会话** | X11 桌面与 XWayland | GNOME / KDE Plasma / wlroots 原生 Wayland 会话 |
+| **渲染API选择** | GLX / EGL / 软件光栅化安全降级 | `WaylandEgl` → `WaylandShm`（双缓冲 ARGB8888）→ `Software` |
+| **核心窗口协议** | Xlib + EWMH + RandR + ICCCM + Xdnd | `wl_compositor`、`wl_surface`、`xdg_wm_base` / `xdg_toplevel`、`wl_seat`（`wl_pointer` / `wl_keyboard`） |
+| **高级特性** | `X11OsPopupWindow`、`X11Clipboard`（含 `INCR`）、`X11NativeChildHost`、Xdnd 双向拖放、XEmbed/SNI 托盘 | `IAdvancedWindowCapability`、`IPerformanceWindowCapability`、高分屏缩放、透明圆角、关闭拦截、系统主题监听与 AT-SPI2 |
 
-可以在代码中按需开关或读取统计指标：
-
-```csharp
-root.EnablePartialRepaint = true; // 默认即为 true
-
-Console.WriteLine($"累计局部重绘帧数：{root.PartialRepaintFrameCount}");
-Console.WriteLine($"上一帧是否局部重绘：{root.LastFrameWasPartialRepaint}");
-```
-
----
-
-## 7. HarfBuzz 排版、多帧动图与彩色 SVG
-
-### 7.1 HarfBuzz 复杂文字塑形（`SkiaHarfBuzzTextShaper`）
-
-`MacUI.Sharp.Skia` 新增了基于 `SkiaSharp.HarfBuzz`（`SKShaper`）的复杂文字塑形器，按需自动介入以下场景：
-- 阿拉伯语、希伯来语等 RTL（从右到左）文字及印度语系/泰语等复杂文字组合；
-- Emoji ZWJ 复合表情（如家庭、职业、肤色修饰符）；
-- 编程字体连字与常见印刷连字。
-
-内置按字体句柄的线程安全 LRU 缓存（默认上限 64）；在缺少本地 HarfBuzz 运行时依赖的极简环境中会自动优雅回退至标准 `SKFont` 测量，不会影响应用启动。
-
-### 7.2 多帧动图播放（GIF / 动态 WebP）
-
-`MacImage` 现已内置动画帧调度器，配合 `SkiaAnimatedImageDecoder`（基于 SkiaSharp `SKCodec`）可直接播放多帧 GIF 与动态 WebP，也支持程序化构造帧序列：
+通过 `PreferWayland(true)` 在代码中启用原生 Wayland（官方 Studio Demo 也提供 `--wayland` 命令行参数直接体验）：
 
 ```csharp
 using MacUI.Sharp.Controls;
-using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Desktop;
 
-// 直接加载 GIF 或动态 WebP 文件，MacImage 会自动识别并按帧时长播放
-var gifView = new MacImage(MacImageSource.FromFile("assets/loading.gif"))
-{
-    Width = 96f,
-    Height = 96f,
-    CornerRadius = new MacCornerRadius(14f),
-    PlayAnimation = true
-};
-
-// 随时暂停、继续或回到第一帧
-gifView.PlayAnimation = false;
-gifView.ResetAnimation();
-```
-
-### 7.3 完整多图层彩色 SVG（`MacSvgDocument`）
-
-除了原有的单色 SVG `d` 路径预设，`MacSvgIcon` 现在通过纯 C# 的 `MacSvgDocument` 解析器支持渲染**完整多图层彩色 SVG 文档**，覆盖 `<svg viewBox>`、`<defs>`、`<linearGradient>`、`<radialGradient>`、`<clipPath>`、`<g>` 分组、`<rect>` / `<circle>` / `<ellipse>` / `<line>` / `<polyline>` / `<polygon>` / `<path>` 及 `translate/scale/rotate` 变换：
-
-```csharp
-using MacUI.Sharp.Controls;
-
-// 从 SVG XML 字符串加载彩色图标
-MacSvgIcon brandLogo = MacSvgIcon.FromSvgXml(svgXmlString, size: 64f);
-
-// 或直接从磁盘 .svg 文件加载
-MacSvgIcon badgeIcon = MacSvgIcon.FromSvgFile("assets/brand-logo.svg", size: 48f);
-```
-
----
-
-## 8. 无障碍访问（UIA / AT-SPI2）
-
-为了更好地配合读屏软件与桌面自动化工具，V0.2 建立了跨平台无障碍语义树：
-
-- **核心语义树（`MacAccessibilityTreeBuilder`）**：自动从 `MacWindowRoot` 收集每个可见控件的角色（`MacAccessibilityRole`）、名称、当前值、勾选状态、边界框与焦点状态。窗口绑定平台宿主时会自动挂载 `window.AccessibilityProvider`。
-- **Windows 端（`Win32AccessibilityProvider`）**：实现 `IRawElementProviderSimple` / `IRawElementProviderFragment` / `IRawElementProviderFragmentRoot` COM 接口，接入 Windows UI Automation（旁白 Narrator、NVDA、Inspect 等工具）。
-- **Linux 端（`LinuxAccessibilityBridge`）**：将无障碍节点映射为 AT-SPI2 角色、状态集与 D-Bus 对象路径，配合 Orca 读屏与辅助工具使用。
-
-在任意控件上都可以通过属性自定义读屏文案：
-
-```csharp
-var submitBtn = new MacPushButton("提交订单", MacButtonVariant.Primary)
-{
-    AccessibilityName = "提交当前购物车订单",
-    AccessibilityHelpText = "按回车或空格确认提交"
-};
-```
-
----
-
-## 9. Linux 原生 Wayland 可选启用
-
-在 Linux 桌面上，`MacUI.Sharp.Linux` 默认继续使用兼容性最广的 **X11** 宿主；如果希望在 GNOME / KDE / wlroots 等现代 Wayland 会话下直接启用原生 Wayland 窗口（`WaylandWindow`），只需显式开启 **`PreferWayland()`**：
-
-```csharp
-MacApp.Create()
+MacDesktopApp.Create()
     .UseTitle("Linux Wayland 示例")
     .PreferWayland(true)
     .UseContent(root => new MacLabel("当前渲染后端：" + root.ActiveBackendLabel))
     .Run();
 ```
 
-底层行为：
-- 启动时先检查 `WAYLAND_DISPLAY` 会话并探测 `libwayland-client.so.0`；
-- `V0.5-RC` 中 `WaylandWindow` 完整接入真实原生 Wayland 交互协议（`wl_compositor`、`xdg_toplevel`、`wl_shm`、`wl_egl_window`、`wl_seat` 指针与键盘），按 `WaylandEgl` → `WaylandShm` 选择渲染API，保留透明圆角、高分屏 DPI 缩放、关闭拦截、系统主题监听与 AT-SPI2 桥接；同时 `LinuxTrayIcon` 支持 X11 XEmbed 托盘与 StatusNotifierItem（SNI）探测；
-- 若当前环境不是 Wayland 会话（或缺少 `libwayland-client`），会**自动无缝回退至 X11 宿主**，不会报错退出。
+启动时自动检查 `WAYLAND_DISPLAY` 并探测 `libwayland-client.so.0`；若当前环境不是 Wayland 会话或缺少运行库，会自动无缝回退至 X11 宿主，不会报错退出。
 
 ---
 
-## 10. 零样板 MVVM 绑定（`MacBindableObject`）
+## 8. 图形渲染API升级、局部重绘与无障碍访问
 
-不想手写重复的 `INotifyPropertyChanged` 样板代码或手动同步控件属性时，可以直接继承 `MacBindableObject` 并使用一行绑定扩展：
+### 8.1 脏矩形局部重绘（`MacDirtyRectTracker`）
+
+`MacWindowRoot` 默认启用 **`EnablePartialRepaint = true`**：
+- 控件悬停、开关滑动、光标闪烁等局部刷新会通过 `InvalidateVisual(dirtyBounds)` 上报脏区；
+- `MacDirtyRectTracker` 将同帧脏区合并并向外安全扩张 4 DIP 抗锯齿余量后通过 `canvas.ClipRect(...)` 裁剪光栅化范围；
+- 发生窗口缩放、重新布局、打开浮层、启用半透明系统材质或脏区面积超过阈值时自动回退全屏重绘，确保画面无残影。
+
+### 8.2 HarfBuzz 排版、多帧动图与多图层彩色 SVG
+
+- **HarfBuzz 复杂文字塑形（`SkiaHarfBuzzTextShaper`）**：按需自动介入 RTL（阿拉伯语/希伯来语）、印度语系/泰语组合字符、Emoji ZWJ 复合表情与编程连字，内置线程安全 LRU 缓存并在极简环境优雅回退 `SKFont`；
+- **多帧动图播放（`SkiaAnimatedImageDecoder`）**：`MacImage` 直接播放 GIF 与动态 WebP，支持 `PlayAnimation` 暂停/继续与 `ResetAnimation()`；
+- **完整多图层彩色 SVG（`MacSvgDocument`）**：支持 `<svg viewBox>`、`<defs>`、线性/径向渐变、`<clipPath>`、分组变换与全部基础矢量图元，可通过 `MacSvgIcon.FromSvgXml(...)` 或 `MacSvgIcon.FromSvgFile(...)` 直接加载。
+
+### 8.3 无障碍访问（Windows UIA / Linux AT-SPI2）
+
+- **`MacAccessibilityTreeBuilder`**：自动收集视觉树的角色（`MacAccessibilityRole`）、名称、值、勾选态、边界与焦点状态，并通过 `IMacAccessibilityActionProvider` 支持读屏与自动化工具触发聚焦、点击、切换与滑块赋值；
+- **Windows（`Win32AccessibilityProvider`）**：接入 Windows UI Automation（Narrator / NVDA / Inspect），零 `[ComImport]` 适配 NativeAOT；
+- **Linux（`LinuxAccessibilityBridge`）**：映射为 AT-SPI2 角色与状态，配合 Orca 读屏使用。
+
+任意控件均可通过 `AccessibilityName` 与 `AccessibilityHelpText` 自定义无障碍读屏文案。
+
+---
+
+## 9. 零样板 MVVM 绑定与异步校验
+
+直接继承 **`MacBindableObject`** 即可省略重复的 `INotifyPropertyChanged` 样板代码，配合单向/双向绑定扩展与集中释放容器 **`MacBindingScope`**：
 
 ```csharp
 using MacUI.Sharp.Binding;
 using MacUI.Sharp.Controls;
-using MacUI.Sharp.Layout;
 
 public sealed class ProfileViewModel : MacBindableObject
 {
@@ -419,62 +502,68 @@ public sealed class ProfileViewModel : MacBindableObject
 }
 ```
 
-在界面中直接一行完成单向或防循环双向绑定（每个方法均返回 `IDisposable` 方便按页面生命周期统一释放）：
+配合 `MacBindingScope` 在页面卸载时一键释放全部订阅：
 
 ```csharp
+using var scope = new MacBindingScope();
 var vm = new ProfileViewModel();
 
 var greetingLabel = new MacLabel();
-IDisposable sub1 = greetingLabel.BindText(vm, nameof(ProfileViewModel.Greeting), m => m.Greeting);
+scope.Add(greetingLabel.BindText(vm, nameof(ProfileViewModel.Greeting), m => m.Greeting));
 
 var nameField = new MacTextField("输入昵称...");
-IDisposable sub2 = nameField.BindText(
+scope.Add(nameField.BindText(
     vm,
     nameof(ProfileViewModel.UserName),
     m => m.UserName,
-    (m, text) => m.UserName = text);
+    (m, text) => m.UserName = text));
 
 var notifySwitch = new MacSwitch(false, "开启桌面提醒");
-IDisposable sub3 = notifySwitch.BindIsOn(
+scope.Add(notifySwitch.BindIsOn(
     vm,
     nameof(ProfileViewModel.NotificationsEnabled),
     m => m.NotificationsEnabled,
-    (m, on) => m.NotificationsEnabled = on);
+    (m, on) => m.NotificationsEnabled = on));
 ```
 
-内置支持 `BindText`（`MacLabel` / `MacPushButton` / `MacTextField` / `MacTextArea`）、`BindChecked`（`MacCheckBox`）、`BindIsOn`（`MacSwitch`）、`BindValue`（`MacSlider` / `MacProgressBar`）、`BindEnabled` 与 `BindVisible`。`V0.5-RC` 还补齐了全交互控件 `ICommand` 绑定、异步防重入 **`MacAsyncRelayCommand`**、集中管理订阅释放的 **`MacBindingScope`**，以及基于 **`INotifyDataErrorInfo`** 的实时验证与 **`MacForm`** 表单校验组件。
+同时内置全交互控件 `ICommand` 绑定、防重入异步命令 **`MacAsyncRelayCommand`**、`INotifyDataErrorInfo` 实时错误同步（`MacDataErrorInfoBinder`）以及声明式同步/异步校验容器 **`MacForm`** / **`MacFormField`**（详见[125+ 控件参考指南 §7.3](./controls-guide.md#_7-文本与富表单输入)）。
 
 ---
 
-## 11. 官方项目脚手架模板（`dotnet new`）
+## 10. 官方项目脚手架模板与 NativeAOT 选项
 
-V0.2 同步发布了独立的官方模板 NuGet 包 **`MacUI.Sharp.Templates`**，内置两套即装即用的 C# 项目模板，均已自动配置 Windows `app.manifest`（Per-Monitor V2 高分屏）、`.NET Framework 4.8` `App.config` 与 ClearType 清晰文字：
+官方独立模板 NuGet 包 **`MacUI.Sharp.Templates`**（当前版本 **`0.5.0-rc.4`**）内置两套开箱即用的 C# 桌面项目模板，在 `V0.5-RC4` 中均已升级为：
+- 单包引用 **`MacUI.Sharp.Desktop`** 与零反射 **`MacDesktopApp.Create()`** 启动入口；
+- Windows 默认 `<OutputType>WinExe</OutputType>` 无控制台黑框，自动包含 Per-Monitor V2 高分屏 `app.manifest`、`.NET Framework 4.8` `App.config` 与 ClearType 清晰文字；
+- 新增 **`--aot`** 参数开关，可在 `.NET 8–11` 项目中一键生成 NativeAOT 就绪工程配置。
 
 | 模板短名称 | 适用场景 | 内置示例内容 |
 | :--- | :--- | :--- |
-| **`macui-app`** | 标准桌面应用起步 | 侧边栏导航、主题/深浅色切换、消息提示、通知与弹窗 |
+| **`macui-app`** | 标准桌面应用起步 | 侧边栏导航、Classic/Liquid Glass 主题与深浅色切换、消息提示、通知与弹窗 |
 | **`macui-mvvm`** | MVVM 多窗口工作台 | `MacBindableObject`、`MacObservableProperty`、`MacRelayCommand`、`MacFileDialog` 与 `MacWindowManager` |
 
 ### 安装模板并新建项目
 
-> 提示：如果在现有项目中手动接入 MacUI.Sharp，推荐直接一键安装聚合包 `dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.1`，即可自动拉取核心库、Skia 渲染API 与 Windows / Linux 原生桌面后端。
-
 ```bash
-# 1. 安装官方模板包
-dotnet new install MacUI.Sharp.Templates::0.5.0-rc.1
+# 1. 安装官方模板包（V0.5-RC4）
+dotnet new install MacUI.Sharp.Templates::0.5.0-rc.4
 
-# 2. 创建标准桌面应用（默认 net10.0、简体中文）
+# 2. 创建标准桌面应用（默认 net10.0、简体中文，内置 MacUI.Sharp.Desktop）
 dotnet new macui-app -n MyMacApp
 
-# 3. 或创建 MVVM 多窗口项目，并指定目标框架与初始语言
-dotnet new macui-mvvm -n MyStudioApp -f net8.0 --lang zh-CN
+# 3. 创建启用 NativeAOT 配置的标准应用（--aot 适用于 net8.0 / net9.0 / net10.0 / net11.0）
+dotnet new macui-app -n MyAotApp -f net10.0 --aot
+
+# 4. 创建 MVVM 多窗口项目，并按需指定目标框架、初始语言与 --aot
+dotnet new macui-mvvm -n MyStudioApp -f net10.0 --lang zh-CN --aot
 
 # 支持的目标框架：net48 | net8.0 | net9.0 | net10.0 | net11.0
 # 支持的初始语言：zh-CN | en-US
 
-# 4. 运行项目
-cd MyMacApp
+# 5. 运行或原生发布
+cd MyAotApp
 dotnet run
+dotnet publish -c Release -r win-x64   # Linux 请替换为 -r linux-x64
 ```
 
 如需卸载模板包：

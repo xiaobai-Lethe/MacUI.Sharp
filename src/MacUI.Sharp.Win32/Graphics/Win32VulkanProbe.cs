@@ -95,6 +95,7 @@ public static class Win32VulkanProbe
         public IntPtr hwnd;
     }
 
+#if !NET8_0_OR_GREATER
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int VkEnumerateInstanceVersionDelegate(out uint apiVersion);
 
@@ -118,6 +119,7 @@ public static class Win32VulkanProbe
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate void VkDestroySurfaceKhrDelegate(IntPtr instance, ulong surface, IntPtr pAllocator);
+#endif
 
     /// <summary>
     /// Probes whether the Vulkan loader (<c>vulkan-1.dll</c>) is installed and queries its instance API version
@@ -183,6 +185,61 @@ public static class Win32VulkanProbe
 
             if (hasCreateInstance && destroyInstancePtr != IntPtr.Zero)
             {
+#if NET8_0_OR_GREATER
+                unsafe
+                {
+                    var vkCreateInstance = (delegate* unmanaged[Stdcall]<VkInstanceCreateInfo*, IntPtr, IntPtr*, int>)createInstancePtr;
+                    var vkDestroyInstance = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, void>)destroyInstancePtr;
+                    var vkGetInstanceProcAddr = (delegate* unmanaged[Stdcall]<IntPtr, byte*, IntPtr>)getInstanceProcAddrPtr;
+
+                    IntPtr instance = TryCreateProbeInstance(vkCreateInstance, requestWin32SurfaceExtensions: true);
+                    if (instance == IntPtr.Zero)
+                        instance = TryCreateProbeInstance(vkCreateInstance, requestWin32SurfaceExtensions: false);
+
+                    if (instance != IntPtr.Zero)
+                    {
+                        instanceCreated = true;
+                        try
+                        {
+                            if (!hasWin32Surface && vkGetInstanceProcAddr != null)
+                                hasWin32Surface = InvokeGetInstanceProcAddr(vkGetInstanceProcAddr, instance, "vkCreateWin32SurfaceKHR\0"u8) != IntPtr.Zero;
+
+                            if (hasEnumDevices)
+                            {
+                                var vkEnumDevices = (delegate* unmanaged[Stdcall]<IntPtr, uint*, IntPtr*, int>)enumPhysicalDevicesPtr;
+                                var vkGetProps = (delegate* unmanaged[Stdcall]<IntPtr, byte*, void>)getPhysPropsPtr;
+
+                                uint deviceCount = 0;
+                                int enumResult = vkEnumDevices(instance, &deviceCount, null);
+                                if (enumResult == VkSuccess && deviceCount > 0)
+                                {
+                                    uint safeCount = Math.Min(deviceCount, 16u);
+                                    IntPtr[] devices = new IntPtr[safeCount];
+                                    int fetchResult;
+                                    fixed (IntPtr* pDevices = devices)
+                                    {
+                                        fetchResult = vkEnumDevices(instance, &safeCount, pDevices);
+                                    }
+
+                                    if (fetchResult == VkSuccess)
+                                    {
+                                        int count = (int)Math.Min(safeCount, (uint)devices.Length);
+                                        for (int i = 0; i < count; i++)
+                                        {
+                                            string name = ReadPhysicalDeviceName(devices[i], vkGetProps, i);
+                                            deviceNames.Add(name);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            vkDestroyInstance(instance, IntPtr.Zero);
+                        }
+                    }
+                }
+#else
                 var vkCreateInstance = Marshal.GetDelegateForFunctionPointer<VkCreateInstanceDelegate>(createInstancePtr);
                 var vkDestroyInstance = Marshal.GetDelegateForFunctionPointer<VkDestroyInstanceDelegate>(destroyInstancePtr);
                 var vkGetInstanceProcAddr = getInstanceProcAddrPtr != IntPtr.Zero
@@ -230,6 +287,7 @@ public static class Win32VulkanProbe
                         vkDestroyInstance(instance, IntPtr.Zero);
                     }
                 }
+#endif
             }
 
             bool available = hasCreateInstance && hasEnumDevices;
@@ -290,6 +348,112 @@ public static class Win32VulkanProbe
             return false;
         }
 
+#if NET8_0_OR_GREATER
+        unsafe
+        {
+            IntPtr module = IntPtr.Zero;
+            IntPtr instance = IntPtr.Zero;
+            ulong surface = 0;
+            delegate* unmanaged[Stdcall]<IntPtr, IntPtr, void> vkDestroyInstance = null;
+            delegate* unmanaged[Stdcall]<IntPtr, ulong, IntPtr, void> vkDestroySurface = null;
+
+            try
+            {
+                module = Win32Native.LoadLibraryW("vulkan-1.dll");
+                if (module == IntPtr.Zero)
+                {
+                    diagnostic = "vulkan-1.dll could not be loaded.";
+                    return false;
+                }
+
+                IntPtr createInstancePtr = Win32Native.GetProcAddress(module, "vkCreateInstance");
+                IntPtr destroyInstancePtr = Win32Native.GetProcAddress(module, "vkDestroyInstance");
+                IntPtr getInstanceProcAddrPtr = Win32Native.GetProcAddress(module, "vkGetInstanceProcAddr");
+                if (createInstancePtr == IntPtr.Zero || destroyInstancePtr == IntPtr.Zero || getInstanceProcAddrPtr == IntPtr.Zero)
+                {
+                    diagnostic = "Core Vulkan instance entry points missing.";
+                    return false;
+                }
+
+                var vkCreateInstance = (delegate* unmanaged[Stdcall]<VkInstanceCreateInfo*, IntPtr, IntPtr*, int>)createInstancePtr;
+                vkDestroyInstance = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, void>)destroyInstancePtr;
+                var vkGetInstanceProcAddr = (delegate* unmanaged[Stdcall]<IntPtr, byte*, IntPtr>)getInstanceProcAddrPtr;
+
+                instance = TryCreateProbeInstance(vkCreateInstance, requestWin32SurfaceExtensions: true);
+                if (instance == IntPtr.Zero)
+                {
+                    diagnostic = "vkCreateInstance with VK_KHR_surface + VK_KHR_win32_surface failed.";
+                    return false;
+                }
+
+                IntPtr createSurfacePtr = InvokeGetInstanceProcAddr(vkGetInstanceProcAddr, instance, "vkCreateWin32SurfaceKHR\0"u8);
+                IntPtr destroySurfacePtr = InvokeGetInstanceProcAddr(vkGetInstanceProcAddr, instance, "vkDestroySurfaceKHR\0"u8);
+                if (createSurfacePtr == IntPtr.Zero || destroySurfacePtr == IntPtr.Zero)
+                {
+                    diagnostic = "vkCreateWin32SurfaceKHR / vkDestroySurfaceKHR unavailable on created VkInstance.";
+                    return false;
+                }
+
+                var vkCreateSurface = (delegate* unmanaged[Stdcall]<IntPtr, VkWin32SurfaceCreateInfoKhr*, IntPtr, ulong*, int>)createSurfacePtr;
+                vkDestroySurface = (delegate* unmanaged[Stdcall]<IntPtr, ulong, IntPtr, void>)destroySurfacePtr;
+
+                var surfaceInfo = new VkWin32SurfaceCreateInfoKhr
+                {
+                    sType = VkStructureTypeWin32SurfaceCreateInfoKhr,
+                    pNext = IntPtr.Zero,
+                    flags = 0,
+                    hinstance = Win32Native.GetModuleHandleW(null),
+                    hwnd = hwnd
+                };
+
+                ulong createdSurface = 0;
+                int result = vkCreateSurface(instance, &surfaceInfo, IntPtr.Zero, &createdSurface);
+                surface = createdSurface;
+                if (result != VkSuccess || surface == 0)
+                {
+                    diagnostic = $"vkCreateWin32SurfaceKHR failed (VkResult={result}).";
+                    return false;
+                }
+
+                diagnostic = "vkCreateWin32SurfaceKHR validated successfully for HWND";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                diagnostic = $"Win32 Vulkan surface validation exception: {ex.Message}";
+                return false;
+            }
+            finally
+            {
+                if (surface != 0 && instance != IntPtr.Zero && vkDestroySurface != null)
+                {
+                    try
+                    {
+                        vkDestroySurface(instance, surface, IntPtr.Zero);
+                    }
+                    catch
+                    {
+                        // Ignore cleanup errors.
+                    }
+                }
+
+                if (instance != IntPtr.Zero && vkDestroyInstance != null)
+                {
+                    try
+                    {
+                        vkDestroyInstance(instance, IntPtr.Zero);
+                    }
+                    catch
+                    {
+                        // Ignore cleanup errors.
+                    }
+                }
+
+                if (module != IntPtr.Zero)
+                    Win32Native.FreeLibrary(module);
+            }
+        }
+#else
         IntPtr module = IntPtr.Zero;
         IntPtr instance = IntPtr.Zero;
         ulong surface = 0;
@@ -389,6 +553,7 @@ public static class Win32VulkanProbe
             if (module != IntPtr.Zero)
                 Win32Native.FreeLibrary(module);
         }
+#endif
     }
 
     private static string QueryApiVersion(IntPtr module)
@@ -399,8 +564,17 @@ public static class Win32VulkanProbe
 
         try
         {
+#if NET8_0_OR_GREATER
+            uint apiVersion = 0;
+            int vkResult;
+            unsafe
+            {
+                vkResult = ((delegate* unmanaged[Stdcall]<uint*, int>)fnPtr)(&apiVersion);
+            }
+#else
             var enumerate = Marshal.GetDelegateForFunctionPointer<VkEnumerateInstanceVersionDelegate>(fnPtr);
             int vkResult = enumerate(out uint apiVersion);
+#endif
             if (vkResult != VkSuccess)
                 return "1.0.0";
 
@@ -415,6 +589,104 @@ public static class Win32VulkanProbe
         }
     }
 
+#if NET8_0_OR_GREATER
+    private static unsafe IntPtr InvokeGetInstanceProcAddr(
+        delegate* unmanaged[Stdcall]<IntPtr, byte*, IntPtr> vkGetInstanceProcAddr,
+        IntPtr instance,
+        ReadOnlySpan<byte> utf8NullTerminatedName)
+    {
+        fixed (byte* pName = utf8NullTerminatedName)
+        {
+            return vkGetInstanceProcAddr(instance, pName);
+        }
+    }
+
+    private static unsafe IntPtr TryCreateProbeInstance(
+        delegate* unmanaged[Stdcall]<VkInstanceCreateInfo*, IntPtr, IntPtr*, int> vkCreateInstance,
+        bool requestWin32SurfaceExtensions)
+    {
+        try
+        {
+            fixed (byte* pAppName = "MacUI.Sharp\0"u8)
+            fixed (byte* pEngineName = "MacUI.Sharp.Win32\0"u8)
+            fixed (byte* pExtSurface = "VK_KHR_surface\0"u8)
+            fixed (byte* pExtWin32 = "VK_KHR_win32_surface\0"u8)
+            {
+                var appInfo = new VkApplicationInfo
+                {
+                    sType = VkStructureTypeApplicationInfo,
+                    pNext = IntPtr.Zero,
+                    pApplicationName = (IntPtr)pAppName,
+                    applicationVersion = 1,
+                    pEngineName = (IntPtr)pEngineName,
+                    engineVersion = 1,
+                    apiVersion = VkApiVersion10
+                };
+
+                IntPtr* extNames = stackalloc IntPtr[2];
+                uint extCount = 0;
+                IntPtr extArrayPtr = IntPtr.Zero;
+                if (requestWin32SurfaceExtensions)
+                {
+                    extNames[0] = (IntPtr)pExtSurface;
+                    extNames[1] = (IntPtr)pExtWin32;
+                    extArrayPtr = (IntPtr)extNames;
+                    extCount = 2;
+                }
+
+                var createInfo = new VkInstanceCreateInfo
+                {
+                    sType = VkStructureTypeInstanceCreateInfo,
+                    pNext = IntPtr.Zero,
+                    flags = 0,
+                    pApplicationInfo = (IntPtr)(&appInfo),
+                    enabledLayerCount = 0,
+                    ppEnabledLayerNames = IntPtr.Zero,
+                    enabledExtensionCount = extCount,
+                    ppEnabledExtensionNames = extArrayPtr
+                };
+
+                IntPtr instance = IntPtr.Zero;
+                int result = vkCreateInstance(&createInfo, IntPtr.Zero, &instance);
+                return result == VkSuccess ? instance : IntPtr.Zero;
+            }
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
+    }
+
+    private static unsafe string ReadPhysicalDeviceName(
+        IntPtr physicalDevice,
+        delegate* unmanaged[Stdcall]<IntPtr, byte*, void> getProperties,
+        int index)
+    {
+        if (physicalDevice == IntPtr.Zero || getProperties == null)
+            return $"Vulkan GPU #{index}";
+
+        try
+        {
+            byte[] propsBuf = new byte[VkPhysicalDevicePropertiesBufferSize];
+            fixed (byte* pProps = propsBuf)
+            {
+                getProperties(physicalDevice, pProps);
+            }
+
+            ReadOnlySpan<byte> rawName = propsBuf.AsSpan(VkPhysicalDeviceNameOffset, VkMaxPhysicalDeviceNameSize);
+            int len = rawName.IndexOf((byte)0);
+            if (len < 0)
+                len = rawName.Length;
+
+            string decoded = len > 0 ? Encoding.UTF8.GetString(rawName.Slice(0, len)).Trim() : string.Empty;
+            return decoded.Length > 0 ? decoded : $"Vulkan GPU #{index}";
+        }
+        catch
+        {
+            return $"Vulkan GPU #{index}";
+        }
+    }
+#else
     private static IntPtr TryCreateProbeInstance(VkCreateInstanceDelegate vkCreateInstance, bool requestWin32SurfaceExtensions)
     {
         IntPtr appNamePtr = IntPtr.Zero;
@@ -518,6 +790,7 @@ public static class Win32VulkanProbe
                 Marshal.FreeHGlobal(propsPtr);
         }
     }
+#endif
 
     private static string FormatProbeDescription(
         string apiVersion,

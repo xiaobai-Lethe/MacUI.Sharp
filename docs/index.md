@@ -15,7 +15,7 @@ hero:
       text: 快速上手 →
       link: /usage/getting-started
     - theme: alt
-      text: V0.2 平台能力与脚手架
+      text: 桌面平台、NativeAOT 与脚手架
       link: /usage/v02-platform-and-dx
     - theme: alt
       text: 浏览 125 个控件
@@ -38,14 +38,14 @@ features:
     title: 实验性「神奇效果」与系统托盘
     details: 可在设置里体验仿 macOS 的窗口最小化/还原曲线动画（Genie Effect），同时提供 Windows 与 Linux 系统托盘和桌面通知。
   - icon: ⬡
-    title: 兼顾老项目与最新 .NET
-    details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，.NET 8–11 支持 NativeAOT / Trimming 与 SourceLink，单套代码编译运行并配套全框架自动化单元测试。
+    title: 兼顾老项目与最新 .NET（含 NativeAOT）
+    details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，.NET 8–11 支持零反射 MacDesktopApp.Create()、真实 NativeAOT / Trimming 与 SourceLink，并配套双平台 CI 门禁与自动化单元测试。
   - icon: ⚡
     title: 三档性能模式，静止 0% 占用与帧率解锁
     details: 内置极致画质 / 智能均衡 / 极致省电三档配置与持久 GPU 保留层局部重绘，支持自由调节或解锁动画帧率（VSync 开关），静止画面始终 0 FPS 休眠。
   - icon: ⌘
     title: 深度对接 Win32 与 Linux（X11 / Wayland）
-    details: 支持 MacUI.Sharp.Desktop 一键安装，内置 342 个矢量图标、双向拖拽与富格式剪贴板、多屏与高级窗口控制、真实原生 Wayland 与 XDG Portal、Mica/Acrylic 材质、UIA/AT-SPI2 无障碍及官方 dotnet new 脚手架。
+    details: 支持 MacUI.Sharp.Desktop 一键安装，内置 342 套矢量图标、Win32 OLE / Xdnd 双向拖放与富格式剪贴板、MacScreen 多屏与 OS 顶层浮层窗口、真实原生 Wayland 与 XDG Portal、Mica/Acrylic 材质、UIA/AT-SPI2 无障碍及支持 --aot 的官方 dotnet new 脚手架。
 ---
 
 <script setup>
@@ -66,7 +66,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp 实验性神奇最小化效果" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.5-RC · 一键桌面包、342 矢量图标与全平台能力跃升</span>
+        <span class="macui-badge">V0.5-RC4 (0.5.0-rc.4) · 一键桌面包、NativeAOT 与 342 矢量图标</span>
         <h3 class="macui-card-title">仿 macOS 神奇最小化效果与专业新控件</h3>
         <p class="macui-card-desc">
           窗口最小化或从任务栏恢复时沿 S 形曲线流畅吸入与展开，可在 Demo 设置中一键开关并随时预览，同时新增代码编辑器、属性面板与系统托盘等组件。
@@ -140,21 +140,21 @@ import { withBase } from 'vitepress'
   <div class="macui-quickstart-box">
 
 ```bash
-# 1. 拉取代码
+# 1. 拉取代码（或直接通过 NuGet 安装 MacUI.Sharp.Desktop 0.5.0-rc.4）
 git clone https://github.com/xiaobai-Lethe/MacUI.Sharp.git
 cd MacUI.Sharp
 
 # 2. 启动 14 页双语 Demo（支持切换为 net48 / net8.0 / net9.0 / net10.0 / net11.0）
 dotnet run --project samples/MacUI.Sharp.Demo -f net11.0
 
-# 3. 也可以直接开启实验性神奇效果体验
+# 3. 也可以开启实验性神奇效果，或在 Linux 下附加 --wayland 体验原生 Wayland
 dotnet run --project samples/MacUI.Sharp.Demo -f net11.0 -- --genie --page prostudio
 ```
 
   <div class="macui-quickstart-actions">
     <a class="macui-pill-link primary" :href="withBase('/usage/getting-started')">查看上手教程 →</a>
     <a class="macui-pill-link secondary" :href="withBase('/usage/performance-and-frame-rate')">性能模式与帧率解锁</a>
-    <a class="macui-pill-link secondary" :href="withBase('/usage/v02-platform-and-dx')">V0.2 平台能力与脚手架</a>
+    <a class="macui-pill-link secondary" :href="withBase('/usage/v02-platform-and-dx')">桌面平台、NativeAOT 与脚手架</a>
     <a class="macui-pill-link secondary" :href="withBase('/development/architecture')">了解内部架构</a>
     <a class="macui-pill-link secondary" :href="withBase('/usage/unified-helpers')">统一快捷封装</a>
   </div>

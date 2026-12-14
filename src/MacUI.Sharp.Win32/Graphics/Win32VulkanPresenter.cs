@@ -201,6 +201,15 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter, IRetainedSurfaceCa
         _surfaceHost.Dispose();
     }
 
+    /// <summary>
+    /// Reports whether the active SkiaSharp Win32 native runtime provides a WSI <c>VkSwapchainKHR</c>
+    /// presentation bridge. Kept as a runtime capability probe method (rather than a compile-time constant)
+    /// so the downstream Vulkan hardware probe, driver blacklist, and <c>vkCreateWin32SurfaceKHR</c>
+    /// validation path remains compiled without unreachable-code warnings (<c>CS0162</c>) and ready to
+    /// activate when SkiaSharp ships Win32 Vulkan WSI swapchain bindings.
+    /// </summary>
+    /// <param name="diagnostic">Human-readable explanation when Skia Vulkan swapchain presentation is unavailable.</param>
+    /// <returns><see langword="true"/> when Skia Vulkan WSI swapchain creation is supported; otherwise <see langword="false"/>.</returns>
     private static bool IsSkiaVulkanSwapchainSupported(out string diagnostic)
     {
         diagnostic = "SkiaSharp Win32 native asset uses GL/ANGLE/Software without WSI VkSwapchainKHR bridge";

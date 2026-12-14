@@ -1,31 +1,31 @@
-# 125 控件参考指南 (Controls Guide)
+# 125+ 控件参考指南 (Controls Guide)
 
-本文汇总了 **MacUI.Sharp（V0.1-RC）** 全部 **13 类、125 个 `MacElement` 控件与布局容器**（另含系统托盘组件 `MacTrayIcon`）以及 **15 个核心基础模块**，列出它们的类名、命名空间、常用属性/事件与 C# 使用示例。
+本文汇总了 **MacUI.Sharp（V0.5-RC4 / `0.5.0-rc.4`）** 全部 **13 类 `MacElement` 控件与布局容器**（125+ 组件，含声明式表单 `MacForm` / `MacFormField`、转场容器 `MacTransitionContentControl`、原生系统托盘 `MacTrayIcon`）、**342 套 SF Symbols 风格内置矢量图标目录 `MacIconCatalog`** 以及核心基础引擎（含 `MacTransform2D` 二维渲染变换），列出它们的类名、命名空间、常用属性/事件与 C# 使用示例。
 
 所有控件均按 macOS 视觉规范实现，具备以下共性：
 - **链式配置（`MacFluentExtensions`）**：支持 `.WithWidth(...)`、`.WithSize(...)`、`.WithMargin(...)`、`.WithPadding(...)`、`.WithTheme(...)`、`.WithOpacity(...)`、`.WithCursor(...)`；
 - **统一尺寸、风格与多语言**：支持 4 档 `ControlSize`（`Mini` / `Small` / `Regular` / `Large`）、浅色/深色切换、Classic（macOS Sequoia）与 Liquid Glass（macOS 26）两种视觉风格切换，以及内置 `MacLocalization` 中英文实时切换；
-- **多框架与跨平台兼容**：文中全部示例代码均兼容 `.NET Framework 4.8` 及 `.NET 8–11`（Windows 与 Linux）。
+- **多框架与跨平台兼容**：文中全部示例代码均兼容 `.NET Framework 4.8` 及 `.NET 8–11`（Windows 与 Linux），并在 `.NET 8–11` 上支持 NativeAOT / Trimming。
 
 ---
 
 ## 控件分类速查索引
 
-| 章节 | 分类 | 包含组件（共 125 个 UI 元素 + `MacTrayIcon` + 15 个核心模块） |
+| 章节 | 分类 | 包含组件（125+ UI 元素 + `MacTrayIcon` + 342 矢量图标 + 核心模块） |
 | :---: | :--- | :--- |
 | **第 1 章** | [窗口骨架与展示表面](#_1-窗口骨架与展示表面) | `MacWindowRoot`, `MacTitleBar`, `MacTrafficLights`, `MacToolbar`, `MacSidebar`, `MacCard`, `MacGlassPanel`, `MacBorder`, `MacGroupBox`, `MacDivider`, `MacExpander`, `MacImage`, `MacImagePreview`, `MacWatermark` |
 | **第 2 章** | [布局与双向滚动容器](#_2-布局与双向滚动容器) | `MacStackPanel`, `MacGrid`, `MacDockPanel`, `MacWrapPanel`, `MacUniformGrid`, `MacViewbox`, `MacResizablePane`, `MacScrollViewer`（双向平滑）, `MacScrollBar`（垂直/水平） |
-| **第 3 章** | [核心引擎与响应式绑定](#_3-核心引擎与响应式绑定) | `MacObservableProperty<T>`, `MacObservableList<T>`, `IMacCommand` / `MacRelayCommand`, `MacValidator<T>`, `MacPopupLayer` / `PopupPositioner`, `MacVirtualizingViewport`, `MacSelectionModel`, `IMacClipboard` / `InMemoryClipboard`, `MacTextSelection` / `MacUndoRedoStack<T>`, `MacImageSource`, `SpringAnimation` / `MacSprings`, `OklchColorMath` / `MacTheme`, `MacFluentExtensions`, `MacLocalization`, `IMacTextMeasurer` / `MacGenieMeshCalculator` |
+| **第 3 章** | [核心引擎与响应式绑定](#_3-核心引擎与响应式绑定) | `MacObservableProperty<T>`, `MacObservableList<T>`, `IMacCommand` / `MacRelayCommand`, `MacValidator<T>`, `MacPopupLayer` / `PopupPositioner`, `MacVirtualizingViewport`, `MacSelectionModel`, `IMacClipboard` / `IRichClipboard`, `MacTextSelection` / `MacUndoRedoStack<T>`, `MacImageSource`, `SpringAnimation` / `MacSprings`, `OklchColorMath` / `MacTheme`, `MacFluentExtensions`, `MacLocalization`, `IMacTextMeasurer` / `MacGenieMeshCalculator`, `MacTransform2D` (`RenderTransform`) |
 | **第 4 章** | [按钮家族](#_4-按钮家族) | `MacPushButton`, `MacIconButton`, `MacToggleButton`, `MacToggleButtonGroup`, `MacSplitButton`, `MacDropDownButton`, `MacRepeatButton`, `MacHyperlinkButton`, `MacFloatButton`, `MacBackButton`, `MacHelpButton`, `MacDisclosureButton`, `MacStepper` |
 | **第 5 章** | [菜单、Spotlight 与浮层](#_5-菜单、spotlight-与浮层) | `MacMenuBar`, `MacContextMenu`, `MacCommandPalette`, `MacPopover`, `MacPopup`, `MacTooltip`, `MacAlertDialog`, `MacSheet`, `MacDrawer`, `MacToastManager`, `MacNotificationCenter`, `MacTourOverlay` |
 | **第 6 章** | [选择器、开关与穿梭框](#_6-选择器、开关与穿梭框) | `MacSwitch`, `MacCheckBox`, `MacRadioButton`, `MacSegmentedControl`, `MacPopUpButton`, `MacComboBox`, `MacEditableComboBox`, `MacAutoCompleteBox`, `MacMultiSelect`, `MacTagInput`, `MacCheckBoxList`, `MacTransfer` |
-| **第 7 章** | [文本与富表单输入](#_7-文本与富表单输入) | `MacLabel`, `MacTextField`, `MacSearchField`, `MacTextArea`, `MacNumericUpDown`, `MacOtpInput`, `MacFileUploadDragger`, `MacSearchHighlightText`, `MacSelectableText` |
+| **第 7 章** | [文本与富表单输入](#_7-文本与富表单输入) | `MacLabel`, `MacTextField`（含 `IsReadOnly`）, `MacSearchField`, `MacTextArea`, `MacNumericUpDown`, `MacOtpInput`, `MacFileUploadDragger`, `MacSearchHighlightText`, `MacSelectableText`, `MacForm`, `MacFormField` |
 | **第 8 章** | [日期、时间与色彩选择器](#_8-日期、时间与色彩选择器) | `MacCalendar`, `MacDatePicker`, `MacDateRangePicker`, `MacTimePicker`, `MacColorWell`, `MacColorPicker`, `MacColorView` |
 | **第 9 章** | [反馈、徽章、进度与指示器](#_9-反馈、徽章、进度与指示器) | `MacAlertBanner`, `MacBadge`, `MacTag`, `MacAvatar`, `MacAvatarGroup`, `MacSkeleton`, `MacEmptyState`, `MacResultView`, `MacProgressBar`, `MacProgressRing`, `MacCapacityIndicator`, `MacSlider`, `MacRangeSlider`, `MacRatingIndicator`, `MacRelevanceIndicator`, `MacBatteryIndicator`, `MacSignalIndicator` |
-| **第 10 章** | [导航、折叠与展示/Markdown](#_10-导航、折叠与展示-markdown) | `MacTabView`, `MacListView`, `MacBreadcrumb`, `MacPagination`, `MacSteps`, `MacPageHeader`, `MacCollapse`, `MacDescriptions`, `MacStatistic`, `MacTimeline`, `MacCarousel`, `MacPipsPager`, `MacMarkdownView` |
+| **第 10 章** | [导航、折叠与展示/Markdown](#_10-导航、折叠与展示-markdown) | `MacTabView`, `MacTransitionContentControl`, `MacListView`, `MacBreadcrumb`, `MacPagination`, `MacSteps`, `MacPageHeader`, `MacCollapse`, `MacDescriptions`, `MacStatistic`, `MacTimeline`, `MacCarousel`, `MacPipsPager`, `MacMarkdownView` |
 | **第 11 章** | [企业级表格、树与原生图表](#_11-企业级表格、树与原生图表) | `MacDataGrid`, `MacTableView`, `MacTreeView`, `MacTreeDataGrid`, `MacTreeSelect`, `MacVirtualListView`, `MacChart` |
 | **第 12 章** | [专业工作区、Finder 与 iMessage](#_12-专业工作区、finder-与-imessage) | `MacDockWorkspace`, `MacFileDialogView`, `MacChatView` |
-| **第 13 章** | [专业开发、多栏工作台与系统托盘](#_13-专业开发、多栏工作台与系统托盘) | `MacCascader`, `MacColumnView`, `MacSplitView`, `MacKeyRecorder`, `MacStatusBar`, `MacCodeEditor`, `MacPropertyGrid`, `MacSvgIcon`, `MacTrayIcon` |
+| **第 13 章** | [专业开发、多栏工作台与系统托盘](#_13-专业开发、多栏工作台与系统托盘) | `MacCascader`, `MacColumnView`, `MacSplitView`, `MacKeyRecorder`, `MacStatusBar`, `MacCodeEditor`, `MacPropertyGrid`, `MacSvgIcon`, `MacIconCatalog`（342 图标）, `MacTrayIcon` |
 
 ---
 
@@ -219,18 +219,18 @@ var dock = new MacDockPanel { LastChildFill = true }
 
 本节汇总支撑全部 125 个控件运行的 **15 个核心基础模块**。完整专题教程请参阅 [数据绑定、校验、弹出层与虚拟化指南](./data-binding-and-popups.md)、[主题系统与 Liquid Glass 指南](./theming-and-liquid-glass.md) 与 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)。
 
-### 3.1 核心模块参考表（15 项）
+### 3.1 核心模块参考表（16 项）
 
 | 引擎 / 核心类型 | 命名空间 | 关键 API | 核心能力 |
 | :--- | :--- | :--- | :--- |
 | **`MacObservableProperty<T>`** | `MacUI.Sharp.Binding` | `Value`, `ValueChanged`, `Subscribe(...)`, `BindTwoWay(...)`, `Select(...)`, `Combine(...)`, `Detach()` | 响应式属性、防死循环双向绑定与派生计算 |
 | **`MacObservableList<T>`** | `MacUI.Sharp.Binding` | `AddRange(...)`, `Move(...)`, `Replace(...)`, `RemoveAll(...)`, `Reset(...)`, `CollectionChanged`, `Changed` | 支持批量通知的可观察列表（`INotifyCollectionChanged`） |
-| **`IMacCommand` / `MacRelayCommand` / `MacRelayCommand<T>`** | `MacUI.Sharp.Binding` | `CanExecute(...)`, `Execute(...)`, `NotifyCanExecuteChanged()` | 扩展自 `ICommand` 的强类型 MVVM 命令 |
+| **`IMacCommand` / `MacRelayCommand` / `MacAsyncRelayCommand`** | `MacUI.Sharp.Binding` | `CanExecute(...)`, `Execute(...)`, `NotifyCanExecuteChanged()` | 扩展自 `ICommand` 的强类型 MVVM 同步与防重入异步命令 |
 | **`MacValidator<T>` / `MacValidationRules`** | `MacUI.Sharp.Binding` | `AddRule(...)`, `Validate(...)`, `ValidateAll(...)`, `Required` / `Email` / `Range` / `Pattern` | 声明式分级表单校验（产出 `MacValidationResult`） |
-| **`MacPopupLayer` & `PopupPositioner`** | `MacUI.Sharp.Overlay` | `Open(...)`, `Close(...)`, `CloseTop()`, `CloseAll()`, `RepositionAll()`, `CalculateBounds(...)` | 全视口 Z-Order 弹出层堆栈、边缘自动翻转与轻关闭 |
+| **`MacPopupLayer` & `PopupPositioner`** | `MacUI.Sharp.Overlay` | `Open(...)`, `Close(...)`, `CloseTop()`, `CloseAll()`, `RepositionAll()`, `CalculateBounds(...)` | 全视口 Z-Order 弹出层堆栈、边缘自动翻转、轻关闭与 OS 顶层浮层溢出提升 |
 | **`MacVirtualizingViewport`** | `MacUI.Sharp.Data` | `ComputeFixedHeightRange(...)`, `ComputeVariableHeightRangeFromPrefixSums(...)`, `ComputeIndexAtOffset(...)` | 零分配 O(1) / O(log n) 十万行级虚拟化切片引擎 |
 | **`MacSelectionModel`** | `MacUI.Sharp.Data` | `SelectionMode` (`Single` / `Multiple`), `Select(...)`, `Toggle(...)`, `SelectRange(...)`, `SelectedIndices` | 表格/虚拟列表通用单选、多选与 Shift 区间选择引擎 |
-| **`IMacClipboard` / `InMemoryClipboard`** | `MacUI.Sharp.Abstractions` | `SetText(...)`, `GetText()`, `ContainsText()`, `Clear()` | 跨平台剪贴板抽象（桌面端直连 Win32/X11，测试端内存兜底） |
+| **`IMacClipboard` / `IRichClipboard` / `InMemoryClipboard`** | `MacUI.Sharp.Abstractions` | `SetText(...)`, `GetText()`, `SetImage(...)`, `SetHtml(...)`, `SetFiles(...)`, `GetDataObject()` | 跨平台富格式剪贴板抽象（Win32/X11 原生直连，无头测试内存兜底） |
 | **`MacTextSelection` & `MacUndoRedoStack<T>`** | `MacUI.Sharp.Text` | `Anchor`, `Caret`, `Start`, `End`, `Push(...)`, `Undo()`, `Redo()`, `CanUndo`, `CanRedo` | 统一文本选区运算与百步撤销/重做历史栈 |
 | **`MacImageSource`** | `MacUI.Sharp.Primitives` | `FromFile(...)`, `FromBytes(...)`, `FromBgraPixels(...)`, `CreateGradientBitmap(...)`, `CacheId` | 不可变图像容器，与 `SkiaImageCache` (LRU) 协同解码 |
 | **`SpringAnimation` / `MacSprings` / `EasingCurves`** | `MacUI.Sharp.Animation` | `Snappy`, `Smooth`, `Bouncy`, `Gentle`, `SetTarget(...)`, `Step(dt)`, `ReverseProgress(...)` | 120Hz RK4 子步积分弹簧物理与可中断缓动函数 |
@@ -238,6 +238,7 @@ var dock = new MacDockPanel { LastChildFill = true }
 | **`MacFluentExtensions`** | `MacUI.Sharp.Core` | `WithSize`, `WithWidth`, `WithHeight`, `WithMargin`, `WithPadding`, `WithTheme`, `WithCursor`, `WithClipToBounds` | 纯 C# 无 XAML 的链式构建扩展 |
 | **`MacLocalization`** | `MacUI.Sharp.Localization` | `Current`, `CurrentLanguage`, `ToggleChineseEnglish()`, `RegisterDictionary(...)`, `Get(...)`, `Format(...)`, `Pick(...)`, `LanguageChanged` | 支持 `.NET 4.8` 及 `.NET 8–11` 的运行时多语言管理，覆盖日历/弹窗/图表/表格/文件对话框等内置控件 |
 | **`IMacTextMeasurer` & `MacGenieMeshCalculator`** | `MacUI.Sharp.Abstractions` | `MeasureSingleLineWidth`, `HitTestCaretIndex`, `Measure`, `BuildTriangleMesh`, `MacWindowTransitionOptions` | 真字体 `SKFont` 精确测量（`SkiaTextMeasurer`）与 macOS 神奇最小化 S 曲线网格求解 |
+| **`MacTransform2D`（`MacElement.RenderTransform`）** | `MacUI.Sharp.Abstractions` & `Core` | `RenderTransform`, `RenderTransformOrigin`, `FromTranslation(...)`, `FromScale(...)`, `FromRotation(...)`, `TryInverseTransformPoint(...)` | 零重排 2D 仿射渲染变换（平移、缩放、旋转），自动逆变换保障指针命中测试与无障碍坐标一致 |
 
 ### 3.2 实战代码配方
 
@@ -273,6 +274,36 @@ submitBtn.Clicked += () => submitCommand.Execute();
 MacVisibleRange slice = MacVirtualizingViewport.ComputeFixedHeightRange(
     totalCount: 100_000, itemHeight: 30f, scrollOffsetY: 900_000f, viewportHeight: 600f, overscan: 2);
 Console.WriteLine($"只需渲染索引 [{slice.StartIndex} .. {slice.EndIndex}]，共 {slice.Count} 行");
+```
+
+### 3.3 二维渲染变换（`MacTransform2D` 与 `RenderTransform`）
+
+任意 `MacElement` 均支持通过 **`RenderTransform`**（`MacTransform2D`）与 **`RenderTransformOrigin`**（归一化 `[0..1]` 锚点，默认中心 `(0.5f, 0.5f)`）施加平移、缩放与旋转变换：
+- **零布局重排**：仅影响视觉渲染阶段，不触发布局 `Measure` / `Arrange`；
+- **精确命中测试**：指针点击、悬停与滚轮分发会自动对嵌套变换求逆（`TryInverseTransformPoint`），旋转或缩放后的按钮依然可精准交互。
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Primitives;
+
+var heroCard = new MacCard("悬停浮起卡片", "支持 2D 仿射变换与精确点击命中")
+{
+    RenderTransformOrigin = new MacPoint(0.5f, 0.5f),
+    RenderTransform = new MacTransform2D(
+        translateX: 0f,
+        translateY: -4f,
+        scaleX: 1.03f,
+        scaleY: 1.03f,
+        rotationDegrees: -1.5f)
+};
+
+// 也可使用快捷工厂创建单一变换，或随时还原为 Identity
+var badge = new MacTag("NEW", MacTagColor.Blue)
+{
+    RenderTransform = MacTransform2D.FromRotation(6f)
+};
+badge.RenderTransform = MacTransform2D.Identity;
 ```
 
 ---
@@ -490,12 +521,12 @@ transfer.SetTargetItems(new[] { new MacSelectOption("glass", "Liquid Glass 材�
 
 所有文本输入组件内置 `MacTextSelection` 选区引擎、`MacUndoRedoStack<string>` 百步撤销重做、`IMacClipboard`（`Ctrl/⌘+A/C/X/V/Z/Y`）以及 `MacValidationResult` 错误状态红色光晕（均位于 `MacUI.Sharp.Controls`）。
 
-### 7.1 组件参考表（9 个）
+### 7.1 组件参考表（11 个）
 
 | 类名 | 关键属性 | 关键事件 / 方法 | 特性说明 |
 | :--- | :--- | :--- | :--- |
 | **`MacLabel`** | `Text`, `Role` (`MacTypographyRole`), `IsSecondary`, `IsTertiary`, `WordWrap`, `TextAlignment` | — | 遵循 11 级苹果排版规范与语义色彩的只读文本标签 |
-| **`MacTextField`** | `Text`, `Placeholder`, `IsPassword`, `MaxLength`, `Validation`, `CanUndo`, `CanRedo` | `TextChanged`, `Submitted` | 单行内凹输入框，支持拖选、剪贴板、撤销重做与表单校验错误态 |
+| **`MacTextField`** | `Text`, `Placeholder`, `IsPassword`, `IsReadOnly`, `MaxLength`, `Validation`, `CanUndo`, `CanRedo` | `TextChanged`, `Submitted` | 单行内凹输入框，支持拖选、剪贴板、撤销重做、表单校验错误态；`IsReadOnly = true` 时禁止输入/剪切/粘贴/撤销，同时保留聚焦、光标导航、拖选与 `Ctrl/⌘+C` 复制 |
 | **`MacSearchField`** | 继承自 `MacTextField` | `TextChanged`, `Submitted` | 左侧放大镜 + 非空自动显示圆形清除按钮，Liquid Glass 自动胶囊圆角 |
 | **`MacTextArea`** | `Text`, `Placeholder`, `ShowLineNumbers`, `WordWrap`, `FontSize`, `IsReadOnly`, `LineCount`, `CanUndo` | `TextChanged` | 多行编辑器，支持 Xcode 风格行号槽、软换行、滚轮滚动与全套快捷键 |
 | **`MacNumericUpDown`** | `Value`, `Minimum`, `Maximum`, `Step`, `DecimalPlaces`, `Prefix`, `Suffix` | `ValueChanged` | 内嵌 `MacStepper` 的数值步进输入框，支持前后缀与小数精度格式化 |
@@ -503,6 +534,8 @@ transfer.SetTargetItems(new[] { new MacSelectOption("glass", "Liquid Glass 材�
 | **`MacFileUploadDragger`** | `Title`, `Subtitle`, `AcceptedExtensions`, `Files` | `BrowseClicked`, `FilesChanged`, `AddFiles(...)`, `RemoveFile(...)` | 虚线毛玻璃拖拽文件上传区，下方自动呈现可关闭文件胶囊 |
 | **`MacSearchHighlightText`** | `Text`, `HighlightQuery`, `MatchCount` | — | macOS 查找黄色高亮文本（Light `#FFE500` / Dark `#D4A100`） |
 | **`MacSelectableText`** | `Text` | — | 支持鼠标拖选、`Ctrl/⌘+A` 与 `Ctrl/⌘+C` 拷贝的只读文本展示控件 |
+| **`MacForm`** | `Fields`, `Spacing`, `ValidateOnChange`, `DisableSubmitWhenInvalid`, `IsValid`, `IsDirty`, `Errors`, `SubmitButton` | `Submitted`, `ValidationChanged`, `DirtyChanged`, `AddField(...)`, `AddAsyncField(...)`, `BindSubmitButton(...)`, `ValidateAll()`, `ValidateAllAsync(ct)`, `TrySubmit()`, `TrySubmitAsync(ct)` | 声明式表单协调器，支持同步/异步批量校验、脏状态追踪、提交按钮自动禁用以及失败时自动聚焦并滚动至首个无效字段 |
+| **`MacFormField`** | `Label`, `Input`, `IsRequired`, `Hint`, `RequiredErrorMessage`, `Validator`, `AsyncValidator`, `ValidationState`, `IsValid`, `HasError` | `ValidationStateChanged`, `InputChanged`, `Validate()`, `ValidateAsync(ct)`, `ClearValidation()` | 表单字段包装器，自动组合标题、必填红色 `*`、任意输入控件、帮助提示与行内错误消息条，实现 `IMacValidatable` |
 
 ### 7.2 实战代码配方
 
@@ -517,6 +550,13 @@ var title = new MacLabel("账号与安全配置", MacTypographyRole.Title2);
 var emailField = new MacTextField("name@example.com")
 {
     Validation = MacValidationResult.Error("请输入合法邮箱地址")
+}.WithWidth(260f);
+
+// 只读单行文本框：禁止编辑与粘贴，但仍允许用户选中并 Ctrl/⌘+C 复制
+var apiKeyField = new MacTextField
+{
+    Text = "macui_live_9f86d081884c7d65",
+    IsReadOnly = true
 }.WithWidth(260f);
 
 var codeEditor = new MacTextArea("在此输入多行代码或备忘录…")
@@ -542,6 +582,59 @@ var dragger = new MacFileUploadDragger("将资产拖放到此处，或点击浏�
 
 var highlight = new MacSearchHighlightText("MacUI.Sharp 原生实现 Liquid Glass 毛玻璃效果", "Liquid Glass");
 var hashCopy = new MacSelectableText("SHA-256: 9F86D081884C7D659A2FEAA0C55AD015");
+```
+
+### 7.3 声明式表单与同步 / 异步校验（`MacForm` / `MacFormField`）
+
+`MacForm` 与 `MacFormField` 统一了必填星号、行内错误反馈、异步远程查重与提交按钮联动：
+- **同步校验**：通过 `IsRequired = true` 或 `Validator` 委托立即校验，并在绑定控件上同步错误边框；
+- **异步校验**：通过 `AddAsyncField(...)` 或 `MacFormField.AsyncValidator` 支持 `Func<CancellationToken, Task<MacValidationResult>>`，点击绑定的 `SubmitButton` 时会自动走 `TrySubmitAsync` 并在执行中防重入禁用按钮，卸载离开视觉树时自动取消挂起中的校验；
+- **自动定位首个错项**：提交未通过时自动将焦点移至第一个无效输入控件，并自动滚动外层 `MacScrollViewer` 使其进入可见区域。
+
+```csharp
+using System.Threading;
+using System.Threading.Tasks;
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Theme;
+
+var userNameInput = new MacTextField("请输入用户名（至少 3 位）");
+var emailInput = new MacTextField("dev@example.com");
+var submitBtn = new MacPushButton("创建账号", MacButtonVariant.Primary);
+
+var emailRule = new MacValidator<string>()
+    .AddRule(MacValidationRules.Required(), "邮箱不能为空")
+    .AddRule(MacValidationRules.Email(), "请输入合法电子邮箱");
+
+var form = new MacForm(spacing: 12f)
+{
+    ValidateOnChange = true,
+    DisableSubmitWhenInvalid = true
+}
+    .AddAsyncField(
+        label: "用户名",
+        input: userNameInput,
+        required: true,
+        validator: () => userNameInput.Text.Trim().Length >= 3
+            ? MacValidationResult.Success
+            : MacValidationResult.Error("用户名至少需要 3 个字符"),
+        asyncValidator: async (CancellationToken ct) =>
+        {
+            await Task.Delay(120, ct); // 模拟远程查重请求
+            return string.Equals(userNameInput.Text.Trim(), "admin", StringComparison.OrdinalIgnoreCase)
+                ? MacValidationResult.Error("该用户名已被占用")
+                : MacValidationResult.Success;
+        },
+        hint: "支持字母、数字与下划线")
+    .AddField(
+        label: "工作邮箱",
+        input: emailInput,
+        required: true,
+        validator: () => emailRule.Validate(emailInput.Text))
+    .BindSubmitButton(submitBtn);
+
+form.Submitted += () => Console.WriteLine($"表单校验通过并提交：{userNameInput.Text}");
 ```
 
 ---
@@ -641,7 +734,7 @@ using MacUI.Sharp.Layout;
 // 1. 横幅、徽章、标签、头像组与骨架屏
 var banner = new MacAlertBanner(
     title: "新版本已就绪",
-    message: "MacUI.Sharp V0.1-RC 支持 Liquid Glass 与 10 万行虚拟表格。",
+    message: "MacUI.Sharp V0.5-RC4 支持 Liquid Glass、342 矢量图标与 10 万行虚拟表格。",
     severity: MacAlertSeverity.Info,
     isClosable: true,
     actionText: "立即查看");
@@ -684,11 +777,12 @@ var wifi = new MacSignalIndicator(strength: 4, maxBars: 4, style: MacSignalStyle
 
 完整图文配方请参阅 [选择器、导航折叠与数据展示指南](pickers-and-display.md)（均位于 `MacUI.Sharp.Controls`）。
 
-### 10.1 组件参考表（13 个）
+### 10.1 组件参考表（14 个）
 
 | 类名 | 关键属性 | 关键事件 / 方法 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| **`MacTabView`** | `SelectedIndex`, `Tabs` (`MacTabItem`) | `SelectedTabChanged`, `AddTab(id, title, content)` | 分段式苹果标签页容器 |
+| **`MacTabView`** | `SelectedIndex`, `Tabs` (`MacTabItem`) | `SelectedTabChanged`, `AddTab(id, title, content)` | 分段式苹果标签页容器（支持方向感知过渡动画） |
+| **`MacTransitionContentControl`** | `Content`, `Transition` (`MacPageTransitionKind`), `DurationSeconds`, `TransitionDistance`, `FollowGlobalConfig`, `CacheTransitionSnapshots`, `IsTransitioning`, `TransitionProgress` | `TransitionCompleted`, `TransitionTo(next, dir, kind?, duration?)`, `SnapTransition()` | 8 种 Apple 风格页面转场容器，内置高分屏离屏快照缓存与 `ReduceMotion` 自动降级 |
 | **`MacListView`** | `SelectedIndex`, `ShowAlternatingRows`, `Items` (`MacListItem`) | `SelectionChanged`, `AddItem(...)` | Finder 风格轻量列表视图（支持斑马纹、图标、副标题与元数据列） |
 | **`MacBreadcrumb`** | `MaxVisibleItems`, `ShowRootIcon`, `ShowBackground`, `AutoNavigateOnClick` | `ItemClicked`, `AddItem(...)`, `ExpandOverflow()`, `NavigateTo(idx)` | Finder 路径栏，超长路径自动折叠中间节点为 `…` 胶囊 |
 | **`MacPagination`** | `TotalItems`, `PageSize`, `CurrentPage`, `MaxVisibleButtons`, `ShowTotalText`, `CompactMode` | `PageChanged`, `GoToPage(p)`, `NextPage()`, `PreviousPage()` | 对称智能省略号分页栏与紧凑模式（`7 / 13`） |
@@ -748,6 +842,33 @@ var md = new MacMarkdownView("# MacUI.Sharp\n\n支持 **Liquid Glass**、`net48`
 md.LinkClicked += url => Console.WriteLine($"点击 Markdown 链接: {url}");
 ```
 
+### 10.3 页面转场容器（`MacTransitionContentControl`）
+
+`MacTransitionContentControl` 用于在侧边栏路由切换、向导步骤或详情页推入/返回时提供流畅的苹果级页面过渡动画：
+- **8 种内置转场（`MacPageTransitionKind`）**：`None`、`CrossFade`、`SlideHorizontal`、`SlideVertical`、`ZoomFade`、`SpringReveal`、`ScalePush`、`FlipFade`；
+- **高性能离屏快照**：默认开启 `CacheTransitionSnapshots = true`，转场期间将进/出页面各捕获一次离屏纹理进行 60–240 FPS 合成（遇到内嵌 `MacNativeControlHost` 自动回退实时渲染）；
+- **交互安全与无障碍**：自动屏蔽正在退场页面的点击与焦点，自动响应 `MacConfig.ReduceMotion` / `MacConfig.AnimationEnabled`，并支持 `FollowGlobalConfig = true` 跟随全局转场设置。
+
+```csharp
+using MacUI.Sharp.Animation;
+using MacUI.Sharp.Controls;
+
+var pageHost = new MacTransitionContentControl(new MacLabel("概览页面"))
+{
+    Transition = MacPageTransitionKind.SpringReveal,
+    DurationSeconds = 0.28,
+    TransitionDistance = 42f,
+    CacheTransitionSnapshots = true
+};
+pageHost.TransitionCompleted += () => Console.WriteLine("页面切换完成");
+
+// 前进推入详情页，或指定方向与覆盖样式返回
+pageHost.TransitionTo(
+    new MacLabel("设置详情页"),
+    direction: MacTransitionDirection.Forward,
+    overrideTransition: MacPageTransitionKind.ScalePush);
+```
+
 ---
 
 ## 11. 企业级表格、树与原生图表
@@ -766,15 +887,74 @@ md.LinkClicked += url => Console.WriteLine($"点击 Markdown 链接: {url}");
 | **`MacVirtualListView`** | `ItemCount`, `ItemHeight`, `AlternatingRows`, `TextProvider`, `SubtitleProvider`, `Selection` | `ItemActivated`, `ScrollToIndex(idx)` | 百万级纯虚拟列表，常数内存占用 + O(visible) 零分配绘制 |
 | **`MacChart`** | `Title`, `Subtitle`, `ChartType` (`Line / Area / Bar / StackedBar / Pie / Donut`), `ShowLegend`, `ShowGridLines`, `ShowTooltipOnHover`, `DonutInnerRatio` | `HoverChanged`, `PointClicked`, `AddSeries(...)`, `ToggleSeriesVisibility(idx)`（配套 `MacChartScaleMath.ComputeNiceScale`） | 零依赖六合一原生矢量图表引擎，内置 Catmull-Rom 曲线、Heckbert 友好刻度、图例开关与毛玻璃十字线 Tooltip |
 
-### 11.2 实战代码配方
+### 11.2 `MacDataGrid` 虚拟化企业数据网格实战
+
+`MacDataGrid` 面向十万行级 POCO 或 `MacDataGridRow` 数据集，具备 `O(visible)` 虚拟滚动、列宽拖拽缩放、三态表头排序、文本与自定义谓词过滤、双击行内编辑、固定汇总底栏（`SummarySelector`）与自定义单元格绘制（`CustomCellRenderer`）：
 
 ```csharp
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Data;
 using MacUI.Sharp.Primitives;
+
+var grid = new MacDataGrid
+{
+    RowHeight = 30f,
+    AlternatingRows = true,
+    ShowSummaryRow = true
+};
+grid.Selection.SelectionMode = MacSelectionMode.Multiple;
+
+grid.AddColumn(new MacDataGridColumn("Name", "任务名称", width: 220f) { IsEditable = true })
+    .AddColumn(new MacDataGridColumn("Latency", "帧耗时 (ms)", width: 130f, MacTextAlignment.End)
+    {
+        SummarySelector = items => $"共 {items.Count} 行"
+    });
+
+grid.SetItems(new object[]
+{
+    new MacDataGridRow(("Name", "Skia GPU 合成"), ("Latency", "1.8")),
+    new MacDataGridRow(("Name", "10 万行虚拟切片"), ("Latency", "2.3"))
+});
+
+grid.SortBy("Latency", MacSortDirection.Ascending);
+grid.SetFilter("Skia"); // 实时过滤；传 null 或空串可清空过滤
+grid.CellEdited += (rowIdx, colKey, newVal) => Console.WriteLine($"已编辑 [{rowIdx}].{colKey} = {newVal}");
+```
+
+### 11.3 `MacTreeView` 虚拟层级树与三态级联实战
+
+`MacTreeView` 将任意深度树结构扁平化为 `VisibleRows` 并按视口高度虚拟渲染，内置 RK4 弹簧展开箭头、缩进导引线、搜索过滤（`FilterText`）、三态级联复选（`CascadeCheckState`）与键盘上下/左右导航：
+
+```csharp
+using MacUI.Sharp.Controls;
+
+var rootNode = new MacTreeNode("repo", "MacUI.Sharp", MacIconGlyph.Folder);
+var srcNode = rootNode.AddChild("src", "src", MacIconGlyph.Folder);
+srcNode.AddChild("grid", "MacDataGrid.cs", MacIconGlyph.Layers);
+srcNode.AddChild("chart", "MacChart.cs", MacIconGlyph.Sparkles);
+
+var tree = new MacTreeView
+{
+    ShowCheckBoxes = true,
+    CascadeCheckState = true,
+    ShowIndentGuides = true,
+    RowHeight = 28f
+}.AddRoot(rootNode);
+
+tree.ExpandAll();
+tree.NodeCheckChanged += (node, state) => Console.WriteLine($"{node.Text}: {state}");
+tree.NodeActivated += node => Console.WriteLine($"双击打开节点: {node.Text}");
+tree.FilterText = "DataGrid"; // 过滤时自动保留命中节点的祖先路径
+```
+
+### 11.4 快速表与原生六合一图表
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
-// 1. Finder 风格快速表（百万级自定义模型请使用 MacDataGrid）
+// 1. Finder 风格快速表（MacTableView 继承自 MacDataGrid，适合轻量键值记录）
 var table = new MacTableView()
     .AddColumn("Name", "组件名称", width: 200f, isEditable: true)
     .AddColumn("Complexity", "渲染复杂度", width: 130f)
@@ -782,18 +962,7 @@ var table = new MacTableView()
     .AddRow(("Name", "MacDataGrid"), ("Complexity", "O(visible)"), ("Capacity", "100,000+ 行"))
     .AddRow(("Name", "MacVirtualListView"), ("Complexity", "O(visible)"), ("Capacity", "1,000,000+ 项"));
 
-// 2. 三态级联层级树
-var rootNode = new MacTreeNode("repo", "MacUI.Sharp", MacIconGlyph.Folder);
-var srcNode = rootNode.AddChild("src", "src", MacIconGlyph.Folder);
-srcNode.AddChild("grid", "MacDataGrid.cs", MacIconGlyph.Layers);
-srcNode.AddChild("chart", "MacChart.cs", MacIconGlyph.Sparkles);
-
-var tree = new MacTreeView { ShowCheckBoxes = true, CascadeCheckState = true, ShowIndentGuides = true };
-tree.AddRoot(rootNode);
-tree.Expand(rootNode);
-tree.Expand(srcNode);
-
-// 3. 原生六合一图表（Area / Line / Bar / StackedBar / Pie / Donut 一键切换）
+// 2. 原生六合一图表（Area / Line / Bar / StackedBar / Pie / Donut 一键切换）
 var chart = new MacChart("渲染帧耗时 (ms)", "60 FPS 预算 = 16.6ms", MacChartType.Area)
 {
     ShowLegend = true,
@@ -864,7 +1033,7 @@ chat.MessageSent += msg => Console.WriteLine($"发送消息: {msg}");
 
 本节列出 **8 个专业开发与工作台控件** 以及跨平台系统托盘组件 **`MacTrayIcon`**。更详细的专题配置、实验性 macOS 神奇最小化效果（Genie Effect）与多语言说明，请参阅 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)。
 
-### 13.1 组件参考表（9 项）
+### 13.1 组件参考表（10 项）
 
 | 类名 | 命名空间 | 关键属性 | 关键事件 / 方法 | 主要特性 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -873,12 +1042,63 @@ chat.MessageSent += msg => Console.WriteLine($"发送消息: {msg}");
 | **`MacSplitView`** | `MacUI.Sharp.Layout` | `Orientation`, `LeadingPane`, `MiddlePane`, `TrailingPane`, `LeadingWidth`, `MinLeadingWidth`, `MaxLeadingWidth`, `MiddleWidth`, `IsLeadingCollapsed`, `IsMiddleCollapsed`, `AnimateCollapse` | `PaneSizesChanged`, `CollapsedStateChanged`, `ToggleLeading()`, `ToggleMiddle()`, `SetLeadingCollapsed(...)`, `SetMiddleCollapsed(...)` | **Apple `NSSplitViewController` 三栏工作台**，支持双拖拽分割线与 RK4 弹簧平滑折叠展开 |
 | **`MacKeyRecorder`** | `MacUI.Sharp.Controls` | `Gesture` (`MacKeyGesture`), `UseMacSymbols`, `RequireModifier`, `IsRecording`, `AllowClear`, `ControlSize`, `Placeholder`, `RecordingPrompt` | `GestureChanged`, `RecordingChanged`, `StartRecording()`, `StopRecording()`, `ClearGesture()` | **macOS 系统设置快捷键录制胶囊**，立体苹果键帽渲染（`⌘⇧K` / `Ctrl+Shift+K`）、脉冲焦点环与一键清除 |
 | **`MacStatusBar`** | `MacUI.Sharp.Controls` | `Items` (`MacStatusBarItem`), `LeftSlot`, `CenterSlot`, `RightSlot`, `ShowZoomControl`, `MinZoomPercent`, `MaxZoomPercent`, `ZoomPercent`, `IsBusy`, `ActivityText` | `ItemClicked`, `ZoomChanged`, `AddLeftItem(...)`, `AddCenterItem(...)`, `AddRightItem(...)`, `UpdateItemText(...)` | **Xcode / Finder 底部三区状态栏**，支持语义状态点、自定义控件插槽、缩放滑块与忙碌微转环 |
-| **`MacCodeEditor`** | `MacUI.Sharp.Controls` | `Text`, `Language` (`PlainText / CSharp / Json / Xml / Markdown / Sql`), `ShowLineNumbers`, `HighlightCurrentLine`, `HighlightMatchingBrackets`, `IsReadOnly`, `TabSize`, `HighlightQuery`, `HighlightMatchCount`, `FontSize`, `CaretLine`, `CaretColumn`, `LineCount` | `TextChanged`, `CaretMoved`, `SetCaretPosition(line, col)`, `TryFindMatchingBracket(...)` | **Xcode 多语言代码编辑器**，内置 `MacCodeSyntaxTokenizer` 6 语言高亮、括号匹配、琥珀色搜索高亮与万行虚拟化 |
+| **`MacCodeEditor`** | `MacUI.Sharp.Controls` | `Text`, `Language` (`PlainText / CSharp / Json / Xml / Markdown / Sql`), `ShowLineNumbers`, `HighlightCurrentLine`, `HighlightMatchingBrackets`, `IsReadOnly`, `TabSize`, `HighlightQuery`, `HighlightMatchCount`, `FontSize`, `CaretLine`, `CaretColumn`, `LineCount`, `EnableDefaultContextMenu` | `TextChanged`, `CaretMoved`, `SetCaretPosition(line, col)`, `TryFindMatchingBracket(...)`, `Undo()`, `Redo()`, `Copy()`, `Cut()`, `Paste()` | **Xcode 多语言代码编辑器**，内置 `MacCodeSyntaxTokenizer` 6 语言高亮、行内 IME 组合输入、括号匹配、琥珀色搜索高亮、默认右键菜单与万行虚拟化 |
 | **`MacPropertyGrid`** | `MacUI.Sharp.Controls` | `Items` (`MacPropertyItem` — 7 种 `MacPropertyKind`), `ShowSearchBox`, `ShowDescriptionFooter`, `LabelColumnRatio`, `SearchQuery`, `SelectedProperty`, `ColorPalette` | `PropertyValueChanged`, `SelectedPropertyChanged`, `ColorEditRequested`, `AddItem(...)`, `SetPropertyValue(...)`, `ToggleCategory(...)`, `SetCategoryCollapsed(...)` | **Xcode Inspector 属性检查器**，含 `Text / Number / Toggle / Choice / Color / Slider / ReadOnly` 7 种行内编辑器与分类折叠 |
-| **`MacSvgIcon`** | `MacUI.Sharp.Controls` | `PathData`, `PresetName`, `ViewBoxSize`, `IconSize`, `UseStrokeMode`, `StrokeColor`, `FillColor`, `StrokeWidth`, `GradientBrush`, `RotationDegrees`, `ParsedPath` | `MacSvgPathParser.Parse(d)`, `MacSvgPresets.TryGet(...)`（26 套 24×24 SF 风格预设） | 纯 C# W3C SVG `d` 路径解析器（含椭圆弧转贝塞尔）与无损 Retina 矢量图标控件 |
-| **`MacTrayIcon`** | `MacUI.Sharp.Abstractions` | `Tooltip`, `MenuItems` (`MacTrayMenuItem`), `IsVisible`, `IsNativeSupported` | `Clicked`, `DoubleClicked`, `NotificationSent`, `AddMenuItem(...)`, `AddSeparator()`, `Show()`, `Hide()`, `ShowNotification(title, msg)`, `TriggerMenuItem(idx)` | 跨平台原生系统托盘控制器（Win32 `Shell_NotifyIconW` + 气泡通知 / Linux `notify-send` / 无头测试兜底） |
+| **`MacSvgIcon`** | `MacUI.Sharp.Controls` | `PathData`, `PresetName`, `ViewBoxSize`, `IconSize`, `UseStrokeMode`, `StrokeColor`, `FillColor`, `StrokeWidth`, `GradientBrush`, `RotationDegrees`, `ParsedPath` | `MacSvgPathParser.Parse(d)`, `MacSvgIcon.FromSvgXml(...)`, `MacSvgIcon.FromSvgFile(...)`, `MacSvgPresets.TryGet(...)` | 纯 C# 彩色多图层 SVG (`MacSvgDocument`) 与 W3C `d` 路径解析渲染控件 |
+| **`MacIconCatalog`** | `MacUI.Sharp.Controls` | `All`（342 项 `MacIconMetadata`：`Glyph`, `Name`, `Category`, `Keywords`, `IsFilled`） | `GetByCategory(MacIconCategory)`, `GetMetadata(MacIconGlyph)`, `Search(query, category?)`, `TryParse(name, out glyph)` | **342 套 SF Symbols 风格内置矢量图标目录**，零反射、NativeAOT 友好，按 11 大业务分类与关键词检索 |
+| **`MacTrayIcon`** | `MacUI.Sharp.Abstractions` | `Tooltip`, `MenuItems` (`MacTrayMenuItem`), `IsVisible`, `IsNativeSupported` | `Clicked`, `DoubleClicked`, `NotificationSent`, `AddMenuItem(...)`, `AddSeparator()`, `Show()`, `Hide()`, `ShowNotification(title, msg)`, `TriggerMenuItem(idx)` | 跨平台原生系统托盘控制器（Win32 `Shell_NotifyIconW` + 气泡通知 / Linux XEmbed & SNI / 无头测试兜底） |
 
-### 13.2 实战代码配方
+### 13.2 `MacIconCatalog`（342 套 SF Symbols 风格矢量图标目录）
+
+`MacIconCatalog` 为全部 **342 个内置 `MacIconGlyph` 矢量图标** 提供零反射、NativeAOT 安全的元数据查询、分类浏览（11 个 `MacIconCategory`：`General`、`Navigation`、`Files`、`Editing`、`Media`、`Communication`、`Developer`、`Security`、`TimeAndWeather`、`DataAndLayout`、`DevicesAndCommerce`）、多词搜索与字符串解析：
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Theme;
+
+// 1. 统计总数与按分类枚举
+int totalIcons = MacIconCatalog.All.Count; // 342
+IReadOnlyList<MacIconMetadata> devIcons = MacIconCatalog.GetByCategory(MacIconCategory.Developer);
+
+// 2. 多关键词模糊检索（支持限定分类）
+IReadOnlyList<MacIconMetadata> searchHits = MacIconCatalog.Search("shield lock", MacIconCategory.Security);
+
+// 3. 零反射字符串解析（适合配置文件 / JSON 驱动菜单或侧边栏）
+if (MacIconCatalog.TryParse("Sparkles", out MacIconGlyph glyph))
+{
+    var actionBtn = new MacPushButton("智能生成", MacButtonVariant.Glass) { Icon = glyph };
+}
+```
+
+### 13.3 `MacCodeEditor` 多语言代码编辑器实战
+
+`MacCodeEditor` 针对开发者工作台场景设计，支持 `PlainText`、`CSharp`、`Json`、`Xml`、`Markdown`、`Sql` 6 种语言词法着色、行号与当前行高亮、配对括号查找、搜索词琥珀色高亮、只读浏览、行内中文 IME 组合输入与完整剪贴板/撤销重做快捷键：
+
+```csharp
+using MacUI.Sharp.Controls;
+
+var codeEditor = new MacCodeEditor
+{
+    Height = 240f,
+    Language = MacCodeLanguage.CSharp,
+    ShowLineNumbers = true,
+    HighlightCurrentLine = true,
+    HighlightMatchingBrackets = true,
+    TabSize = 4,
+    HighlightQuery = "MacDesktopApp",
+    Text =
+        "using MacUI.Sharp.Desktop;\n" +
+        "MacDesktopApp.Create()\n" +
+        "    .UseTitle(\"Studio\")\n" +
+        "    .Run();"
+};
+
+codeEditor.CaretMoved += (line, col) => Console.WriteLine($"Ln {line}, Col {col}");
+codeEditor.SetCaretPosition(line: 2, column: 1);
+Console.WriteLine($"搜索命中次数：{codeEditor.HighlightMatchCount}");
+```
+
+### 13.4 其他专业工作台控件与系统托盘配方
 
 ```csharp
 using MacUI.Sharp.Abstractions;
@@ -887,17 +1107,7 @@ using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
-// 1. Xcode 多语言代码编辑器 + 快捷键录制器
-var codeEditor = new MacCodeEditor
-{
-    Height = 220f,
-    Language = MacCodeLanguage.CSharp,
-    ShowLineNumbers = true,
-    HighlightMatchingBrackets = true,
-    HighlightQuery = "MacUI",
-    Text = "using MacUI.Sharp.Controls;\nvar icon = new MacSvgIcon(nameof(MacSvgPresets.Sparkles), 32f);"
-};
-
+// 1. 快捷键录制器 + 属性检查器 + 原生 SVG 矢量图标
 var keyRecorder = new MacKeyRecorder(
     new MacKeyGesture(MacKey.K, MacKeyModifiers.Meta | MacKeyModifiers.Shift))
 {
@@ -905,7 +1115,6 @@ var keyRecorder = new MacKeyRecorder(
     UseMacSymbols = true
 };
 
-// 2. 属性检查器 + 原生 SVG 矢量图标
 var propGrid = new MacPropertyGrid { Height = 260f, ShowSearchBox = true }
     .AddItem(new MacPropertyItem("preset", "图标预设", "矢量", MacPropertyKind.Choice, "Sparkles",
         choices: new[] { "Sparkles", "Rocket", "Terminal", "Cpu" }))
@@ -919,7 +1128,7 @@ var svgIcon = new MacSvgIcon(nameof(MacSvgPresets.Sparkles), 40f)
     StrokeWidth = 1.8f
 };
 
-// 3. 多级联选择器 + Finder 多栏浏览器
+// 2. 多级联选择器 + Finder 多栏浏览器
 var cascader = new MacCascader("选择区域...") { IsSearchable = true, ExpandOnHover = true }
     .AddOption(new MacCascaderNode("cn", "中国")
         .AddChild(new MacCascaderNode("sh", "上海").AddChild("pudong", "浦东新区")));
@@ -929,19 +1138,19 @@ var columns = new MacColumnView { Height = 220f, ShowPreviewColumn = true }
         .AddChild(new MacColumnItem("main", "Program.cs", "C# Source", MacIconGlyph.Sparkles)
             .WithMetadata("大小", "18 KB")));
 
-// 4. 三栏弹簧工作台 + Xcode 底部三区状态栏 + 原生系统托盘
+// 3. 三栏弹簧工作台 + Xcode 底部三区状态栏 + 原生系统托盘
 var split = new MacSplitView(MacOrientation.Horizontal)
 {
     LeadingWidth = 180f,
     MiddleWidth = 220f,
     LeadingPane = columns,
     MiddlePane = propGrid,
-    TrailingPane = codeEditor
+    TrailingPane = new MacCodeEditor { Language = MacCodeLanguage.CSharp }
 };
 
 var statusBar = new MacStatusBar { ShowZoomControl = true, ZoomPercent = 100 }
     .AddLeftItem("branch", "main", MacIconGlyph.Layers, statusDotColor: MacColor.FromHex("#34C759"))
-    .AddCenterItem("count", "125 控件已加载")
+    .AddCenterItem("count", "125+ 控件与 342 矢量图标已就绪")
     .AddRightItem("enc", "UTF-8");
 
 using var tray = new MacTrayIcon() { Tooltip = "MacUI.Sharp Studio" }

@@ -24,6 +24,8 @@ public static class MacApp
     private const string Win32HostTypeName = "MacUI.Sharp.Win32.Win32PlatformHost";
     private const string LinuxAssemblyName = "MacUI.Sharp.Linux";
     private const string LinuxHostTypeName = "MacUI.Sharp.Linux.LinuxPlatformHost";
+    private const string MissingPlatformHostMessage =
+        "No desktop platform host is registered. In NativeAOT or trimmed builds, install 'MacUI.Sharp.Desktop' and start with MacDesktopApp.Create() (or call .UseDesktopPlatform() / .UseWin32() / .UseLinux()).";
 
     private static readonly object Sync = new();
     private static Func<IPlatformHost>? _windowsHostFactory;
@@ -124,18 +126,30 @@ public static class MacApp
 #if NET8_0_OR_GREATER
             if (RuntimeFeature.IsDynamicCodeSupported)
             {
-                IPlatformHost? discovered = TryCreateHostByReflection(Win32HostTypeName, Win32AssemblyName);
+                IPlatformHost? discovered = TryCreateHostByReflection(
+                    Win32HostTypeName,
+                    Win32AssemblyName,
+                    out Exception? loadFailure);
                 if (discovered != null)
                     return discovered;
+
+                if (loadFailure != null)
+                    throw new InvalidOperationException(MissingPlatformHostMessage, loadFailure);
             }
+
+            throw new InvalidOperationException(MissingPlatformHostMessage);
 #else
-            IPlatformHost? discovered = TryCreateHostByReflection(Win32HostTypeName, Win32AssemblyName);
+            IPlatformHost? discovered = TryCreateHostByReflection(
+                Win32HostTypeName,
+                Win32AssemblyName,
+                out Exception? loadFailure);
             if (discovered != null)
                 return discovered;
-#endif
 
-            throw new InvalidOperationException(
-                "Unable to locate Win32PlatformHost. Reference MacUI.Sharp.Win32 (and register via UseWin32()/MacPlatformRegistry for NativeAOT) or supply a host via MacApp.Create().UseHost(...).");
+            throw loadFailure != null
+                ? new InvalidOperationException(MissingPlatformHostMessage, loadFailure)
+                : new InvalidOperationException(MissingPlatformHostMessage);
+#endif
         }
 
         if (PlatformInfo.IsLinux)
@@ -154,18 +168,30 @@ public static class MacApp
 #if NET8_0_OR_GREATER
             if (RuntimeFeature.IsDynamicCodeSupported)
             {
-                IPlatformHost? discovered = TryCreateHostByReflection(LinuxHostTypeName, LinuxAssemblyName);
+                IPlatformHost? discovered = TryCreateHostByReflection(
+                    LinuxHostTypeName,
+                    LinuxAssemblyName,
+                    out Exception? loadFailure);
                 if (discovered != null)
                     return discovered;
+
+                if (loadFailure != null)
+                    throw new InvalidOperationException(MissingPlatformHostMessage, loadFailure);
             }
+
+            throw new InvalidOperationException(MissingPlatformHostMessage);
 #else
-            IPlatformHost? discovered = TryCreateHostByReflection(LinuxHostTypeName, LinuxAssemblyName);
+            IPlatformHost? discovered = TryCreateHostByReflection(
+                LinuxHostTypeName,
+                LinuxAssemblyName,
+                out Exception? loadFailure);
             if (discovered != null)
                 return discovered;
-#endif
 
-            throw new InvalidOperationException(
-                "Unable to locate LinuxPlatformHost. Reference MacUI.Sharp.Linux (and register via UseLinux()/MacPlatformRegistry for NativeAOT) or supply a host via MacApp.Create().UseHost(...).");
+            throw loadFailure != null
+                ? new InvalidOperationException(MissingPlatformHostMessage, loadFailure)
+                : new InvalidOperationException(MissingPlatformHostMessage);
+#endif
         }
 
         throw new PlatformNotSupportedException(
@@ -187,9 +213,22 @@ public static class MacApp
         "IL2072:Target parameter argument does not satisfy 'DynamicallyAccessedMembersAttribute' in call to 'System.Activator.CreateInstance(Type)'",
         Justification = "Only invoked in non-AOT JIT fallback when MacPlatformRegistry has no pre-registered factory.")]
 #endif
-    private static IPlatformHost? TryCreateHostByReflection(string fullTypeName, string assemblyName)
+    private static IPlatformHost? TryCreateHostByReflection(
+        string fullTypeName,
+        string assemblyName,
+        out Exception? loadFailure)
     {
-        Type? hostType = Type.GetType(fullTypeName + ", " + assemblyName, throwOnError: false);
+        loadFailure = null;
+        Type? hostType = null;
+
+        try
+        {
+            hostType = Type.GetType(fullTypeName + ", " + assemblyName, throwOnError: false);
+        }
+        catch (Exception ex)
+        {
+            loadFailure = ex;
+        }
 
         if (hostType == null)
         {
@@ -199,9 +238,20 @@ public static class MacApp
                 AssemblyName? name = loaded[i].GetName();
                 if (name != null && string.Equals(name.Name, assemblyName, StringComparison.OrdinalIgnoreCase))
                 {
-                    hostType = loaded[i].GetType(fullTypeName, throwOnError: false);
+                    try
+                    {
+                        hostType = loaded[i].GetType(fullTypeName, throwOnError: false);
+                    }
+                    catch (Exception ex)
+                    {
+                        loadFailure = ex;
+                    }
+
                     if (hostType != null)
+                    {
+                        loadFailure = null;
                         break;
+                    }
                 }
             }
         }
@@ -212,9 +262,11 @@ public static class MacApp
             {
                 Assembly assembly = Assembly.Load(assemblyName);
                 hostType = assembly.GetType(fullTypeName, throwOnError: false);
+                loadFailure = null;
             }
-            catch
+            catch (Exception ex)
             {
+                loadFailure = ex;
                 return null;
             }
         }
@@ -222,7 +274,20 @@ public static class MacApp
         if (hostType == null || !typeof(IPlatformHost).IsAssignableFrom(hostType))
             return null;
 
-        return Activator.CreateInstance(hostType) as IPlatformHost;
+        try
+        {
+            return Activator.CreateInstance(hostType) as IPlatformHost;
+        }
+        catch (MissingMethodException ex)
+        {
+            loadFailure = ex;
+            return null;
+        }
+        catch (MemberAccessException ex)
+        {
+            loadFailure = ex;
+            return null;
+        }
     }
 }
 

@@ -15,8 +15,8 @@
   <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml">
     <img src="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml/badge.svg" alt="Docs" />
   </a>
-  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.5-RC">
-    <img src="https://img.shields.io/badge/Version-V0.5--RC-14B8A6?style=flat-square" alt="Version V0.5-RC" />
+  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.5-RC4">
+    <img src="https://img.shields.io/badge/Version-V0.5--RC4-14B8A6?style=flat-square" alt="Version V0.5-RC4" />
   </a>
   <img src="https://img.shields.io/badge/.NET-4.8%20%7C%208%20%7C%209%20%7C%2010%20%7C%2011-0D9488?style=flat-square" alt=".NET 4.8 - 11" />
   <a href="LICENSE">
@@ -90,38 +90,47 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net11.0
 
 ### 最小代码
 
-只需安装聚合包 `MacUI.Sharp.Desktop`（`dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.1`），借助 `MacApp`、`MacConfig` 和 `MacMessage` 等统一封装，几行代码即可拉起跨平台窗口：
+只需安装聚合包 `MacUI.Sharp.Desktop`（`dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4`），借助 `MacDesktopApp`、`MacConfig` 和 `MacMessage` 等统一封装，几行代码即可拉起跨平台窗口（开箱兼容 JIT、Trimming 与 `PublishAot=true`）：
 
 ```csharp
+using System;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Desktop;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Localization;
 using MacUI.Sharp.Theme;
 
-MacApp.Create()
-    .UseTitle("Hello MacUI.Sharp")
-    .UseSize(960, 640)
-    .UseTheme(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue)
-    .UseLanguage(MacLocalization.ChineseSimplified)
-    .UseMinimizeEffect(MacWindowMinimizeEffect.Genie)
-    .UseContent(root =>
+internal static class Program
+{
+    [STAThread]
+    private static void Main()
     {
-        var darkSwitch = new MacSwitch(false, "深色模式");
-        darkSwitch.Toggled += isDark => MacConfig.SetDarkMode(isDark);
+        MacDesktopApp.Create()
+            .UseTitle("Hello MacUI.Sharp")
+            .UseSize(960, 640)
+            .UseTheme(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue)
+            .UseLanguage(MacLocalization.ChineseSimplified)
+            .UseMinimizeEffect(MacWindowMinimizeEffect.Genie)
+            .UseContent(root =>
+            {
+                var darkSwitch = new MacSwitch(false, "深色模式");
+                darkSwitch.Toggled += isDark => MacConfig.SetDarkMode(isDark);
 
-        var toastBtn = new MacPushButton("弹出提示", MacButtonVariant.Primary);
-        toastBtn.Clicked += () => MacMessage.Success("你好，MacUI.Sharp！");
+                var toastBtn = new MacPushButton("弹出提示", MacButtonVariant.Primary);
+                toastBtn.Clicked += () => MacMessage.Success("你好，MacUI.Sharp！");
 
-        return new MacCard("欢迎使用 MacUI.Sharp", "V0.5-RC")
-        {
-            Content = new MacStackPanel(MacOrientation.Vertical, 12f)
-                .AddRange(darkSwitch, toastBtn)
-        }.WithMargin(24f);
-    })
-    .Run();
+                return new MacCard("欢迎使用 MacUI.Sharp", "V0.5-RC4")
+                {
+                    Content = new MacStackPanel(MacOrientation.Vertical, 12f)
+                        .AddRange(darkSwitch, toastBtn)
+                }.WithMargin(24f);
+            })
+            .Run();
+    }
+}
 ```
 
 ---
