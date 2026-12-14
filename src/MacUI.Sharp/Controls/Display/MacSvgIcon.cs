@@ -698,9 +698,12 @@ public class MacSvgIcon : MacElement
 {
     private string? _pathData;
     private string? _presetName;
+    private string? _svgMarkup;
     private MacSvgDocument? _svgDocument;
     private MacSize _viewBoxSize = new(24f, 24f);
     private float _iconSize = 20f;
+    private MacImageStretch _stretch = MacImageStretch.Uniform;
+    private MacColor? _tintColor;
     private MacColor? _fillColor;
     private MacColor? _strokeColor;
     private float _strokeWidth = 1.75f;
@@ -714,6 +717,7 @@ public class MacSvgIcon : MacElement
     private MacVectorPath? _cachedScaledPath;
     private MacRect _cachedTargetRect = MacRect.Empty;
     private MacSize _cachedViewBox = MacSize.Zero;
+    private MacImageStretch _cachedStretch = MacImageStretch.Uniform;
 
     public MacSvgIcon()
     {
@@ -727,7 +731,7 @@ public class MacSvgIcon : MacElement
     public MacSvgIcon(string presetOrPath, float iconSize = 20f)
         : this()
     {
-        _iconSize = Math.Max(1f, iconSize);
+        _iconSize = SanitizeIconSize(iconSize);
         if (MacSvgPresets.TryGet(presetOrPath, out _))
             _presetName = presetOrPath;
         else
@@ -740,11 +744,13 @@ public class MacSvgIcon : MacElement
     public static MacSvgIcon FromSvgXml(string svgXml, float size = 24f)
     {
         MacSvgDocument doc = MacSvgDocument.Parse(svgXml);
-        return new MacSvgIcon
+        var icon = new MacSvgIcon
         {
-            SvgDocument = doc,
             IconSize = size
         };
+        icon._svgMarkup = svgXml;
+        icon.SetSvgDocumentCore(doc);
+        return icon;
     }
 
     /// <summary>
@@ -771,12 +777,37 @@ public class MacSvgIcon : MacElement
         {
             if (ReferenceEquals(_svgDocument, value))
                 return;
-            _svgDocument = value;
-            if (value != null && !value.ViewBox.IsEmpty)
-                _viewBoxSize = value.ViewBox.Size;
-            _cachedScaledPath = null;
-            InvalidateMeasure();
-            InvalidateVisual();
+            _svgMarkup = null;
+            SetSvgDocumentCore(value);
+        }
+    }
+
+    /// <summary>
+    /// Convenience property accepting raw W3C SVG XML markup. Assigning non-empty markup parses it via
+    /// <see cref="MacSvgDocument.Parse"/> and updates <see cref="SvgDocument"/>; assigning
+    /// <see langword="null"/>, empty, or whitespace clears <see cref="SvgDocument"/> to <see langword="null"/>.
+    /// </summary>
+    public string? SvgMarkup
+    {
+        get => _svgMarkup;
+        set
+        {
+            if (string.Equals(_svgMarkup, value, StringComparison.Ordinal) &&
+                (!string.IsNullOrWhiteSpace(value) || _svgDocument == null))
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                _svgMarkup = value;
+                SetSvgDocumentCore(null);
+                return;
+            }
+
+            MacSvgDocument parsed = MacSvgDocument.Parse(value!);
+            _svgMarkup = value;
+            SetSvgDocumentCore(parsed);
         }
     }
 
@@ -832,17 +863,54 @@ public class MacSvgIcon : MacElement
 
     /// <summary>
     /// Desired icon dimension in DIPs used during layout measurement (defaults to 20).
+    /// Set to <c>0</c> to measure using the natural <see cref="SvgDocument"/> viewBox or <see cref="ViewBoxSize"/> dimensions.
     /// </summary>
     public float IconSize
     {
         get => _iconSize;
         set
         {
-            float clamped = Math.Max(1f, value);
-            if (MathHelper.Approximately(_iconSize, clamped))
+            float sanitized = SanitizeIconSize(value);
+            if (MathHelper.Approximately(_iconSize, sanitized))
                 return;
-            _iconSize = clamped;
+            _iconSize = sanitized;
             InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Controls how the vector icon or <see cref="SvgDocument"/> fills the available bounds
+    /// (<see cref="MacImageStretch.Uniform"/>, <see cref="MacImageStretch.Fill"/>,
+    /// <see cref="MacImageStretch.None"/>, or <see cref="MacImageStretch.UniformToFill"/>).
+    /// Defaults to <see cref="MacImageStretch.Uniform"/>.
+    /// </summary>
+    public MacImageStretch Stretch
+    {
+        get => _stretch;
+        set
+        {
+            if (_stretch == value)
+                return;
+            _stretch = value;
+            _cachedScaledPath = null;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Optional tint color override applied as <c>currentColor</c> when rendering <see cref="SvgDocument"/>,
+    /// and used as the fallback monochrome icon color when <see cref="FillColor"/> and <see cref="StrokeColor"/> are unset.
+    /// </summary>
+    public MacColor? TintColor
+    {
+        get => _tintColor;
+        set
+        {
+            if (_tintColor == value)
+                return;
+            _tintColor = value;
             InvalidateVisual();
         }
     }
@@ -957,19 +1025,26 @@ public class MacSvgIcon : MacElement
 
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
-        MacSize sourceBox = _svgDocument != null && !_svgDocument.ViewBox.IsEmpty
-            ? _svgDocument.ViewBox.Size
-            : _viewBoxSize;
-
+        MacSize sourceBox = ResolveSourceViewBoxSize();
         float vbW = Math.Max(0.001f, sourceBox.Width);
         float vbH = Math.Max(0.001f, sourceBox.Height);
-        float w = _iconSize;
-        float h = _iconSize;
 
-        if (vbW > vbH)
-            h = _iconSize * (vbH / vbW);
-        else if (vbH > vbW)
-            w = _iconSize * (vbW / vbH);
+        float w;
+        float h;
+        if (_iconSize <= 0f)
+        {
+            w = vbW;
+            h = vbH;
+        }
+        else
+        {
+            w = _iconSize;
+            h = _iconSize;
+            if (vbW > vbH)
+                h = _iconSize * (vbH / vbW);
+            else if (vbH > vbW)
+                w = _iconSize * (vbW / vbH);
+        }
 
         return new MacSize(w + Padding.Horizontal, h + Padding.Vertical);
     }
@@ -985,25 +1060,7 @@ public class MacSvgIcon : MacElement
 
         if (_svgDocument != null)
         {
-            MacColor currentColor = _fillColor ?? _strokeColor ?? EffectiveTheme.LabelColor;
-            if (Math.Abs(_rotationDegrees) > 0.001f)
-            {
-                canvas.Save();
-                try
-                {
-                    canvas.Rotate(_rotationDegrees, inner.CenterX, inner.CenterY);
-                    _svgDocument.Render(canvas, inner, EffectiveOpacity, currentColor);
-                }
-                finally
-                {
-                    canvas.Restore();
-                }
-            }
-            else
-            {
-                _svgDocument.Render(canvas, inner, EffectiveOpacity, currentColor);
-            }
-
+            RenderSvgDocument(canvas, inner, _svgDocument);
             return;
         }
 
@@ -1018,12 +1075,20 @@ public class MacSvgIcon : MacElement
         MacTheme theme = EffectiveTheme;
         ResolveFillAndStroke(theme, out MacBrush? fill, out MacColor? stroke);
 
-        if (Math.Abs(_rotationDegrees) > 0.001f)
+        bool hasRotation = Math.Abs(_rotationDegrees) > 0.001f;
+        bool needsClip = _stretch == MacImageStretch.UniformToFill ||
+            (_stretch == MacImageStretch.None &&
+             (_viewBoxSize.Width > inner.Width + 0.001f || _viewBoxSize.Height > inner.Height + 0.001f));
+
+        if (hasRotation || needsClip)
         {
             canvas.Save();
             try
             {
-                canvas.Rotate(_rotationDegrees, inner.CenterX, inner.CenterY);
+                if (needsClip)
+                    canvas.ClipRect(inner);
+                if (hasRotation)
+                    canvas.Rotate(_rotationDegrees, inner.CenterX, inner.CenterY);
                 canvas.DrawPath(scaledPath, fill, stroke, _strokeWidth, roundCap: true);
             }
             finally
@@ -1034,6 +1099,152 @@ public class MacSvgIcon : MacElement
         else
         {
             canvas.DrawPath(scaledPath, fill, stroke, _strokeWidth, roundCap: true);
+        }
+    }
+
+    private void SetSvgDocumentCore(MacSvgDocument? value)
+    {
+        if (ReferenceEquals(_svgDocument, value))
+            return;
+
+        _svgDocument = value;
+        if (value != null && !value.ViewBox.IsEmpty)
+            _viewBoxSize = value.ViewBox.Size;
+        _cachedScaledPath = null;
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    private static float SanitizeIconSize(float value) =>
+        float.IsNaN(value) || float.IsInfinity(value) || value <= 0f ? 0f : value;
+
+    private MacSize ResolveSourceViewBoxSize()
+    {
+        if (_svgDocument != null)
+        {
+            if (!_svgDocument.ViewBox.IsEmpty)
+                return _svgDocument.ViewBox.Size;
+            if (_svgDocument.Width > 0f && _svgDocument.Height > 0f)
+                return new MacSize(_svgDocument.Width, _svgDocument.Height);
+        }
+
+        return _viewBoxSize;
+    }
+
+    private void RenderSvgDocument(IMacCanvas canvas, MacRect inner, MacSvgDocument doc)
+    {
+        MacColor currentColor = _tintColor ?? _fillColor ?? _strokeColor ?? EffectiveTheme.LabelColor;
+        MacSize sourceBox = ResolveSourceViewBoxSize();
+        float vbW = Math.Max(0.001f, sourceBox.Width);
+        float vbH = Math.Max(0.001f, sourceBox.Height);
+
+        bool hasRotation = Math.Abs(_rotationDegrees) > 0.001f;
+
+        if (_stretch == MacImageStretch.Fill)
+        {
+            float sx = inner.Width / vbW;
+            float sy = inner.Height / vbH;
+            bool nonUniform = !MathHelper.Approximately(sx, sy);
+
+            if (hasRotation || nonUniform)
+            {
+                canvas.Save();
+                try
+                {
+                    if (hasRotation)
+                        canvas.Rotate(_rotationDegrees, inner.CenterX, inner.CenterY);
+
+                    if (nonUniform)
+                    {
+                        canvas.Translate(inner.X, inner.Y);
+                        canvas.Scale(sx, sy);
+                        doc.Render(canvas, new MacRect(0f, 0f, vbW, vbH), EffectiveOpacity, currentColor);
+                    }
+                    else
+                    {
+                        doc.Render(canvas, inner, EffectiveOpacity, currentColor);
+                    }
+                }
+                finally
+                {
+                    canvas.Restore();
+                }
+            }
+            else
+            {
+                doc.Render(canvas, inner, EffectiveOpacity, currentColor);
+            }
+
+            return;
+        }
+
+        MacRect destRect = ComputeSvgRenderRect(inner, vbW, vbH, _stretch);
+        bool needsClip = _stretch == MacImageStretch.UniformToFill ||
+            (_stretch == MacImageStretch.None && (vbW > inner.Width + 0.001f || vbH > inner.Height + 0.001f));
+
+        if (hasRotation || needsClip)
+        {
+            canvas.Save();
+            try
+            {
+                if (needsClip)
+                    canvas.ClipRect(inner);
+                if (hasRotation)
+                    canvas.Rotate(_rotationDegrees, inner.CenterX, inner.CenterY);
+                doc.Render(canvas, destRect, EffectiveOpacity, currentColor);
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+        }
+        else
+        {
+            doc.Render(canvas, destRect, EffectiveOpacity, currentColor);
+        }
+    }
+
+    private static MacRect ComputeSvgRenderRect(MacRect bounds, float contentWidth, float contentHeight, MacImageStretch stretch)
+    {
+        float srcW = Math.Max(0.001f, contentWidth);
+        float srcH = Math.Max(0.001f, contentHeight);
+
+        switch (stretch)
+        {
+            case MacImageStretch.None:
+                return new MacRect(
+                    bounds.X + (bounds.Width - srcW) * 0.5f,
+                    bounds.Y + (bounds.Height - srcH) * 0.5f,
+                    srcW,
+                    srcH);
+
+            case MacImageStretch.Fill:
+                return bounds;
+
+            case MacImageStretch.UniformToFill:
+            {
+                float fillScale = Math.Max(bounds.Width / srcW, bounds.Height / srcH);
+                float drawW = srcW * fillScale;
+                float drawH = srcH * fillScale;
+                return new MacRect(
+                    bounds.X + (bounds.Width - drawW) * 0.5f,
+                    bounds.Y + (bounds.Height - drawH) * 0.5f,
+                    drawW,
+                    drawH);
+            }
+
+            case MacImageStretch.Uniform:
+            default:
+            {
+                float scale = Math.Min(bounds.Width / srcW, bounds.Height / srcH);
+                float drawW = srcW * scale;
+                float drawH = srcH * scale;
+                return new MacRect(
+                    bounds.X + (bounds.Width - drawW) * 0.5f,
+                    bounds.Y + (bounds.Height - drawH) * 0.5f,
+                    drawW,
+                    drawH);
+            }
         }
     }
 
@@ -1061,20 +1272,24 @@ public class MacSvgIcon : MacElement
     {
         if (_cachedScaledPath != null &&
             _cachedTargetRect == targetRect &&
-            _cachedViewBox == _viewBoxSize)
+            _cachedViewBox == _viewBoxSize &&
+            _cachedStretch == _stretch)
         {
             return _cachedScaledPath;
         }
 
         float vbW = Math.Max(0.001f, _viewBoxSize.Width);
         float vbH = Math.Max(0.001f, _viewBoxSize.Height);
-        float scale = Math.Min(targetRect.Width / vbW, targetRect.Height / vbH);
-        float drawW = vbW * scale;
-        float drawH = vbH * scale;
-        float ox = targetRect.X + (targetRect.Width - drawW) * 0.5f;
-        float oy = targetRect.Y + (targetRect.Height - drawH) * 0.5f;
+        MacRect renderRect = ComputeSvgRenderRect(targetRect, vbW, vbH, _stretch);
+        float scaleX = renderRect.Width / vbW;
+        float scaleY = renderRect.Height / vbH;
+        float ox = renderRect.X;
+        float oy = renderRect.Y;
 
-        var transformed = new MacVectorPath();
+        var transformed = new MacVectorPath
+        {
+            FillRule = rawPath.FillRule
+        };
         IReadOnlyList<MacPathCommand> commands = rawPath.Commands;
         for (int i = 0; i < commands.Count; i++)
         {
@@ -1082,24 +1297,24 @@ public class MacSvgIcon : MacElement
             switch (cmd.Verb)
             {
                 case MacPathVerb.MoveTo:
-                    transformed.MoveTo(ox + cmd.X1 * scale, oy + cmd.Y1 * scale);
+                    transformed.MoveTo(ox + cmd.X1 * scaleX, oy + cmd.Y1 * scaleY);
                     break;
 
                 case MacPathVerb.LineTo:
-                    transformed.LineTo(ox + cmd.X1 * scale, oy + cmd.Y1 * scale);
+                    transformed.LineTo(ox + cmd.X1 * scaleX, oy + cmd.Y1 * scaleY);
                     break;
 
                 case MacPathVerb.QuadTo:
                     transformed.QuadTo(
-                        ox + cmd.X1 * scale, oy + cmd.Y1 * scale,
-                        ox + cmd.X2 * scale, oy + cmd.Y2 * scale);
+                        ox + cmd.X1 * scaleX, oy + cmd.Y1 * scaleY,
+                        ox + cmd.X2 * scaleX, oy + cmd.Y2 * scaleY);
                     break;
 
                 case MacPathVerb.CubicTo:
                     transformed.CubicTo(
-                        ox + cmd.X1 * scale, oy + cmd.Y1 * scale,
-                        ox + cmd.X2 * scale, oy + cmd.Y2 * scale,
-                        ox + cmd.X3 * scale, oy + cmd.Y3 * scale);
+                        ox + cmd.X1 * scaleX, oy + cmd.Y1 * scaleY,
+                        ox + cmd.X2 * scaleX, oy + cmd.Y2 * scaleY,
+                        ox + cmd.X3 * scaleX, oy + cmd.Y3 * scaleY);
                     break;
 
                 case MacPathVerb.Close:
@@ -1111,6 +1326,7 @@ public class MacSvgIcon : MacElement
         _cachedScaledPath = transformed;
         _cachedTargetRect = targetRect;
         _cachedViewBox = _viewBoxSize;
+        _cachedStretch = _stretch;
         return transformed;
     }
 
@@ -1126,7 +1342,7 @@ public class MacSvgIcon : MacElement
         bool hasExplicitColor = _fillColor.HasValue || _strokeColor.HasValue;
         if (!hasExplicitColor)
         {
-            MacColor defaultColor = ApplyElementOpacity(theme.LabelColor);
+            MacColor defaultColor = ApplyElementOpacity(_tintColor ?? theme.LabelColor);
             if (_useStrokeMode)
             {
                 fill = null;

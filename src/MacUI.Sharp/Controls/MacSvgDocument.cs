@@ -11,17 +11,22 @@ namespace MacUI.Sharp.Controls;
 /// <summary>
 /// Full multi-layer color W3C SVG XML document parser and renderer built on <c>System.Xml.Linq</c>.
 /// Supports <c>&lt;svg viewBox&gt;</c>, <c>&lt;g&gt;</c>, <c>&lt;defs&gt;</c>, <c>&lt;linearGradient&gt;</c>,
-/// <c>&lt;radialGradient&gt;</c>, <c>&lt;clipPath&gt;</c>, <c>&lt;path&gt;</c>, <c>&lt;rect&gt;</c>,
-/// <c>&lt;circle&gt;</c>, <c>&lt;ellipse&gt;</c>, <c>&lt;line&gt;</c>, <c>&lt;polyline&gt;</c>,
-/// <c>&lt;polygon&gt;</c>, paint inheritance, opacities, and <c>translate/scale/rotate</c> transforms,
-/// rendering directly onto any <see cref="IMacCanvas"/>.
+/// <c>&lt;radialGradient&gt;</c>, <c>&lt;clipPath&gt;</c> (arbitrary multi-shape geometry and <c>clip-rule</c>),
+/// <c>&lt;path&gt;</c>, <c>&lt;rect&gt;</c>, <c>&lt;circle&gt;</c>, <c>&lt;ellipse&gt;</c>, <c>&lt;line&gt;</c>,
+/// <c>&lt;polyline&gt;</c>, <c>&lt;polygon&gt;</c>, <c>fill-rule</c> (<c>nonzero</c>/<c>evenodd</c>),
+/// full <see cref="MacStrokeStyle"/> (dashes, caps, joins, miter limit, and gradient strokes),
+/// full 2D affine transforms (<c>translate</c>/<c>scale</c>/<c>rotate</c>/<c>matrix</c>/<c>skewX</c>/<c>skewY</c>),
+/// and <c>mix-blend-mode</c> compositing layers via <see cref="IMacVectorCanvas"/> with graceful fallback to <see cref="IMacCanvas"/>.
 /// </summary>
 public sealed class MacSvgDocument
 {
+    private const float CircleBezierKappa = 0.5522847498f;
+
     private readonly List<SvgRenderNode> _rootNodes;
     private readonly Dictionary<string, SvgGradientDef> _gradients;
     private readonly Dictionary<string, SvgClipPathDef> _clipPaths;
     private readonly SvgStyleState _rootStyle;
+    private readonly MacBlendMode _rootBlendMode;
 
     private MacSvgDocument(
         MacRect viewBox,
@@ -31,6 +36,7 @@ public sealed class MacSvgDocument
         Dictionary<string, SvgGradientDef> gradients,
         Dictionary<string, SvgClipPathDef> clipPaths,
         SvgStyleState rootStyle,
+        MacBlendMode rootBlendMode,
         int elementCount)
     {
         ViewBox = viewBox;
@@ -40,6 +46,7 @@ public sealed class MacSvgDocument
         _gradients = gradients;
         _clipPaths = clipPaths;
         _rootStyle = rootStyle;
+        _rootBlendMode = rootBlendMode;
         ElementCount = elementCount;
     }
 
@@ -116,15 +123,25 @@ public sealed class MacSvgDocument
             Opacity = 1f,
             FillOpacity = 1f,
             StrokeOpacity = 1f,
-            RoundCap = true
+            FillRule = MacPathFillRule.NonZero,
+            StrokeCap = MacStrokeCap.Butt,
+            StrokeJoin = MacStrokeJoin.Miter,
+            StrokeMiterLimit = 4f,
+            StrokeDashArray = null,
+            StrokeDashOffset = 0f,
+            RoundCap = true,
+            HasExplicitStrokeStyle = false
         };
 
-        SvgStyleState rootStyle = ParseStyleState(root, defaultStyle);
+        Dictionary<string, string>? rootInlineStyle = ParseInlineStyle(GetAttributeValue(root, "style"));
+        SvgStyleState rootStyle = ParseStyleState(root, defaultStyle, rootInlineStyle, out float rootLocalOpacity);
+        rootStyle.Opacity = rootLocalOpacity;
+        MacBlendMode rootBlendMode = ParseBlendMode(GetAttrOrStyle(root, rootInlineStyle, "mix-blend-mode"));
 
         int elementCount = 0;
         List<SvgRenderNode> rootNodes = ParseChildNodes(root, rootStyle, ref elementCount);
 
-        return new MacSvgDocument(viewBox, width, height, rootNodes, gradients, clipPaths, rootStyle, elementCount);
+        return new MacSvgDocument(viewBox, width, height, rootNodes, gradients, clipPaths, rootStyle, rootBlendMode, elementCount);
     }
 
     /// <summary>
@@ -172,6 +189,10 @@ public sealed class MacSvgDocument
         if (clampedOpacity <= 0.001f)
             return;
 
+        float rootOpacity = MathHelper.Clamp(clampedOpacity * _rootStyle.Opacity, 0f, 1f);
+        if (rootOpacity <= 0.001f)
+            return;
+
         float vbW = Math.Max(0.001f, ViewBox.Width);
         float vbH = Math.Max(0.001f, ViewBox.Height);
         float scale = Math.Min(destRect.Width / vbW, destRect.Height / vbH);
@@ -183,6 +204,7 @@ public sealed class MacSvgDocument
         MacColor resolvedCurrentColor = currentColor ?? MacColor.Black;
 
         canvas.Save();
+        bool pushedRootLayer = false;
         try
         {
             canvas.Translate(ox, oy);
@@ -190,11 +212,19 @@ public sealed class MacSvgDocument
             if (Math.Abs(ViewBox.X) > 0.0001f || Math.Abs(ViewBox.Y) > 0.0001f)
                 canvas.Translate(-ViewBox.X, -ViewBox.Y);
 
-            float rootOpacity = clampedOpacity * _rootStyle.Opacity;
+            if (_rootBlendMode != MacBlendMode.SrcOver && canvas is IMacVectorCanvas vectorCanvas)
+            {
+                vectorCanvas.SaveLayer(rootOpacity, _rootBlendMode);
+                pushedRootLayer = true;
+                rootOpacity = 1f;
+            }
+
             RenderNodeList(canvas, _rootNodes, rootOpacity, resolvedCurrentColor);
         }
         finally
         {
+            if (pushedRootLayer)
+                canvas.Restore();
             canvas.Restore();
         }
     }
@@ -213,50 +243,87 @@ public sealed class MacSvgDocument
         if (effectiveOpacity <= 0.001f)
             return;
 
-        bool needsState = node.Transforms.Count > 0 || !string.IsNullOrEmpty(node.ClipPathId);
-        if (needsState)
-            canvas.Save();
+        IMacVectorCanvas? vectorCanvas = canvas as IMacVectorCanvas;
+
+        SvgClipPathDef? clipDef = null;
+        if (!string.IsNullOrEmpty(node.ClipPathId))
+            _clipPaths.TryGetValue(node.ClipPathId!, out clipDef);
+
+        bool needsState = node.Transforms.Count > 0 || clipDef != null;
+        bool useBlendLayer = node.BlendMode != MacBlendMode.SrcOver && vectorCanvas != null;
+
+        bool pushedState = false;
+        bool pushedLayer = false;
 
         try
         {
-            if (!string.IsNullOrEmpty(node.ClipPathId) &&
-                _clipPaths.TryGetValue(node.ClipPathId!, out SvgClipPathDef? clipDef))
+            if (needsState)
             {
-                ApplyClipPath(canvas, clipDef);
+                canvas.Save();
+                pushedState = true;
+
+                for (int i = 0; i < node.Transforms.Count; i++)
+                {
+                    ApplyTransform(canvas, vectorCanvas, node.Transforms[i]);
+                }
+
+                if (clipDef != null)
+                {
+                    ApplyClipPath(canvas, vectorCanvas, clipDef, node.Bounds);
+                }
             }
 
-            for (int i = 0; i < node.Transforms.Count; i++)
+            float drawOpacity = effectiveOpacity;
+            if (useBlendLayer)
             {
-                SvgTransformOp op = node.Transforms[i];
-                switch (op.Kind)
-                {
-                    case SvgTransformKind.Translate:
-                        canvas.Translate(op.A, op.B);
-                        break;
-                    case SvgTransformKind.Scale:
-                        canvas.Scale(op.A, op.B);
-                        break;
-                    case SvgTransformKind.Rotate:
-                        canvas.Rotate(op.A, op.B, op.C);
-                        break;
-                }
+                vectorCanvas!.SaveLayer(effectiveOpacity, node.BlendMode);
+                pushedLayer = true;
+                drawOpacity = 1f;
             }
 
             if (node.Kind == SvgNodeKind.Group)
             {
-                RenderNodeList(canvas, node.Children, effectiveOpacity, currentColor);
+                RenderNodeList(canvas, node.Children, drawOpacity, currentColor);
                 return;
             }
 
-            float fillOpacity = MathHelper.Clamp(effectiveOpacity * node.Style.FillOpacity, 0f, 1f);
-            float strokeOpacity = MathHelper.Clamp(effectiveOpacity * node.Style.StrokeOpacity, 0f, 1f);
+            float fillOpacity = MathHelper.Clamp(drawOpacity * node.Style.FillOpacity, 0f, 1f);
+            float strokeOpacity = MathHelper.Clamp(drawOpacity * node.Style.StrokeOpacity, 0f, 1f);
 
             MacRect shapeBounds = node.Bounds;
-            MacBrush? fill = ResolveFillBrush(node.Style.Fill, shapeBounds, fillOpacity, currentColor);
-            MacColor? stroke = ResolveStrokeColor(node.Style.Stroke, strokeOpacity, currentColor);
+            MacBrush? fill = ResolveBrush(node.Style.Fill, shapeBounds, fillOpacity, currentColor);
             float strokeW = Math.Max(0f, node.Style.StrokeWidth);
-            if (strokeW <= 0.0001f)
-                stroke = null;
+            bool hasStroke = strokeW > 0.0001f && strokeOpacity > 0.001f && node.Style.Stroke.Kind != SvgPaintKind.None;
+
+            if (hasStroke && vectorCanvas != null && node.Style.NeedsVectorStroke)
+            {
+                MacBrush? strokeBrush = ResolveBrush(node.Style.Stroke, shapeBounds, strokeOpacity, currentColor);
+                MacStrokeStyle? strokeStyle = strokeBrush != null
+                    ? new MacStrokeStyle(
+                        Width: strokeW,
+                        Cap: node.Style.StrokeCap,
+                        Join: node.Style.StrokeJoin,
+                        MiterLimit: node.Style.StrokeMiterLimit,
+                        DashPattern: node.Style.StrokeDashArray,
+                        DashPhase: node.Style.StrokeDashOffset,
+                        Brush: strokeBrush)
+                    : null;
+
+                MacBrush? effectiveFill = node.Kind == SvgNodeKind.Line ? null : fill;
+                if (effectiveFill == null && strokeStyle == null)
+                    return;
+
+                MacVectorPath? vectorPath = node.Path;
+                if (vectorPath != null && vectorPath.Commands.Count > 0)
+                {
+                    vectorCanvas.DrawPath(vectorPath, effectiveFill, strokeStyle);
+                    return;
+                }
+            }
+
+            MacColor? stroke = hasStroke
+                ? ResolveStrokeColor(node.Style.Stroke, strokeOpacity, currentColor)
+                : null;
 
             switch (node.Kind)
             {
@@ -311,23 +378,103 @@ public sealed class MacSvgDocument
         }
         finally
         {
-            if (needsState)
+            if (pushedLayer)
+                canvas.Restore();
+            if (pushedState)
                 canvas.Restore();
         }
     }
 
-    private static void ApplyClipPath(IMacCanvas canvas, SvgClipPathDef clipDef)
+    private static void ApplyTransform(IMacCanvas canvas, IMacVectorCanvas? vectorCanvas, SvgTransformOp op)
     {
-        if (clipDef.Rect.IsEmpty)
-            return;
+        switch (op.Kind)
+        {
+            case SvgTransformKind.Translate:
+                canvas.Translate(op.A, op.B);
+                break;
 
-        if (clipDef.CornerRadius > 0.001f)
-            canvas.ClipRoundRect(clipDef.Rect, new MacCornerRadius(clipDef.CornerRadius), squircle: false);
-        else
-            canvas.ClipRect(clipDef.Rect);
+            case SvgTransformKind.Scale:
+                canvas.Scale(op.A, op.B);
+                break;
+
+            case SvgTransformKind.Rotate:
+                canvas.Rotate(op.A, op.B, op.C);
+                break;
+
+            case SvgTransformKind.Matrix:
+            case SvgTransformKind.SkewX:
+            case SvgTransformKind.SkewY:
+                if (vectorCanvas != null)
+                {
+                    vectorCanvas.ConcatMatrix(op.Matrix);
+                }
+                else if (Math.Abs(op.Matrix.M12) < 0.0001f && Math.Abs(op.Matrix.M21) < 0.0001f)
+                {
+                    if (Math.Abs(op.Matrix.OffsetX) > 0.0001f || Math.Abs(op.Matrix.OffsetY) > 0.0001f)
+                        canvas.Translate(op.Matrix.OffsetX, op.Matrix.OffsetY);
+                    if (Math.Abs(op.Matrix.M11 - 1f) > 0.0001f || Math.Abs(op.Matrix.M22 - 1f) > 0.0001f)
+                        canvas.Scale(op.Matrix.M11, op.Matrix.M22);
+                }
+                break;
+        }
     }
 
-    private MacBrush? ResolveFillBrush(SvgPaint paint, MacRect shapeBounds, float opacity, MacColor currentColor)
+    private static void ApplyClipPath(
+        IMacCanvas canvas,
+        IMacVectorCanvas? vectorCanvas,
+        SvgClipPathDef clipDef,
+        MacRect targetBounds)
+    {
+        if (vectorCanvas != null && clipDef.Path.Commands.Count > 0)
+        {
+            if (clipDef.ObjectBoundingBox)
+            {
+                if (targetBounds.Width <= 0f || targetBounds.Height <= 0f)
+                    return;
+
+                var mapped = new MacVectorPath { FillRule = clipDef.Path.FillRule };
+                var obbMatrix = new MacMatrix2D(
+                    targetBounds.Width,
+                    0f,
+                    0f,
+                    targetBounds.Height,
+                    targetBounds.X,
+                    targetBounds.Y);
+                AppendPathCommands(mapped, clipDef.Path, obbMatrix);
+                vectorCanvas.ClipPath(mapped);
+            }
+            else
+            {
+                vectorCanvas.ClipPath(clipDef.Path);
+            }
+            return;
+        }
+
+        MacRect rect = clipDef.FallbackRect;
+        float cornerRadius = clipDef.FallbackCornerRadius;
+        if (clipDef.ObjectBoundingBox)
+        {
+            if (targetBounds.Width <= 0f || targetBounds.Height <= 0f)
+                return;
+
+            rect = new MacRect(
+                targetBounds.X + rect.X * targetBounds.Width,
+                targetBounds.Y + rect.Y * targetBounds.Height,
+                rect.Width * targetBounds.Width,
+                rect.Height * targetBounds.Height);
+            cornerRadius *= Math.Min(targetBounds.Width, targetBounds.Height);
+        }
+
+        if (rect.IsEmpty)
+            return;
+
+        if (cornerRadius > 0.001f)
+            canvas.ClipRoundRect(rect, new MacCornerRadius(cornerRadius), squircle: false);
+        else
+            canvas.ClipRect(rect);
+    }
+
+    private MacBrush? ResolveBrush(SvgPaint paint, MacRect shapeBounds, float opacity, MacColor currentColor)
     {
         if (opacity <= 0.001f || paint.Kind == SvgPaintKind.None)
             return null;
@@ -580,20 +727,130 @@ public sealed class MacSvgDocument
         if (string.IsNullOrWhiteSpace(id))
             return null;
 
-        foreach (XElement child in el.Elements())
+        Dictionary<string, string>? clipInlineStyle = ParseInlineStyle(GetAttributeValue(el, "style"));
+        MacPathFillRule rootClipRule = MacPathFillRule.NonZero;
+        if (TryParseFillRule(GetAttrOrStyle(el, clipInlineStyle, "clip-rule"), out MacPathFillRule parsedRule))
+            rootClipRule = parsedRule;
+
+        bool objectBoundingBox = string.Equals(
+            GetAttributeValue(el, "clipPathUnits")?.Trim(),
+            "objectBoundingBox",
+            StringComparison.OrdinalIgnoreCase);
+
+        MacMatrix2D? clipMatrix = ComposeTransformMatrix(
+            ParseTransforms(GetAttrOrStyle(el, clipInlineStyle, "transform")));
+
+        var combinedPath = new MacVectorPath();
+        int shapeCount = 0;
+        bool anyEvenOdd = false;
+        MacRect singleFallbackRect = MacRect.Empty;
+        float singleFallbackRadius = 0f;
+
+        AppendClipPathChildren(
+            el,
+            rootClipRule,
+            clipMatrix,
+            combinedPath,
+            ref shapeCount,
+            ref anyEvenOdd,
+            ref singleFallbackRect,
+            ref singleFallbackRadius);
+
+        if (combinedPath.Commands.Count == 0)
+            return null;
+
+        combinedPath.FillRule = anyEvenOdd ? MacPathFillRule.EvenOdd : MacPathFillRule.NonZero;
+
+        MacRect fallbackRect = shapeCount == 1 && !singleFallbackRect.IsEmpty
+            ? singleFallbackRect
+            : ComputePathBounds(combinedPath);
+        float fallbackRadius = shapeCount == 1 && !singleFallbackRect.IsEmpty
+            ? singleFallbackRadius
+            : 0f;
+
+        return new SvgClipPathDef(id!.Trim(), combinedPath, fallbackRect, fallbackRadius, objectBoundingBox);
+    }
+
+    private static void AppendClipPathChildren(
+        XElement container,
+        MacPathFillRule inheritedClipRule,
+        MacMatrix2D? inheritedMatrix,
+        MacVectorPath combinedPath,
+        ref int shapeCount,
+        ref bool anyEvenOdd,
+        ref MacRect singleFallbackRect,
+        ref float singleFallbackRadius)
+    {
+        foreach (XElement child in container.Elements())
         {
             string tag = child.Name.LocalName;
-            if (string.Equals(tag, "rect", StringComparison.OrdinalIgnoreCase))
+            Dictionary<string, string>? childStyle = ParseInlineStyle(GetAttributeValue(child, "style"));
+
+            string? display = GetAttrOrStyle(child, childStyle, "display");
+            if (string.Equals(display, "none", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string? visibility = GetAttrOrStyle(child, childStyle, "visibility");
+            if (string.Equals(visibility, "hidden", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            MacPathFillRule childRule = inheritedClipRule;
+            if (TryParseFillRule(GetAttrOrStyle(child, childStyle, "clip-rule"), out MacPathFillRule explicitRule))
+                childRule = explicitRule;
+
+            MacMatrix2D? childMatrix = ComposeTransformMatrix(
+                ParseTransforms(GetAttrOrStyle(child, childStyle, "transform")));
+            MacMatrix2D? effectiveMatrix = CombineMatrices(inheritedMatrix, childMatrix);
+
+            if (string.Equals(tag, "g", StringComparison.OrdinalIgnoreCase))
+            {
+                AppendClipPathChildren(
+                    child,
+                    childRule,
+                    effectiveMatrix,
+                    combinedPath,
+                    ref shapeCount,
+                    ref anyEvenOdd,
+                    ref singleFallbackRect,
+                    ref singleFallbackRadius);
+                continue;
+            }
+
+            MacVectorPath? shapePath = null;
+            MacRect candidateFallbackRect = MacRect.Empty;
+            float candidateFallbackRadius = 0f;
+
+            if (string.Equals(tag, "path", StringComparison.OrdinalIgnoreCase))
+            {
+                MacVectorPath parsed = MacSvgPathParser.Parse(GetAttributeValue(child, "d"));
+                if (parsed.Commands.Count > 0)
+                    shapePath = parsed;
+            }
+            else if (string.Equals(tag, "rect", StringComparison.OrdinalIgnoreCase))
             {
                 float x = ParseLengthAttribute(child, "x", 0f);
                 float y = ParseLengthAttribute(child, "y", 0f);
                 float w = ParseLengthAttribute(child, "width", 0f);
                 float h = ParseLengthAttribute(child, "height", 0f);
-                float rx = ParseLengthAttribute(child, "rx", 0f);
-                float ry = ParseLengthAttribute(child, "ry", 0f);
-                float r = rx > 0f && ry > 0f ? (rx + ry) * 0.5f : Math.Max(rx, ry);
                 if (w > 0f && h > 0f)
-                    return new SvgClipPathDef(id!.Trim(), new MacRect(x, y, w, h), r);
+                {
+                    string? rxAttr = GetAttributeValue(child, "rx");
+                    string? ryAttr = GetAttributeValue(child, "ry");
+                    bool hasRx = TryParseLength(rxAttr, out float rx);
+                    bool hasRy = TryParseLength(ryAttr, out float ry);
+                    if (hasRx && !hasRy) ry = rx;
+                    else if (!hasRx && hasRy) rx = ry;
+
+                    rx = MathHelper.Clamp(rx, 0f, w * 0.5f);
+                    ry = MathHelper.Clamp(ry, 0f, h * 0.5f);
+
+                    shapePath = CreateRectPath(x, y, w, h, rx, ry);
+                    if (!effectiveMatrix.HasValue || effectiveMatrix.Value.IsIdentity)
+                    {
+                        candidateFallbackRect = new MacRect(x, y, w, h);
+                        candidateFallbackRadius = rx > 0f && ry > 0f ? (rx + ry) * 0.5f : Math.Max(rx, ry);
+                    }
+                }
             }
             else if (string.Equals(tag, "circle", StringComparison.OrdinalIgnoreCase))
             {
@@ -601,7 +858,14 @@ public sealed class MacSvgDocument
                 float cy = ParseLengthAttribute(child, "cy", 0f);
                 float r = ParseLengthAttribute(child, "r", 0f);
                 if (r > 0f)
-                    return new SvgClipPathDef(id!.Trim(), new MacRect(cx - r, cy - r, r * 2f, r * 2f), r);
+                {
+                    shapePath = CreateEllipsePath(cx, cy, r, r);
+                    if (!effectiveMatrix.HasValue || effectiveMatrix.Value.IsIdentity)
+                    {
+                        candidateFallbackRect = new MacRect(cx - r, cy - r, r * 2f, r * 2f);
+                        candidateFallbackRadius = r;
+                    }
+                }
             }
             else if (string.Equals(tag, "ellipse", StringComparison.OrdinalIgnoreCase))
             {
@@ -610,11 +874,43 @@ public sealed class MacSvgDocument
                 float rx = ParseLengthAttribute(child, "rx", 0f);
                 float ry = ParseLengthAttribute(child, "ry", 0f);
                 if (rx > 0f && ry > 0f)
-                    return new SvgClipPathDef(id!.Trim(), new MacRect(cx - rx, cy - ry, rx * 2f, ry * 2f), Math.Min(rx, ry));
+                {
+                    shapePath = CreateEllipsePath(cx, cy, rx, ry);
+                    if (!effectiveMatrix.HasValue || effectiveMatrix.Value.IsIdentity)
+                    {
+                        candidateFallbackRect = new MacRect(cx - rx, cy - ry, rx * 2f, ry * 2f);
+                        candidateFallbackRadius = Math.Min(rx, ry);
+                    }
+                }
+            }
+            else if (string.Equals(tag, "polygon", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(tag, "polyline", StringComparison.OrdinalIgnoreCase))
+            {
+                bool close = string.Equals(tag, "polygon", StringComparison.OrdinalIgnoreCase);
+                MacVectorPath? polyPath = ParsePointsPath(GetAttributeValue(child, "points"), close);
+                if (polyPath != null && polyPath.Commands.Count > 0)
+                    shapePath = polyPath;
+            }
+
+            if (shapePath != null && shapePath.Commands.Count > 0)
+            {
+                AppendPathCommands(combinedPath, shapePath, effectiveMatrix);
+                shapeCount++;
+                if (childRule == MacPathFillRule.EvenOdd)
+                    anyEvenOdd = true;
+
+                if (shapeCount == 1)
+                {
+                    singleFallbackRect = candidateFallbackRect;
+                    singleFallbackRadius = candidateFallbackRadius;
+                }
+                else
+                {
+                    singleFallbackRect = MacRect.Empty;
+                    singleFallbackRadius = 0f;
+                }
             }
         }
-
-        return null;
     }
 
     private static List<SvgRenderNode> ParseChildNodes(XElement container, SvgStyleState inheritedStyle, ref int elementCount)
@@ -645,8 +941,9 @@ public sealed class MacSvgDocument
                 continue;
 
             SvgStyleState style = ParseStyleState(el, inheritedStyle, inlineStyle, out float localOpacity);
-            List<SvgTransformOp> transforms = ParseTransforms(GetAttributeValue(el, "transform"));
+            List<SvgTransformOp> transforms = ParseTransforms(GetAttrOrStyle(el, inlineStyle, "transform"));
             string? clipPathId = ExtractUrlId(GetAttrOrStyle(el, inlineStyle, "clip-path"));
+            MacBlendMode blendMode = ParseBlendMode(GetAttrOrStyle(el, inlineStyle, "mix-blend-mode"));
 
             if (string.Equals(tag, "g", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(tag, "svg", StringComparison.OrdinalIgnoreCase))
@@ -654,7 +951,7 @@ public sealed class MacSvgDocument
                 List<SvgRenderNode> children = ParseChildNodes(el, style, ref elementCount);
                 if (children.Count > 0)
                 {
-                    nodes.Add(SvgRenderNode.CreateGroup(children, style, localOpacity, transforms, clipPathId));
+                    nodes.Add(SvgRenderNode.CreateGroup(children, style, localOpacity, transforms, clipPathId, blendMode));
                 }
                 continue;
             }
@@ -665,8 +962,9 @@ public sealed class MacSvgDocument
                 MacVectorPath path = MacSvgPathParser.Parse(d);
                 if (path.Commands.Count > 0)
                 {
+                    path.FillRule = style.FillRule;
                     elementCount++;
-                    nodes.Add(SvgRenderNode.CreatePath(path, ComputePathBounds(path), style, localOpacity, transforms, clipPathId));
+                    nodes.Add(SvgRenderNode.CreatePath(path, ComputePathBounds(path), style, localOpacity, transforms, clipPathId, blendMode));
                 }
                 continue;
             }
@@ -689,8 +987,21 @@ public sealed class MacSvgDocument
                     rx = MathHelper.Clamp(rx, 0f, w * 0.5f);
                     ry = MathHelper.Clamp(ry, 0f, h * 0.5f);
 
+                    MacVectorPath? vectorPath = style.HasActiveVectorStroke
+                        ? CreateRectPath(x, y, w, h, rx, ry, style.FillRule)
+                        : null;
+
                     elementCount++;
-                    nodes.Add(SvgRenderNode.CreateRect(new MacRect(x, y, w, h), rx, ry, style, localOpacity, transforms, clipPathId));
+                    nodes.Add(SvgRenderNode.CreateRect(
+                        new MacRect(x, y, w, h),
+                        rx,
+                        ry,
+                        vectorPath,
+                        style,
+                        localOpacity,
+                        transforms,
+                        clipPathId,
+                        blendMode));
                 }
                 continue;
             }
@@ -702,13 +1013,19 @@ public sealed class MacSvgDocument
                 float r = ParseLengthAttribute(el, "r", 0f);
                 if (r > 0f)
                 {
+                    MacVectorPath? vectorPath = style.HasActiveVectorStroke
+                        ? CreateEllipsePath(cx, cy, r, r, style.FillRule)
+                        : null;
+
                     elementCount++;
                     nodes.Add(SvgRenderNode.CreateEllipse(
                         new MacRect(cx - r, cy - r, r * 2f, r * 2f),
+                        vectorPath,
                         style,
                         localOpacity,
                         transforms,
-                        clipPathId));
+                        clipPathId,
+                        blendMode));
                 }
                 continue;
             }
@@ -721,13 +1038,19 @@ public sealed class MacSvgDocument
                 float ry = ParseLengthAttribute(el, "ry", 0f);
                 if (rx > 0f && ry > 0f)
                 {
+                    MacVectorPath? vectorPath = style.HasActiveVectorStroke
+                        ? CreateEllipsePath(cx, cy, rx, ry, style.FillRule)
+                        : null;
+
                     elementCount++;
                     nodes.Add(SvgRenderNode.CreateEllipse(
                         new MacRect(cx - rx, cy - ry, rx * 2f, ry * 2f),
+                        vectorPath,
                         style,
                         localOpacity,
                         transforms,
-                        clipPathId));
+                        clipPathId,
+                        blendMode));
                 }
                 continue;
             }
@@ -738,8 +1061,22 @@ public sealed class MacSvgDocument
                 float y1 = ParseLengthAttribute(el, "y1", 0f);
                 float x2 = ParseLengthAttribute(el, "x2", 0f);
                 float y2 = ParseLengthAttribute(el, "y2", 0f);
+                MacVectorPath? vectorPath = style.HasActiveVectorStroke
+                    ? CreateLinePath(x1, y1, x2, y2)
+                    : null;
+
                 elementCount++;
-                nodes.Add(SvgRenderNode.CreateLine(x1, y1, x2, y2, style, localOpacity, transforms, clipPathId));
+                nodes.Add(SvgRenderNode.CreateLine(
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    vectorPath,
+                    style,
+                    localOpacity,
+                    transforms,
+                    clipPathId,
+                    blendMode));
                 continue;
             }
 
@@ -750,21 +1087,14 @@ public sealed class MacSvgDocument
                 MacVectorPath? polyPath = ParsePointsPath(GetAttributeValue(el, "points"), close);
                 if (polyPath != null && polyPath.Commands.Count > 0)
                 {
+                    polyPath.FillRule = style.FillRule;
                     elementCount++;
-                    nodes.Add(SvgRenderNode.CreatePath(polyPath, ComputePathBounds(polyPath), style, localOpacity, transforms, clipPathId));
+                    nodes.Add(SvgRenderNode.CreatePath(polyPath, ComputePathBounds(polyPath), style, localOpacity, transforms, clipPathId, blendMode));
                 }
             }
         }
 
         return nodes;
-    }
-
-    private static SvgStyleState ParseStyleState(XElement el, SvgStyleState inherited)
-    {
-        Dictionary<string, string>? inlineStyle = ParseInlineStyle(GetAttributeValue(el, "style"));
-        SvgStyleState state = ParseStyleState(el, inherited, inlineStyle, out float localOpacity);
-        state.Opacity = localOpacity;
-        return state;
     }
 
     private static SvgStyleState ParseStyleState(
@@ -800,15 +1130,201 @@ public sealed class MacSvgDocument
         if (TryParseFloat(strokeOpacityRaw, out float so))
             state.StrokeOpacity = MathHelper.Clamp(so, 0f, 1f);
 
+        string? fillRuleRaw = GetAttrOrStyle(el, inlineStyle, "fill-rule");
+        if (TryParseFillRule(fillRuleRaw, out MacPathFillRule fillRule))
+            state.FillRule = fillRule;
+
         string? lineCapRaw = GetAttrOrStyle(el, inlineStyle, "stroke-linecap");
-        if (!string.IsNullOrWhiteSpace(lineCapRaw))
+        if (TryParseStrokeCap(lineCapRaw, out MacStrokeCap strokeCap))
         {
-            string trimmed = lineCapRaw!.Trim();
-            state.RoundCap = string.Equals(trimmed, "round", StringComparison.OrdinalIgnoreCase);
+            state.StrokeCap = strokeCap;
+            state.RoundCap = strokeCap == MacStrokeCap.Round;
+            state.HasExplicitStrokeStyle = true;
+        }
+
+        string? lineJoinRaw = GetAttrOrStyle(el, inlineStyle, "stroke-linejoin");
+        if (TryParseStrokeJoin(lineJoinRaw, out MacStrokeJoin strokeJoin))
+        {
+            state.StrokeJoin = strokeJoin;
+            state.HasExplicitStrokeStyle = true;
+        }
+
+        string? miterLimitRaw = GetAttrOrStyle(el, inlineStyle, "stroke-miterlimit");
+        if (TryParseFloat(miterLimitRaw, out float miterLimit) && IsFinite(miterLimit) && miterLimit >= 1f)
+        {
+            state.StrokeMiterLimit = miterLimit;
+            state.HasExplicitStrokeStyle = true;
+        }
+
+        string? dashArrayRaw = GetAttrOrStyle(el, inlineStyle, "stroke-dasharray");
+        if (TryParseDashArray(dashArrayRaw, out float[]? dashArray))
+        {
+            state.StrokeDashArray = dashArray;
+        }
+
+        string? dashOffsetRaw = GetAttrOrStyle(el, inlineStyle, "stroke-dashoffset");
+        if (TryParseLength(dashOffsetRaw, out float dashOffset) && IsFinite(dashOffset))
+        {
+            state.StrokeDashOffset = dashOffset;
         }
 
         return state;
     }
+
+    private static bool TryParseFillRule(string? raw, out MacPathFillRule fillRule)
+    {
+        fillRule = MacPathFillRule.NonZero;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        string s = raw!.Trim();
+        if (string.Equals(s, "evenodd", StringComparison.OrdinalIgnoreCase))
+        {
+            fillRule = MacPathFillRule.EvenOdd;
+            return true;
+        }
+
+        if (string.Equals(s, "nonzero", StringComparison.OrdinalIgnoreCase))
+        {
+            fillRule = MacPathFillRule.NonZero;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseStrokeCap(string? raw, out MacStrokeCap cap)
+    {
+        cap = MacStrokeCap.Butt;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        string s = raw!.Trim();
+        if (string.Equals(s, "butt", StringComparison.OrdinalIgnoreCase))
+        {
+            cap = MacStrokeCap.Butt;
+            return true;
+        }
+
+        if (string.Equals(s, "round", StringComparison.OrdinalIgnoreCase))
+        {
+            cap = MacStrokeCap.Round;
+            return true;
+        }
+
+        if (string.Equals(s, "square", StringComparison.OrdinalIgnoreCase))
+        {
+            cap = MacStrokeCap.Square;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseStrokeJoin(string? raw, out MacStrokeJoin join)
+    {
+        join = MacStrokeJoin.Miter;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        string s = raw!.Trim();
+        if (string.Equals(s, "miter", StringComparison.OrdinalIgnoreCase))
+        {
+            join = MacStrokeJoin.Miter;
+            return true;
+        }
+
+        if (string.Equals(s, "round", StringComparison.OrdinalIgnoreCase))
+        {
+            join = MacStrokeJoin.Round;
+            return true;
+        }
+
+        if (string.Equals(s, "bevel", StringComparison.OrdinalIgnoreCase))
+        {
+            join = MacStrokeJoin.Bevel;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseDashArray(string? raw, out float[]? dashArray)
+    {
+        dashArray = null;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        string s = raw!.Trim();
+        if (string.Equals(s, "inherit", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (string.Equals(s, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            dashArray = null;
+            return true;
+        }
+
+        List<float> values = ParseFloatList(s);
+        if (values.Count == 0)
+            return false;
+
+        float sum = 0f;
+        for (int i = 0; i < values.Count; i++)
+        {
+            float v = values[i];
+            if (!IsFinite(v) || v < 0f)
+                return false;
+            sum += v;
+        }
+
+        if (sum <= 0f)
+        {
+            dashArray = null;
+            return true;
+        }
+
+        // Per W3C SVG 1.1 §11.4, an odd-length dasharray is repeated to yield an even count.
+        if ((values.Count & 1) == 1)
+        {
+            int count = values.Count;
+            var doubled = new float[count * 2];
+            for (int i = 0; i < count; i++)
+            {
+                doubled[i] = values[i];
+                doubled[i + count] = values[i];
+            }
+            dashArray = doubled;
+            return true;
+        }
+
+        dashArray = values.ToArray();
+        return true;
+    }
+
+    private static MacBlendMode ParseBlendMode(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return MacBlendMode.SrcOver;
+
+        return raw!.Trim().ToLowerInvariant() switch
+        {
+            "multiply" => MacBlendMode.Multiply,
+            "screen" => MacBlendMode.Screen,
+            "overlay" => MacBlendMode.Overlay,
+            "darken" => MacBlendMode.Darken,
+            "lighten" => MacBlendMode.Lighten,
+            "plus" or "plus-lighter" or "lighter" => MacBlendMode.Plus,
+            "src-in" or "srcin" => MacBlendMode.SrcIn,
+            "dst-in" or "dstin" => MacBlendMode.DstIn,
+            "src-out" or "srcout" => MacBlendMode.SrcOut,
+            "dst-out" or "dstout" => MacBlendMode.DstOut,
+            "clear" => MacBlendMode.Clear,
+            _ => MacBlendMode.SrcOver
+        };
+    }
+
+    private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 
     private static SvgPaint ParsePaint(string raw)
     {
@@ -967,24 +1483,255 @@ public sealed class MacSvgDocument
             {
                 float tx = args[0];
                 float ty = args.Count > 1 ? args[1] : 0f;
-                ops.Add(new SvgTransformOp(SvgTransformKind.Translate, tx, ty, 0f));
+                if (IsFinite(tx) && IsFinite(ty))
+                    ops.Add(new SvgTransformOp(SvgTransformKind.Translate, tx, ty, 0f));
+            }
+            else if (string.Equals(name, "translateX", StringComparison.OrdinalIgnoreCase))
+            {
+                float tx = args[0];
+                if (IsFinite(tx))
+                    ops.Add(new SvgTransformOp(SvgTransformKind.Translate, tx, 0f, 0f));
+            }
+            else if (string.Equals(name, "translateY", StringComparison.OrdinalIgnoreCase))
+            {
+                float ty = args[0];
+                if (IsFinite(ty))
+                    ops.Add(new SvgTransformOp(SvgTransformKind.Translate, 0f, ty, 0f));
             }
             else if (string.Equals(name, "scale", StringComparison.OrdinalIgnoreCase))
             {
                 float sx = args[0];
                 float sy = args.Count > 1 ? args[1] : sx;
-                ops.Add(new SvgTransformOp(SvgTransformKind.Scale, sx, sy, 0f));
+                if (IsFinite(sx) && IsFinite(sy))
+                    ops.Add(new SvgTransformOp(SvgTransformKind.Scale, sx, sy, 0f));
+            }
+            else if (string.Equals(name, "scaleX", StringComparison.OrdinalIgnoreCase))
+            {
+                float sx = args[0];
+                if (IsFinite(sx))
+                    ops.Add(new SvgTransformOp(SvgTransformKind.Scale, sx, 1f, 0f));
+            }
+            else if (string.Equals(name, "scaleY", StringComparison.OrdinalIgnoreCase))
+            {
+                float sy = args[0];
+                if (IsFinite(sy))
+                    ops.Add(new SvgTransformOp(SvgTransformKind.Scale, 1f, sy, 0f));
             }
             else if (string.Equals(name, "rotate", StringComparison.OrdinalIgnoreCase))
             {
                 float angle = args[0];
                 float cx = args.Count >= 3 ? args[1] : 0f;
                 float cy = args.Count >= 3 ? args[2] : 0f;
-                ops.Add(new SvgTransformOp(SvgTransformKind.Rotate, angle, cx, cy));
+                if (IsFinite(angle) && IsFinite(cx) && IsFinite(cy))
+                    ops.Add(new SvgTransformOp(SvgTransformKind.Rotate, angle, cx, cy));
+            }
+            else if (string.Equals(name, "matrix", StringComparison.OrdinalIgnoreCase))
+            {
+                if (args.Count >= 6 &&
+                    IsFinite(args[0]) && IsFinite(args[1]) &&
+                    IsFinite(args[2]) && IsFinite(args[3]) &&
+                    IsFinite(args[4]) && IsFinite(args[5]))
+                {
+                    ops.Add(new SvgTransformOp(
+                        SvgTransformKind.Matrix,
+                        new MacMatrix2D(args[0], args[1], args[2], args[3], args[4], args[5])));
+                }
+            }
+            else if (string.Equals(name, "skewX", StringComparison.OrdinalIgnoreCase))
+            {
+                float angle = args[0];
+                if (IsFinite(angle))
+                {
+                    MacMatrix2D m = MacMatrix2D.CreateSkewX(angle);
+                    if (IsFinite(m.M21))
+                        ops.Add(new SvgTransformOp(SvgTransformKind.SkewX, m));
+                }
+            }
+            else if (string.Equals(name, "skewY", StringComparison.OrdinalIgnoreCase))
+            {
+                float angle = args[0];
+                if (IsFinite(angle))
+                {
+                    MacMatrix2D m = MacMatrix2D.CreateSkewY(angle);
+                    if (IsFinite(m.M12))
+                        ops.Add(new SvgTransformOp(SvgTransformKind.SkewY, m));
+                }
             }
         }
 
         return ops;
+    }
+
+    private static MacMatrix2D? ComposeTransformMatrix(List<SvgTransformOp> transforms)
+    {
+        if (transforms.Count == 0)
+            return null;
+
+        MacMatrix2D result = MacMatrix2D.Identity;
+        for (int i = 0; i < transforms.Count; i++)
+        {
+            result = MacMatrix2D.Multiply(result, transforms[i].ToMatrix());
+        }
+
+        return result.IsIdentity ? null : result;
+    }
+
+    private static MacMatrix2D? CombineMatrices(MacMatrix2D? outer, MacMatrix2D? inner)
+    {
+        if (!outer.HasValue)
+            return inner;
+        if (!inner.HasValue)
+            return outer;
+
+        MacMatrix2D combined = MacMatrix2D.Multiply(outer.Value, inner.Value);
+        return combined.IsIdentity ? null : combined;
+    }
+
+    private static MacVectorPath CreateRectPath(
+        float x,
+        float y,
+        float w,
+        float h,
+        float rx,
+        float ry,
+        MacPathFillRule fillRule = MacPathFillRule.NonZero)
+    {
+        var path = new MacVectorPath { FillRule = fillRule };
+        if (w <= 0f || h <= 0f)
+            return path;
+
+        float x2 = x + w;
+        float y2 = y + h;
+
+        if (rx > 0.001f && ry > 0.001f)
+        {
+            float clampedRx = MathHelper.Clamp(rx, 0f, w * 0.5f);
+            float clampedRy = MathHelper.Clamp(ry, 0f, h * 0.5f);
+            float kx = clampedRx * CircleBezierKappa;
+            float ky = clampedRy * CircleBezierKappa;
+
+            path.MoveTo(x + clampedRx, y);
+            path.LineTo(x2 - clampedRx, y);
+            path.CubicTo(x2 - clampedRx + kx, y, x2, y + clampedRy - ky, x2, y + clampedRy);
+            path.LineTo(x2, y2 - clampedRy);
+            path.CubicTo(x2, y2 - clampedRy + ky, x2 - clampedRx + kx, y2, x2 - clampedRx, y2);
+            path.LineTo(x + clampedRx, y2);
+            path.CubicTo(x + clampedRx - kx, y2, x, y2 - clampedRy + ky, x, y2 - clampedRy);
+            path.LineTo(x, y + clampedRy);
+            path.CubicTo(x, y + clampedRy - ky, x + clampedRx - kx, y, x + clampedRx, y);
+            path.Close();
+        }
+        else
+        {
+            path.MoveTo(x, y);
+            path.LineTo(x2, y);
+            path.LineTo(x2, y2);
+            path.LineTo(x, y2);
+            path.Close();
+        }
+
+        return path;
+    }
+
+    private static MacVectorPath CreateEllipsePath(
+        float cx,
+        float cy,
+        float rx,
+        float ry,
+        MacPathFillRule fillRule = MacPathFillRule.NonZero)
+    {
+        var path = new MacVectorPath { FillRule = fillRule };
+        if (rx <= 0f || ry <= 0f)
+            return path;
+
+        float kx = rx * CircleBezierKappa;
+        float ky = ry * CircleBezierKappa;
+
+        path.MoveTo(cx + rx, cy);
+        path.CubicTo(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
+        path.CubicTo(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
+        path.CubicTo(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
+        path.CubicTo(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
+        path.Close();
+
+        return path;
+    }
+
+    private static MacVectorPath CreateLinePath(float x1, float y1, float x2, float y2)
+    {
+        var path = new MacVectorPath();
+        path.MoveTo(x1, y1);
+        path.LineTo(x2, y2);
+        return path;
+    }
+
+    private static void AppendPathCommands(MacVectorPath target, MacVectorPath source, MacMatrix2D? matrix)
+    {
+        IReadOnlyList<MacPathCommand> commands = source.Commands;
+        bool hasTransform = matrix.HasValue && !matrix.Value.IsIdentity;
+        MacMatrix2D m = hasTransform ? matrix!.Value : MacMatrix2D.Identity;
+
+        for (int i = 0; i < commands.Count; i++)
+        {
+            MacPathCommand cmd = commands[i];
+            switch (cmd.Verb)
+            {
+                case MacPathVerb.MoveTo:
+                    if (hasTransform)
+                    {
+                        MacPoint p = m.TransformPoint(new MacPoint(cmd.X1, cmd.Y1));
+                        target.MoveTo(p.X, p.Y);
+                    }
+                    else
+                    {
+                        target.MoveTo(cmd.X1, cmd.Y1);
+                    }
+                    break;
+
+                case MacPathVerb.LineTo:
+                    if (hasTransform)
+                    {
+                        MacPoint p = m.TransformPoint(new MacPoint(cmd.X1, cmd.Y1));
+                        target.LineTo(p.X, p.Y);
+                    }
+                    else
+                    {
+                        target.LineTo(cmd.X1, cmd.Y1);
+                    }
+                    break;
+
+                case MacPathVerb.QuadTo:
+                    if (hasTransform)
+                    {
+                        MacPoint p1 = m.TransformPoint(new MacPoint(cmd.X1, cmd.Y1));
+                        MacPoint p2 = m.TransformPoint(new MacPoint(cmd.X2, cmd.Y2));
+                        target.QuadTo(p1.X, p1.Y, p2.X, p2.Y);
+                    }
+                    else
+                    {
+                        target.QuadTo(cmd.X1, cmd.Y1, cmd.X2, cmd.Y2);
+                    }
+                    break;
+
+                case MacPathVerb.CubicTo:
+                    if (hasTransform)
+                    {
+                        MacPoint p1 = m.TransformPoint(new MacPoint(cmd.X1, cmd.Y1));
+                        MacPoint p2 = m.TransformPoint(new MacPoint(cmd.X2, cmd.Y2));
+                        MacPoint p3 = m.TransformPoint(new MacPoint(cmd.X3, cmd.Y3));
+                        target.CubicTo(p1.X, p1.Y, p2.X, p2.Y, p3.X, p3.Y);
+                    }
+                    else
+                    {
+                        target.CubicTo(cmd.X1, cmd.Y1, cmd.X2, cmd.Y2, cmd.X3, cmd.Y3);
+                    }
+                    break;
+
+                case MacPathVerb.Close:
+                    target.Close();
+                    break;
+            }
+        }
     }
 
     private static MacVectorPath? ParsePointsPath(string? pointsRaw, bool close)
@@ -1421,14 +2168,34 @@ public sealed class MacSvgDocument
         public float Opacity;
         public float FillOpacity;
         public float StrokeOpacity;
+        public MacPathFillRule FillRule;
+        public MacStrokeCap StrokeCap;
+        public MacStrokeJoin StrokeJoin;
+        public float StrokeMiterLimit;
+        public float[]? StrokeDashArray;
+        public float StrokeDashOffset;
         public bool RoundCap;
+        public bool HasExplicitStrokeStyle;
+
+        public readonly bool NeedsVectorStroke =>
+            HasExplicitStrokeStyle ||
+            (StrokeDashArray != null && StrokeDashArray.Length > 0) ||
+            Stroke.Kind == SvgPaintKind.Url;
+
+        public readonly bool HasActiveVectorStroke =>
+            Stroke.Kind != SvgPaintKind.None &&
+            StrokeWidth > 0.0001f &&
+            NeedsVectorStroke;
     }
 
     private enum SvgTransformKind
     {
         Translate,
         Scale,
-        Rotate
+        Rotate,
+        Matrix,
+        SkewX,
+        SkewY
     }
 
     private readonly struct SvgTransformOp
@@ -1439,12 +2206,43 @@ public sealed class MacSvgDocument
             A = a;
             B = b;
             C = c;
+            Matrix = MacMatrix2D.Identity;
+        }
+
+        public SvgTransformOp(SvgTransformKind kind, MacMatrix2D matrix)
+        {
+            Kind = kind;
+            A = 0f;
+            B = 0f;
+            C = 0f;
+            Matrix = matrix;
         }
 
         public SvgTransformKind Kind { get; }
         public float A { get; }
         public float B { get; }
         public float C { get; }
+        public MacMatrix2D Matrix { get; }
+
+        public MacMatrix2D ToMatrix()
+        {
+            return Kind switch
+            {
+                SvgTransformKind.Translate => MacMatrix2D.CreateTranslation(A, B),
+                SvgTransformKind.Scale => MacMatrix2D.CreateScale(A, B),
+                SvgTransformKind.Rotate => Math.Abs(B) > 0.0001f || Math.Abs(C) > 0.0001f
+                    ? MacMatrix2D.Multiply(
+                        MacMatrix2D.CreateTranslation(B, C),
+                        MacMatrix2D.Multiply(
+                            MacMatrix2D.CreateRotation(A),
+                            MacMatrix2D.CreateTranslation(-B, -C)))
+                    : MacMatrix2D.CreateRotation(A),
+                SvgTransformKind.Matrix => Matrix,
+                SvgTransformKind.SkewX => Matrix,
+                SvgTransformKind.SkewY => Matrix,
+                _ => MacMatrix2D.Identity
+            };
+        }
     }
 
     private sealed class SvgGradientDef
@@ -1493,16 +2291,25 @@ public sealed class MacSvgDocument
 
     private sealed class SvgClipPathDef
     {
-        public SvgClipPathDef(string id, MacRect rect, float cornerRadius)
+        public SvgClipPathDef(
+            string id,
+            MacVectorPath path,
+            MacRect fallbackRect,
+            float fallbackCornerRadius,
+            bool objectBoundingBox)
         {
             Id = id;
-            Rect = rect;
-            CornerRadius = cornerRadius;
+            Path = path;
+            FallbackRect = fallbackRect;
+            FallbackCornerRadius = fallbackCornerRadius;
+            ObjectBoundingBox = objectBoundingBox;
         }
 
         public string Id { get; }
-        public MacRect Rect { get; }
-        public float CornerRadius { get; }
+        public MacVectorPath Path { get; }
+        public MacRect FallbackRect { get; }
+        public float FallbackCornerRadius { get; }
+        public bool ObjectBoundingBox { get; }
     }
 
     private enum SvgNodeKind
@@ -1521,13 +2328,15 @@ public sealed class MacSvgDocument
             SvgStyleState style,
             float localOpacity,
             List<SvgTransformOp> transforms,
-            string? clipPathId)
+            string? clipPathId,
+            MacBlendMode blendMode)
         {
             Kind = kind;
             Style = style;
             LocalOpacity = localOpacity;
             Transforms = transforms;
             ClipPathId = clipPathId;
+            BlendMode = blendMode;
             Children = new List<SvgRenderNode>();
         }
 
@@ -1536,6 +2345,7 @@ public sealed class MacSvgDocument
         public float LocalOpacity { get; }
         public List<SvgTransformOp> Transforms { get; }
         public string? ClipPathId { get; }
+        public MacBlendMode BlendMode { get; }
         public List<SvgRenderNode> Children { get; private set; }
         public MacVectorPath? Path { get; private set; }
         public MacRect Bounds { get; private set; }
@@ -1551,11 +2361,13 @@ public sealed class MacSvgDocument
             SvgStyleState style,
             float localOpacity,
             List<SvgTransformOp> transforms,
-            string? clipPathId)
+            string? clipPathId,
+            MacBlendMode blendMode)
         {
-            return new SvgRenderNode(SvgNodeKind.Group, style, localOpacity, transforms, clipPathId)
+            return new SvgRenderNode(SvgNodeKind.Group, style, localOpacity, transforms, clipPathId, blendMode)
             {
-                Children = children
+                Children = children,
+                Bounds = ComputeGroupBounds(children)
             };
         }
 
@@ -1565,9 +2377,10 @@ public sealed class MacSvgDocument
             SvgStyleState style,
             float localOpacity,
             List<SvgTransformOp> transforms,
-            string? clipPathId)
+            string? clipPathId,
+            MacBlendMode blendMode)
         {
-            return new SvgRenderNode(SvgNodeKind.Path, style, localOpacity, transforms, clipPathId)
+            return new SvgRenderNode(SvgNodeKind.Path, style, localOpacity, transforms, clipPathId, blendMode)
             {
                 Path = path,
                 Bounds = bounds
@@ -1578,29 +2391,35 @@ public sealed class MacSvgDocument
             MacRect bounds,
             float rx,
             float ry,
+            MacVectorPath? vectorPath,
             SvgStyleState style,
             float localOpacity,
             List<SvgTransformOp> transforms,
-            string? clipPathId)
+            string? clipPathId,
+            MacBlendMode blendMode)
         {
-            return new SvgRenderNode(SvgNodeKind.Rect, style, localOpacity, transforms, clipPathId)
+            return new SvgRenderNode(SvgNodeKind.Rect, style, localOpacity, transforms, clipPathId, blendMode)
             {
                 Bounds = bounds,
                 Rx = rx,
-                Ry = ry
+                Ry = ry,
+                Path = vectorPath
             };
         }
 
         public static SvgRenderNode CreateEllipse(
             MacRect bounds,
+            MacVectorPath? vectorPath,
             SvgStyleState style,
             float localOpacity,
             List<SvgTransformOp> transforms,
-            string? clipPathId)
+            string? clipPathId,
+            MacBlendMode blendMode)
         {
-            return new SvgRenderNode(SvgNodeKind.Ellipse, style, localOpacity, transforms, clipPathId)
+            return new SvgRenderNode(SvgNodeKind.Ellipse, style, localOpacity, transforms, clipPathId, blendMode)
             {
-                Bounds = bounds
+                Bounds = bounds,
+                Path = vectorPath
             };
         }
 
@@ -1609,21 +2428,60 @@ public sealed class MacSvgDocument
             float y1,
             float x2,
             float y2,
+            MacVectorPath? vectorPath,
             SvgStyleState style,
             float localOpacity,
             List<SvgTransformOp> transforms,
-            string? clipPathId)
+            string? clipPathId,
+            MacBlendMode blendMode)
         {
             float minX = Math.Min(x1, x2);
             float minY = Math.Min(y1, y2);
-            return new SvgRenderNode(SvgNodeKind.Line, style, localOpacity, transforms, clipPathId)
+            return new SvgRenderNode(SvgNodeKind.Line, style, localOpacity, transforms, clipPathId, blendMode)
             {
                 X1 = x1,
                 Y1 = y1,
                 X2 = x2,
                 Y2 = y2,
+                Path = vectorPath,
                 Bounds = new MacRect(minX, minY, Math.Abs(x2 - x1), Math.Abs(y2 - y1))
             };
+        }
+
+        private static MacRect ComputeGroupBounds(List<SvgRenderNode> children)
+        {
+            bool hasBounds = false;
+            float minX = float.MaxValue;
+            float minY = float.MaxValue;
+            float maxX = float.MinValue;
+            float maxY = float.MinValue;
+
+            for (int i = 0; i < children.Count; i++)
+            {
+                MacRect b = children[i].Bounds;
+                if (b.Width <= 0f && b.Height <= 0f)
+                    continue;
+
+                if (!hasBounds)
+                {
+                    minX = b.X;
+                    minY = b.Y;
+                    maxX = b.X + b.Width;
+                    maxY = b.Y + b.Height;
+                    hasBounds = true;
+                }
+                else
+                {
+                    if (b.X < minX) minX = b.X;
+                    if (b.Y < minY) minY = b.Y;
+                    if (b.X + b.Width > maxX) maxX = b.X + b.Width;
+                    if (b.Y + b.Height > maxY) maxY = b.Y + b.Height;
+                }
+            }
+
+            return hasBounds
+                ? new MacRect(minX, minY, Math.Max(0f, maxX - minX), Math.Max(0f, maxY - minY))
+                : MacRect.Empty;
         }
     }
 }

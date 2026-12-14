@@ -99,3 +99,33 @@ public interface IMacCanvasSnapshotProvider
     /// </summary>
     bool TryDrawSnapshot(IMacCanvasSnapshot snapshot, MacRect destinationRect, float opacity = 1f);
 }
+
+/// <summary>
+/// Optional capability interface implemented by vector-capable <see cref="IMacCanvas"/> implementations
+/// (such as <c>SkiaMacCanvas</c> and <c>RecordingCanvas</c>) for arbitrary path clipping, dashed/gradient
+/// strokes, affine matrix concatenation, and blend-mode layer compositing.
+/// </summary>
+public interface IMacVectorCanvas
+{
+    /// <summary>
+    /// Intersects the active clip region with an arbitrary vector <paramref name="path"/> (honoring <see cref="MacVectorPath.FillRule"/>).
+    /// </summary>
+    void ClipPath(MacVectorPath path);
+
+    /// <summary>
+    /// Renders <paramref name="path"/> with an optional fill brush and full <see cref="MacStrokeStyle"/>
+    /// (supporting stroke cap, join, miter limit, dash patterns, and gradient stroke brushes).
+    /// </summary>
+    void DrawPath(MacVectorPath path, MacBrush? fill, MacStrokeStyle? strokeStyle);
+
+    /// <summary>
+    /// Concatenates a full 2D affine matrix onto the active canvas transform stack.
+    /// </summary>
+    void ConcatMatrix(MacMatrix2D matrix);
+
+    /// <summary>
+    /// Pushes an offscreen compositing layer with the specified group <paramref name="opacity"/> and
+    /// <paramref name="blendMode"/>, paired with <see cref="IMacCanvas.Restore"/>.
+    /// </summary>
+    void SaveLayer(float opacity, MacBlendMode blendMode, MacRect? bounds = null);
+}

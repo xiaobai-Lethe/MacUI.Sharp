@@ -11,6 +11,9 @@ namespace MacUI.Sharp.Skia;
 /// </summary>
 public sealed class SkiaSurfaceHost : IDisposable
 {
+    private const int RetirementTrimFrameInterval = 60;
+    private static int _globalFlushCount;
+
     private readonly int _samples;
     private readonly int _stencilBits;
     private readonly bool _enableRetainedLayer;
@@ -242,7 +245,9 @@ public sealed class SkiaSurfaceHost : IDisposable
                     out renderTarget,
                     out surface))
             {
-                grContext.Dispose();
+                GRContext failedContext = grContext;
+                grContext = null;
+                SafeDispose(failedContext);
                 return null;
             }
 
@@ -267,10 +272,10 @@ public sealed class SkiaSurfaceHost : IDisposable
         }
         catch
         {
-            retainedLayer?.Dispose();
-            surface?.Dispose();
-            renderTarget?.Dispose();
-            grContext?.Dispose();
+            SafeDispose(retainedLayer);
+            SafeDispose(surface);
+            SafeDispose(renderTarget);
+            SafeDispose(grContext);
             return null;
         }
     }
@@ -313,7 +318,7 @@ public sealed class SkiaSurfaceHost : IDisposable
 
         int safeWidth = Math.Max(1, width);
         int safeHeight = Math.Max(1, height);
-        int minRowBytes = checked(safeWidth * 4);
+        long minRowBytes = (long)safeWidth * 4L;
         if (rowBytes < minRowBytes)
             return null;
 
@@ -348,7 +353,7 @@ public sealed class SkiaSurfaceHost : IDisposable
 
         int safeWidth = Math.Max(1, width);
         int safeHeight = Math.Max(1, height);
-        int minRowBytes = checked(safeWidth * 4);
+        long minRowBytes = (long)safeWidth * 4L;
         if (rowBytes < minRowBytes)
             return false;
 
@@ -358,14 +363,15 @@ public sealed class SkiaSurfaceHost : IDisposable
 
         SKSurface? oldSurface = _surface;
         _surface = newSurface;
-        oldSurface?.Dispose();
         PixelWidth = safeWidth;
         PixelHeight = safeHeight;
 
         if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed)
         {
-            _borrowedCanvas.RebindSurface(DrawSurface.Canvas, _grContext);
+            _borrowedCanvas.RebindSurface(newSurface.Canvas, _grContext);
         }
+
+        oldSurface?.Dispose();
 
         return true;
     }
@@ -424,6 +430,8 @@ public sealed class SkiaSurfaceHost : IDisposable
                 _borrowedCanvas.Dispose();
             }
 
+            _borrowedCanvas = null;
+            _borrowedTypefaceCache = null;
             _borrowedCanvas = new SkiaMacCanvas(drawSurface.Canvas, resolvedCache, null, null, _grContext);
             _borrowedTypefaceCache = resolvedCache;
         }
@@ -477,60 +485,79 @@ public sealed class SkiaSurfaceHost : IDisposable
             return;
         }
 
+        _retainedLayer?.Flush();
+        _surface?.Flush();
         _grContext.Flush();
-
-        if (TryCreateGlSurface(
-                _grContext,
-                _framebufferId,
-                PixelWidth,
-                PixelHeight,
-                _samples,
-                _stencilBits,
-                _requiresPerPixelAlpha,
-                out GRBackendRenderTarget? newRenderTarget,
-                out SKSurface? newSurface))
+        if (_grContext.IsAbandoned)
         {
-            SKSurface? oldSurface = _surface;
-            GRBackendRenderTarget? oldRenderTarget = _renderTarget;
-            _surface = newSurface;
-            _renderTarget = newRenderTarget;
-            oldSurface?.Dispose();
-            oldRenderTarget?.Dispose();
+            IsGpuContextLost = true;
+            return;
         }
 
-        if (_retainedLayer is not null)
+        try
         {
-            SKSurface? newRetainedLayer = TryCreateRetainedGpuLayer(
-                _grContext,
-                PixelWidth,
-                PixelHeight,
-                _requiresPerPixelAlpha);
-
-            if (newRetainedLayer is not null)
+            if (TryCreateGlSurface(
+                    _grContext,
+                    _framebufferId,
+                    PixelWidth,
+                    PixelHeight,
+                    _samples,
+                    _stencilBits,
+                    _requiresPerPixelAlpha,
+                    out GRBackendRenderTarget? newRenderTarget,
+                    out SKSurface? newSurface))
             {
-                SKSurface oldRetainedLayer = _retainedLayer;
-                _retainedLayer = newRetainedLayer;
-                oldRetainedLayer.Dispose();
+                SKSurface? oldSurface = _surface;
+                GRBackendRenderTarget? oldRenderTarget = _renderTarget;
+                _surface = newSurface;
+                _renderTarget = newRenderTarget;
+                SafeDispose(oldSurface);
+                SafeDispose(oldRenderTarget);
             }
-            else
+
+            if (_retainedLayer is not null)
             {
-                // Retry once after releasing the previous retained texture when VRAM is tight.
-                SKSurface oldRetainedLayer = _retainedLayer;
-                _retainedLayer = null;
-                oldRetainedLayer.Dispose();
-                _retainedLayer = TryCreateRetainedGpuLayer(
+                SKSurface? newRetainedLayer = TryCreateRetainedGpuLayer(
                     _grContext,
                     PixelWidth,
                     PixelHeight,
                     _requiresPerPixelAlpha);
+
+                if (newRetainedLayer is not null)
+                {
+                    SKSurface oldRetainedLayer = _retainedLayer;
+                    _retainedLayer = newRetainedLayer;
+                    SafeDispose(oldRetainedLayer);
+                }
+                else
+                {
+                    // Retry once after releasing the previous retained texture when VRAM is tight.
+                    SKSurface oldRetainedLayer = _retainedLayer;
+                    _retainedLayer = null;
+                    SafeDispose(oldRetainedLayer);
+                    _retainedLayer = TryCreateRetainedGpuLayer(
+                        _grContext,
+                        PixelWidth,
+                        PixelHeight,
+                        _requiresPerPixelAlpha);
+                }
+
+                _retainedLayerNeedsFullFrame = _retainedLayer is not null;
             }
-
-            _retainedLayerNeedsFullFrame = _retainedLayer is not null;
         }
-
-        if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed && _surface is not null)
+        finally
         {
-            _borrowedCanvas.RebindSurface((_retainedLayer ?? _surface).Canvas, _grContext);
+            if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed)
+            {
+                if (_surface is not null && !IsGpuContextLost && !_grContext.IsAbandoned)
+                {
+                    _borrowedCanvas.RebindSurface((_retainedLayer ?? _surface).Canvas, _grContext);
+                }
+                else
+                {
+                    DisposeBorrowedCanvas();
+                }
+            }
         }
     }
 
@@ -570,12 +597,20 @@ public sealed class SkiaSurfaceHost : IDisposable
     }
 
     /// <summary>
-    /// Releases unlocked GPU scratch and texture cache resources when the window is idle or minimized.
-    /// Safe no-op on CPU software, lost-context, or disposed hosts.
+    /// Drains expired deferred-retirement Skia cache entries and releases unlocked GPU scratch and
+    /// texture cache resources when the window is idle or minimized.
+    /// Safe on both CPU software and GPU hosts (no-op on disposed hosts).
     /// </summary>
     public void PurgeIdleResources()
     {
-        if (_disposed || IsGpuContextLost || _grContext is null || _grContext.IsAbandoned)
+        if (_disposed)
+        {
+            return;
+        }
+
+        SkiaResourceCaches.TrimExpiredRetirements();
+
+        if (IsGpuContextLost || _grContext is null || _grContext.IsAbandoned)
         {
             return;
         }
@@ -613,7 +648,15 @@ public sealed class SkiaSurfaceHost : IDisposable
                 return;
             }
 
+            _retainedLayer?.Flush();
+            _surface?.Flush();
             _grContext.Flush();
+            if (_grContext.IsAbandoned)
+            {
+                IsGpuContextLost = true;
+                DisposeBorrowedCanvas();
+                return;
+            }
 
             // Attempt atomic replacement first so a transient failure leaves the previous surface intact.
             if (TryCreateGlSurface(
@@ -635,11 +678,16 @@ public sealed class SkiaSurfaceHost : IDisposable
                 _surface = newSurface;
                 _renderTarget = newRenderTarget;
 
-                oldRetainedLayer?.Dispose();
-                oldSurface?.Dispose();
-                oldRenderTarget?.Dispose();
+                if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed && newSurface is not null)
+                {
+                    _borrowedCanvas.RebindSurface(newSurface.Canvas, _grContext);
+                }
 
-                if (_enableRetainedLayer)
+                SafeDispose(oldRetainedLayer);
+                SafeDispose(oldSurface);
+                SafeDispose(oldRenderTarget);
+
+                if (_enableRetainedLayer && !_grContext.IsAbandoned)
                 {
                     _retainedLayer = TryCreateRetainedGpuLayer(
                         _grContext,
@@ -660,15 +708,14 @@ public sealed class SkiaSurfaceHost : IDisposable
                 // dangling disposed SKSurface reference can ever exist if retry fails.
                 SKSurface? oldRetainedLayer = _retainedLayer;
                 _retainedLayer = null;
-                oldRetainedLayer?.Dispose();
-
                 SKSurface? oldSurface = _surface;
                 _surface = null;
-                oldSurface?.Dispose();
-
                 GRBackendRenderTarget? oldRenderTarget = _renderTarget;
                 _renderTarget = null;
-                oldRenderTarget?.Dispose();
+
+                SafeDispose(oldRetainedLayer);
+                SafeDispose(oldSurface);
+                SafeDispose(oldRenderTarget);
 
                 if (!TryCreateGlSurface(
                         _grContext,
@@ -682,6 +729,8 @@ public sealed class SkiaSurfaceHost : IDisposable
                         out newSurface))
                 {
                     DisposeBorrowedCanvas();
+                    SafeDispose(_blitPaint);
+                    _blitPaint = null;
                     IsGpuContextLost = true;
                     if (!_grContext.IsAbandoned)
                     {
@@ -694,7 +743,7 @@ public sealed class SkiaSurfaceHost : IDisposable
 
                 _renderTarget = newRenderTarget;
                 _surface = newSurface;
-                if (_enableRetainedLayer)
+                if (_enableRetainedLayer && !_grContext.IsAbandoned)
                 {
                     _retainedLayer = TryCreateRetainedGpuLayer(
                         _grContext,
@@ -719,9 +768,16 @@ public sealed class SkiaSurfaceHost : IDisposable
             SKSurface newSurface = CreateSoftwareSurface(safeWidth, safeHeight);
             SKSurface? oldSurface = _surface;
             _surface = newSurface;
-            oldSurface?.Dispose();
             PixelWidth = safeWidth;
             PixelHeight = safeHeight;
+
+            if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed)
+            {
+                _borrowedCanvas.RebindSurface(newSurface.Canvas, _grContext);
+            }
+
+            oldSurface?.Dispose();
+            return;
         }
 
         if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed && _surface is not null)
@@ -758,15 +814,23 @@ public sealed class SkiaSurfaceHost : IDisposable
 
         SKCanvas swapCanvas = _surface.Canvas;
         swapCanvas.Save();
-        swapCanvas.ResetMatrix();
-        swapCanvas.DrawSurface(_retainedLayer, 0f, 0f, blitPaint);
-        swapCanvas.Restore();
+        try
+        {
+            swapCanvas.ResetMatrix();
+            swapCanvas.DrawSurface(_retainedLayer, 0f, 0f, blitPaint);
+        }
+        finally
+        {
+            swapCanvas.Restore();
+        }
+
         _retainedLayerNeedsFullFrame = false;
     }
 
     /// <summary>
-    /// Blits the persistent GPU offscreen layer (when active) to the swap-chain surface and flushes all
-    /// pending drawing operations to the backing surface and GPU context (if present).
+    /// Blits the persistent GPU offscreen layer (when active) to the swap-chain surface, flushes all
+    /// pending drawing operations to the backing surface and GPU context (if present), and periodically
+    /// drains expired deferred-retirement Skia resource cache entries at frame boundaries.
     /// Safe no-op when disposed or when <see cref="IsGpuContextLost"/> is <see langword="true"/>.
     /// </summary>
     public void Flush()
@@ -790,6 +854,8 @@ public sealed class SkiaSurfaceHost : IDisposable
         _retainedLayerNeedsFullFrame = false;
         _surface.Flush();
         _grContext?.Flush();
+
+        MaybeTrimExpiredResourceRetirements();
     }
 
     /// <summary>
@@ -866,42 +932,76 @@ public sealed class SkiaSurfaceHost : IDisposable
 
         DisposeBorrowedCanvas();
 
-        _blitPaint?.Dispose();
+        SKPaint? blitPaint = _blitPaint;
         _blitPaint = null;
+        SafeDispose(blitPaint);
 
         // If GPU context was lost/abandoned, ensure GRContext is abandoned BEFORE disposing
         // GPU surfaces/render targets so Skia will not emit GL delete commands on a dead context.
         if (IsGpuAccelerated && IsGpuContextLost && _grContext is not null && !_grContext.IsAbandoned)
         {
-            _grContext.AbandonContext(releaseResources: false);
+            try
+            {
+                _grContext.AbandonContext(releaseResources: false);
+            }
+            catch
+            {
+                // Ignore abandonment faults during device-loss or fallback teardown.
+            }
         }
 
         SKSurface? retainedLayer = _retainedLayer;
         _retainedLayer = null;
-        retainedLayer?.Dispose();
+        SafeDispose(retainedLayer);
 
         SKSurface? surface = _surface;
         _surface = null;
-        surface?.Dispose();
+        SafeDispose(surface);
 
         GRBackendRenderTarget? renderTarget = _renderTarget;
         _renderTarget = null;
-        renderTarget?.Dispose();
+        SafeDispose(renderTarget);
 
         GRContext? grContext = _grContext;
         _grContext = null;
-        grContext?.Dispose();
+        SafeDispose(grContext);
     }
 
     private void DisposeBorrowedCanvas()
     {
-        if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed)
-        {
-            _borrowedCanvas.Dispose();
-        }
-
+        SkiaMacCanvas? canvas = _borrowedCanvas;
         _borrowedCanvas = null;
         _borrowedTypefaceCache = null;
+
+        if (canvas is not null && !canvas.IsDisposed)
+        {
+            SafeDispose(canvas);
+        }
+    }
+
+    private static void MaybeTrimExpiredResourceRetirements()
+    {
+        if ((unchecked((uint)Interlocked.Increment(ref _globalFlushCount)) % RetirementTrimFrameInterval) == 0)
+        {
+            SkiaResourceCaches.TrimExpiredRetirements();
+        }
+    }
+
+    private static void SafeDispose(IDisposable? resource)
+    {
+        if (resource is null)
+        {
+            return;
+        }
+
+        try
+        {
+            resource.Dispose();
+        }
+        catch
+        {
+            // Prevent secondary native disposal faults during GPU context loss or fallback teardown from leaking subsequent handles.
+        }
     }
 
     private static bool TryCreateGlSurface(
@@ -923,6 +1023,7 @@ public sealed class SkiaSurfaceHost : IDisposable
             SKColorType.Rgba8888.ToGlSizedFormat());
 
         GRBackendRenderTarget? createdTarget = null;
+        SKSurface? createdSurface = null;
         try
         {
             createdTarget = new GRBackendRenderTarget(width, height, samples, stencilBits, fbInfo);
@@ -931,7 +1032,7 @@ public sealed class SkiaSurfaceHost : IDisposable
                 : SKPixelGeometry.RgbHorizontal;
             using var surfaceProps = new SKSurfaceProperties(pixelGeometry);
 
-            SKSurface? createdSurface = SKSurface.Create(
+            createdSurface = SKSurface.Create(
                 (GRRecordingContext)grContext,
                 createdTarget,
                 GRSurfaceOrigin.BottomLeft,
@@ -959,7 +1060,8 @@ public sealed class SkiaSurfaceHost : IDisposable
         }
         catch
         {
-            createdTarget?.Dispose();
+            SafeDispose(createdSurface);
+            SafeDispose(createdTarget);
             renderTarget = null;
             surface = null;
             return false;
@@ -979,33 +1081,43 @@ public sealed class SkiaSurfaceHost : IDisposable
         SKPixelGeometry pixelGeometry = requiresPerPixelAlpha
             ? SKPixelGeometry.Unknown
             : SKPixelGeometry.RgbHorizontal;
-        using var surfaceProps = new SKSurfaceProperties(pixelGeometry);
 
-        SKSurface? layer = SKSurface.Create(
-            (GRRecordingContext)grContext,
-            budgeted: true,
-            info: layerInfo,
-            sampleCount: 0,
-            origin: GRSurfaceOrigin.TopLeft,
-            props: surfaceProps,
-            shouldCreateWithMips: false);
-
-        if (layer is null)
+        SKSurface? layer = null;
+        try
         {
+            using var surfaceProps = new SKSurfaceProperties(pixelGeometry);
+
             layer = SKSurface.Create(
                 (GRRecordingContext)grContext,
                 budgeted: true,
                 info: layerInfo,
                 sampleCount: 0,
-                origin: GRSurfaceOrigin.TopLeft);
-        }
+                origin: GRSurfaceOrigin.TopLeft,
+                props: surfaceProps,
+                shouldCreateWithMips: false);
 
-        if (layer is not null)
+            if (layer is null)
+            {
+                layer = SKSurface.Create(
+                    (GRRecordingContext)grContext,
+                    budgeted: true,
+                    info: layerInfo,
+                    sampleCount: 0,
+                    origin: GRSurfaceOrigin.TopLeft);
+            }
+
+            if (layer is not null)
+            {
+                layer.Canvas.Clear(SKColors.Transparent);
+            }
+
+            return layer;
+        }
+        catch
         {
-            layer.Canvas.Clear(SKColors.Transparent);
+            SafeDispose(layer);
+            return null;
         }
-
-        return layer;
     }
 
     private static SKSurface CreateSoftwareSurface(int width, int height)

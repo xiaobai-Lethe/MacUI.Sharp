@@ -5,8 +5,9 @@ using SkiaSharp;
 namespace MacUI.Sharp.Skia;
 
 /// <summary>
-/// Thread-safe, bounded LRU cache that decodes and retains <see cref="SKImage"/> instances
-/// from <see cref="MacImageSource"/> payloads (encoded PNG/JPEG/WebP bytes or raw premultiplied BGRA pixels).
+/// Thread-safe, entry- and byte-budgeted LRU cache that decodes and retains <see cref="SKImage"/> instances
+/// from <see cref="MacImageSource"/> payloads (encoded PNG/JPEG/WebP bytes with EXIF auto-orientation and
+/// downsampled decoding, or immutable/mutable premultiplied BGRA pixel buffers).
 /// </summary>
 public sealed class SkiaImageCache : IDisposable
 {
@@ -14,6 +15,17 @@ public sealed class SkiaImageCache : IDisposable
     /// Default maximum number of decoded images kept in memory before least-recently-used entries are evicted.
     /// </summary>
     public const int DefaultMaxEntries = 128;
+
+    /// <summary>
+    /// Default maximum decoded pixel byte budget (192 MiB) across live cached images before
+    /// least-recently-used entries are evicted.
+    /// </summary>
+    public const long DefaultMaxCacheBytes = 192L * 1024L * 1024L;
+
+    /// <summary>
+    /// Minimum configurable byte budget (64 KiB) enforced by <see cref="MaxCacheBytes"/>.
+    /// </summary>
+    public const long MinMaxCacheBytes = 64L * 1024L;
 
     /// <summary>
     /// Maximum number of unleased evicted images held in the deferred-retirement grace queue
@@ -25,28 +37,84 @@ public sealed class SkiaImageCache : IDisposable
     private static readonly long DeferredRetirementGraceTicks =
         Math.Max(1L, (Stopwatch.Frequency * DeferredRetirementGraceMs) / 1000L);
 
+    private const int HitDrainInterval = 32;
+    private const long PeriodicDrainCheckMs = 1000;
+    private static readonly long PeriodicDrainCheckTicks =
+        Math.Max(1L, (Stopwatch.Frequency * PeriodicDrainCheckMs) / 1000L);
+
+    private static readonly SKSamplingOptions DownsampleSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
+    private static readonly SKSamplingOptions ExactOrientationSampling = new(SKFilterMode.Nearest, SKMipmapMode.None);
+
+    private static long _maxCacheBytes = DefaultMaxCacheBytes;
+
     private readonly object _sync = new();
     private readonly Dictionary<Guid, LinkedListNode<CacheEntry>> _entries = new();
     private readonly LinkedList<CacheEntry> _lruList = new();
     private readonly Queue<RetiredImage> _retiredImages = new();
     private readonly int _maxEntries;
+    private readonly long _explicitMaxBytes;
     private readonly bool _isSharedInstance;
+    private long _currentCacheBytes;
+    private int _retiredCount;
+    private int _hitsSinceLastDrain;
+    private long _lastDrainCheckTicks;
     private bool _disposed;
 
     /// <summary>
     /// Gets the process-wide shared <see cref="SkiaImageCache"/> instance.
     /// </summary>
-    public static SkiaImageCache Shared { get; } = new(DefaultMaxEntries, isSharedInstance: true);
+    public static SkiaImageCache Shared { get; } = new(DefaultMaxEntries, explicitMaxBytes: 0L, isSharedInstance: true);
 
     /// <summary>
-    /// Initializes a new isolated <see cref="SkiaImageCache"/> with the specified capacity bound.
+    /// Gets or sets the configurable global decoded pixel byte budget applied to <see cref="Shared"/>
+    /// (and to isolated <see cref="SkiaImageCache"/> instances constructed without an explicit byte budget).
+    /// Values below <see cref="MinMaxCacheBytes"/> (64 KiB) are clamped up to <see cref="MinMaxCacheBytes"/>.
+    /// Lowering the budget immediately trims excess LRU entries from <see cref="Shared"/>.
+    /// </summary>
+    public static long MaxCacheBytes
+    {
+        get => Interlocked.Read(ref _maxCacheBytes);
+        set
+        {
+            long clamped = Math.Max(MinMaxCacheBytes, value);
+            long previous = Interlocked.Exchange(ref _maxCacheBytes, clamped);
+            if (clamped < previous)
+            {
+                Shared.TrimToBudget();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the exact tracked decoded pixel memory (in bytes, <c>Width * Height * 4</c>)
+    /// currently retained across live cached entries in <see cref="Shared"/>.
+    /// </summary>
+    public static long CurrentCacheBytes => Shared.CurrentBytes;
+
+    /// <summary>
+    /// Gets the number of live decoded images currently retained in <see cref="Shared"/>.
+    /// </summary>
+    public static int CachedEntryCount => Shared.Count;
+
+    /// <summary>
+    /// Initializes a new isolated <see cref="SkiaImageCache"/> with the specified entry-count bound
+    /// and the global <see cref="MaxCacheBytes"/> pixel byte budget.
     /// </summary>
     public SkiaImageCache(int maxEntries = DefaultMaxEntries)
-        : this(maxEntries, isSharedInstance: false)
+        : this(maxEntries, explicitMaxBytes: 0L, isSharedInstance: false)
     {
     }
 
-    private SkiaImageCache(int maxEntries, bool isSharedInstance)
+    /// <summary>
+    /// Initializes a new isolated <see cref="SkiaImageCache"/> with explicit entry-count and
+    /// decoded pixel byte-budget bounds.
+    /// </summary>
+    public SkiaImageCache(int maxEntries, long maxCacheBytes)
+        : this(maxEntries, ValidateExplicitMaxBytes(maxCacheBytes), isSharedInstance: false)
+    {
+    }
+
+    private SkiaImageCache(int maxEntries, long explicitMaxBytes, bool isSharedInstance)
     {
         if (maxEntries <= 0)
         {
@@ -54,13 +122,20 @@ public sealed class SkiaImageCache : IDisposable
         }
 
         _maxEntries = maxEntries;
+        _explicitMaxBytes = explicitMaxBytes;
         _isSharedInstance = isSharedInstance;
+        _lastDrainCheckTicks = Stopwatch.GetTimestamp();
     }
 
     /// <summary>
     /// Gets the maximum number of decoded images retained before LRU eviction occurs.
     /// </summary>
     public int MaxEntries => _maxEntries;
+
+    /// <summary>
+    /// Gets the active decoded pixel byte budget (in bytes) enforced by this cache instance.
+    /// </summary>
+    public long MaxBytes => GetEffectiveMaxBytes();
 
     /// <summary>
     /// Gets the number of decoded images currently stored in the cache.
@@ -77,7 +152,22 @@ public sealed class SkiaImageCache : IDisposable
     }
 
     /// <summary>
-    /// Gets the number of evicted images currently awaiting deferred disposal in the unleased grace queue.
+    /// Gets the exact tracked decoded pixel memory (in bytes, <c>Width * Height * 4</c>)
+    /// currently retained across live cached entries in this cache instance.
+    /// </summary>
+    public long CurrentBytes
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _currentCacheBytes;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of evicted or replaced images currently awaiting deferred disposal in the unleased grace queue.
     /// </summary>
     public int DeferredRetirementCount
     {
@@ -91,7 +181,18 @@ public sealed class SkiaImageCache : IDisposable
     }
 
     /// <summary>
+    /// Drains and disposes expired deferred-retirement images from <see cref="Shared"/>.
+    /// Safe to call at frame boundaries (for example from <see cref="SkiaSurfaceHost"/>);
+    /// images still within their unleased grace period remain protected.
+    /// </summary>
+    public static void TrimExpiredRetirements()
+    {
+        Shared.TrimExpired();
+    }
+
+    /// <summary>
     /// Retrieves a cached <see cref="SKImage"/> for <paramref name="source"/> or decodes and caches it on demand.
+    /// Automatically re-decodes in-place when <see cref="MacImageSource.PixelVersion"/> advances on mutable buffers.
     /// Returns <see langword="null"/> if the source cannot be decoded.
     /// Prefer <see cref="WithDecodedImage(MacImageSource, Action{SKImage})"/> to hold a deterministic cache lease
     /// across concurrent LRU evictions; images retrieved via <see cref="GetOrDecode"/> are protected by a bounded
@@ -105,13 +206,13 @@ public sealed class SkiaImageCache : IDisposable
             throw new ArgumentNullException(nameof(source));
         }
 
-        CacheEntry? entry = GetOrCreateEntry(source, acquireLease: false);
-        return entry?.Image;
+        ImageHolder? holder = GetOrCreateHolder(source, acquireLease: false);
+        return holder?.Image;
     }
 
     /// <summary>
     /// Executes <paramref name="action"/> with a lease-protected decoded <see cref="SKImage"/>
-    /// so concurrent LRU evictions never dispose the image while it is actively being used.
+    /// so concurrent LRU evictions or mutable buffer refreshes never dispose the image while it is actively being used.
     /// Returns <see langword="false"/> if <paramref name="source"/> cannot be decoded.
     /// Callers MUST NOT dispose the supplied image.
     /// </summary>
@@ -161,7 +262,7 @@ public sealed class SkiaImageCache : IDisposable
 
     /// <summary>
     /// Acquires a reference-counted lease for the decoded <see cref="SKImage"/> so concurrent
-    /// LRU evictions never dispose the image while it is actively being drawn.
+    /// LRU evictions or mutable buffer refreshes never dispose the image while it is actively being drawn.
     /// </summary>
     internal CacheLease Acquire(MacImageSource source)
     {
@@ -170,12 +271,43 @@ public sealed class SkiaImageCache : IDisposable
             return default;
         }
 
-        CacheEntry? entry = GetOrCreateEntry(source, acquireLease: true);
-        return entry is not null ? new CacheLease(this, entry) : default;
+        ImageHolder? holder = GetOrCreateHolder(source, acquireLease: true);
+        return holder is not null ? new CacheLease(this, holder) : default;
     }
 
     /// <summary>
-    /// Disposes all evicted images currently held in the deferred-retirement grace queue.
+    /// Disposes any retired images in the deferred-retirement grace queue whose grace period
+    /// has elapsed or that exceed <see cref="DefaultMaxDeferredRetirements"/>.
+    /// Safe to invoke at frame boundaries without disturbing recently retired unleased images.
+    /// </summary>
+    public int TrimExpired()
+    {
+        if (Volatile.Read(ref _retiredCount) == 0)
+        {
+            return 0;
+        }
+
+        List<SKImage>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || _retiredImages.Count == 0)
+            {
+                return 0;
+            }
+
+            long nowTicks = Stopwatch.GetTimestamp();
+            _hitsSinceLastDrain = 0;
+            _lastDrainCheckTicks = nowTicks;
+            DrainExpiredRetiredLocked(nowTicks, ref toDispose);
+        }
+
+        DisposeImages(toDispose);
+        return toDispose?.Count ?? 0;
+    }
+
+    /// <summary>
+    /// Disposes all evicted or replaced images currently held in the deferred-retirement grace queue.
     /// Safe to invoke when idle between frames to promptly reclaim native memory.
     /// </summary>
     public int TrimRetired()
@@ -215,7 +347,8 @@ public sealed class SkiaImageCache : IDisposable
             {
                 _entries.Remove(cacheId);
                 _lruList.Remove(node);
-                RetireEvictedEntryLocked(node.Value, Stopwatch.GetTimestamp(), allowDefer: true, ref toDispose);
+                _currentCacheBytes = Math.Max(0L, _currentCacheBytes - node.Value.ByteSize);
+                RetireHolderLocked(node.Value.Holder, Stopwatch.GetTimestamp(), allowDefer: true, ref toDispose);
                 removed = true;
             }
         }
@@ -241,11 +374,12 @@ public sealed class SkiaImageCache : IDisposable
             long nowTicks = Stopwatch.GetTimestamp();
             foreach (CacheEntry entry in _lruList)
             {
-                RetireEvictedEntryLocked(entry, nowTicks, allowDefer: false, ref toDispose);
+                RetireHolderLocked(entry.Holder, nowTicks, allowDefer: false, ref toDispose);
             }
 
             _entries.Clear();
             _lruList.Clear();
+            _currentCacheBytes = 0L;
             DrainAllRetiredLocked(ref toDispose);
         }
 
@@ -276,51 +410,80 @@ public sealed class SkiaImageCache : IDisposable
             long nowTicks = Stopwatch.GetTimestamp();
             foreach (CacheEntry entry in _lruList)
             {
-                RetireEvictedEntryLocked(entry, nowTicks, allowDefer: false, ref toDispose);
+                RetireHolderLocked(entry.Holder, nowTicks, allowDefer: false, ref toDispose);
             }
 
             _entries.Clear();
             _lruList.Clear();
+            _currentCacheBytes = 0L;
             DrainAllRetiredLocked(ref toDispose);
         }
 
         DisposeImages(toDispose);
     }
 
-    private CacheEntry? GetOrCreateEntry(MacImageSource source, bool acquireLease)
+    private ImageHolder? GetOrCreateHolder(MacImageSource source, bool acquireLease)
     {
         Guid key = source.CacheId;
+        // Snapshot PixelVersion BEFORE decoding so any concurrent NotifyPixelsChanged()
+        // during decode is observed on the next lookup instead of being silently skipped.
+        long requestedVersion = source.PixelVersion;
+        ImageHolder? hitHolder = null;
+        List<SKImage>? hitExpiredToDispose = null;
 
         lock (_sync)
         {
             ThrowIfDisposedLocked();
 
-            if (_entries.TryGetValue(key, out LinkedListNode<CacheEntry>? existingNode))
+            if (_entries.TryGetValue(key, out LinkedListNode<CacheEntry>? existingNode) &&
+                existingNode.Value.PixelVersion == requestedVersion)
             {
                 PromoteToMostRecentLocked(existingNode);
+                ImageHolder existingHolder = existingNode.Value.Holder;
                 if (acquireLease)
                 {
-                    existingNode.Value.ActiveLeases++;
+                    existingHolder.ActiveLeases++;
                 }
                 else
                 {
-                    existingNode.Value.AccessedWithoutLease = true;
+                    existingHolder.AccessedWithoutLease = true;
                 }
 
-                return existingNode.Value;
+                if (_retiredImages.Count > 0)
+                {
+                    _hitsSinceLastDrain++;
+                    long nowTicks = Stopwatch.GetTimestamp();
+                    if (_hitsSinceLastDrain >= HitDrainInterval ||
+                        (nowTicks - _lastDrainCheckTicks) >= PeriodicDrainCheckTicks)
+                    {
+                        _hitsSinceLastDrain = 0;
+                        _lastDrainCheckTicks = nowTicks;
+                        DrainExpiredRetiredLocked(nowTicks, ref hitExpiredToDispose);
+                    }
+                }
+
+                hitHolder = existingHolder;
             }
         }
 
-        // Decode outside the lock so heavy PNG/JPEG decoding does not block other readers.
+        if (hitHolder is not null)
+        {
+            DisposeImages(hitExpiredToDispose);
+            return hitHolder;
+        }
+
+        // Decode (including EXIF auto-orientation and downsampling) outside the lock so heavy
+        // codec work never stalls concurrent cache readers.
         SKImage? decoded = DecodeSource(source);
         if (decoded is null)
         {
             return null;
         }
 
-        List<SKImage>? evictedImages = null;
+        long decodedBytes = ComputeImageBytes(decoded);
+        List<SKImage>? imagesToDispose = null;
         SKImage? duplicateToDispose = null;
-        CacheEntry? resultEntry = null;
+        ImageHolder? resultHolder = null;
 
         lock (_sync)
         {
@@ -328,80 +491,143 @@ public sealed class SkiaImageCache : IDisposable
             {
                 duplicateToDispose = decoded;
             }
-            else if (_entries.TryGetValue(key, out LinkedListNode<CacheEntry>? racedNode))
+            else if (_entries.TryGetValue(key, out LinkedListNode<CacheEntry>? existingNode))
             {
-                // Another thread decoded and inserted this image first.
-                duplicateToDispose = decoded;
-                PromoteToMostRecentLocked(racedNode);
-                if (acquireLease)
+                CacheEntry existingEntry = existingNode.Value;
+                if (existingEntry.PixelVersion >= requestedVersion)
                 {
-                    racedNode.Value.ActiveLeases++;
+                    // Another thread already decoded and installed this version (or a newer one).
+                    duplicateToDispose = decoded;
+                    PromoteToMostRecentLocked(existingNode);
+                    ImageHolder existingHolder = existingEntry.Holder;
+                    if (acquireLease)
+                    {
+                        existingHolder.ActiveLeases++;
+                    }
+                    else
+                    {
+                        existingHolder.AccessedWithoutLease = true;
+                    }
+
+                    if (_retiredImages.Count > 0)
+                    {
+                        long nowTicks = Stopwatch.GetTimestamp();
+                        _hitsSinceLastDrain = 0;
+                        _lastDrainCheckTicks = nowTicks;
+                        DrainExpiredRetiredLocked(nowTicks, ref imagesToDispose);
+                    }
+
+                    resultHolder = existingHolder;
                 }
                 else
                 {
-                    racedNode.Value.AccessedWithoutLease = true;
-                }
+                    // Mutable buffer PixelVersion advanced: swap image and byte accounting in-place
+                    // with zero dictionary or linked-list node churn.
+                    long nowTicks = Stopwatch.GetTimestamp();
+                    ImageHolder previousHolder = existingEntry.Holder;
+                    var updatedHolder = new ImageHolder(decoded)
+                    {
+                        ActiveLeases = acquireLease ? 1 : 0,
+                        AccessedWithoutLease = !acquireLease
+                    };
 
-                resultEntry = racedNode.Value;
+                    _currentCacheBytes = Math.Max(0L, _currentCacheBytes - existingEntry.ByteSize + decodedBytes);
+                    existingEntry.Holder = updatedHolder;
+                    existingEntry.ByteSize = decodedBytes;
+                    existingEntry.PixelVersion = requestedVersion;
+
+                    PromoteToMostRecentLocked(existingNode);
+                    RetireHolderLocked(previousHolder, nowTicks, allowDefer: true, ref imagesToDispose);
+                    EvictToBudgetLocked(nowTicks, pinnedNode: existingNode, ref imagesToDispose);
+
+                    _hitsSinceLastDrain = 0;
+                    _lastDrainCheckTicks = nowTicks;
+                    DrainExpiredRetiredLocked(nowTicks, ref imagesToDispose);
+
+                    resultHolder = updatedHolder;
+                }
             }
             else
             {
-                var entry = new CacheEntry(key, decoded)
+                long nowTicks = Stopwatch.GetTimestamp();
+                var newHolder = new ImageHolder(decoded)
                 {
                     ActiveLeases = acquireLease ? 1 : 0,
                     AccessedWithoutLease = !acquireLease
                 };
+                var entry = new CacheEntry(key, newHolder, decodedBytes, requestedVersion);
                 var node = new LinkedListNode<CacheEntry>(entry);
                 _lruList.AddFirst(node);
                 _entries[key] = node;
-                resultEntry = entry;
+                _currentCacheBytes += decodedBytes;
+                resultHolder = newHolder;
 
-                long nowTicks = Stopwatch.GetTimestamp();
-                while (_entries.Count > _maxEntries && _lruList.Last is not null)
-                {
-                    LinkedListNode<CacheEntry> oldest = _lruList.Last;
-                    _lruList.RemoveLast();
-                    _entries.Remove(oldest.Value.Key);
-                    RetireEvictedEntryLocked(oldest.Value, nowTicks, allowDefer: true, ref evictedImages);
-                }
+                EvictToBudgetLocked(nowTicks, pinnedNode: node, ref imagesToDispose);
 
-                DrainExpiredRetiredLocked(nowTicks, ref evictedImages);
+                _hitsSinceLastDrain = 0;
+                _lastDrainCheckTicks = nowTicks;
+                DrainExpiredRetiredLocked(nowTicks, ref imagesToDispose);
             }
         }
 
         duplicateToDispose?.Dispose();
-        DisposeImages(evictedImages);
+        DisposeImages(imagesToDispose);
 
-        if (resultEntry is null)
+        if (resultHolder is null)
         {
             throw new ObjectDisposedException(nameof(SkiaImageCache));
         }
 
-        return resultEntry;
+        return resultHolder;
     }
 
-    private void ReleaseLease(CacheEntry entry)
+    private void TrimToBudget()
+    {
+        List<SKImage>? evictedImages = null;
+
+        lock (_sync)
+        {
+            if (_disposed || _entries.Count == 0)
+            {
+                return;
+            }
+
+            long nowTicks = Stopwatch.GetTimestamp();
+            EvictToBudgetLocked(nowTicks, pinnedNode: null, ref evictedImages);
+
+            if (_retiredImages.Count > 0)
+            {
+                _hitsSinceLastDrain = 0;
+                _lastDrainCheckTicks = nowTicks;
+                DrainExpiredRetiredLocked(nowTicks, ref evictedImages);
+            }
+        }
+
+        DisposeImages(evictedImages);
+    }
+
+    private void ReleaseLease(ImageHolder holder)
     {
         List<SKImage>? toDispose = null;
 
         lock (_sync)
         {
-            if (entry.ActiveLeases > 0)
+            if (holder.ActiveLeases > 0)
             {
-                entry.ActiveLeases--;
+                holder.ActiveLeases--;
             }
 
-            if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
+            if (holder.Retired && holder.ActiveLeases == 0 && !holder.Disposed)
             {
-                entry.Disposed = true;
-                if (!_disposed && entry.AccessedWithoutLease)
+                holder.Disposed = true;
+                if (!_disposed && holder.AccessedWithoutLease)
                 {
-                    EnqueueRetiredLocked(entry.Image, Stopwatch.GetTimestamp(), ref toDispose);
+                    EnqueueRetiredLocked(holder.Image, Stopwatch.GetTimestamp(), ref toDispose);
                 }
                 else
                 {
                     toDispose ??= new List<SKImage>(1);
-                    toDispose.Add(entry.Image);
+                    toDispose.Add(holder.Image);
                 }
             }
         }
@@ -418,24 +644,49 @@ public sealed class SkiaImageCache : IDisposable
         }
     }
 
-    private void RetireEvictedEntryLocked(
-        CacheEntry entry,
+    private void EvictToBudgetLocked(
+        long nowTicks,
+        LinkedListNode<CacheEntry>? pinnedNode,
+        ref List<SKImage>? toDispose)
+    {
+        long maxBytes = GetEffectiveMaxBytes();
+
+        // Always keep at least one entry (the newly inserted/updated pinned entry) even if a
+        // single giant image exceeds the configured byte budget.
+        while ((_entries.Count > _maxEntries || (_currentCacheBytes > maxBytes && _entries.Count > 1)) &&
+               _lruList.Last is not null)
+        {
+            LinkedListNode<CacheEntry> oldest = _lruList.Last;
+            if (ReferenceEquals(oldest, pinnedNode))
+            {
+                break;
+            }
+
+            _lruList.RemoveLast();
+            _entries.Remove(oldest.Value.Key);
+            _currentCacheBytes = Math.Max(0L, _currentCacheBytes - oldest.Value.ByteSize);
+            RetireHolderLocked(oldest.Value.Holder, nowTicks, allowDefer: true, ref toDispose);
+        }
+    }
+
+    private void RetireHolderLocked(
+        ImageHolder holder,
         long nowTicks,
         bool allowDefer,
         ref List<SKImage>? toDispose)
     {
-        entry.Evicted = true;
-        if (entry.ActiveLeases == 0 && !entry.Disposed)
+        holder.Retired = true;
+        if (holder.ActiveLeases == 0 && !holder.Disposed)
         {
-            entry.Disposed = true;
-            if (allowDefer && !_disposed && entry.AccessedWithoutLease)
+            holder.Disposed = true;
+            if (allowDefer && !_disposed && holder.AccessedWithoutLease)
             {
-                EnqueueRetiredLocked(entry.Image, nowTicks, ref toDispose);
+                EnqueueRetiredLocked(holder.Image, nowTicks, ref toDispose);
             }
             else
             {
                 toDispose ??= new List<SKImage>();
-                toDispose.Add(entry.Image);
+                toDispose.Add(holder.Image);
             }
         }
     }
@@ -443,6 +694,7 @@ public sealed class SkiaImageCache : IDisposable
     private void EnqueueRetiredLocked(SKImage image, long nowTicks, ref List<SKImage>? toDispose)
     {
         _retiredImages.Enqueue(new RetiredImage(image, nowTicks));
+        Volatile.Write(ref _retiredCount, _retiredImages.Count);
         DrainExpiredRetiredLocked(nowTicks, ref toDispose);
     }
 
@@ -455,6 +707,8 @@ public sealed class SkiaImageCache : IDisposable
             toDispose ??= new List<SKImage>();
             toDispose.Add(retired.Image);
         }
+
+        Volatile.Write(ref _retiredCount, _retiredImages.Count);
     }
 
     private void DrainAllRetiredLocked(ref List<SKImage>? toDispose)
@@ -465,7 +719,27 @@ public sealed class SkiaImageCache : IDisposable
             toDispose ??= new List<SKImage>();
             toDispose.Add(retired.Image);
         }
+
+        Volatile.Write(ref _retiredCount, 0);
     }
+
+    private long GetEffectiveMaxBytes() =>
+        _explicitMaxBytes > 0L ? _explicitMaxBytes : Interlocked.Read(ref _maxCacheBytes);
+
+    private static long ValidateExplicitMaxBytes(long maxCacheBytes)
+    {
+        if (maxCacheBytes <= 0L)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxCacheBytes),
+                "Maximum cache byte budget must be at least 1.");
+        }
+
+        return maxCacheBytes;
+    }
+
+    private static long ComputeImageBytes(SKImage image) =>
+        Math.Max(0L, (long)image.Width * (long)image.Height * 4L);
 
     private static void DisposeImages(List<SKImage>? images)
     {
@@ -495,33 +769,300 @@ public sealed class SkiaImageCache : IDisposable
             int width = source.PixelWidth;
             int height = source.PixelHeight;
             long requiredBytes = (long)width * height * 4L;
-            if (width <= 0 || height <= 0 || source.BgraPixels.Length < requiredBytes)
+            if (width <= 0 || height <= 0 || source.BgraPixels.LongLength < requiredBytes)
             {
                 return null;
             }
 
             var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-            using SKData pixelData = SKData.CreateCopy(source.BgraPixels);
+            using SKData? pixelData = SKData.CreateCopy(source.BgraPixels, (ulong)requiredBytes);
             if (pixelData is null)
             {
                 return null;
             }
 
-            return SKImage.FromPixels(info, pixelData, info.RowBytes);
-        }
-
-        if (source.IsEncoded && source.EncodedBytes is not null)
-        {
-            using SKData encodedData = SKData.CreateCopy(source.EncodedBytes);
-            if (encodedData is null)
+            SKImage? rawImage = SKImage.FromPixels(info, pixelData, info.RowBytes);
+            if (rawImage is null)
             {
                 return null;
             }
 
-            return SKImage.FromEncodedData(encodedData);
+            int maxW = source.MaxDecodeWidth;
+            int maxH = source.MaxDecodeHeight;
+            if ((maxW > 0 && width > maxW) || (maxH > 0 && height > maxH))
+            {
+                ComputeUniformDownscale(width, height, maxW, maxH, out int targetWidth, out int targetHeight);
+                using (rawImage)
+                {
+                    return TransformAndResizeImage(
+                        rawImage,
+                        SKEncodedOrigin.TopLeft,
+                        targetWidth,
+                        targetHeight,
+                        isScaled: true);
+                }
+            }
+
+            return rawImage;
+        }
+
+        if (source.IsEncoded && source.EncodedBytes is not null)
+        {
+            return DecodeEncodedBytes(source.EncodedBytes, source.MaxDecodeWidth, source.MaxDecodeHeight);
         }
 
         return null;
+    }
+
+    private static SKImage? DecodeEncodedBytes(byte[] encodedBytes, int maxDecodeWidth, int maxDecodeHeight)
+    {
+        using SKData? encodedData = SKData.CreateCopy(encodedBytes);
+        if (encodedData is null)
+        {
+            return null;
+        }
+
+        using SKCodec? codec = SKCodec.Create(encodedData);
+        if (codec is null)
+        {
+            return SKImage.FromEncodedData(encodedData);
+        }
+
+        SKImageInfo baseInfo = codec.Info;
+        if (baseInfo.Width <= 0 || baseInfo.Height <= 0)
+        {
+            return SKImage.FromEncodedData(encodedData);
+        }
+
+        SKEncodedOrigin origin = codec.EncodedOrigin;
+        bool swapsDimensions = SwapsWidthAndHeight(origin);
+        int naturalWidth = swapsDimensions ? baseInfo.Height : baseInfo.Width;
+        int naturalHeight = swapsDimensions ? baseInfo.Width : baseInfo.Height;
+
+        float scale = ComputeUniformDownscale(
+            naturalWidth,
+            naturalHeight,
+            maxDecodeWidth,
+            maxDecodeHeight,
+            out int targetWidth,
+            out int targetHeight);
+
+        int decodeWidth = baseInfo.Width;
+        int decodeHeight = baseInfo.Height;
+        if (scale < 0.999f)
+        {
+            SKSizeI scaledDims = codec.GetScaledDimensions(scale);
+            if (scaledDims.Width > 0 && scaledDims.Height > 0 &&
+                scaledDims.Width <= baseInfo.Width && scaledDims.Height <= baseInfo.Height)
+            {
+                decodeWidth = scaledDims.Width;
+                decodeHeight = scaledDims.Height;
+            }
+        }
+
+        SKBitmap? decodedBitmap = TryDecodeBitmap(codec, decodeWidth, decodeHeight);
+        if (decodedBitmap is null && (decodeWidth != baseInfo.Width || decodeHeight != baseInfo.Height))
+        {
+            decodedBitmap = TryDecodeBitmap(codec, baseInfo.Width, baseInfo.Height);
+        }
+
+        if (decodedBitmap is null)
+        {
+            return SKImage.FromEncodedData(encodedData);
+        }
+
+        using (decodedBitmap)
+        {
+            int decodedOrientedWidth = swapsDimensions ? decodedBitmap.Height : decodedBitmap.Width;
+            int decodedOrientedHeight = swapsDimensions ? decodedBitmap.Width : decodedBitmap.Height;
+            bool needsOrientation = origin != SKEncodedOrigin.TopLeft;
+            bool needsResize = (maxDecodeWidth > 0 && decodedOrientedWidth > maxDecodeWidth) ||
+                               (maxDecodeHeight > 0 && decodedOrientedHeight > maxDecodeHeight);
+
+            decodedBitmap.SetImmutable();
+            if (!needsOrientation && !needsResize)
+            {
+                return SKImage.FromBitmap(decodedBitmap);
+            }
+
+            using SKImage? decodedImage = SKImage.FromBitmap(decodedBitmap);
+            if (decodedImage is null)
+            {
+                return SKImage.FromEncodedData(encodedData);
+            }
+
+            int finalWidth = needsResize ? targetWidth : decodedOrientedWidth;
+            int finalHeight = needsResize ? targetHeight : decodedOrientedHeight;
+            return TransformAndResizeImage(decodedImage, origin, finalWidth, finalHeight, isScaled: needsResize);
+        }
+    }
+
+    private static SKBitmap? TryDecodeBitmap(SKCodec codec, int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+
+        var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        var bitmap = new SKBitmap(info);
+        try
+        {
+            IntPtr pixelsPtr = bitmap.GetPixels();
+            if (pixelsPtr == IntPtr.Zero)
+            {
+                bitmap.Dispose();
+                return null;
+            }
+
+            SKCodecResult result = codec.GetPixels(info, pixelsPtr, bitmap.RowBytes, SKCodecOptions.Default);
+            if (result != SKCodecResult.Success && result != SKCodecResult.IncompleteInput)
+            {
+                bitmap.Dispose();
+                return null;
+            }
+
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
+    }
+
+    private static SKImage? TransformAndResizeImage(
+        SKImage sourceImage,
+        SKEncodedOrigin origin,
+        int finalWidth,
+        int finalHeight,
+        bool isScaled)
+    {
+        int srcWidth = sourceImage.Width;
+        int srcHeight = sourceImage.Height;
+        if (srcWidth <= 0 || srcHeight <= 0 || finalWidth <= 0 || finalHeight <= 0)
+        {
+            return null;
+        }
+
+        var finalInfo = new SKImageInfo(finalWidth, finalHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var finalBitmap = new SKBitmap(finalInfo);
+        if (finalBitmap.GetPixels() == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        SKMatrix matrix = BuildOrientationAndScaleMatrix(origin, srcWidth, srcHeight, finalWidth, finalHeight);
+        SKSamplingOptions sampling = isScaled ? DownsampleSampling : ExactOrientationSampling;
+
+        using (var canvas = new SKCanvas(finalBitmap))
+        using (var paint = new SKPaint { BlendMode = SKBlendMode.Src })
+        {
+            canvas.Clear(SKColors.Transparent);
+            canvas.SetMatrix(in matrix);
+            canvas.DrawImage(sourceImage, 0f, 0f, sampling, paint);
+        }
+
+        finalBitmap.SetImmutable();
+        return SKImage.FromBitmap(finalBitmap);
+    }
+
+    private static float ComputeUniformDownscale(
+        int naturalWidth,
+        int naturalHeight,
+        int maxWidth,
+        int maxHeight,
+        out int targetWidth,
+        out int targetHeight)
+    {
+        bool clampW = maxWidth > 0 && naturalWidth > maxWidth;
+        bool clampH = maxHeight > 0 && naturalHeight > maxHeight;
+        if (!clampW && !clampH)
+        {
+            targetWidth = naturalWidth;
+            targetHeight = naturalHeight;
+            return 1f;
+        }
+
+        double scaleX = clampW ? (double)maxWidth / naturalWidth : 1.0;
+        double scaleY = clampH ? (double)maxHeight / naturalHeight : 1.0;
+        double scale = Math.Min(scaleX, scaleY);
+
+        int w = Math.Max(1, (int)Math.Round(naturalWidth * scale));
+        int h = Math.Max(1, (int)Math.Round(naturalHeight * scale));
+        if (maxWidth > 0 && w > maxWidth)
+        {
+            w = maxWidth;
+        }
+
+        if (maxHeight > 0 && h > maxHeight)
+        {
+            h = maxHeight;
+        }
+
+        targetWidth = w;
+        targetHeight = h;
+        return (float)scale;
+    }
+
+    private static bool SwapsWidthAndHeight(SKEncodedOrigin origin) =>
+        origin == SKEncodedOrigin.LeftTop ||
+        origin == SKEncodedOrigin.RightTop ||
+        origin == SKEncodedOrigin.RightBottom ||
+        origin == SKEncodedOrigin.LeftBottom;
+
+    private static SKMatrix BuildOrientationAndScaleMatrix(
+        SKEncodedOrigin origin,
+        int srcWidth,
+        int srcHeight,
+        int dstWidth,
+        int dstHeight)
+    {
+        float w = dstWidth;
+        float h = dstHeight;
+
+        return origin switch
+        {
+            SKEncodedOrigin.TopRight => new SKMatrix(
+                -w / srcWidth, 0f, w,
+                0f, h / srcHeight, 0f,
+                0f, 0f, 1f),
+
+            SKEncodedOrigin.BottomRight => new SKMatrix(
+                -w / srcWidth, 0f, w,
+                0f, -h / srcHeight, h,
+                0f, 0f, 1f),
+
+            SKEncodedOrigin.BottomLeft => new SKMatrix(
+                w / srcWidth, 0f, 0f,
+                0f, -h / srcHeight, h,
+                0f, 0f, 1f),
+
+            SKEncodedOrigin.LeftTop => new SKMatrix(
+                0f, w / srcHeight, 0f,
+                h / srcWidth, 0f, 0f,
+                0f, 0f, 1f),
+
+            SKEncodedOrigin.RightTop => new SKMatrix(
+                0f, -w / srcHeight, w,
+                h / srcWidth, 0f, 0f,
+                0f, 0f, 1f),
+
+            SKEncodedOrigin.RightBottom => new SKMatrix(
+                0f, -w / srcHeight, w,
+                -h / srcWidth, 0f, h,
+                0f, 0f, 1f),
+
+            SKEncodedOrigin.LeftBottom => new SKMatrix(
+                0f, w / srcHeight, 0f,
+                -h / srcWidth, 0f, h,
+                0f, 0f, 1f),
+
+            _ => new SKMatrix(
+                w / srcWidth, 0f, 0f,
+                0f, h / srcHeight, 0f,
+                0f, 0f, 1f)
+        };
     }
 
     private readonly struct RetiredImage
@@ -536,40 +1077,54 @@ public sealed class SkiaImageCache : IDisposable
         public long RetiredAtTicks { get; }
     }
 
-    internal sealed class CacheEntry
+    internal sealed class ImageHolder
     {
-        public CacheEntry(Guid key, SKImage image)
+        public ImageHolder(SKImage image)
         {
-            Key = key;
             Image = image;
         }
 
-        public Guid Key { get; }
         public SKImage Image { get; }
         public int ActiveLeases { get; set; }
         public bool AccessedWithoutLease { get; set; }
-        public bool Evicted { get; set; }
+        public bool Retired { get; set; }
         public bool Disposed { get; set; }
+    }
+
+    private sealed class CacheEntry
+    {
+        public CacheEntry(Guid key, ImageHolder holder, long byteSize, long pixelVersion)
+        {
+            Key = key;
+            Holder = holder;
+            ByteSize = byteSize;
+            PixelVersion = pixelVersion;
+        }
+
+        public Guid Key { get; }
+        public ImageHolder Holder { get; set; }
+        public long ByteSize { get; set; }
+        public long PixelVersion { get; set; }
     }
 
     internal readonly struct CacheLease : IDisposable
     {
         private readonly SkiaImageCache? _owner;
-        private readonly CacheEntry? _entry;
+        private readonly ImageHolder? _holder;
 
-        internal CacheLease(SkiaImageCache owner, CacheEntry entry)
+        internal CacheLease(SkiaImageCache owner, ImageHolder holder)
         {
             _owner = owner;
-            _entry = entry;
+            _holder = holder;
         }
 
-        public SKImage? Image => _entry?.Image;
+        public SKImage? Image => _holder?.Image;
 
         public void Dispose()
         {
-            if (_owner is not null && _entry is not null)
+            if (_owner is not null && _holder is not null)
             {
-                _owner.ReleaseLease(_entry);
+                _owner.ReleaseLease(_holder);
             }
         }
     }

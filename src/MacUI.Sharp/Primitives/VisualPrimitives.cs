@@ -295,6 +295,110 @@ public enum MacCursorType
     ResizeNeSw = 6
 }
 
+public enum MacPathFillRule
+{
+    NonZero = 0,
+    EvenOdd = 1
+}
+
+public enum MacStrokeCap
+{
+    Butt = 0,
+    Round = 1,
+    Square = 2
+}
+
+public enum MacStrokeJoin
+{
+    Miter = 0,
+    Round = 1,
+    Bevel = 2
+}
+
+public enum MacBlendMode
+{
+    SrcOver = 0,
+    Multiply = 1,
+    Screen = 2,
+    Overlay = 3,
+    Darken = 4,
+    Lighten = 5,
+    Plus = 6,
+    SrcIn = 7,
+    DstIn = 8,
+    SrcOut = 9,
+    DstOut = 10,
+    Clear = 11
+}
+
+/// <summary>
+/// Full 2D affine transformation matrix following standard SVG/CSS convention:
+/// <c>x' = M11*x + M21*y + OffsetX</c>, <c>y' = M12*x + M22*y + OffsetY</c>
+/// (corresponding to SVG <c>matrix(a=M11, b=M12, c=M21, d=M22, e=OffsetX, f=OffsetY)</c>).
+/// </summary>
+public readonly record struct MacMatrix2D(
+    float M11,
+    float M12,
+    float M21,
+    float M22,
+    float OffsetX,
+    float OffsetY)
+{
+    public static MacMatrix2D Identity => new(1f, 0f, 0f, 1f, 0f, 0f);
+
+    public bool IsIdentity =>
+        Math.Abs(M11 - 1f) < 0.0001f &&
+        Math.Abs(M12) < 0.0001f &&
+        Math.Abs(M21) < 0.0001f &&
+        Math.Abs(M22 - 1f) < 0.0001f &&
+        Math.Abs(OffsetX) < 0.0001f &&
+        Math.Abs(OffsetY) < 0.0001f;
+
+    public static MacMatrix2D CreateTranslation(float dx, float dy) =>
+        new(1f, 0f, 0f, 1f, dx, dy);
+
+    public static MacMatrix2D CreateScale(float sx, float sy) =>
+        new(sx, 0f, 0f, sy, 0f, 0f);
+
+    public static MacMatrix2D CreateRotation(float degrees)
+    {
+        double rad = degrees * (Math.PI / 180.0);
+        float cos = (float)Math.Cos(rad);
+        float sin = (float)Math.Sin(rad);
+        return new MacMatrix2D(cos, sin, -sin, cos, 0f, 0f);
+    }
+
+    public static MacMatrix2D CreateSkewX(float degrees) =>
+        new(1f, 0f, (float)Math.Tan(degrees * (Math.PI / 180.0)), 1f, 0f, 0f);
+
+    public static MacMatrix2D CreateSkewY(float degrees) =>
+        new(1f, (float)Math.Tan(degrees * (Math.PI / 180.0)), 0f, 1f, 0f, 0f);
+
+    public MacPoint TransformPoint(MacPoint point) =>
+        new(M11 * point.X + M21 * point.Y + OffsetX, M12 * point.X + M22 * point.Y + OffsetY);
+
+    public static MacMatrix2D Multiply(MacMatrix2D left, MacMatrix2D right) =>
+        new(
+            left.M11 * right.M11 + left.M21 * right.M12,
+            left.M12 * right.M11 + left.M22 * right.M12,
+            left.M11 * right.M21 + left.M21 * right.M22,
+            left.M12 * right.M21 + left.M22 * right.M22,
+            left.M11 * right.OffsetX + left.M21 * right.OffsetY + left.OffsetX,
+            left.M12 * right.OffsetX + left.M22 * right.OffsetY + left.OffsetY);
+}
+
+/// <summary>
+/// Full vector stroke styling supporting line cap, join, miter limit, dash patterns, and solid/gradient stroke brushes.
+/// </summary>
+public sealed record MacStrokeStyle(
+    float Width = 1f,
+    MacStrokeCap Cap = MacStrokeCap.Round,
+    MacStrokeJoin Join = MacStrokeJoin.Round,
+    float MiterLimit = 4f,
+    float[]? DashPattern = null,
+    float DashPhase = 0f,
+    MacBrush? Brush = null);
+
 public enum MacPathVerb
 {
     MoveTo,
@@ -314,41 +418,78 @@ public readonly record struct MacPathCommand(
     float Y3 = 0f);
 
 /// <summary>
-/// Backend-agnostic 2D vector path builder for icons, checkmarks, and custom shapes.
+/// Backend-agnostic 2D vector path builder for icons, checkmarks, SVG paths, and custom shapes.
 /// </summary>
 public sealed class MacVectorPath
 {
     private readonly List<MacPathCommand> _commands = new();
+    private MacPathFillRule _fillRule = MacPathFillRule.NonZero;
 
     public IReadOnlyList<MacPathCommand> Commands => _commands;
+
+    /// <summary>
+    /// Fill winding rule (<see cref="MacPathFillRule.NonZero"/> or <see cref="MacPathFillRule.EvenOdd"/>).
+    /// </summary>
+    public MacPathFillRule FillRule
+    {
+        get => _fillRule;
+        set
+        {
+            if (_fillRule == value) return;
+            _fillRule = value;
+            Version++;
+        }
+    }
+
+    /// <summary>
+    /// Monotonically incremented whenever geometry commands or <see cref="FillRule"/> change,
+    /// enabling backends such as <c>SkiaMacCanvas</c> to cache compiled native paths with zero per-frame allocations.
+    /// </summary>
+    public int Version { get; private set; }
 
     public MacVectorPath MoveTo(float x, float y)
     {
         _commands.Add(new MacPathCommand(MacPathVerb.MoveTo, x, y));
+        Version++;
         return this;
     }
 
     public MacVectorPath LineTo(float x, float y)
     {
         _commands.Add(new MacPathCommand(MacPathVerb.LineTo, x, y));
+        Version++;
         return this;
     }
 
     public MacVectorPath QuadTo(float cx, float cy, float x, float y)
     {
         _commands.Add(new MacPathCommand(MacPathVerb.QuadTo, cx, cy, x, y));
+        Version++;
         return this;
     }
 
     public MacVectorPath CubicTo(float cx1, float cy1, float cx2, float cy2, float x, float y)
     {
         _commands.Add(new MacPathCommand(MacPathVerb.CubicTo, cx1, cy1, cx2, cy2, x, y));
+        Version++;
         return this;
     }
 
     public MacVectorPath Close()
     {
         _commands.Add(new MacPathCommand(MacPathVerb.Close));
+        Version++;
+        return this;
+    }
+
+    public MacVectorPath Clear()
+    {
+        if (_commands.Count > 0)
+        {
+            _commands.Clear();
+            Version++;
+        }
+
         return this;
     }
 }

@@ -359,9 +359,11 @@ public sealed class V06RC1TextBiDiEmojiAndRichTextTests : IDisposable
         Assert.NotNull(japaneseFace);
         Assert.NotEqual(IntPtr.Zero, japaneseFace.Handle);
 
-        if (!latinFace.ContainsGlyph('안'))
+        // Only assert distinct fallback typefaces when the host OS actually has a glyph-capable
+        // Hangul / Kana font installed (headless Linux runners may lack CJK font packages).
+        if (!latinFace.ContainsGlyph('안') && koreanFace.ContainsGlyph('안'))
             Assert.NotEqual(latinFace.Handle, koreanFace.Handle);
-        if (!latinFace.ContainsGlyph('こ'))
+        if (!latinFace.ContainsGlyph('こ') && japaneseFace.ContainsGlyph('こ'))
             Assert.NotEqual(latinFace.Handle, japaneseFace.Handle);
 
         // On Windows inbox fonts, Malgun Gothic (Korean) is distinct from the Japanese/Chinese fallback chain.

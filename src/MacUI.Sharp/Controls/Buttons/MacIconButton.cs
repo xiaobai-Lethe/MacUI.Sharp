@@ -17,6 +17,8 @@ public class MacIconButton : MacElement
         static (element, subscription) => ((MacIconButton)element).OnCommandCanExecuteChanged(subscription);
 
     private MacIconGlyph _icon;
+    private MacSvgDocument? _svgIcon;
+    private MacImageSource? _imageIcon;
     private Theme.ControlSize _controlSize = Theme.ControlSize.Regular;
     private bool _isCircular;
     private bool _showBackground;
@@ -52,6 +54,38 @@ public class MacIconButton : MacElement
         {
             if (_icon == value) return;
             _icon = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Optional multi-layer <see cref="MacSvgDocument"/> rendered inside the icon area.
+    /// Takes rendering priority over <see cref="ImageIcon"/> and <see cref="Icon"/>.
+    /// </summary>
+    public MacSvgDocument? SvgIcon
+    {
+        get => _svgIcon;
+        set
+        {
+            if (ReferenceEquals(_svgIcon, value))
+                return;
+            _svgIcon = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Optional raster <see cref="MacImageSource"/> rendered inside the icon area with uniform aspect-preserving scaling.
+    /// Used when <see cref="SvgIcon"/> is <see langword="null"/>, taking priority over <see cref="Icon"/>.
+    /// </summary>
+    public MacImageSource? ImageIcon
+    {
+        get => _imageIcon;
+        set
+        {
+            if (ReferenceEquals(_imageIcon, value))
+                return;
+            _imageIcon = value;
             InvalidateVisual();
         }
     }
@@ -333,7 +367,7 @@ public class MacIconButton : MacElement
                 squircle: useSquircle);
         }
 
-        if (_icon != MacIconGlyph.None)
+        if (_svgIcon != null || _imageIcon != null || _icon != MacIconGlyph.None)
         {
             float iconSize = _controlSize switch
             {
@@ -346,20 +380,37 @@ public class MacIconButton : MacElement
 
             iconSize = Math.Min(iconSize, Math.Max(4f, minDim - 6f));
 
-            MacColor baseColor = _iconColor ?? (IsHovered || pressed || _showBackground
-                ? theme.LabelColor
-                : theme.LabelColor.MultiplyOpacity(0.84));
-            if (pressed)
-                baseColor = theme.IsDark ? baseColor.Lighten(10) : baseColor.Darken(12);
-
             MacRect iconRect = new(
                 surfaceRect.X + (surfaceRect.Width - iconSize) * 0.5f,
                 surfaceRect.Y + (surfaceRect.Height - iconSize) * 0.5f,
                 iconSize,
                 iconSize);
 
-            float strokeW = _controlSize == Theme.ControlSize.Mini ? 1.45f : 1.65f;
-            MacGlyphPaths.DrawGlyph(canvas, _icon, iconRect, ApplyElementOpacity(baseColor), strokeW);
+            if (_svgIcon != null)
+            {
+                MacColor tintColor = ResolveIconColor(theme, pressed);
+                _svgIcon.Render(canvas, iconRect, EffectiveOpacity, tintColor);
+            }
+            else if (_imageIcon != null)
+            {
+                canvas.DrawImage(_imageIcon, iconRect, MacImageStretch.Uniform, opacity: EffectiveOpacity);
+            }
+            else
+            {
+                MacColor baseColor = ResolveIconColor(theme, pressed);
+                float strokeW = _controlSize == Theme.ControlSize.Mini ? 1.45f : 1.65f;
+                MacGlyphPaths.DrawGlyph(canvas, _icon, iconRect, ApplyElementOpacity(baseColor), strokeW);
+            }
         }
+    }
+
+    private MacColor ResolveIconColor(MacTheme theme, bool pressed)
+    {
+        MacColor baseColor = _iconColor ?? (IsHovered || pressed || _showBackground
+            ? theme.LabelColor
+            : theme.LabelColor.MultiplyOpacity(0.84));
+        if (pressed)
+            baseColor = theme.IsDark ? baseColor.Lighten(10) : baseColor.Darken(12);
+        return baseColor;
     }
 }

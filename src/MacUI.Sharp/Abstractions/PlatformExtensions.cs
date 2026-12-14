@@ -303,6 +303,28 @@ public interface IMacAnimatedImageDecoder
 }
 
 /// <summary>
+/// Frame-on-demand streaming animated image session (GIF / APNG / animated WebP)
+/// that decodes into a single reusable BGRA buffer instead of buffering all frames in memory.
+/// </summary>
+public interface IMacStreamingAnimatedImage : IDisposable
+{
+    int FrameCount { get; }
+    int Width { get; }
+    int Height { get; }
+    int RepetitionCount { get; }
+    int GetFrameDurationMs(int frameIndex);
+    bool TryCopyFrameBgra(int frameIndex, byte[] destinationBgraBuffer);
+}
+
+/// <summary>
+/// Backend-pluggable streaming animated image decoder (implemented in <c>MacUI.Sharp.Skia</c>).
+/// </summary>
+public interface IMacStreamingAnimatedImageDecoder
+{
+    bool TryOpen(byte[] encodedBytes, out IMacStreamingAnimatedImage? streamingImage);
+}
+
+/// <summary>
 /// Result of HarfBuzz / complex-script shaping analysis for a text line.
 /// </summary>
 public sealed class MacTextShapingResult

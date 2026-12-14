@@ -4,6 +4,43 @@
 
 ---
 
+## [V0.6-RC2] (0.6.0-rc.2) - 2026-12-15
+
+**MacUI.Sharp** V0.6 系列矢量图形、SVG、图像解码与多格式导出候选版（对应 NuGet 包版本 `0.6.0-rc.2` / Series 0.6 Vector Graphics, SVG, Image Decoding & Multi-Format Export）：全面升级 Skia 矢量渲染API、SVG 解析与渲染能力、图像解码缓存及多格式导出体系，带来完整 `IMacVectorCanvas` 矢量渲染API 与零分配路径/图标几何缓存、`MacSvgDocument` 进阶特性与全新 `MacDrawingSurface` 自定义矢量控件、按字节预算管理的 LRU `SkiaImageCache`、EXIF 自动方向矫正、降采样解码、流式 O(1) 缓冲动图与 APNG 支持、异步 `MacImage` 加载（含协作取消与淡入过渡），以及支持 PNG / WebP / JPEG / 矢量 SVG / 多页矢量 PDF 的多格式 `SkiaSnapshotExporter`。
+
+### 矢量渲染API 与零分配几何缓存（`IMacVectorCanvas` & Zero-Allocation Path / Icon Caching）
+- **完整 `IMacVectorCanvas` 矢量渲染API（Full Vector Rendering API）**：
+  - 完整开放 `ClipPath` 任意矢量路径裁剪、`EvenOdd` 奇偶填充规则、`MacStrokeStyle`（虚线模式、线端帽 Cap、拐角连接 Join、斜接限制 Miter 与渐变描边）、`MacMatrix2D` 2D 仿射矩阵变换以及 `MacBlendMode` 图层混合合成能力，满足复杂数据可视化、自定义绘图与设计工具场景；
+- **零分配缓存 `SKPath` 与 342 个内置 `MacIconGlyph` 图标几何缓存**：
+  - 在 Skia 渲染API 中引入零分配（Zero-Allocation）复用缓存 `SKPath` 机制，并对全部 **342 个**内置苹果风格 `MacIconGlyph` 矢量图标几何数据进行预构建与缓存复用，显著降低高频重绘时的托管堆分配与路径重建开销。
+
+### 进阶 SVG 引擎与自定义矢量控件（Upgraded `MacSvgDocument`, `MacDrawingSurface` & Icon Controls）
+- **`MacSvgDocument` 渲染能力全面升级**：
+  - 扩展 SVG 解析与渲染API 对接，原生支持 `fill-rule="evenodd"`、`<clipPath>` 路径裁剪、`stroke-dasharray` 虚线描边、渐变描边（Gradient Strokes）、`matrix()` / `skewX()` / `skewY()` 仿射变换以及混合模式（Blend Modes）；
+- **全新 `MacDrawingSurface` 自定义矢量绘图控件与图标扩展**：
+  - 新增 `MacDrawingSurface` 自定义矢量控件，直接向应用层暴露 `IMacVectorCanvas` 回调以自由绘制高 DPI 矢量图形与交互式画布；
+  - 为 `MacIconButton` 新增 `SvgIcon` 与 `ImageIcon` 属性支持图标来源自由切换，并为 `MacSvgIcon` 新增 `SvgMarkup` 属性支持内联 SVG 标记字符串直接渲染。
+
+### 图像解码、LRU 内存缓存与流式动图（Image Decoding, LRU Cache, Streaming Animation & Async `MacImage`）
+- **按字节预算管理的 LRU `SkiaImageCache`（默认 192 MB）**：
+  - 新增基于实际像素字节占用预算（默认 192 MB）的 LRU 图像缓存 `SkiaImageCache`，在海量图片列表与相册场景下精确控制原生显存/内存峰值并自动淘汰冷资产；
+- **EXIF 自动方向矫正、降采样解码与异步图像源**：
+  - 解码阶段原生支持 EXIF 方向元数据自动旋转/翻转矫正及按目标尺寸降采样解码（Downsampled Decoding），避免超大原图解码内存飙升；
+  - 新增 `MacImageSource.FromFileAsync` 与 `MacImageSource.FromStreamAsync` 异步解码入口，防止大文件 I/O 与图像解码阻塞 UI 线程；
+- **流式 O(1) 缓冲动图 `IMacStreamingAnimatedImage` 与 APNG 支持**：
+  - 推出 `IMacStreamingAnimatedImage` 流式动图接口与解码实现，采用恒定 O(1) 帧缓冲按需解码播放长动图，并原生补齐 APNG 动图格式支持；
+- **异步 `MacImage` 加载（协作取消与平滑淡入）**：
+  - 升级 `MacImage` 控件支持异步图像加载、视觉树卸载或源切换时的自动取消（Cancellation）以及解码完成后的平滑淡入（Fade-In）过渡效果。
+
+### 多格式快照与矢量导出（Multi-Format `SkiaSnapshotExporter`）
+- **栅格与矢量全格式导出（PNG / WebP / JPEG / Vector SVG / Multi-Page Vector PDF）**：
+  - 升级 `SkiaSnapshotExporter` 为多格式导出引擎，除标准 **PNG** 外全面支持 **WebP**、**JPEG** 栅格图像导出，并新增基于 `SKSvgCanvas` 的无损**矢量 SVG** 导出及基于 `SKDocument.CreatePdf` 的**多页矢量 PDF** 文档导出，可直接将控件树、报表或画布输出为高质量打印与设计资产。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.6.0-rc.2`。
+
+---
+
 ## [V0.6-RC1] (0.6.0-rc.1) — 2026-12-15
 
 **MacUI.Sharp** V0.6 系列国际化排版与富文本首个候选版（对应 NuGet 包版本 `0.6.0-rc.1` / Series 0.6 International Typography & Rich Text）：围绕 Skia / HarfBuzz 渲染API 与全套文本编辑控件展开国际化排版与富文本能力跃升，带来 Unicode 双向文本（UAX #9 BiDi）RTL 与混合方向塑形及光标命中测试、原子化 ZWJ 彩色 Emoji 与组合音符字素簇、韩文 / 日文 / 中文文字系统感知字体回退、`MacFontSlant` 斜体与 CJK 合成斜体、`MacTextDecorations` 装饰线、`MacFormattedText` 与 `MacRichTextBlock` 多片段内联富文本（含选区与超链接）、`MacFontRegistry` 自定义/嵌入式字体加载、`OpenTypeFeatures` 与 `MacCodeEditor` 连字渲染、GFM Markdown 删除线与任务列表，以及全文本编辑器的字素簇与按词光标导航升级。

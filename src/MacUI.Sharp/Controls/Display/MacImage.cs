@@ -1,5 +1,9 @@
 using System.Globalization;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Facades;
@@ -10,12 +14,15 @@ namespace MacUI.Sharp.Controls;
 
 /// <summary>
 /// Displays a <see cref="MacImageSource"/> with Apple Squircle or circular corner clipping,
-/// aspect-ratio stretch modes, and a refined macOS placeholder well when no source is assigned.
+/// aspect-ratio stretch modes, asynchronous loading with cancellation and fade-in transitions,
+/// O(1)-buffer streaming animated playback (GIF / APNG / animated WebP), and a refined macOS
+/// placeholder well when no source is assigned.
 /// </summary>
 public class MacImage : MacElement
 {
     private const float FallbackWidth = 120f;
     private const float FallbackHeight = 90f;
+    private const double FadeInDurationSeconds = 0.18;
 
     private MacImageSource? _source;
     private MacImageStretch _stretch = MacImageStretch.Uniform;
@@ -23,11 +30,30 @@ public class MacImage : MacElement
     private bool _useSquircle = true;
     private MacColor? _placeholderColor;
 
+    // Async loading & stale-load cancellation guard
+    private readonly object _loadLock = new();
+    private long _loadVersion;
+    private CancellationTokenSource? _activeLoadCts;
+    private volatile bool _isLoading;
+    private Exception? _loadError;
+
+    // Smooth fade-in state for asynchronously loaded images (~180 ms)
+    private bool _fadeInOnLoad = true;
+    private float _fadeOpacity = 1f;
+    private double _fadeElapsedSeconds = FadeInDurationSeconds;
+    private bool _isFadingIn;
+
     // Animated image playback state (GIF / APNG / animated WebP)
     private bool _playAnimation = true;
     private bool _ignoreReduceMotion;
     private bool _triedAnimatedDecode;
     private IMacAnimatedImageDecoder? _lastTriedDecoder;
+    private IMacStreamingAnimatedImageDecoder? _lastTriedStreamingDecoder;
+    private IMacStreamingAnimatedImage? _streamingAnimation;
+    private byte[]? _streamingBuffer;
+    private MacImageSource? _streamingFrameSource;
+    private int _streamingDecodedFrameIndex = -1;
+    private bool _streamingSessionSuspended;
     private MacAnimatedImageData? _animatedData;
     private MacImageSource?[]? _frameSources;
     private int _currentFrameIndex;
@@ -41,16 +67,81 @@ public class MacImage : MacElement
         InitializeAnimationState();
     }
 
+    /// <summary>
+    /// Raised on the UI thread (or inline when headless) after an asynchronous load via
+    /// <see cref="LoadFromFileAsync"/> or <see cref="LoadFromStreamAsync"/> succeeds and updates <see cref="Source"/>.
+    /// </summary>
+    public event Action<MacImageSource?>? ImageLoaded;
+
+    /// <summary>
+    /// Raised on the UI thread (or inline when headless) when an asynchronous load via
+    /// <see cref="LoadFromFileAsync"/> or <see cref="LoadFromStreamAsync"/> fails with a non-cancellation error.
+    /// </summary>
+    public event Action<Exception>? ImageLoadFailed;
+
+    /// <summary>
+    /// Gets a value indicating whether an asynchronous image load is currently in progress.
+    /// </summary>
+    public bool IsLoading
+    {
+        get => _isLoading;
+        private set => _isLoading = value;
+    }
+
+    /// <summary>
+    /// Gets the error captured by the most recent failed asynchronous load, or <see langword="null"/> if none.
+    /// </summary>
+    public Exception? LoadError
+    {
+        get => Volatile.Read(ref _loadError);
+        private set => Volatile.Write(ref _loadError, value);
+    }
+
+    /// <summary>
+    /// Controls whether asynchronously loaded images smoothly fade in from transparent to opaque (~180 ms).
+    /// Automatically bypassed when <see cref="MacConfig.ReduceMotion"/> is enabled or <see cref="MacConfig.AnimationEnabled"/> is <see langword="false"/>.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool FadeInOnLoad
+    {
+        get => _fadeInOnLoad;
+        set
+        {
+            if (_fadeInOnLoad == value)
+                return;
+
+            _fadeInOnLoad = value;
+            if (!_fadeInOnLoad && _isFadingIn)
+            {
+                StopFadeInImmediate();
+                InvalidateVisual();
+            }
+        }
+    }
+
     public MacImageSource? Source
     {
         get => _source;
         set
         {
-            if (ReferenceEquals(_source, value)) return;
-            _source = value;
-            InitializeAnimationState();
-            InvalidateMeasure();
-            InvalidateVisual();
+            if (ReferenceEquals(_source, value))
+            {
+                bool hadPendingLoad = HasActiveLoad || IsLoading;
+                if (hadPendingLoad)
+                    CancelActiveLoad(clearLoadingState: true);
+
+                if (hadPendingLoad || LoadError != null || _isFadingIn)
+                {
+                    LoadError = null;
+                    StopFadeInImmediate();
+                    InvalidateVisual();
+                }
+                return;
+            }
+
+            CancelActiveLoad(clearLoadingState: true);
+            LoadError = null;
+            ApplySourceCore(value, startFadeIn: false);
         }
     }
 
@@ -135,6 +226,70 @@ public class MacImage : MacElement
 
     private bool IsMotionReduced => !_ignoreReduceMotion && MacConfig.ReduceMotion;
 
+    private bool HasActiveLoad
+    {
+        get
+        {
+            lock (_loadLock)
+                return _activeLoadCts != null;
+        }
+    }
+
+    private bool HasActiveFadeIn =>
+        _isFadingIn && _fadeInOnLoad && !IsMotionReduced && MacConfig.AnimationEnabled;
+
+    /// <summary>
+    /// Asynchronously loads an image from <paramref name="path"/> with optional downsampling hints and
+    /// cooperative cancellation. Starting a new load, assigning <see cref="Source"/> directly, or detaching
+    /// from the visual tree automatically cancels any earlier in-flight load and discards stale results.
+    /// </summary>
+    public Task LoadFromFileAsync(
+        string path,
+        int maxDecodeWidth = 0,
+        int maxDecodeHeight = 0,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            throw new ArgumentException("Image path cannot be null or empty.", nameof(path));
+
+        return LoadCoreAsync(
+            ct => Task.Run(() => MacImageSource.FromFileAsync(path, maxDecodeWidth, maxDecodeHeight, ct), ct),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Asynchronously loads an image from <paramref name="stream"/> with optional downsampling hints and
+    /// cooperative cancellation. Starting a new load, assigning <see cref="Source"/> directly, or detaching
+    /// from the visual tree automatically cancels any earlier in-flight load and discards stale results.
+    /// </summary>
+    public Task LoadFromStreamAsync(
+        Stream stream,
+        string? sourceName = null,
+        int maxDecodeWidth = 0,
+        int maxDecodeHeight = 0,
+        CancellationToken cancellationToken = default)
+    {
+        if (stream == null)
+            throw new ArgumentNullException(nameof(stream));
+
+        return LoadCoreAsync(
+            ct => MacImageSource.FromStreamAsync(stream, sourceName, maxDecodeWidth, maxDecodeHeight, ct),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Deterministically disposes any active <see cref="IMacStreamingAnimatedImage"/> session, releases its
+    /// single reusable BGRA buffer, and cancels any in-flight asynchronous load.
+    /// The streaming session will automatically re-open if this element is re-attached to a visual tree
+    /// or assigned a new <see cref="Source"/>.
+    /// </summary>
+    public void DisposeStreamingSession()
+    {
+        CancelActiveLoad(clearLoadingState: true);
+        ReleaseStreamingResources();
+        _streamingSessionSuspended = true;
+    }
+
     /// <summary>
     /// Gets a value indicating whether the current <see cref="Source"/> contains multiple animation frames.
     /// </summary>
@@ -143,7 +298,8 @@ public class MacImage : MacElement
         get
         {
             EnsureAnimatedDataInitialized();
-            return _animatedData != null && _animatedData.FrameCount > 1;
+            return (_streamingAnimation != null && _streamingAnimation.FrameCount > 1) ||
+                   (_animatedData != null && _animatedData.FrameCount > 1);
         }
     }
 
@@ -163,25 +319,36 @@ public class MacImage : MacElement
                 return 0;
 
             EnsureAnimatedDataInitialized();
-            return _animatedData != null ? _animatedData.FrameCount : 1;
+            if (_streamingAnimation != null)
+                return _streamingAnimation.FrameCount;
+            if (_animatedData != null)
+                return _animatedData.FrameCount;
+            return 1;
         }
     }
 
     public override bool HasActiveAnimation =>
-        IsVisible && _playAnimation && !IsMotionReduced && IsAnimated && !HasCompletedRepetitions();
+        IsVisible &&
+        (HasActiveFadeIn ||
+         (_playAnimation && !IsMotionReduced && IsAnimated && !HasCompletedRepetitions()));
 
     public override double? GetNextAnimationWakeDelaySeconds()
     {
-        if (!IsVisible || !_playAnimation || IsMotionReduced || HasCompletedRepetitions())
+        if (!IsVisible)
+            return null;
+
+        if (HasActiveFadeIn)
+            return 0.0;
+
+        if (!_playAnimation || IsMotionReduced || HasCompletedRepetitions())
             return null;
 
         EnsureAnimatedDataInitialized();
-        MacAnimatedImageData? data = _animatedData;
-        if (data == null || data.FrameCount <= 1)
+        int frameCount = GetActiveFrameCount();
+        if (frameCount <= 1)
             return null;
 
-        int idx = MathHelper.Clamp(_currentFrameIndex, 0, data.FrameCount - 1);
-        int durationMs = Math.Max(16, data.Frames[idx].DurationMs);
+        int durationMs = GetFrameDurationMs(_currentFrameIndex);
         double remainingSeconds = (durationMs - _frameElapsedMs) / 1000.0;
         return MathHelper.Clamp(remainingSeconds, 0.01, durationMs / 1000.0);
     }
@@ -194,63 +361,144 @@ public class MacImage : MacElement
         _currentFrameIndex = 0;
         _frameElapsedMs = 0d;
         _completedLoops = 0;
+        if (_streamingAnimation != null)
+            DecodeStreamingFrame(0);
         InvalidateVisual();
     }
 
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!IsVisible || !_playAnimation || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0d)
+        if (!IsVisible || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0d)
             return;
 
-        if (IsMotionReduced)
+        bool needsVisualInvalidation = false;
+
+        // 1. Advance async-load fade-in opacity (0 -> 1 over ~180 ms).
+        if (_isFadingIn)
         {
-            if (_currentFrameIndex != 0 || _frameElapsedMs != 0d)
+            if (!_fadeInOnLoad || IsMotionReduced || !MacConfig.AnimationEnabled)
             {
-                _currentFrameIndex = 0;
-                _frameElapsedMs = 0d;
-                InvalidateVisual();
+                StopFadeInImmediate();
+                needsVisualInvalidation = true;
             }
-            return;
-        }
-
-        EnsureAnimatedDataInitialized();
-        MacAnimatedImageData? data = _animatedData;
-        if (data == null || data.FrameCount <= 1 || HasCompletedRepetitions())
-            return;
-
-        _frameElapsedMs += deltaTime * 1000.0;
-        int frameCount = data.FrameCount;
-        bool frameChanged = false;
-        int maxSteps = Math.Max(4, frameCount * 2);
-
-        for (int step = 0; step < maxSteps; step++)
-        {
-            int durationMs = Math.Max(16, data.Frames[_currentFrameIndex].DurationMs);
-            if (_frameElapsedMs < durationMs)
-                break;
-
-            _frameElapsedMs -= durationMs;
-            int nextIndex = _currentFrameIndex + 1;
-            if (nextIndex >= frameCount)
+            else
             {
-                _completedLoops++;
-                if (data.RepetitionCount > 0 && _completedLoops >= data.RepetitionCount)
+                _fadeElapsedSeconds += deltaTime;
+                if (_fadeElapsedSeconds >= FadeInDurationSeconds)
                 {
-                    _currentFrameIndex = frameCount - 1;
-                    _frameElapsedMs = 0d;
-                    frameChanged = true;
-                    break;
+                    StopFadeInImmediate();
+                }
+                else
+                {
+                    double progress = _fadeElapsedSeconds / FadeInDurationSeconds;
+                    _fadeOpacity = MathHelper.Clamp(
+                        (float)EasingCurves.Evaluate(progress, MacEasingType.EaseOutCubic),
+                        0f,
+                        1f);
                 }
 
-                nextIndex = 0;
+                needsVisualInvalidation = true;
             }
-
-            _currentFrameIndex = nextIndex;
-            frameChanged = true;
         }
 
-        if (frameChanged)
+        // 2. Advance multi-frame animated image playback (streaming or buffered).
+        if (_playAnimation)
+        {
+            if (IsMotionReduced)
+            {
+                if (_currentFrameIndex != 0 ||
+                    _frameElapsedMs != 0d ||
+                    (_streamingAnimation != null && _streamingDecodedFrameIndex != 0))
+                {
+                    _currentFrameIndex = 0;
+                    _frameElapsedMs = 0d;
+                    if (_streamingAnimation != null)
+                        DecodeStreamingFrame(0);
+                    needsVisualInvalidation = true;
+                }
+            }
+            else
+            {
+                EnsureAnimatedDataInitialized();
+                int frameCount = GetActiveFrameCount();
+                if (frameCount > 1 && !HasCompletedRepetitions())
+                {
+                    _frameElapsedMs += deltaTime * 1000.0;
+                    bool frameChanged = false;
+                    int repetitionCount = GetRepetitionCount();
+                    int maxSteps = Math.Max(4, frameCount * 2);
+
+                    for (int step = 0; step < maxSteps; step++)
+                    {
+                        int durationMs = GetFrameDurationMs(_currentFrameIndex);
+                        if (_frameElapsedMs < durationMs)
+                            break;
+
+                        _frameElapsedMs -= durationMs;
+                        int nextIndex = _currentFrameIndex + 1;
+                        if (nextIndex >= frameCount)
+                        {
+                            _completedLoops++;
+                            if (repetitionCount > 0 && _completedLoops >= repetitionCount)
+                            {
+                                _currentFrameIndex = frameCount - 1;
+                                _frameElapsedMs = 0d;
+                                frameChanged = true;
+                                break;
+                            }
+
+                            nextIndex = 0;
+                        }
+
+                        _currentFrameIndex = nextIndex;
+                        frameChanged = true;
+                    }
+
+                    if (frameChanged)
+                    {
+                        if (_streamingAnimation != null)
+                            DecodeStreamingFrame(_currentFrameIndex);
+                        needsVisualInvalidation = true;
+                    }
+                }
+            }
+        }
+
+        if (needsVisualInvalidation)
             InvalidateVisual();
+    }
+
+    /// <inheritdoc />
+    protected override void OnAttachedToVisualTree()
+    {
+        base.OnAttachedToVisualTree();
+
+        if (_streamingSessionSuspended)
+        {
+            _streamingSessionSuspended = false;
+            if (_source != null && _streamingAnimation == null && _animatedData == null)
+            {
+                _triedAnimatedDecode = false;
+                _lastTriedDecoder = null;
+                _lastTriedStreamingDecoder = null;
+                EnsureAnimatedDataInitialized();
+                if (_streamingAnimation != null || _animatedData != null)
+                    InvalidateVisual();
+            }
+        }
+        else if (_source != null && _streamingAnimation == null && _animatedData == null)
+        {
+            EnsureAnimatedDataInitialized();
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        DisposeStreamingSession();
+        if (_isFadingIn)
+            StopFadeInImmediate();
+        base.OnDetachedFromVisualTree();
     }
 
     public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Image;
@@ -277,6 +525,11 @@ public class MacImage : MacElement
         {
             natW = _source.PixelWidth;
             natH = _source.PixelHeight;
+        }
+        else if (_streamingAnimation != null && _streamingAnimation.Width > 0 && _streamingAnimation.Height > 0)
+        {
+            natW = _streamingAnimation.Width;
+            natH = _streamingAnimation.Height;
         }
         else if (_animatedData != null && _animatedData.FrameCount > 0)
         {
@@ -345,17 +598,270 @@ public class MacImage : MacElement
         }
 
         MacImageSource activeSource = ResolveActiveImageSource();
+        float effectiveFade = (_isFadingIn && (!_fadeInOnLoad || IsMotionReduced || !MacConfig.AnimationEnabled))
+            ? 1f
+            : _fadeOpacity;
+        float drawOpacity = MathHelper.Clamp(EffectiveOpacity * effectiveFade, 0f, 1f);
+
         canvas.DrawImage(
             activeSource,
             inner,
             _stretch,
-            EffectiveOpacity,
+            drawOpacity,
             hasRadius ? _cornerRadius : (MacCornerRadius?)null,
             _useSquircle);
     }
 
+    private async Task LoadCoreAsync(
+        Func<CancellationToken, Task<MacImageSource>> loader,
+        CancellationToken cancellationToken)
+    {
+        BeginLoad(cancellationToken, out long version, out CancellationTokenSource linkedCts);
+        CancellationToken linkedToken = linkedCts.Token;
+
+        try
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                await TryInvokeOnUiOrDirectAsync(() =>
+                {
+                    if (IsCurrentLoadVersion(version))
+                    {
+                        IsLoading = false;
+                        InvalidateVisual();
+                    }
+                }).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            await TryInvokeOnUiOrDirectAsync(() =>
+            {
+                if (IsCurrentLoadVersion(version))
+                {
+                    IsLoading = true;
+                    LoadError = null;
+                    InvalidateVisual();
+                }
+            }).ConfigureAwait(false);
+
+            if (!IsCurrentLoadVersion(version) || linkedToken.IsCancellationRequested)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    cancellationToken.ThrowIfCancellationRequested();
+                return;
+            }
+
+            MacImageSource? loaded = null;
+            Exception? loadException = null;
+            try
+            {
+                loaded = await loader(linkedToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    await TryInvokeOnUiOrDirectAsync(() =>
+                    {
+                        if (IsCurrentLoadVersion(version))
+                        {
+                            IsLoading = false;
+                            InvalidateVisual();
+                        }
+                    }).ConfigureAwait(false);
+                    throw;
+                }
+
+                // Superseded by a newer load, direct Source assignment, or visual-tree detach.
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (!IsCurrentLoadVersion(version) || linkedToken.IsCancellationRequested)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        throw new OperationCanceledException(cancellationToken);
+                    return;
+                }
+
+                loadException = ex;
+            }
+
+            if (loadException != null)
+            {
+                await TryInvokeOnUiOrDirectAsync(() =>
+                {
+                    if (!IsCurrentLoadVersion(version) || linkedToken.IsCancellationRequested)
+                        return;
+
+                    IsLoading = false;
+                    LoadError = loadException;
+                    InvalidateVisual();
+                    ImageLoadFailed?.Invoke(loadException);
+                }).ConfigureAwait(false);
+                return;
+            }
+
+            if (!IsCurrentLoadVersion(version) || linkedToken.IsCancellationRequested)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    cancellationToken.ThrowIfCancellationRequested();
+                return;
+            }
+
+            bool applied = false;
+            await TryInvokeOnUiOrDirectAsync(() =>
+            {
+                if (!IsCurrentLoadVersion(version) || linkedToken.IsCancellationRequested)
+                    return;
+
+                applied = true;
+                IsLoading = false;
+                LoadError = null;
+                ApplySourceCore(loaded, startFadeIn: true);
+                ImageLoaded?.Invoke(loaded);
+            }).ConfigureAwait(false);
+
+            if (!applied && cancellationToken.IsCancellationRequested)
+                cancellationToken.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            lock (_loadLock)
+            {
+                if (ReferenceEquals(_activeLoadCts, linkedCts))
+                    _activeLoadCts = null;
+            }
+
+            linkedCts.Dispose();
+        }
+    }
+
+    private void BeginLoad(
+        CancellationToken callerToken,
+        out long version,
+        out CancellationTokenSource linkedCts)
+    {
+        CancellationTokenSource? previousCts;
+        lock (_loadLock)
+        {
+            version = ++_loadVersion;
+            previousCts = _activeLoadCts;
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
+            _activeLoadCts = linkedCts;
+        }
+
+        TryCancelCts(previousCts);
+    }
+
+    private void CancelActiveLoad(bool clearLoadingState)
+    {
+        CancellationTokenSource? ctsToCancel;
+        lock (_loadLock)
+        {
+            _loadVersion++;
+            ctsToCancel = _activeLoadCts;
+            _activeLoadCts = null;
+        }
+
+        TryCancelCts(ctsToCancel);
+        if (clearLoadingState)
+            IsLoading = false;
+    }
+
+    private bool IsCurrentLoadVersion(long version)
+    {
+        lock (_loadLock)
+            return _loadVersion == version;
+    }
+
+    private static void TryCancelCts(CancellationTokenSource? cts)
+    {
+        if (cts == null)
+            return;
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed by completing load task.
+        }
+    }
+
+    private static async Task TryInvokeOnUiOrDirectAsync(Action action)
+    {
+        if (MacDispatcher.IsBound && !MacDispatcher.CheckAccess())
+        {
+            try
+            {
+                await MacDispatcher.InvokeAsync(action).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Bound platform host shut down before the marshaled UI callback could run.
+            }
+
+            return;
+        }
+
+        action();
+    }
+
+    private void ApplySourceCore(MacImageSource? value, bool startFadeIn)
+    {
+        ReleaseStreamingResources();
+        _streamingSessionSuspended = false;
+        _source = value;
+
+        if (startFadeIn && _source != null && _fadeInOnLoad && !IsMotionReduced && MacConfig.AnimationEnabled)
+        {
+            _fadeOpacity = 0f;
+            _fadeElapsedSeconds = 0.0;
+            _isFadingIn = true;
+        }
+        else
+        {
+            StopFadeInImmediate();
+        }
+
+        InitializeAnimationState();
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    private void StopFadeInImmediate()
+    {
+        _fadeOpacity = 1f;
+        _fadeElapsedSeconds = FadeInDurationSeconds;
+        _isFadingIn = false;
+    }
+
+    private void ReleaseStreamingResources()
+    {
+        IMacStreamingAnimatedImage? anim = _streamingAnimation;
+        _streamingAnimation = null;
+        _streamingBuffer = null;
+        _streamingFrameSource = null;
+        _streamingDecodedFrameIndex = -1;
+
+        if (anim != null)
+        {
+            try
+            {
+                anim.Dispose();
+            }
+            catch
+            {
+                // Ensure teardown remains resilient even if a custom streaming decoder throws during Dispose.
+            }
+        }
+    }
+
     private void InitializeAnimationState()
     {
+        ReleaseStreamingResources();
         _animatedData = null;
         _frameSources = null;
         _currentFrameIndex = 0;
@@ -363,24 +869,45 @@ public class MacImage : MacElement
         _completedLoops = 0;
         _triedAnimatedDecode = false;
         _lastTriedDecoder = null;
+        _lastTriedStreamingDecoder = null;
 
         EnsureAnimatedDataInitialized();
     }
 
     private void EnsureAnimatedDataInitialized()
     {
-        if (_animatedData != null || _source == null)
+        if (_streamingAnimation != null || _animatedData != null || _source == null || _streamingSessionSuspended)
             return;
+
+        // Honor explicitly pre-provided AnimatedData without re-opening a streaming decoder.
+        if (_source.AnimatedData != null && _source.AnimatedData.FrameCount > 1)
+        {
+            _animatedData = _source.AnimatedData;
+            _frameSources = new MacImageSource?[_animatedData.FrameCount];
+            _currentFrameIndex = MathHelper.Clamp(_currentFrameIndex, 0, _animatedData.FrameCount - 1);
+            return;
+        }
 
         IMacAnimatedImageDecoder? currentDecoder = MacImageSource.AnimatedDecoder;
+        IMacStreamingAnimatedImageDecoder? currentStreamingDecoder = MacImageSource.StreamingAnimatedDecoder;
 
-        // Negative cache: skip re-probing static sources unless a different AnimatedDecoder was registered later.
-        if (_triedAnimatedDecode && ReferenceEquals(_lastTriedDecoder, currentDecoder))
+        // Negative cache: skip re-probing static sources unless a different decoder was registered later.
+        if (_triedAnimatedDecode &&
+            ReferenceEquals(_lastTriedDecoder, currentDecoder) &&
+            ReferenceEquals(_lastTriedStreamingDecoder, currentStreamingDecoder))
+        {
             return;
+        }
 
         _triedAnimatedDecode = true;
         _lastTriedDecoder = currentDecoder;
+        _lastTriedStreamingDecoder = currentStreamingDecoder;
 
+        // Prefer O(1)-buffer streaming animated playback when a streaming decoder is available.
+        if (TryInitializeStreamingSession(_source))
+            return;
+
+        // Fallback cleanly to buffered multi-frame animation data.
         if (_source.TryGetAnimatedData(out MacAnimatedImageData? data) && data != null && data.FrameCount > 1)
         {
             _animatedData = data;
@@ -389,34 +916,157 @@ public class MacImage : MacElement
         }
     }
 
+    private bool TryInitializeStreamingSession(MacImageSource source)
+    {
+        if (!source.TryOpenStreamingAnimation(out IMacStreamingAnimatedImage? streamAnim) || streamAnim == null)
+            return false;
+
+        bool ownershipTransferred = false;
+        try
+        {
+            int frameCount = streamAnim.FrameCount;
+            int width = streamAnim.Width;
+            int height = streamAnim.Height;
+            long byteCountLong = (long)width * height * 4L;
+            if (frameCount <= 1 || width <= 0 || height <= 0 || byteCountLong <= 0 || byteCountLong > int.MaxValue)
+                return false;
+
+            byte[] buffer = new byte[(int)byteCountLong];
+            int targetFrameIndex = IsMotionReduced
+                ? 0
+                : MathHelper.Clamp(_currentFrameIndex, 0, frameCount - 1);
+
+            if (!streamAnim.TryCopyFrameBgra(targetFrameIndex, buffer))
+            {
+                if (targetFrameIndex == 0 || !streamAnim.TryCopyFrameBgra(0, buffer))
+                    return false;
+                targetFrameIndex = 0;
+            }
+
+            MacImageSource frameSource = MacImageSource.FromMutableBgraBuffer(
+                width,
+                height,
+                buffer,
+                source.SourceName);
+
+            _streamingAnimation = streamAnim;
+            _streamingBuffer = buffer;
+            _streamingFrameSource = frameSource;
+            _currentFrameIndex = targetFrameIndex;
+            _streamingDecodedFrameIndex = targetFrameIndex;
+            ownershipTransferred = true;
+            return true;
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+            {
+                try
+                {
+                    streamAnim.Dispose();
+                }
+                catch
+                {
+                    // Guard against failing custom streaming decoder cleanup.
+                }
+            }
+        }
+    }
+
+    private void DecodeStreamingFrame(int frameIndex)
+    {
+        IMacStreamingAnimatedImage? streamAnim = _streamingAnimation;
+        byte[]? buffer = _streamingBuffer;
+        MacImageSource? frameSource = _streamingFrameSource;
+        if (streamAnim == null || buffer == null || frameSource == null || streamAnim.FrameCount <= 0)
+            return;
+
+        int idx = MathHelper.Clamp(frameIndex, 0, streamAnim.FrameCount - 1);
+        if (_streamingDecodedFrameIndex == idx)
+            return;
+
+        if (streamAnim.TryCopyFrameBgra(idx, buffer))
+        {
+            _streamingDecodedFrameIndex = idx;
+            frameSource.NotifyPixelsChanged();
+        }
+    }
+
+    private int GetActiveFrameCount()
+    {
+        if (_streamingAnimation != null)
+            return _streamingAnimation.FrameCount;
+        if (_animatedData != null)
+            return _animatedData.FrameCount;
+        return 0;
+    }
+
+    private int GetRepetitionCount()
+    {
+        if (_streamingAnimation != null)
+            return _streamingAnimation.RepetitionCount;
+        if (_animatedData != null)
+            return _animatedData.RepetitionCount;
+        return 0;
+    }
+
+    private int GetFrameDurationMs(int frameIndex)
+    {
+        if (_streamingAnimation != null && _streamingAnimation.FrameCount > 0)
+        {
+            int idx = MathHelper.Clamp(frameIndex, 0, _streamingAnimation.FrameCount - 1);
+            return Math.Max(16, _streamingAnimation.GetFrameDurationMs(idx));
+        }
+
+        if (_animatedData != null && _animatedData.FrameCount > 0)
+        {
+            int idx = MathHelper.Clamp(frameIndex, 0, _animatedData.FrameCount - 1);
+            return Math.Max(16, _animatedData.Frames[idx].DurationMs);
+        }
+
+        return 100;
+    }
+
     private bool HasCompletedRepetitions()
     {
-        MacAnimatedImageData? data = _animatedData;
-        return data != null && data.RepetitionCount > 0 && _completedLoops >= data.RepetitionCount;
+        int repetitionCount = GetRepetitionCount();
+        return repetitionCount > 0 && _completedLoops >= repetitionCount;
     }
 
     private MacImageSource ResolveActiveImageSource()
     {
         EnsureAnimatedDataInitialized();
+
+        if (_streamingAnimation != null && _streamingFrameSource != null && _streamingAnimation.FrameCount > 1)
+        {
+            int idx = IsMotionReduced
+                ? 0
+                : MathHelper.Clamp(_currentFrameIndex, 0, _streamingAnimation.FrameCount - 1);
+            if (_streamingDecodedFrameIndex != idx)
+                DecodeStreamingFrame(idx);
+
+            return _streamingFrameSource;
+        }
+
         MacAnimatedImageData? data = _animatedData;
         if (data == null || data.FrameCount <= 1)
             return _source!;
 
-        int idx = IsMotionReduced ? 0 : MathHelper.Clamp(_currentFrameIndex, 0, data.FrameCount - 1);
+        int frameIdx = IsMotionReduced ? 0 : MathHelper.Clamp(_currentFrameIndex, 0, data.FrameCount - 1);
         _frameSources ??= new MacImageSource?[data.FrameCount];
 
-        MacImageSource? cached = _frameSources[idx];
+        MacImageSource? cached = _frameSources[frameIdx];
         if (cached != null)
             return cached;
 
-        MacAnimatedImageFrame frame = data.Frames[idx];
+        MacAnimatedImageFrame frame = data.Frames[frameIdx];
         string baseName = string.IsNullOrEmpty(_source?.SourceName) ? "animated" : _source!.SourceName!;
         cached = MacImageSource.FromBgraPixels(
             frame.Width,
             frame.Height,
             frame.BgraPixels,
-            baseName + "#frame" + idx.ToString(CultureInfo.InvariantCulture));
-        _frameSources[idx] = cached;
+            baseName + "#frame" + frameIdx.ToString(CultureInfo.InvariantCulture));
+        _frameSources[frameIdx] = cached;
         return cached;
     }
 

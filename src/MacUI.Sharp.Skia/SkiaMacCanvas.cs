@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -8,10 +9,10 @@ using SkiaSharp;
 namespace MacUI.Sharp.Skia;
 
 /// <summary>
-/// SkiaSharp 3.x implementation of <see cref="IMacCanvas"/> engineered for photorealistic Apple macOS
-/// rendering across GPU (OpenGL/ANGLE) and CPU Software surfaces on .NET Framework 4.8 through .NET 11.
+/// SkiaSharp 3.x implementation of <see cref="IMacCanvas"/> and <see cref="IMacVectorCanvas"/> engineered for
+/// photorealistic Apple macOS rendering across GPU (OpenGL/ANGLE) and CPU Software surfaces on .NET Framework 4.8 through .NET 11.
 /// </summary>
-public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDisposable
+public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IMacVectorCanvas, IDisposable
 {
     private const float GeometryEpsilon = 0.001f;
     private const float DrawFitTolerance = 0.02f;
@@ -20,6 +21,9 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
     private const int MaxSnapshotDimension = 4096;
     private static readonly SKSamplingOptions HighQualityImageSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
     private static readonly SKSamplingOptions FastAnimationSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
+    private static readonly ConditionalWeakTable<MacVectorPath, CachedSkPath> VectorPathCache = new();
+    private static readonly ConditionalWeakTable<MacVectorPath, CachedSkPath>.CreateValueCallback CreateCachedSkPathCallback =
+        static _ => new CachedSkPath();
 
     private SKCanvas _canvas;
     private GRContext? _grContext;
@@ -454,27 +458,47 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         _canvas.Save();
     }
 
-    public void SaveLayer(float opacity, MacRect? bounds = null)
+    public void SaveLayer(float opacity, MacRect? bounds = null) =>
+        SaveLayer(opacity, MacBlendMode.SrcOver, bounds);
+
+    /// <inheritdoc />
+    public void SaveLayer(float opacity, MacBlendMode blendMode, MacRect? bounds = null)
     {
         ThrowIfDisposed();
         float clamped = float.IsNaN(opacity) || float.IsInfinity(opacity)
             ? 1f
             : MathHelper.Clamp(opacity, 0f, 1f);
+        SKBlendMode skBlend = ToSKBlendMode(blendMode);
+        byte alpha = (byte)MathHelper.Clamp((int)Math.Round(clamped * 255f), 0, 255);
 
-        if (clamped >= 0.999f)
+        if (alpha == 255 && skBlend == SKBlendMode.SrcOver)
         {
             _canvas.Save();
             return;
         }
 
-        byte alpha = (byte)MathHelper.Clamp((int)Math.Round(clamped * 255f), 0, 255);
         _layerPaint.Color = new SKColor(255, 255, 255, alpha);
-        if (bounds.HasValue && !bounds.Value.IsEmpty)
-            _canvas.SaveLayer(ToSKRect(bounds.Value), _layerPaint);
-        else
-            _canvas.SaveLayer(_layerPaint);
+        _layerPaint.BlendMode = skBlend;
+        _layerPaint.Shader = null;
+        _layerPaint.ImageFilter = null;
+        _layerPaint.MaskFilter = null;
+        try
+        {
+            if (bounds.HasValue && !bounds.Value.IsEmpty)
+            {
+                _canvas.SaveLayer(ToSKRect(bounds.Value), _layerPaint);
+            }
+            else
+            {
+                _canvas.SaveLayer(_layerPaint);
+            }
+        }
+        finally
+        {
+            _layerPaint.BlendMode = SKBlendMode.SrcOver;
+        }
 
-        // Transparent offscreen layers initialize with alpha=0 pixels; automatically suppress LCD
+        // Transparent/blended offscreen layers initialize with alpha=0 pixels; automatically suppress LCD
         // ClearType subpixel rendering while this SaveLayer is active to prevent RGB rainbow fringing.
         int saveCountAfterLayer = _canvas.SaveCount;
         _transparentLayerLcdScopes ??= new Stack<TransparentLayerLcdEntry>(4);
@@ -508,6 +532,38 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         _canvas.RotateDegrees(degrees, cx, cy);
     }
 
+    /// <inheritdoc />
+    public void ConcatMatrix(MacMatrix2D matrix)
+    {
+        ThrowIfDisposed();
+        if (matrix.IsIdentity)
+        {
+            return;
+        }
+
+        if (float.IsNaN(matrix.M11) || float.IsInfinity(matrix.M11) ||
+            float.IsNaN(matrix.M12) || float.IsInfinity(matrix.M12) ||
+            float.IsNaN(matrix.M21) || float.IsInfinity(matrix.M21) ||
+            float.IsNaN(matrix.M22) || float.IsInfinity(matrix.M22) ||
+            float.IsNaN(matrix.OffsetX) || float.IsInfinity(matrix.OffsetX) ||
+            float.IsNaN(matrix.OffsetY) || float.IsInfinity(matrix.OffsetY))
+        {
+            return;
+        }
+
+        var skMatrix = new SKMatrix(
+            matrix.M11,
+            matrix.M21,
+            matrix.OffsetX,
+            matrix.M12,
+            matrix.M22,
+            matrix.OffsetY,
+            0f,
+            0f,
+            1f);
+        _canvas.Concat(in skMatrix);
+    }
+
     public void ClipRect(MacRect rect)
     {
         ThrowIfDisposed();
@@ -534,6 +590,26 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         {
             PopulateRoundRect(skRect, radius, _clipScratchRoundRect);
             _canvas.ClipRoundRect(_clipScratchRoundRect, SKClipOperation.Intersect, antialias: true);
+        }
+    }
+
+    /// <inheritdoc />
+    public void ClipPath(MacVectorPath path)
+    {
+        ThrowIfDisposed();
+        if (path is null || path.Commands.Count == 0)
+        {
+            return;
+        }
+
+        CompiledPathSnapshot snapshot = GetCompiledPathSnapshot(path);
+        try
+        {
+            _canvas.ClipPath(snapshot.Path, SKClipOperation.Intersect, antialias: true);
+        }
+        finally
+        {
+            GC.KeepAlive(snapshot);
         }
     }
 
@@ -707,30 +783,124 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             return;
         }
 
-        using SKPath skPath = BuildSKPath(path);
-        SKRect bounds = skPath.TightBounds;
-        if (bounds.IsEmpty)
+        CompiledPathSnapshot snapshot = GetCompiledPathSnapshot(path);
+        try
         {
-            bounds = skPath.Bounds;
+            SKPath skPath = snapshot.Path;
+            if (fill is not null)
+            {
+                SKRect bounds = fill is MacSolidBrush ? SKRect.Empty : snapshot.GetOrComputeBounds();
+                if (TryConfigureFillPaint(fill, bounds, out SKShader? shader))
+                {
+                    try
+                    {
+                        _canvas.DrawPath(skPath, _fillPaint);
+                    }
+                    finally
+                    {
+                        _fillPaint.Shader = null;
+                        shader?.Dispose();
+                    }
+                }
+            }
+
+            if (stroke.HasValue &&
+                stroke.Value.A > 0 &&
+                strokeWidth > 0f &&
+                !float.IsNaN(strokeWidth) &&
+                !float.IsInfinity(strokeWidth))
+            {
+                ConfigureStrokePaint(stroke.Value, strokeWidth, roundCap);
+                _canvas.DrawPath(skPath, _strokePaint);
+            }
+        }
+        finally
+        {
+            GC.KeepAlive(snapshot);
+        }
+    }
+
+    /// <inheritdoc />
+    public void DrawPath(MacVectorPath path, MacBrush? fill, MacStrokeStyle? strokeStyle)
+    {
+        ThrowIfDisposed();
+        if (path is null || path.Commands.Count == 0)
+        {
+            return;
         }
 
-        if (fill is not null && TryConfigureFillPaint(fill, bounds, out SKShader? shader))
+        CompiledPathSnapshot snapshot = GetCompiledPathSnapshot(path);
+        try
         {
-            try
+            SKPath skPath = snapshot.Path;
+            bool hasBounds = false;
+            SKRect pathBounds = SKRect.Empty;
+
+            if (fill is not null)
             {
-                _canvas.DrawPath(skPath, _fillPaint);
+                if (fill is not MacSolidBrush)
+                {
+                    pathBounds = snapshot.GetOrComputeBounds();
+                    hasBounds = true;
+                }
+
+                if (TryConfigurePaintBrush(_fillPaint, fill, pathBounds, out SKShader? fillShader))
+                {
+                    try
+                    {
+                        _canvas.DrawPath(skPath, _fillPaint);
+                    }
+                    finally
+                    {
+                        _fillPaint.Shader = null;
+                        fillShader?.Dispose();
+                    }
+                }
             }
-            finally
+
+            if (strokeStyle is not null &&
+                strokeStyle.Brush is not null &&
+                strokeStyle.Width > 0f &&
+                !float.IsNaN(strokeStyle.Width) &&
+                !float.IsInfinity(strokeStyle.Width))
             {
-                _fillPaint.Shader = null;
-                shader?.Dispose();
+                SKRect strokeBounds = strokeStyle.Brush is MacSolidBrush
+                    ? SKRect.Empty
+                    : (hasBounds ? pathBounds : snapshot.GetOrComputeBounds());
+
+                if (TryConfigurePaintBrush(_strokePaint, strokeStyle.Brush, strokeBounds, out SKShader? strokeShader))
+                {
+                    SKPathEffect? dashEffect = null;
+                    try
+                    {
+                        _strokePaint.Style = SKPaintStyle.Stroke;
+                        _strokePaint.StrokeWidth = strokeStyle.Width;
+                        _strokePaint.StrokeCap = ToSKStrokeCap(strokeStyle.Cap);
+                        _strokePaint.StrokeJoin = ToSKStrokeJoin(strokeStyle.Join);
+                        _strokePaint.StrokeMiter =
+                            strokeStyle.MiterLimit > 0f &&
+                            !float.IsNaN(strokeStyle.MiterLimit) &&
+                            !float.IsInfinity(strokeStyle.MiterLimit)
+                                ? strokeStyle.MiterLimit
+                                : 4f;
+                        dashEffect = TryCreateDashPathEffect(strokeStyle.DashPattern, strokeStyle.DashPhase);
+                        _strokePaint.PathEffect = dashEffect;
+                        _canvas.DrawPath(skPath, _strokePaint);
+                    }
+                    finally
+                    {
+                        _strokePaint.PathEffect = null;
+                        _strokePaint.Shader = null;
+                        _strokePaint.StrokeMiter = 4f;
+                        dashEffect?.Dispose();
+                        strokeShader?.Dispose();
+                    }
+                }
             }
         }
-
-        if (stroke.HasValue && stroke.Value.A > 0 && strokeWidth > 0f)
+        finally
         {
-            ConfigureStrokePaint(stroke.Value, strokeWidth, roundCap);
-            _canvas.DrawPath(skPath, _strokePaint);
+            GC.KeepAlive(snapshot);
         }
     }
 
@@ -1378,6 +1548,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
 
         _disposed = true;
         ReleaseAllTransparentLayerScopes();
+        _strokePaint.PathEffect = null;
         _grainPaint.Shader = null;
         _shadowPaint.Shader = null;
         _shadowPaint.ImageFilter = null;
@@ -1780,11 +1951,19 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         }
     }
 
-    private bool TryConfigureFillPaint(MacBrush brush, SKRect targetBounds, out SKShader? createdShader)
+    private bool TryConfigureFillPaint(MacBrush brush, SKRect targetBounds, out SKShader? createdShader) =>
+        TryConfigurePaintBrush(_fillPaint, brush, targetBounds, out createdShader);
+
+    private static bool TryConfigurePaintBrush(
+        SKPaint paint,
+        MacBrush brush,
+        SKRect targetBounds,
+        out SKShader? createdShader)
     {
         createdShader = null;
-        _fillPaint.ImageFilter = null;
-        _fillPaint.Shader = null;
+        paint.ImageFilter = null;
+        paint.MaskFilter = null;
+        paint.Shader = null;
 
         if (brush is MacSolidBrush solid)
         {
@@ -1793,7 +1972,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 return false;
             }
 
-            _fillPaint.Color = ToSKColor(solid.Color);
+            paint.Color = ToSKColor(solid.Color);
             return true;
         }
 
@@ -1811,7 +1990,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                     return false;
                 }
 
-                _fillPaint.Color = ToSKColor(solidFallback.Value);
+                paint.Color = ToSKColor(solidFallback.Value);
                 return true;
             }
 
@@ -1830,13 +2009,13 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                     return false;
                 }
 
-                _fillPaint.Color = fallback;
+                paint.Color = fallback;
                 return true;
             }
 
             createdShader = SKShader.CreateLinearGradient(start, end, colors!, positions!, SKShaderTileMode.Clamp);
-            _fillPaint.Color = SKColors.White;
-            _fillPaint.Shader = createdShader;
+            paint.Color = SKColors.White;
+            paint.Shader = createdShader;
             return createdShader is not null;
         }
 
@@ -1854,7 +2033,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                     return false;
                 }
 
-                _fillPaint.Color = ToSKColor(solidFallback.Value);
+                paint.Color = ToSKColor(solidFallback.Value);
                 return true;
             }
 
@@ -1880,7 +2059,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                     return false;
                 }
 
-                _fillPaint.Color = outerFallback;
+                paint.Color = outerFallback;
                 return true;
             }
 
@@ -1915,8 +2094,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                     localMatrix);
             }
 
-            _fillPaint.Color = SKColors.White;
-            _fillPaint.Shader = createdShader;
+            paint.Color = SKColors.White;
+            paint.Shader = createdShader;
             return createdShader is not null;
         }
 
@@ -1976,11 +2155,85 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
     {
         _strokePaint.Shader = null;
         _strokePaint.ImageFilter = null;
+        _strokePaint.MaskFilter = null;
+        _strokePaint.PathEffect = null;
         _strokePaint.Color = ToSKColor(color);
         _strokePaint.StrokeWidth = strokeWidth;
         _strokePaint.StrokeCap = roundCap ? SKStrokeCap.Round : SKStrokeCap.Butt;
         _strokePaint.StrokeJoin = roundCap ? SKStrokeJoin.Round : SKStrokeJoin.Miter;
+        _strokePaint.StrokeMiter = 4f;
     }
+
+    private static SKPathEffect? TryCreateDashPathEffect(float[]? dashPattern, float dashPhase)
+    {
+        if (dashPattern is null || dashPattern.Length == 0)
+        {
+            return null;
+        }
+
+        int sourceLen = dashPattern.Length;
+        int targetLen = (sourceLen & 1) == 0 ? sourceLen : sourceLen * 2;
+        var sanitized = new float[targetLen];
+        float sum = 0f;
+
+        for (int i = 0; i < sourceLen; i++)
+        {
+            float value = dashPattern[i];
+            if (float.IsNaN(value) || float.IsInfinity(value) || value < 0f)
+            {
+                value = 0f;
+            }
+
+            sanitized[i] = value;
+            sum += value;
+        }
+
+        if (sum <= 0f || float.IsNaN(sum) || float.IsInfinity(sum))
+        {
+            return null;
+        }
+
+        if (targetLen != sourceLen)
+        {
+            Array.Copy(sanitized, 0, sanitized, sourceLen, sourceLen);
+        }
+
+        float safePhase = float.IsNaN(dashPhase) || float.IsInfinity(dashPhase) ? 0f : dashPhase;
+        return SKPathEffect.CreateDash(sanitized, safePhase);
+    }
+
+    private static SKStrokeCap ToSKStrokeCap(MacStrokeCap cap) =>
+        cap switch
+        {
+            MacStrokeCap.Round => SKStrokeCap.Round,
+            MacStrokeCap.Square => SKStrokeCap.Square,
+            _ => SKStrokeCap.Butt
+        };
+
+    private static SKStrokeJoin ToSKStrokeJoin(MacStrokeJoin join) =>
+        join switch
+        {
+            MacStrokeJoin.Round => SKStrokeJoin.Round,
+            MacStrokeJoin.Bevel => SKStrokeJoin.Bevel,
+            _ => SKStrokeJoin.Miter
+        };
+
+    private static SKBlendMode ToSKBlendMode(MacBlendMode blendMode) =>
+        blendMode switch
+        {
+            MacBlendMode.Multiply => SKBlendMode.Multiply,
+            MacBlendMode.Screen => SKBlendMode.Screen,
+            MacBlendMode.Overlay => SKBlendMode.Overlay,
+            MacBlendMode.Darken => SKBlendMode.Darken,
+            MacBlendMode.Lighten => SKBlendMode.Lighten,
+            MacBlendMode.Plus => SKBlendMode.Plus,
+            MacBlendMode.SrcIn => SKBlendMode.SrcIn,
+            MacBlendMode.DstIn => SKBlendMode.DstIn,
+            MacBlendMode.SrcOut => SKBlendMode.SrcOut,
+            MacBlendMode.DstOut => SKBlendMode.DstOut,
+            MacBlendMode.Clear => SKBlendMode.Clear,
+            _ => SKBlendMode.SrcOver
+        };
 
     private static float SnapToPhysicalPixel(float dipValue, float dpiScale, float translationPx)
     {
@@ -2890,34 +3143,139 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         target.AddRoundRect(_scratchRoundRect);
     }
 
+    private static CompiledPathSnapshot GetCompiledPathSnapshot(MacVectorPath vectorPath)
+    {
+        CachedSkPath cached = VectorPathCache.GetValue(vectorPath, CreateCachedSkPathCallback);
+        return cached.GetOrCompile(vectorPath);
+    }
+
     private static SKPath BuildSKPath(MacVectorPath vectorPath)
     {
-        var path = new SKPath();
-        IReadOnlyList<MacPathCommand> commands = vectorPath.Commands;
-        for (int i = 0; i < commands.Count; i++)
+        var path = new SKPath
         {
-            MacPathCommand cmd = commands[i];
-            switch (cmd.Verb)
+            FillType = vectorPath.FillRule == MacPathFillRule.EvenOdd
+                ? SKPathFillType.EvenOdd
+                : SKPathFillType.Winding
+        };
+
+        try
+        {
+            IReadOnlyList<MacPathCommand> commands = vectorPath.Commands;
+            for (int i = 0; i < commands.Count; i++)
             {
-                case MacPathVerb.MoveTo:
-                    path.MoveTo(cmd.X1, cmd.Y1);
-                    break;
-                case MacPathVerb.LineTo:
-                    path.LineTo(cmd.X1, cmd.Y1);
-                    break;
-                case MacPathVerb.QuadTo:
-                    path.QuadTo(cmd.X1, cmd.Y1, cmd.X2, cmd.Y2);
-                    break;
-                case MacPathVerb.CubicTo:
-                    path.CubicTo(cmd.X1, cmd.Y1, cmd.X2, cmd.Y2, cmd.X3, cmd.Y3);
-                    break;
-                case MacPathVerb.Close:
-                    path.Close();
-                    break;
+                MacPathCommand cmd = commands[i];
+                switch (cmd.Verb)
+                {
+                    case MacPathVerb.MoveTo:
+                        path.MoveTo(cmd.X1, cmd.Y1);
+                        break;
+                    case MacPathVerb.LineTo:
+                        path.LineTo(cmd.X1, cmd.Y1);
+                        break;
+                    case MacPathVerb.QuadTo:
+                        path.QuadTo(cmd.X1, cmd.Y1, cmd.X2, cmd.Y2);
+                        break;
+                    case MacPathVerb.CubicTo:
+                        path.CubicTo(cmd.X1, cmd.Y1, cmd.X2, cmd.Y2, cmd.X3, cmd.Y3);
+                        break;
+                    case MacPathVerb.Close:
+                        path.Close();
+                        break;
+                }
+            }
+
+            return path;
+        }
+        catch
+        {
+            path.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class CompiledPathSnapshot
+    {
+        private readonly object _boundsLock = new();
+        private bool _boundsComputed;
+        private SKRect _bounds;
+
+        public CompiledPathSnapshot(int version, SKPath path)
+        {
+            Version = version;
+            Path = path;
+        }
+
+        public int Version { get; }
+        public SKPath Path { get; }
+
+        public SKRect GetOrComputeBounds()
+        {
+            if (Volatile.Read(ref _boundsComputed))
+            {
+                return _bounds;
+            }
+
+            lock (_boundsLock)
+            {
+                if (_boundsComputed)
+                {
+                    return _bounds;
+                }
+
+                SKRect bounds = Path.TightBounds;
+                if (bounds.IsEmpty)
+                {
+                    bounds = Path.Bounds;
+                }
+
+                _bounds = bounds;
+                Volatile.Write(ref _boundsComputed, true);
+                return bounds;
             }
         }
 
-        return path;
+        ~CompiledPathSnapshot()
+        {
+            try
+            {
+                Path?.Dispose();
+            }
+            catch
+            {
+                // Never throw on the GC finalizer thread during native teardown.
+            }
+        }
+    }
+
+    private sealed class CachedSkPath
+    {
+        private readonly object _sync = new();
+        private CompiledPathSnapshot? _snapshot;
+
+        public CompiledPathSnapshot GetOrCompile(MacVectorPath vectorPath)
+        {
+            int currentVersion = vectorPath.Version;
+            CompiledPathSnapshot? existing = Volatile.Read(ref _snapshot);
+            if (existing is not null && existing.Version == currentVersion)
+            {
+                return existing;
+            }
+
+            lock (_sync)
+            {
+                currentVersion = vectorPath.Version;
+                existing = _snapshot;
+                if (existing is not null && existing.Version == currentVersion)
+                {
+                    return existing;
+                }
+
+                SKPath compiled = BuildSKPath(vectorPath);
+                var updated = new CompiledPathSnapshot(currentVersion, compiled);
+                Volatile.Write(ref _snapshot, updated);
+                return updated;
+            }
+        }
     }
 
     private void PopulateRoundRect(SKRect rect, MacCornerRadius radius, SKRoundRect target)
@@ -2946,6 +3304,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         paint.Shader = null;
         paint.ImageFilter = null;
         paint.MaskFilter = null;
+        paint.PathEffect = null;
         paint.Style = style;
         paint.IsAntialias = isAntialias;
         paint.BlendMode = blendMode;

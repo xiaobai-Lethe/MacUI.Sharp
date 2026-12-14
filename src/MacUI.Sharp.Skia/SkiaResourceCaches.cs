@@ -45,6 +45,44 @@ public static class SkiaResourceCaches
     /// </summary>
     public static SKShader? GetFrostedGrainShader(float dpiScale = 1f) =>
         FrostedGrainShaderCache.GetOrCreate(dpiScale);
+
+    /// <summary>
+    /// Drains and disposes deferred-retirement native resources whose unleased grace period has elapsed
+    /// across process-wide caches (<see cref="SkiaBlurFilterCache.Shared"/> and <see cref="SkiaImageCache.Shared"/>).
+    /// Safe to invoke periodically at frame boundaries (for example from <see cref="SkiaSurfaceHost.Flush"/>):
+    /// uses a lock-free fast path when queues are empty and never disturbs active leases or unexpired burst retirements.
+    /// </summary>
+    public static void TrimExpiredRetirements()
+    {
+        SkiaBlurFilterCache.TrimExpiredRetirements();
+        SkiaImageCache.TrimExpiredRetirements();
+    }
+
+    /// <summary>
+    /// Immediately drains all pending deferred-retirement queues across process-wide caches
+    /// (<see cref="SkiaBlurFilterCache.Shared"/> and <see cref="SkiaImageCache.Shared"/>) without evicting
+    /// active cached entries or disturbing active leases. Safe to call when idle or under memory pressure.
+    /// </summary>
+    public static void TrimAll()
+    {
+        SkiaBlurFilterCache.Shared.TrimRetired();
+        SkiaImageCache.Shared.TrimRetired();
+    }
+
+    /// <summary>
+    /// Evicts cached entries and pending deferred retirements across all evictable process-wide Skia resource caches
+    /// (<see cref="SharedSquircleCache"/>, <see cref="SharedBlurFilterCache"/>, <see cref="SharedShadowBitmapCache"/>,
+    /// <see cref="SharedFontCache"/>, and <see cref="SkiaImageCache.Shared"/>).
+    /// Actively leased native resources remain valid and undisposed until their leases are returned.
+    /// </summary>
+    public static void ClearAll()
+    {
+        SquirclePathCache.Shared.Clear();
+        SkiaBlurFilterCache.Shared.Clear();
+        SkiaShadowBitmapCache.Shared.Clear();
+        SkiaFontCache.Shared.Clear();
+        SkiaImageCache.Shared.Clear();
+    }
 }
 
 /// <summary>
@@ -919,12 +957,15 @@ public sealed class SkiaBlurFilterCache : IDisposable
     public const int DefaultMaxEntries = 64;
 
     /// <summary>
-    /// Maximum number of evicted unleased filters retained per filter category in the
-    /// deferred-retirement grace queue before oldest retired instances are deterministically disposed.
+    /// Soft target count of evicted unleased filters retained per filter category in the
+    /// deferred-retirement grace queue. Unexpired filters are never prematurely disposed during
+    /// short eviction bursts; expired entries beyond the grace period are reclaimed deterministically
+    /// on cache activity and via <see cref="TrimExpired"/> / <see cref="TrimExpiredRetirements"/>.
     /// </summary>
     public const int DefaultMaxDeferredRetirements = 64;
 
     private const long DeferredRetirementGraceMs = 2000;
+    private const int HitDrainCheckInterval = 64;
     private static readonly long DeferredRetirementGraceTicks =
         Math.Max(1L, (Stopwatch.Frequency * DeferredRetirementGraceMs) / 1000L);
 
@@ -951,6 +992,9 @@ public sealed class SkiaBlurFilterCache : IDisposable
     private readonly Queue<RetiredMaskFilter> _retiredMaskFilters = new();
     private readonly int _maxEntries;
     private readonly bool _isSharedInstance;
+    private int _retiredCount;
+    private int _imageHitsSinceLastDrain;
+    private int _maskHitsSinceLastDrain;
     private long _cacheHits;
     private long _cacheMisses;
     private bool _disposed;
@@ -1100,11 +1144,60 @@ public sealed class SkiaBlurFilterCache : IDisposable
     }
 
     /// <summary>
+    /// Drains and disposes expired deferred-retirement blur filters from <see cref="Shared"/>.
+    /// Safe to invoke periodically at frame boundaries (for example from <see cref="SkiaSurfaceHost.Flush"/>);
+    /// filters still within their unleased grace period or actively leased remain protected.
+    /// </summary>
+    public static void TrimExpiredRetirements()
+    {
+        Shared.TrimExpired();
+    }
+
+    /// <summary>
+    /// Disposes all evicted unleased blur filters in the deferred-retirement grace queues whose
+    /// grace period has elapsed, without disturbing unexpired burst-evicted filters or active leases.
+    /// Uses a lock-free fast path when no retired filters are queued.
+    /// </summary>
+    public int TrimExpired()
+    {
+        if (Volatile.Read(ref _retiredCount) == 0)
+        {
+            return 0;
+        }
+
+        List<SKImageFilter>? imageFiltersToDispose = null;
+        List<SKMaskFilter>? maskFiltersToDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || (_retiredImageFilters.Count == 0 && _retiredMaskFilters.Count == 0))
+            {
+                return 0;
+            }
+
+            long nowTicks = Stopwatch.GetTimestamp();
+            _imageHitsSinceLastDrain = 0;
+            _maskHitsSinceLastDrain = 0;
+            DrainExpiredImageFiltersLocked(nowTicks, ref imageFiltersToDispose);
+            DrainExpiredMaskFiltersLocked(nowTicks, ref maskFiltersToDispose);
+        }
+
+        DisposeImageFilters(imageFiltersToDispose);
+        DisposeMaskFilters(maskFiltersToDispose);
+        return (imageFiltersToDispose?.Count ?? 0) + (maskFiltersToDispose?.Count ?? 0);
+    }
+
+    /// <summary>
     /// Disposes all evicted unleased blur filters currently held in the deferred-retirement grace queues.
-    /// Safe to invoke when idle between frames to promptly reclaim native handles.
+    /// Safe to invoke when idle between frames to promptly reclaim native handles without disturbing active leases.
     /// </summary>
     public int TrimRetired()
     {
+        if (Volatile.Read(ref _retiredCount) == 0)
+        {
+            return 0;
+        }
+
         List<SKImageFilter>? imageFiltersToDispose = null;
         List<SKMaskFilter>? maskFiltersToDispose = null;
 
@@ -1234,6 +1327,9 @@ public sealed class SkiaBlurFilterCache : IDisposable
         bool downsampled,
         bool acquireLease)
     {
+        List<SKImageFilter>? expiredOnHit = null;
+        ImageFilterEntry? hitEntry = null;
+
         lock (_sync)
         {
             ThrowIfDisposedLocked();
@@ -1249,9 +1345,21 @@ public sealed class SkiaBlurFilterCache : IDisposable
                     existingNode.Value.AccessedWithoutLease = true;
                 }
 
+                if (_retiredImageFilters.Count > 0 && ++_imageHitsSinceLastDrain >= HitDrainCheckInterval)
+                {
+                    _imageHitsSinceLastDrain = 0;
+                    DrainExpiredImageFiltersLocked(Stopwatch.GetTimestamp(), ref expiredOnHit);
+                }
+
                 Interlocked.Increment(ref _cacheHits);
-                return existingNode.Value;
+                hitEntry = existingNode.Value;
             }
+        }
+
+        if (hitEntry is not null)
+        {
+            DisposeImageFilters(expiredOnHit);
+            return hitEntry;
         }
 
         Interlocked.Increment(ref _cacheMisses);
@@ -1301,10 +1409,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
                 long nowTicks = Stopwatch.GetTimestamp();
                 while (_imageFilterEntries.Count > _maxEntries && _imageFilterLru.Last is not null)
                 {
-                    LinkedListNode<ImageFilterEntry> oldest = _imageFilterLru.Last;
-                    _imageFilterLru.RemoveLast();
-                    _imageFilterEntries.Remove(oldest.Value.Key);
-                    RetireImageEntryLocked(oldest.Value, nowTicks, allowDefer: true, ref evicted);
+                    LinkedListNode<ImageFilterEntry> victim = SelectImageEvictionVictimLocked(node);
+                    _imageFilterLru.Remove(victim);
+                    _imageFilterEntries.Remove(victim.Value.Key);
+                    RetireImageEntryLocked(victim.Value, nowTicks, allowDefer: true, ref evicted);
                 }
 
                 DrainExpiredImageFiltersLocked(nowTicks, ref evicted);
@@ -1327,6 +1435,9 @@ public sealed class SkiaBlurFilterCache : IDisposable
         float qSigma,
         bool acquireLease)
     {
+        List<SKMaskFilter>? expiredOnHit = null;
+        MaskFilterEntry? hitEntry = null;
+
         lock (_sync)
         {
             ThrowIfDisposedLocked();
@@ -1342,9 +1453,21 @@ public sealed class SkiaBlurFilterCache : IDisposable
                     existingNode.Value.AccessedWithoutLease = true;
                 }
 
+                if (_retiredMaskFilters.Count > 0 && ++_maskHitsSinceLastDrain >= HitDrainCheckInterval)
+                {
+                    _maskHitsSinceLastDrain = 0;
+                    DrainExpiredMaskFiltersLocked(Stopwatch.GetTimestamp(), ref expiredOnHit);
+                }
+
                 Interlocked.Increment(ref _cacheHits);
-                return existingNode.Value;
+                hitEntry = existingNode.Value;
             }
+        }
+
+        if (hitEntry is not null)
+        {
+            DisposeMaskFilters(expiredOnHit);
+            return hitEntry;
         }
 
         Interlocked.Increment(ref _cacheMisses);
@@ -1394,10 +1517,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
                 long nowTicks = Stopwatch.GetTimestamp();
                 while (_maskFilterEntries.Count > _maxEntries && _maskFilterLru.Last is not null)
                 {
-                    LinkedListNode<MaskFilterEntry> oldest = _maskFilterLru.Last;
-                    _maskFilterLru.RemoveLast();
-                    _maskFilterEntries.Remove(oldest.Value.Key);
-                    RetireMaskEntryLocked(oldest.Value, nowTicks, allowDefer: true, ref evicted);
+                    LinkedListNode<MaskFilterEntry> victim = SelectMaskEvictionVictimLocked(node);
+                    _maskFilterLru.Remove(victim);
+                    _maskFilterEntries.Remove(victim.Value.Key);
+                    RetireMaskEntryLocked(victim.Value, nowTicks, allowDefer: true, ref evicted);
                 }
 
                 DrainExpiredMaskFiltersLocked(nowTicks, ref evicted);
@@ -1617,6 +1740,38 @@ public sealed class SkiaBlurFilterCache : IDisposable
         }
     }
 
+    private LinkedListNode<ImageFilterEntry> SelectImageEvictionVictimLocked(LinkedListNode<ImageFilterEntry> pinnedNode)
+    {
+        LinkedListNode<ImageFilterEntry>? candidate = _imageFilterLru.Last;
+        while (candidate is not null && !ReferenceEquals(candidate, pinnedNode))
+        {
+            if (candidate.Value.ActiveLeases == 0)
+            {
+                return candidate;
+            }
+
+            candidate = candidate.Previous;
+        }
+
+        return _imageFilterLru.Last!;
+    }
+
+    private LinkedListNode<MaskFilterEntry> SelectMaskEvictionVictimLocked(LinkedListNode<MaskFilterEntry> pinnedNode)
+    {
+        LinkedListNode<MaskFilterEntry>? candidate = _maskFilterLru.Last;
+        while (candidate is not null && !ReferenceEquals(candidate, pinnedNode))
+        {
+            if (candidate.Value.ActiveLeases == 0)
+            {
+                return candidate;
+            }
+
+            candidate = candidate.Previous;
+        }
+
+        return _maskFilterLru.Last!;
+    }
+
     private void EnqueueRetiredImageFilterLocked(SKImageFilter filter, long nowTicks, ref List<SKImageFilter>? toDispose)
     {
         _retiredImageFilters.Enqueue(new RetiredImageFilter(filter, nowTicks));
@@ -1631,24 +1786,28 @@ public sealed class SkiaBlurFilterCache : IDisposable
 
     private void DrainExpiredImageFiltersLocked(long nowTicks, ref List<SKImageFilter>? toDispose)
     {
-        while (_retiredImageFilters.Count > DefaultMaxDeferredRetirements ||
-               (_retiredImageFilters.Count > 0 && (nowTicks - _retiredImageFilters.Peek().RetiredAtTicks) >= DeferredRetirementGraceTicks))
+        while (_retiredImageFilters.Count > 0 &&
+               (nowTicks - _retiredImageFilters.Peek().RetiredAtTicks) >= DeferredRetirementGraceTicks)
         {
             RetiredImageFilter retired = _retiredImageFilters.Dequeue();
             toDispose ??= new List<SKImageFilter>();
             toDispose.Add(retired.Filter);
         }
+
+        UpdateRetiredCountLocked();
     }
 
     private void DrainExpiredMaskFiltersLocked(long nowTicks, ref List<SKMaskFilter>? toDispose)
     {
-        while (_retiredMaskFilters.Count > DefaultMaxDeferredRetirements ||
-               (_retiredMaskFilters.Count > 0 && (nowTicks - _retiredMaskFilters.Peek().RetiredAtTicks) >= DeferredRetirementGraceTicks))
+        while (_retiredMaskFilters.Count > 0 &&
+               (nowTicks - _retiredMaskFilters.Peek().RetiredAtTicks) >= DeferredRetirementGraceTicks)
         {
             RetiredMaskFilter retired = _retiredMaskFilters.Dequeue();
             toDispose ??= new List<SKMaskFilter>();
             toDispose.Add(retired.Filter);
         }
+
+        UpdateRetiredCountLocked();
     }
 
     private void DrainAllRetiredLocked(
@@ -1668,6 +1827,15 @@ public sealed class SkiaBlurFilterCache : IDisposable
             maskFilters ??= new List<SKMaskFilter>();
             maskFilters.Add(retired.Filter);
         }
+
+        _imageHitsSinceLastDrain = 0;
+        _maskHitsSinceLastDrain = 0;
+        UpdateRetiredCountLocked();
+    }
+
+    private void UpdateRetiredCountLocked()
+    {
+        Volatile.Write(ref _retiredCount, _retiredImageFilters.Count + _retiredMaskFilters.Count);
     }
 
     private static void DisposeImageFilters(List<SKImageFilter>? filters)
@@ -2874,14 +3042,21 @@ public sealed class SkiaFontCache : IDisposable
         Interlocked.Increment(ref _cacheMisses);
 
         // Construct SKFont and snapshot its native SKFontMetrics outside the lock.
-        var builtFont = new SKFont(resolvedTypeface, qSize)
+        var builtFont = new SKFont(resolvedTypeface, qSize);
+        SKFontMetrics metrics;
+        try
         {
-            Edging = edging,
-            Subpixel = subpixel,
-            Hinting = hinting,
-            BaselineSnap = baselineSnap
-        };
-        SKFontMetrics metrics = builtFont.Metrics;
+            builtFont.Edging = edging;
+            builtFont.Subpixel = subpixel;
+            builtFont.Hinting = hinting;
+            builtFont.BaselineSnap = baselineSnap;
+            metrics = builtFont.Metrics;
+        }
+        catch
+        {
+            builtFont.Dispose();
+            throw;
+        }
 
         List<SKFont>? evictedFonts = null;
         SKFont? duplicateToDispose = null;

@@ -11,21 +11,102 @@ namespace MacUI.Sharp.Graphics;
 public sealed record DrawRecord(string Command, MacRect Bounds, string? Detail = null, MacColor? Color = null);
 
 /// <summary>
-/// Headless, deterministic <see cref="IMacCanvas"/> implementation that records every draw call
-/// for automated layout verification, rendering assertions, and visual regression unit tests.
+/// Captures a single arbitrary vector clip operation recorded via <see cref="IMacVectorCanvas.ClipPath"/>.
 /// </summary>
-public sealed class RecordingCanvas : IMacCanvas
+public sealed record RecordedClipPath(
+    MacRect Bounds,
+    int CommandCount,
+    MacPathFillRule FillRule,
+    MacVectorPath? Path);
+
+/// <summary>
+/// Captures a styled vector path draw operation recorded via <see cref="IMacVectorCanvas.DrawPath"/>.
+/// </summary>
+public sealed record RecordedStyledPath(
+    MacRect Bounds,
+    int CommandCount,
+    MacPathFillRule FillRule,
+    MacBrush? Fill,
+    MacStrokeStyle? StrokeStyle,
+    MacVectorPath? Path);
+
+/// <summary>
+/// Captures a blend-mode compositing layer recorded via <see cref="IMacVectorCanvas.SaveLayer"/>.
+/// </summary>
+public sealed record RecordedBlendLayer(
+    float Opacity,
+    MacBlendMode BlendMode,
+    MacRect Bounds,
+    int Depth);
+
+/// <summary>
+/// Headless, deterministic <see cref="IMacCanvas"/> and <see cref="IMacVectorCanvas"/> implementation
+/// that records every draw, clip, transform, and compositing call for automated layout verification,
+/// rendering assertions, and visual regression unit tests.
+/// </summary>
+public sealed class RecordingCanvas : IMacCanvas, IMacVectorCanvas
 {
     private readonly List<DrawRecord> _records = new();
+    private readonly List<RecordedClipPath> _clippedPaths = new();
+    private readonly List<RecordedStyledPath> _styledPathDraws = new();
+    private readonly List<MacMatrix2D> _concatenatedMatrices = new();
+    private readonly List<RecordedBlendLayer> _blendLayers = new();
 
     public IReadOnlyList<DrawRecord> Records => _records;
 
+    public IReadOnlyList<RecordedClipPath> ClippedPaths => _clippedPaths;
+
+    public IReadOnlyList<RecordedStyledPath> StyledPathDraws => _styledPathDraws;
+
+    public IReadOnlyList<MacMatrix2D> ConcatenatedMatrices => _concatenatedMatrices;
+
+    public IReadOnlyList<RecordedBlendLayer> BlendLayers => _blendLayers;
+
     public int SaveDepth { get; private set; }
+
+    public int PathDrawCount { get; private set; }
+
+    public int ClipPathCount => _clippedPaths.Count;
+
+    public int StyledPathDrawCount => _styledPathDraws.Count;
+
+    public int ConcatMatrixCount => _concatenatedMatrices.Count;
+
+    public int BlendLayerCount => _blendLayers.Count;
 
     public void Reset()
     {
         _records.Clear();
+        _clippedPaths.Clear();
+        _styledPathDraws.Clear();
+        _concatenatedMatrices.Clear();
+        _blendLayers.Clear();
         SaveDepth = 0;
+        PathDrawCount = 0;
+    }
+
+    /// <summary>
+    /// Returns all recorded entries whose <see cref="DrawRecord.Command"/> matches <paramref name="command"/>.
+    /// </summary>
+    public IReadOnlyList<DrawRecord> GetRecords(string command)
+    {
+        if (string.IsNullOrEmpty(command))
+            return Array.Empty<DrawRecord>();
+
+        List<DrawRecord>? matches = null;
+        for (int i = 0; i < _records.Count; i++)
+        {
+            if (string.Equals(_records[i].Command, command, StringComparison.Ordinal))
+            {
+                matches ??= new List<DrawRecord>();
+                matches.Add(_records[i]);
+            }
+        }
+
+        if (matches is null)
+            return Array.Empty<DrawRecord>();
+
+        return matches;
     }
 
     public bool HasCommand(string command)
@@ -69,13 +150,29 @@ public sealed class RecordingCanvas : IMacCanvas
     public void SaveLayer(float opacity, MacRect? bounds = null)
     {
         SaveDepth++;
-        float clamped = float.IsNaN(opacity) || float.IsInfinity(opacity)
-            ? 1f
-            : Math.Max(0f, Math.Min(1f, opacity));
+        float clamped = ClampOpacity(opacity);
         _records.Add(new DrawRecord(
             nameof(SaveLayer),
             bounds ?? MacRect.Empty,
             string.Format(CultureInfo.InvariantCulture, "opacity={0:0.###},depth={1}", clamped, SaveDepth)));
+    }
+
+    public void SaveLayer(float opacity, MacBlendMode blendMode, MacRect? bounds = null)
+    {
+        SaveDepth++;
+        float clamped = ClampOpacity(opacity);
+        MacRect resolvedBounds = bounds ?? MacRect.Empty;
+
+        _blendLayers.Add(new RecordedBlendLayer(clamped, blendMode, resolvedBounds, SaveDepth));
+        _records.Add(new DrawRecord(
+            nameof(SaveLayer),
+            resolvedBounds,
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "opacity={0:0.###},blendMode={1},depth={2}",
+                clamped,
+                blendMode,
+                SaveDepth)));
     }
 
     public void Restore()
@@ -113,6 +210,23 @@ public sealed class RecordingCanvas : IMacCanvas
             string.Format(CultureInfo.InvariantCulture, "deg={0:0.##}", degrees)));
     }
 
+    public void ConcatMatrix(MacMatrix2D matrix)
+    {
+        _concatenatedMatrices.Add(matrix);
+        _records.Add(new DrawRecord(
+            nameof(ConcatMatrix),
+            new MacRect(matrix.OffsetX, matrix.OffsetY, 0f, 0f),
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "m11={0:0.###},m12={1:0.###},m21={2:0.###},m22={3:0.###},tx={4:0.###},ty={5:0.###}",
+                matrix.M11,
+                matrix.M12,
+                matrix.M21,
+                matrix.M22,
+                matrix.OffsetX,
+                matrix.OffsetY)));
+    }
+
     public void ClipRect(MacRect rect)
     {
         _records.Add(new DrawRecord(nameof(ClipRect), rect));
@@ -124,6 +238,19 @@ public sealed class RecordingCanvas : IMacCanvas
             nameof(ClipRoundRect),
             rect,
             string.Format(CultureInfo.InvariantCulture, "r={0:0.##},squircle={1}", radius.MaxRadius, squircle)));
+    }
+
+    public void ClipPath(MacVectorPath path)
+    {
+        MacRect bounds = ComputePathBounds(path);
+        int commandCount = path?.Commands.Count ?? 0;
+        MacPathFillRule fillRule = path?.FillRule ?? MacPathFillRule.NonZero;
+
+        _clippedPaths.Add(new RecordedClipPath(bounds, commandCount, fillRule, path));
+        _records.Add(new DrawRecord(
+            nameof(ClipPath),
+            bounds,
+            string.Format(CultureInfo.InvariantCulture, "commands={0},fillRule={1}", commandCount, fillRule)));
     }
 
     public void Clear(MacColor color)
@@ -192,11 +319,27 @@ public sealed class RecordingCanvas : IMacCanvas
         MacRect bounds = ComputePathBounds(path);
         int commandCount = path?.Commands.Count ?? 0;
 
+        PathDrawCount++;
         _records.Add(new DrawRecord(
             nameof(DrawPath),
             bounds,
             string.Format(CultureInfo.InvariantCulture, "commands={0},w={1:0.##},roundCap={2}", commandCount, strokeWidth, roundCap),
             ExtractPrimaryColor(fill, stroke)));
+    }
+
+    public void DrawPath(MacVectorPath path, MacBrush? fill, MacStrokeStyle? strokeStyle)
+    {
+        MacRect bounds = ComputePathBounds(path);
+        int commandCount = path?.Commands.Count ?? 0;
+        MacPathFillRule fillRule = path?.FillRule ?? MacPathFillRule.NonZero;
+
+        PathDrawCount++;
+        _styledPathDraws.Add(new RecordedStyledPath(bounds, commandCount, fillRule, fill, strokeStyle, path));
+        _records.Add(new DrawRecord(
+            nameof(DrawPath),
+            bounds,
+            FormatStyledPathDetail(commandCount, fillRule, fill, strokeStyle),
+            ExtractPrimaryColor(fill, strokeStyle?.Brush)));
     }
 
     public void DrawShadow(MacRect rect, MacCornerRadius radius, MacBoxShadow shadow, bool squircle = true)
@@ -348,15 +491,70 @@ public sealed class RecordingCanvas : IMacCanvas
         return sb.ToString();
     }
 
-    private static MacColor? ExtractPrimaryColor(MacBrush? fill, MacColor? stroke)
+    private static float ClampOpacity(float opacity) =>
+        float.IsNaN(opacity) || float.IsInfinity(opacity)
+            ? 1f
+            : Math.Max(0f, Math.Min(1f, opacity));
+
+    private static string DescribeBrushKind(MacBrush brush) => brush switch
     {
-        if (fill is MacSolidBrush solid)
+        MacSolidBrush => "Solid",
+        MacLinearGradientBrush => "LinearGradient",
+        MacRadialGradientBrush => "RadialGradient",
+        _ => "Custom"
+    };
+
+    private static string FormatStyledPathDetail(
+        int commandCount,
+        MacPathFillRule fillRule,
+        MacBrush? fill,
+        MacStrokeStyle? strokeStyle)
+    {
+        var sb = new StringBuilder(64);
+        sb.Append("commands=").Append(commandCount.ToString(CultureInfo.InvariantCulture));
+        sb.Append(",fillRule=").Append(fillRule.ToString());
+
+        if (fill is not null)
+            sb.Append(",fill=").Append(DescribeBrushKind(fill));
+
+        if (strokeStyle is not null)
+        {
+            sb.Append(",w=").Append(strokeStyle.Width.ToString("0.##", CultureInfo.InvariantCulture));
+            sb.Append(",cap=").Append(strokeStyle.Cap.ToString());
+            sb.Append(",join=").Append(strokeStyle.Join.ToString());
+            sb.Append(",miter=").Append(strokeStyle.MiterLimit.ToString("0.##", CultureInfo.InvariantCulture));
+
+            if (strokeStyle.DashPattern is { Length: > 0 } dashes)
+            {
+                sb.Append(",dashes=").Append(dashes.Length.ToString(CultureInfo.InvariantCulture));
+                sb.Append(",dashPhase=").Append(strokeStyle.DashPhase.ToString("0.##", CultureInfo.InvariantCulture));
+            }
+
+            if (strokeStyle.Brush is not null)
+                sb.Append(",strokeBrush=").Append(DescribeBrushKind(strokeStyle.Brush));
+        }
+
+        return sb.ToString();
+    }
+
+    private static MacColor? ExtractPrimaryColor(MacBrush? fill, MacColor? stroke) =>
+        ExtractBrushColor(fill) ?? stroke;
+
+    private static MacColor? ExtractPrimaryColor(MacBrush? fill, MacBrush? strokeBrush) =>
+        ExtractBrushColor(fill) ?? ExtractBrushColor(strokeBrush);
+
+    private static MacColor? ExtractBrushColor(MacBrush? brush)
+    {
+        if (brush is MacSolidBrush solid)
             return solid.Color;
 
-        if (fill is MacLinearGradientBrush gradient && gradient.Stops.Count > 0)
-            return gradient.Stops[0].Color;
+        if (brush is MacLinearGradientBrush linear && linear.Stops is { Count: > 0 })
+            return linear.Stops[0].Color;
 
-        return stroke;
+        if (brush is MacRadialGradientBrush radial && radial.Stops is { Count: > 0 })
+            return radial.Stops[0].Color;
+
+        return null;
     }
 
     private static MacRect ComputePathBounds(MacVectorPath? path)

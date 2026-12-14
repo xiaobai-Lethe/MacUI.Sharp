@@ -379,15 +379,18 @@ public enum MacIconGlyph
 /// <summary>
 /// Builds crisp, resolution-independent <see cref="MacVectorPath"/> geometries for <see cref="MacIconGlyph"/>
 /// scaled cleanly to fit any target <see cref="MacRect"/>.
-/// Normalized 24x24 command arrays are parsed once on demand and cached lock-free per glyph.
+/// Canonical 24x24 <see cref="MacVectorPath"/> instances are compiled once on demand and cached lock-free per glyph,
+/// eliminating per-frame path allocations and enabling downstream <c>SkiaMacCanvas</c> native path cache hits.
 /// </summary>
 public static class MacGlyphPaths
 {
     private const float ViewBox = 24f;
     private const float Kappa = 0.55228475f;
     private const int GlyphSlots = (int)MacIconGlyph.Meh + 1;
+    private const int SolidBrushCacheSize = 16;
 
-    private static readonly MacPathCommand[][] NormalizedCache = new MacPathCommand[GlyphSlots][];
+    private static readonly MacVectorPath?[] CanonicalPathCache = new MacVectorPath?[GlyphSlots];
+    private static readonly MacSolidBrush?[] SolidBrushCache = new MacSolidBrush?[SolidBrushCacheSize];
 
     /// <summary>
     /// Returns <see langword="true"/> if <paramref name="glyph"/> represents a solid filled variant
@@ -408,16 +411,24 @@ public static class MacGlyphPaths
         if (glyph == MacIconGlyph.None || bounds.IsEmpty)
             return path;
 
-        MacPathCommand[] commands = GetNormalizedCommands(glyph);
-        if (commands.Length == 0)
+        MacVectorPath? canonical = GetCanonicalPath(glyph);
+        if (canonical is null)
+            return path;
+
+        IReadOnlyList<MacPathCommand> commands = canonical.Commands;
+        int count = commands.Count;
+        if (count == 0)
             return path;
 
         float size = Math.Min(bounds.Width, bounds.Height);
         float scale = size / ViewBox;
+        if (!(scale > 0f) || float.IsInfinity(scale))
+            return path;
+
         float ox = bounds.X + (bounds.Width - size) * 0.5f;
         float oy = bounds.Y + (bounds.Height - size) * 0.5f;
 
-        for (int i = 0; i < commands.Length; i++)
+        for (int i = 0; i < count; i++)
         {
             MacPathCommand cmd = commands[i];
             switch (cmd.Verb)
@@ -449,8 +460,10 @@ public static class MacGlyphPaths
     }
 
     /// <summary>
-    /// Draws a crisp SF Symbols-style glyph directly onto <paramref name="canvas"/>.
-    /// Filled glyph variants are rendered with a solid fill and optical stroke; standard glyphs are stroked cleanly.
+    /// Draws a crisp SF Symbols-style glyph directly onto <paramref name="canvas"/> using the cached
+    /// canonical 24x24 <see cref="MacVectorPath"/> with uniform canvas transform scaling (zero per-frame
+    /// path allocations). Filled glyph variants are rendered with a solid fill and optical stroke;
+    /// standard glyphs are stroked cleanly at the requested logical <paramref name="strokeWidth"/>.
     /// </summary>
     public static void DrawGlyph(
         IMacCanvas canvas,
@@ -462,67 +475,118 @@ public static class MacGlyphPaths
         if (canvas is null || glyph == MacIconGlyph.None || bounds.IsEmpty)
             return;
 
-        MacVectorPath path = CreatePath(glyph, bounds);
-        if (IsFilledGlyph(glyph))
+        float size = Math.Min(bounds.Width, bounds.Height);
+        if (!(size > 0f) || float.IsInfinity(size))
+            return;
+
+        float scale = size / ViewBox;
+        if (!(scale > 1e-6f))
+            return;
+
+        MacVectorPath? canonical = GetCanonicalPath(glyph);
+        if (canonical is null || canonical.Commands.Count == 0)
+            return;
+
+        float ox = bounds.X + (bounds.Width - size) * 0.5f;
+        float oy = bounds.Y + (bounds.Height - size) * 0.5f;
+        float canonicalStrokeWidth = strokeWidth > 0f && !float.IsInfinity(strokeWidth)
+            ? strokeWidth / scale
+            : 0f;
+
+        canvas.Save();
+        try
         {
-            canvas.DrawPath(path, fill: new MacSolidBrush(color), stroke: color, strokeWidth: strokeWidth * 0.5f, roundCap: true);
+            canvas.Translate(ox, oy);
+            canvas.Scale(scale, scale);
+
+            if (IsFilledGlyph(glyph))
+            {
+                canvas.DrawPath(
+                    canonical,
+                    fill: GetSolidBrush(color),
+                    stroke: color,
+                    strokeWidth: canonicalStrokeWidth * 0.5f,
+                    roundCap: true);
+            }
+            else
+            {
+                canvas.DrawPath(
+                    canonical,
+                    fill: null,
+                    stroke: color,
+                    strokeWidth: canonicalStrokeWidth,
+                    roundCap: true);
+            }
         }
-        else
+        finally
         {
-            canvas.DrawPath(path, fill: null, stroke: color, strokeWidth: strokeWidth, roundCap: true);
+            canvas.Restore();
         }
     }
 
-    private static MacPathCommand[] GetNormalizedCommands(MacIconGlyph glyph)
+    private static MacSolidBrush GetSolidBrush(MacColor color)
+    {
+        uint argb = color.ToUInt32();
+        int slot = (int)((argb ^ (argb >> 8) ^ (argb >> 16) ^ (argb >> 24)) & (SolidBrushCacheSize - 1));
+        MacSolidBrush? cached = Volatile.Read(ref SolidBrushCache[slot]);
+        if (cached is not null && cached.Color == color)
+            return cached;
+
+        var created = new MacSolidBrush(color);
+        Volatile.Write(ref SolidBrushCache[slot], created);
+        return created;
+    }
+
+    private static MacVectorPath? GetCanonicalPath(MacIconGlyph glyph)
     {
         int index = (int)glyph;
-        if ((uint)index >= (uint)NormalizedCache.Length || index == 0)
-            return Array.Empty<MacPathCommand>();
+        if ((uint)index >= (uint)CanonicalPathCache.Length || index == 0)
+            return null;
 
-        MacPathCommand[]? cached = Volatile.Read(ref NormalizedCache[index]);
+        MacVectorPath? cached = Volatile.Read(ref CanonicalPathCache[index]);
         if (cached is not null)
             return cached;
 
-        MacPathCommand[] built = BuildNormalizedCommands(glyph);
-        Volatile.Write(ref NormalizedCache[index], built);
-        return built;
+        MacVectorPath built = BuildCanonicalPath(glyph);
+        MacVectorPath? existing = Interlocked.CompareExchange(ref CanonicalPathCache[index], built, null);
+        return existing ?? built;
     }
 
-    private static MacPathCommand[] BuildNormalizedCommands(MacIconGlyph glyph)
+    private static MacVectorPath BuildCanonicalPath(MacIconGlyph glyph)
     {
         if (glyph == MacIconGlyph.Sun)
-            return BuildSunCommands();
+            return BuildSunPath();
 
         if (glyph == MacIconGlyph.Settings)
-            return BuildSettingsCommands();
+            return BuildSettingsPath();
 
         string? data = GetPathData(glyph);
         if (string.IsNullOrEmpty(data))
-            return Array.Empty<MacPathCommand>();
+            return new MacVectorPath();
 
         return ParseSvgPath(data!);
     }
 
-    private static MacPathCommand[] BuildSunCommands()
+    private static MacVectorPath BuildSunPath()
     {
-        var cmds = new List<MacPathCommand>(24);
-        AddCircle(cmds, 12f, 12f, 4.2f);
+        var path = new MacVectorPath();
+        AddCircle(path, 12f, 12f, 4.2f);
         for (int i = 0; i < 8; i++)
         {
             double angle = i * (Math.PI / 4.0);
             float cos = (float)Math.Cos(angle);
             float sin = (float)Math.Sin(angle);
-            cmds.Add(new MacPathCommand(MacPathVerb.MoveTo, 12f + cos * 6.8f, 12f + sin * 6.8f));
-            cmds.Add(new MacPathCommand(MacPathVerb.LineTo, 12f + cos * 9.6f, 12f + sin * 9.6f));
+            path.MoveTo(12f + cos * 6.8f, 12f + sin * 6.8f);
+            path.LineTo(12f + cos * 9.6f, 12f + sin * 9.6f);
         }
 
-        return cmds.ToArray();
+        return path;
     }
 
-    private static MacPathCommand[] BuildSettingsCommands()
+    private static MacVectorPath BuildSettingsPath()
     {
-        var cmds = new List<MacPathCommand>(48);
-        AddCircle(cmds, 12f, 12f, 3.2f);
+        var path = new MacVectorPath();
+        AddCircle(path, 12f, 12f, 3.2f);
 
         const int teeth = 8;
         for (int i = 0; i < teeth; i++)
@@ -541,23 +605,27 @@ public static class MacGlyphPaths
             float p3x = 12f + (float)Math.Cos(a3) * 6.8f;
             float p3y = 12f + (float)Math.Sin(a3) * 6.8f;
 
-            cmds.Add(new MacPathCommand(i == 0 ? MacPathVerb.MoveTo : MacPathVerb.LineTo, p0x, p0y));
-            cmds.Add(new MacPathCommand(MacPathVerb.LineTo, p1x, p1y));
-            cmds.Add(new MacPathCommand(MacPathVerb.LineTo, p2x, p2y));
-            cmds.Add(new MacPathCommand(MacPathVerb.LineTo, p3x, p3y));
+            if (i == 0)
+                path.MoveTo(p0x, p0y);
+            else
+                path.LineTo(p0x, p0y);
+
+            path.LineTo(p1x, p1y);
+            path.LineTo(p2x, p2y);
+            path.LineTo(p3x, p3y);
         }
 
-        cmds.Add(new MacPathCommand(MacPathVerb.Close));
-        return cmds.ToArray();
+        path.Close();
+        return path;
     }
 
     /// <summary>
     /// Parses a compact 24x24 SVG path string supporting M/m, L/l, H/h, V/v, C/c, S/s, Q/q, T/t, A/a, Z/z,
     /// plus circle (O cx cy r), ellipse (E cx cy rx ry), and rounded-rectangle (R x y w h r) primitives.
     /// </summary>
-    private static MacPathCommand[] ParseSvgPath(string data)
+    private static MacVectorPath ParseSvgPath(string data)
     {
-        var cmds = new List<MacPathCommand>(24);
+        var path = new MacVectorPath();
         int i = 0;
         int len = data.Length;
 
@@ -590,9 +658,9 @@ public static class MacGlyphPaths
                 case 'm':
                 {
                     if (!TryReadFloat(data, ref i, out float x) || !TryReadFloat(data, ref i, out float y))
-                        return cmds.ToArray();
+                        return path;
                     if (activeCmd == 'm') { x += cx; y += cy; }
-                    cmds.Add(new MacPathCommand(MacPathVerb.MoveTo, x, y));
+                    path.MoveTo(x, y);
                     cx = sx = x;
                     cy = sy = y;
                     prevCmd = activeCmd;
@@ -604,9 +672,9 @@ public static class MacGlyphPaths
                 case 'l':
                 {
                     if (!TryReadFloat(data, ref i, out float x) || !TryReadFloat(data, ref i, out float y))
-                        return cmds.ToArray();
+                        return path;
                     if (activeCmd == 'l') { x += cx; y += cy; }
-                    cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x, y));
+                    path.LineTo(x, y);
                     cx = x;
                     cy = y;
                     prevCmd = activeCmd;
@@ -617,9 +685,9 @@ public static class MacGlyphPaths
                 case 'h':
                 {
                     if (!TryReadFloat(data, ref i, out float x))
-                        return cmds.ToArray();
+                        return path;
                     if (activeCmd == 'h') x += cx;
-                    cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x, cy));
+                    path.LineTo(x, cy);
                     cx = x;
                     prevCmd = activeCmd;
                     break;
@@ -629,9 +697,9 @@ public static class MacGlyphPaths
                 case 'v':
                 {
                     if (!TryReadFloat(data, ref i, out float y))
-                        return cmds.ToArray();
+                        return path;
                     if (activeCmd == 'v') y += cy;
-                    cmds.Add(new MacPathCommand(MacPathVerb.LineTo, cx, y));
+                    path.LineTo(cx, y);
                     cy = y;
                     prevCmd = activeCmd;
                     break;
@@ -643,14 +711,14 @@ public static class MacGlyphPaths
                     if (!TryReadFloat(data, ref i, out float x1) || !TryReadFloat(data, ref i, out float y1) ||
                         !TryReadFloat(data, ref i, out float x2) || !TryReadFloat(data, ref i, out float y2) ||
                         !TryReadFloat(data, ref i, out float x) || !TryReadFloat(data, ref i, out float y))
-                        return cmds.ToArray();
+                        return path;
                     if (activeCmd == 'c')
                     {
                         x1 += cx; y1 += cy;
                         x2 += cx; y2 += cy;
                         x += cx; y += cy;
                     }
-                    cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, x1, y1, x2, y2, x, y));
+                    path.CubicTo(x1, y1, x2, y2, x, y);
                     lastCtrlX = x2;
                     lastCtrlY = y2;
                     cx = x;
@@ -664,7 +732,7 @@ public static class MacGlyphPaths
                 {
                     if (!TryReadFloat(data, ref i, out float x2) || !TryReadFloat(data, ref i, out float y2) ||
                         !TryReadFloat(data, ref i, out float x) || !TryReadFloat(data, ref i, out float y))
-                        return cmds.ToArray();
+                        return path;
                     float x1 = (prevCmd == 'C' || prevCmd == 'c' || prevCmd == 'S' || prevCmd == 's')
                         ? (2f * cx - lastCtrlX)
                         : cx;
@@ -676,7 +744,7 @@ public static class MacGlyphPaths
                         x2 += cx; y2 += cy;
                         x += cx; y += cy;
                     }
-                    cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, x1, y1, x2, y2, x, y));
+                    path.CubicTo(x1, y1, x2, y2, x, y);
                     lastCtrlX = x2;
                     lastCtrlY = y2;
                     cx = x;
@@ -690,13 +758,13 @@ public static class MacGlyphPaths
                 {
                     if (!TryReadFloat(data, ref i, out float x1) || !TryReadFloat(data, ref i, out float y1) ||
                         !TryReadFloat(data, ref i, out float x) || !TryReadFloat(data, ref i, out float y))
-                        return cmds.ToArray();
+                        return path;
                     if (activeCmd == 'q')
                     {
                         x1 += cx; y1 += cy;
                         x += cx; y += cy;
                     }
-                    cmds.Add(new MacPathCommand(MacPathVerb.QuadTo, x1, y1, x, y));
+                    path.QuadTo(x1, y1, x, y);
                     lastCtrlX = x1;
                     lastCtrlY = y1;
                     cx = x;
@@ -709,7 +777,7 @@ public static class MacGlyphPaths
                 case 't':
                 {
                     if (!TryReadFloat(data, ref i, out float x) || !TryReadFloat(data, ref i, out float y))
-                        return cmds.ToArray();
+                        return path;
                     float x1 = (prevCmd == 'Q' || prevCmd == 'q' || prevCmd == 'T' || prevCmd == 't')
                         ? (2f * cx - lastCtrlX)
                         : cx;
@@ -720,7 +788,7 @@ public static class MacGlyphPaths
                     {
                         x += cx; y += cy;
                     }
-                    cmds.Add(new MacPathCommand(MacPathVerb.QuadTo, x1, y1, x, y));
+                    path.QuadTo(x1, y1, x, y);
                     lastCtrlX = x1;
                     lastCtrlY = y1;
                     cx = x;
@@ -737,9 +805,9 @@ public static class MacGlyphPaths
                         !TryReadFlag(data, ref i, out bool largeArc) ||
                         !TryReadFlag(data, ref i, out bool sweep) ||
                         !TryReadFloat(data, ref i, out float x) || !TryReadFloat(data, ref i, out float y))
-                        return cmds.ToArray();
+                        return path;
                     if (activeCmd == 'a') { x += cx; y += cy; }
-                    AddEllipticalArc(cmds, cx, cy, rx, ry, xAxisRot, largeArc, sweep, x, y);
+                    AddEllipticalArc(path, cx, cy, rx, ry, xAxisRot, largeArc, sweep, x, y);
                     cx = x;
                     cy = y;
                     prevCmd = activeCmd;
@@ -749,7 +817,7 @@ public static class MacGlyphPaths
                 case 'Z':
                 case 'z':
                 {
-                    cmds.Add(new MacPathCommand(MacPathVerb.Close));
+                    path.Close();
                     cx = sx;
                     cy = sy;
                     prevCmd = activeCmd;
@@ -762,8 +830,8 @@ public static class MacGlyphPaths
                     if (!TryReadFloat(data, ref i, out float ocx) ||
                         !TryReadFloat(data, ref i, out float ocy) ||
                         !TryReadFloat(data, ref i, out float r))
-                        return cmds.ToArray();
-                    AddCircle(cmds, ocx, ocy, r);
+                        return path;
+                    AddCircle(path, ocx, ocy, r);
                     cx = sx = ocx + r;
                     cy = sy = ocy;
                     prevCmd = activeCmd;
@@ -776,8 +844,8 @@ public static class MacGlyphPaths
                         !TryReadFloat(data, ref i, out float ecy) ||
                         !TryReadFloat(data, ref i, out float erx) ||
                         !TryReadFloat(data, ref i, out float ery))
-                        return cmds.ToArray();
-                    AddEllipse(cmds, ecx, ecy, erx, ery);
+                        return path;
+                    AddEllipse(path, ecx, ecy, erx, ery);
                     cx = sx = ecx + erx;
                     cy = sy = ecy;
                     prevCmd = activeCmd;
@@ -791,8 +859,8 @@ public static class MacGlyphPaths
                         !TryReadFloat(data, ref i, out float rw) ||
                         !TryReadFloat(data, ref i, out float rh) ||
                         !TryReadFloat(data, ref i, out float rr))
-                        return cmds.ToArray();
-                    AddRoundedRect(cmds, rx, ry, rw, rh, rr);
+                        return path;
+                    AddRoundedRect(path, rx, ry, rw, rh, rr);
                     float cr = Math.Min(rr, Math.Min(rw, rh) * 0.5f);
                     cx = sx = rx + cr;
                     cy = sy = ry;
@@ -801,11 +869,11 @@ public static class MacGlyphPaths
                 }
 
                 default:
-                    return cmds.ToArray();
+                    return path;
             }
         }
 
-        return cmds.ToArray();
+        return path;
     }
 
     private static void SkipSeparators(string s, ref int i)
@@ -930,51 +998,51 @@ public static class MacGlyphPaths
         return true;
     }
 
-    private static void AddCircle(List<MacPathCommand> cmds, float cx, float cy, float r)
+    private static void AddCircle(MacVectorPath path, float cx, float cy, float r)
     {
-        AddEllipse(cmds, cx, cy, r, r);
+        AddEllipse(path, cx, cy, r, r);
     }
 
-    private static void AddEllipse(List<MacPathCommand> cmds, float cx, float cy, float rx, float ry)
+    private static void AddEllipse(MacVectorPath path, float cx, float cy, float rx, float ry)
     {
         float kx = rx * Kappa;
         float ky = ry * Kappa;
-        cmds.Add(new MacPathCommand(MacPathVerb.MoveTo, cx + rx, cy));
-        cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry));
-        cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy));
-        cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry));
-        cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy));
-        cmds.Add(new MacPathCommand(MacPathVerb.Close));
+        path.MoveTo(cx + rx, cy);
+        path.CubicTo(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
+        path.CubicTo(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
+        path.CubicTo(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
+        path.CubicTo(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
+        path.Close();
     }
 
-    private static void AddRoundedRect(List<MacPathCommand> cmds, float x, float y, float w, float h, float r)
+    private static void AddRoundedRect(MacVectorPath path, float x, float y, float w, float h, float r)
     {
         float cr = Math.Min(r, Math.Min(w, h) * 0.5f);
         if (cr <= 0.001f)
         {
-            cmds.Add(new MacPathCommand(MacPathVerb.MoveTo, x, y));
-            cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x + w, y));
-            cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x + w, y + h));
-            cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x, y + h));
-            cmds.Add(new MacPathCommand(MacPathVerb.Close));
+            path.MoveTo(x, y);
+            path.LineTo(x + w, y);
+            path.LineTo(x + w, y + h);
+            path.LineTo(x, y + h);
+            path.Close();
             return;
         }
 
         float k = cr * Kappa;
-        cmds.Add(new MacPathCommand(MacPathVerb.MoveTo, x + cr, y));
-        cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x + w - cr, y));
-        cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, x + w - cr + k, y, x + w, y + cr - k, x + w, y + cr));
-        cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x + w, y + h - cr));
-        cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, x + w, y + h - cr + k, x + w - cr + k, y + h, x + w - cr, y + h));
-        cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x + cr, y + h));
-        cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, x + cr - k, y + h, x, y + h - cr + k, x, y + h - cr));
-        cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x, y + cr));
-        cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, x, y + cr - k, x + cr - k, y, x + cr, y));
-        cmds.Add(new MacPathCommand(MacPathVerb.Close));
+        path.MoveTo(x + cr, y);
+        path.LineTo(x + w - cr, y);
+        path.CubicTo(x + w - cr + k, y, x + w, y + cr - k, x + w, y + cr);
+        path.LineTo(x + w, y + h - cr);
+        path.CubicTo(x + w, y + h - cr + k, x + w - cr + k, y + h, x + w - cr, y + h);
+        path.LineTo(x + cr, y + h);
+        path.CubicTo(x + cr - k, y + h, x, y + h - cr + k, x, y + h - cr);
+        path.LineTo(x, y + cr);
+        path.CubicTo(x, y + cr - k, x + cr - k, y, x + cr, y);
+        path.Close();
     }
 
     private static void AddEllipticalArc(
-        List<MacPathCommand> cmds,
+        MacVectorPath path,
         float x1,
         float y1,
         float rxIn,
@@ -992,7 +1060,7 @@ public static class MacGlyphPaths
         double ry = Math.Abs(ryIn);
         if (rx < 1e-6 || ry < 1e-6)
         {
-            cmds.Add(new MacPathCommand(MacPathVerb.LineTo, x2, y2));
+            path.LineTo(x2, y2);
             return;
         }
 
@@ -1073,7 +1141,7 @@ public static class MacGlyphPaths
                 ? y2
                 : (float)(cy + sinPhi * (rx * cos2) + cosPhi * (ry * sin2));
 
-            cmds.Add(new MacPathCommand(MacPathVerb.CubicTo, cp1x, cp1y, cp2x, cp2y, endX, endY));
+            path.CubicTo(cp1x, cp1y, cp2x, cp2y, endX, endY);
         }
     }
 
