@@ -4,6 +4,63 @@
 
 ---
 
+## [V0.7-RC3] (0.7.0-rc.3) - 2026-12-15
+
+**MacUI.Sharp** V0.7 系列 Linux X11 深度交互、D-Bus SNI 托盘与非阻塞 Portal 候选版（对应 NuGet 包版本 `0.7.0-rc.3` / Series 0.7 Linux X11 Deep Interaction, D-Bus SNI Tray & Non-Blocking Portal）：围绕 Linux X11 桌面原生交互、高精度输入、现代 GLX Skia 渲染API 自愈恢复、完整 ICCCM 剪贴板及 D-Bus 系统服务集成进行全面升级，带来出站/入站完整 Xdnd v5 拖放与 `INCR` 分片重组、XInput2 2.2+ 精确触控板平滑滚动与 `libXcursor.so.1` 高分屏主题光标、非拉丁键盘布局 Group-0 拉丁快捷键与固定参数安全 XIM、`_NET_WM_PING` 合成器保活与进程内模态宿主拦截、现代 GLX `glXChooseFBConfig` / `glXCreateContextAttribsARB` 与上下文丢失自愈恢复、完整 ICCCM `X11Clipboard`，以及真正基于 D-Bus `org.kde.StatusNotifierItem`（SNI）+ `com.canonical.dbusmenu` 的 Linux 托盘、非阻塞 XDG Portal 文件对话框、D-Bus `SettingChanged` + KDE `kdeglobals` 实时主题检测与 XRandR 逐屏刷新率/热插拔监听。
+
+### Xdnd v5 双向拖放与富格式 `INCR` 重组（`X11XdndManager`）
+- **出站 Xdnd v5 拖放源循环（Outbound Xdnd v5 Source Drag Loop）**：
+  - 在 `X11XdndManager` 中实现完整的出站 Xdnd v5 拖放源协议事件循环，支持跨进程窗口探测、状态协商、动作反馈与投放完成确认；
+- **富格式入站接收与 `INCR` 分片重组**：
+  - 全面支持 `text/uri-list`、HTML、PNG 与 RTF 等富格式入站拖放数据解析，并完整实现 ICCCM `INCR` 大负载增量属性传输重组，确保大型数据与多格式负载在 Linux 桌面应用间可靠流转。
+
+### 高精度触控板滚动、高分屏主题光标、键盘布局与安全 XIM（XInput2, `libXcursor`, Keyboard & XIM）
+- **XInput2 2.2+ 精确触控板平滑滚动（`X11SmoothScrollTracker`）**：
+  - 新增 `X11SmoothScrollTracker`，接入 XInput2 2.2+ 滚动评估器（Scroll Valuators）精确追踪触控板像素级平滑滚动增量；
+- **`libXcursor.so.1` 高分屏主题光标（`X11CursorThemeHelper`）**：
+  - 新增 `X11CursorThemeHelper`，通过 `libXcursor.so.1` 按当前显示器 HiDPI 缩放比例动态加载与系统主题一致的高清光标资源；
+- **非拉丁键盘布局 Group-0 拉丁快捷键（`X11KeyboardLayoutHelper`）**：
+  - 新增 `X11KeyboardLayoutHelper`，在俄语、希腊语、中文或其它非拉丁键盘布局激活时自动解析 Group-0 拉丁键位，确保 `Ctrl+C` / `Ctrl+V` / `Ctrl+Z` 等全局快捷键行为始终准确无误；
+- **规范化本地化与固定参数安全 XIM 输入法**：
+  - 初始化阶段调用 `setlocale(LC_CTYPE, "")`，在主事件循环顶层接入 `XFilterEvent` 拦截输入法事件，并采用固定参数签名安全调用 XIM 接口，彻底消除跨架构变参 ABI 风险并完善多语言输入法兼容性。
+
+### X11 窗口生命周期、模态阻塞、能力接口与原生弹窗（Windowing, Modal Blocking, Capabilities & `X11OsPopupWindow`）
+- **`_NET_WM_PING` 合成器保活与进程内模态宿主拦截**：
+  - 原生响应 EWMH `_NET_WM_PING` 协议，避免合成器与窗口管理器误判长时操作窗口为无响应；
+  - 实现进程内模态窗口（Modal Dialog）对宿主窗口输入事件的精确拦截与焦点导回；
+- **窗口最大尺寸约束与提醒能力接口**：
+  - 实现 `IWindowSizeConstraintsCapability`，将 `MaxWidth` / `MaxHeight` 约束映射至 X11 `WM_NORMAL_HINTS` 的 `PMaxSize` 标志位；
+  - 实现 `IWindowAttentionCapability`，通过发送 `_NET_WM_STATE_DEMANDS_ATTENTION` 客户端消息在 Linux 任务栏/面板触发原生窗口提醒高亮；
+- **增强型 `X11OsPopupWindow`**：
+  - 为 `X11OsPopupWindow` 完整接入指针捕获（Pointer Grab）、`XShape` 非矩形裁剪/输入区域及基于 `X11CursorThemeHelper` 的高分屏主题光标支持。
+
+### 现代 GLX 与 Skia 渲染API 自愈式上下文恢复（Modern GLX & Self-Healing Context Recovery）
+- **现代 GLX `glXChooseFBConfig` / `glXCreateContextAttribsARB`**：
+  - 升级 `X11GlxEglPresenter` 与 `X11PresenterFactory`，采用现代 GLX `glXChooseFBConfig` 与 `glXCreateContextAttribsARB` 协商兼容的硬件加速帧缓冲与 OpenGL 上下文配置；
+- **自愈式上下文丢失恢复（Self-Healing Context-Loss Recovery）**：
+  - 实时检测 GLX / EGL 上下文丢失、图形表面失效与呈现错误，自动清理失效状态并重建图形上下文及 Skia 渲染API 表面资源，在无法恢复硬件路径时安全回退，保障连续无感渲染体验。
+
+### 完整 ICCCM `X11Clipboard`（Full ICCCM Clipboard）
+- **大负载出站 `INCR` 传输与 `PRIMARY` 选区**：
+  - 在 `X11Clipboard` 中实现超过 256 KB 数据的出站 `INCR` 分块增量传输协议，并完整支持 X11 `PRIMARY` 选区（鼠标中键粘贴）与 `CLIPBOARD` 选区；
+- **`TIMESTAMP`、`SAVE_TARGETS` 移交与富格式数据**：
+  - 支持 ICCCM `TIMESTAMP` 请求与应用退出时的 `SAVE_TARGETS` 剪贴板管理器移交协议，防止退出后剪贴板内容丢失；原生支持 HTML、RTF 与 PNG 等富格式剪贴板读写。
+
+### D-Bus SNI 托盘、非阻塞 Portal、实时主题与 XRandR 多屏（D-Bus SNI Tray, Portal, Live Theme & XRandR）
+- **真实 D-Bus SNI 托盘与 `dbusmenu` 菜单（`LinuxTrayIcon`）**：
+  - 重构 `LinuxTrayIcon`，原生实现 D-Bus `org.kde.StatusNotifierItem`（SNI）协议与 `com.canonical.dbusmenu` 菜单导出，适配现代 GNOME（AppIndicator）、KDE Plasma、XFCE 与 Wayland/X11 桌面环境，并保留经典 XEmbed 系统托盘回退路径；
+- **非阻塞 XDG Portal 文件对话框与覆盖确认保护（`LinuxFileDialogProvider`）**：
+  - 升级 `LinuxFileDialogProvider`，在等待 XDG Desktop Portal 异步响应期间持续泵送主 UI 事件循环以彻底消除窗口假死，同时保留文件保存对话框的原生覆盖确认提示行为；
+- **D-Bus `SettingChanged` 实时主题监听与 KDE `kdeglobals` 解析（`LinuxSystemThemeProvider`）**：
+  - 升级 `LinuxSystemThemeProvider`，通过 D-Bus 实时订阅 XDG Portal `SettingChanged` 信号响应深浅色与强调色切换，并内置 KDE `kdeglobals` 配置文件解析器完善 Plasma 桌面主题识别；
+- **XRandR 逐屏刷新率与热插拔事件（`X11ScreenProvider`）**：
+  - 升级 `X11ScreenProvider`，精确读取 XRandR 各显示器原生刷新率并监听显示器连接、断开与模式变更热插拔事件，实时刷新多屏拓扑。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.7.0-rc.3`。
+
+---
+
 ## [V0.7-RC2] (0.7.0-rc.2) - 2026-12-15
 
 **MacUI.Sharp** V0.7 系列 Windows（Win32）原生体验深度打磨与自愈式图形候选版（对应 NuGet 包版本 `0.7.0-rc.2` / Series 0.7 Windows (Win32) Native Polish & Self-Healing Graphics）：围绕 Windows（Win32）桌面原生交互、高精度输入、Skia 渲染API 故障自愈及系统外壳集成进行全面升级，带来 Windows 11 贴靠布局（Snap Layouts）、最大窗口尺寸约束与任务栏提醒/角标自动恢复、高精度触控板平滑滚轮与增强型 CJK 输入法、自愈式 ANGLE / WGL 图形上下文恢复与软件 DIB 自动回退、Vista+ NativeAOT 安全 COM 文件对话框与富格式 OLE 拖放/剪贴板，以及 `NOTIFYICON_VERSION_4` 高分屏托盘图标、Win 8.1+ 逐屏 DPI 感知与高对比度/DWM 强调色检测。

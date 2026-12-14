@@ -66,6 +66,8 @@ public sealed class X11Window :
     IPointerCaptureLossCapability,
     IAdvancedWindowCapability,
     IWindowTitleBarThemeCapability,
+    IWindowAttentionCapability,
+    IWindowSizeConstraintsCapability,
     IOsDragDropCapability,
     IOsPopupHostCapability
 {
@@ -77,9 +79,27 @@ public sealed class X11Window :
     private const int MaxSnapshotDimension = 16384;
     private const int MaxConsecutiveGpuContextLosses = 2;
     private const double ResourceManagerProbeIntervalSeconds = 0.5;
+    private const int UnconstrainedMaxHintDimension = 32767;
+    private const long BaseWindowEventMask =
+        X11Native.ExposureMask |
+        X11Native.StructureNotifyMask |
+        X11Native.PropertyChangeMask |
+        X11Native.KeyPressMask |
+        X11Native.KeyReleaseMask |
+        X11Native.ButtonPressMask |
+        X11Native.ButtonReleaseMask |
+        X11Native.PointerMotionMask |
+        X11Native.EnterWindowMask |
+        X11Native.LeaveWindowMask |
+        X11Native.FocusChangeMask;
 
     private static readonly char[] s_xftTrimChars = { ' ', '\t', '\r', '\n', '\0' };
     private static readonly object s_dbusSendResolveLock = new();
+    private static readonly object s_localeInitLock = new();
+    private static readonly object s_modalChildrenLock = new();
+    private static readonly Dictionary<IntPtr, X11Window> s_activeModalChildByOwner = new();
+    private static readonly Dictionary<IntPtr, List<X11Window>> s_modalChildStackByOwner = new();
+    private static volatile bool s_localeInitialized;
     private static bool s_dbusSendResolved;
     private static string? s_dbusSendPath;
     private static string? s_unityDesktopId;
@@ -103,8 +123,12 @@ public sealed class X11Window :
     private readonly X11NativeChildHost _nativeChildHost;
     private readonly LinuxAccessibilityBridge _accessibilityBridge;
     private readonly LinuxSystemThemeProvider _systemThemeProvider;
+    private readonly X11SmoothScrollTracker _smoothScrollTracker = new();
+    private readonly X11XdndManager _xdndManager = new();
 
+    private readonly IntPtr _wmProtocolsAtom;
     private readonly IntPtr _wmDeleteWindowAtom;
+    private readonly IntPtr _netWmPingAtom;
     private readonly IntPtr _utf8StringAtom;
     private readonly IntPtr _netWmNameAtom;
     private readonly IntPtr _netWmIconNameAtom;
@@ -116,6 +140,7 @@ public sealed class X11Window :
     private readonly IntPtr _netWmStateModalAtom;
     private readonly IntPtr _netWmStateAboveAtom;
     private readonly IntPtr _netWmStateSkipTaskbarAtom;
+    private readonly IntPtr _netWmStateDemandsAttentionAtom;
     private readonly IntPtr _netActiveWindowAtom;
     private readonly IntPtr _netWmWindowOpacityAtom;
     private readonly IntPtr _netWmAllowedActionsAtom;
@@ -152,7 +177,7 @@ public sealed class X11Window :
     private readonly IntPtr _textPlainAtom;
     private readonly IntPtr _textPlainUtf8Atom;
     private readonly IntPtr _stringAtom;
-    private readonly IntPtr _targetsAtom;
+    private readonly IntPtr _incrAtom;
     private readonly IntPtr _xdndDataPropertyAtom;
 
     private IntPtr _xdndSourceWindow;
@@ -165,8 +190,6 @@ public sealed class X11Window :
     private MacKeyModifiers _xdndLastModifiers = MacKeyModifiers.None;
     private IntPtr _xdndPendingTargetAtom;
     private MacPoint _xdndLastDropPositionDip;
-    private MacDataObject? _outboundXdndData;
-    private bool _ownsXdndSelection;
 
     private readonly List<X11OsPopupWindow> _ownedPopups = new();
 
@@ -179,11 +202,22 @@ public sealed class X11Window :
     private MacTaskbarProgressState _pendingTaskbarState;
     private double _pendingTaskbarValue;
     private MacImageSource? _windowIcon;
+    private MacImageSource? _taskbarOverlayIcon;
+    private string? _taskbarOverlayDescription;
+    private bool _demandsAttention;
 
     private IntPtr _window;
     private bool _hasActiveCursor;
     private MacCursorType _activeCursorType;
+    private int _cachedCursorPixelSize;
     private Dictionary<MacCursorType, IntPtr>? _cursorCache;
+    private int _xiOpcode;
+    private bool _xinput2SmoothScrollActive;
+    private MacPoint _lastPointerPosDip;
+    private bool _hasLastPointerPos;
+    private int _xrandrEventBase = -1;
+    private int _maxWidth;
+    private int _maxHeight;
     private IntPtr _xim;
     private IntPtr _xic;
     private IntPtr _ximFontSet;
@@ -291,7 +325,9 @@ public sealed class X11Window :
             }
         }
 
+        _wmProtocolsAtom = X11Native.XInternAtom(_display, "WM_PROTOCOLS", false);
         _wmDeleteWindowAtom = X11Native.XInternAtom(_display, "WM_DELETE_WINDOW", false);
+        _netWmPingAtom = X11Native.XInternAtom(_display, "_NET_WM_PING", false);
         _utf8StringAtom = X11Native.XInternAtom(_display, "UTF8_STRING", false);
         _netWmNameAtom = X11Native.XInternAtom(_display, "_NET_WM_NAME", false);
         _netWmIconNameAtom = X11Native.XInternAtom(_display, "_NET_WM_ICON_NAME", false);
@@ -303,6 +339,7 @@ public sealed class X11Window :
         _netWmStateModalAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_MODAL", false);
         _netWmStateAboveAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_ABOVE", false);
         _netWmStateSkipTaskbarAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_SKIP_TASKBAR", false);
+        _netWmStateDemandsAttentionAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_DEMANDS_ATTENTION", false);
         _netActiveWindowAtom = X11Native.XInternAtom(_display, "_NET_ACTIVE_WINDOW", false);
         _netWmWindowOpacityAtom = X11Native.XInternAtom(_display, "_NET_WM_WINDOW_OPACITY", false);
         _netWmAllowedActionsAtom = X11Native.XInternAtom(_display, "_NET_WM_ALLOWED_ACTIONS", false);
@@ -338,9 +375,11 @@ public sealed class X11Window :
         _textPlainAtom = X11Native.XInternAtom(_display, "text/plain", false);
         _textPlainUtf8Atom = X11Native.XInternAtom(_display, "text/plain;charset=utf-8", false);
         _stringAtom = new IntPtr(X11Native.XA_STRING);
-        _targetsAtom = X11Native.XInternAtom(_display, "TARGETS", false);
+        _incrAtom = X11Native.XInternAtom(_display, "INCR", false);
         _xdndDataPropertyAtom = X11Native.XInternAtom(_display, "MACUI_XDND_DATA", false);
 
+        _maxWidth = Math.Max(0, _windowOptions.MaxWidth);
+        _maxHeight = Math.Max(0, _windowOptions.MaxHeight);
         _topMost = _windowOptions.TopMost;
         _showInTaskbar = _windowOptions.ShowInTaskbar;
         _canMinimize = _windowOptions.CanMinimize;
@@ -390,18 +429,7 @@ public sealed class X11Window :
             colormap = _colormap,
             border_pixel = IntPtr.Zero,
             background_pixel = IntPtr.Zero,
-            event_mask = new IntPtr(
-                X11Native.ExposureMask |
-                X11Native.StructureNotifyMask |
-                X11Native.PropertyChangeMask |
-                X11Native.KeyPressMask |
-                X11Native.KeyReleaseMask |
-                X11Native.ButtonPressMask |
-                X11Native.ButtonReleaseMask |
-                X11Native.PointerMotionMask |
-                X11Native.EnterWindowMask |
-                X11Native.LeaveWindowMask |
-                X11Native.FocusChangeMask)
+            event_mask = new IntPtr(BaseWindowEventMask)
         };
 
         int x = 100;
@@ -452,8 +480,13 @@ public sealed class X11Window :
 
         ApplyWindowTitle(_title);
 
+        var wmProtocols = new List<IntPtr>(2);
         if (_wmDeleteWindowAtom != IntPtr.Zero)
-            X11Native.XSetWMProtocols(_display, _window, new[] { _wmDeleteWindowAtom }, 1);
+            wmProtocols.Add(_wmDeleteWindowAtom);
+        if (_netWmPingAtom != IntPtr.Zero)
+            wmProtocols.Add(_netWmPingAtom);
+        if (wmProtocols.Count > 0)
+            X11Native.XSetWMProtocols(_display, _window, wmProtocols.ToArray(), wmProtocols.Count);
 
         AdvertiseXdndAware();
         ApplySizeHints();
@@ -477,6 +510,8 @@ public sealed class X11Window :
             X11Native.XMoveWindow(_display, _window, x, y);
 
         InitializeXim();
+        InitializeXInput2();
+        InitializeXRandRHotplug();
 
         if (PlatformInfo.IsLinux)
             _systemThemeProvider.StartWatching(OnSystemThemeChanged);
@@ -553,6 +588,12 @@ public sealed class X11Window :
     /// <summary>Gets the currently applied native window icon, if any.</summary>
     public MacImageSource? CurrentIcon => _windowIcon;
 
+    /// <summary>Gets the currently stored taskbar overlay badge icon, if any.</summary>
+    public MacImageSource? TaskbarOverlayIcon => _taskbarOverlayIcon;
+
+    /// <summary>Gets the accessibility description associated with <see cref="TaskbarOverlayIcon"/>.</summary>
+    public string? TaskbarOverlayDescription => _taskbarOverlayDescription;
+
     public Func<MacPoint, MacHitTestResult>? HitTestCallback { get; set; }
 
     public Func<bool>? HasPendingRenderCallback { get; set; }
@@ -608,6 +649,9 @@ public sealed class X11Window :
     internal MacRect ImeCaretRectDip => _imeCaretRectDip;
     internal (int X, int Y) ImeSpotPixel => (_imeSpotX, _imeSpotY);
     internal bool XimUsesPreeditPosition => _ximUsesPreeditPosition;
+    internal int XInput2Opcode => _xiOpcode;
+    internal bool IsXInput2SmoothScrollActive => _xinput2SmoothScrollActive;
+    internal int XRandREventBase => _xrandrEventBase;
 
     internal double? GetNextWakeDelaySeconds()
     {
@@ -765,6 +809,24 @@ public sealed class X11Window :
         int pxW = Math.Max(1, (int)Math.Round(logicalWidth * scale));
         int pxH = Math.Max(1, (int)Math.Round(logicalHeight * scale));
 
+        if (_windowOptions.Resizable)
+        {
+            int minW = Math.Max(160, (int)Math.Round(_windowOptions.MinWidth * scale));
+            int minH = Math.Max(120, (int)Math.Round(_windowOptions.MinHeight * scale));
+            if (_maxWidth > 0)
+            {
+                int maxW = Math.Max(minW, (int)Math.Round(_maxWidth * scale));
+                if (pxW > maxW)
+                    pxW = maxW;
+            }
+            if (_maxHeight > 0)
+            {
+                int maxH = Math.Max(minH, (int)Math.Round(_maxHeight * scale));
+                if (pxH > maxH)
+                    pxH = maxH;
+            }
+        }
+
         bool sizeChanged = pxW != _pixelWidth || pxH != _pixelHeight;
         _pixelWidth = pxW;
         _pixelHeight = pxH;
@@ -790,6 +852,7 @@ public sealed class X11Window :
             return;
 
         _isShown = false;
+        UnregisterAsActiveModalChild();
         DismissOwnedPopups();
         ClearScheduledWakeDeadline();
         X11Native.XUnmapWindow(_display, _window);
@@ -806,6 +869,7 @@ public sealed class X11Window :
             _isShown = true;
 
         X11Native.XMapRaised(_display, _window);
+        RegisterAsActiveModalChildIfNeeded();
 
         if (_netActiveWindowAtom != IntPtr.Zero)
         {
@@ -867,6 +931,7 @@ public sealed class X11Window :
             _isShown = true;
             _windowState = MacWindowState.Normal;
             X11Native.XMapWindow(_display, _window);
+            RegisterAsActiveModalChildIfNeeded();
         }
         else if (_windowState != MacWindowState.Normal)
         {
@@ -1035,6 +1100,137 @@ public sealed class X11Window :
         }
     }
 
+    /// <summary>
+    /// Gets or sets the optional maximum logical window width in DIP (<c>0</c> = unconstrained).
+    /// </summary>
+    public int MaxWidth
+    {
+        get => _maxWidth;
+        set
+        {
+            int sanitized = value > 0 ? value : 0;
+            if (_maxWidth == sanitized)
+                return;
+
+            _maxWidth = sanitized;
+            if (!_disposed && _window != IntPtr.Zero)
+            {
+                ApplySizeHints();
+                EnforceMaxSizeConstraintsIfNeeded();
+                X11Native.XFlush(_display);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the optional maximum logical window height in DIP (<c>0</c> = unconstrained).
+    /// </summary>
+    public int MaxHeight
+    {
+        get => _maxHeight;
+        set
+        {
+            int sanitized = value > 0 ? value : 0;
+            if (_maxHeight == sanitized)
+                return;
+
+            _maxHeight = sanitized;
+            if (!_disposed && _window != IntPtr.Zero)
+            {
+                ApplySizeHints();
+                EnforceMaxSizeConstraintsIfNeeded();
+                X11Native.XFlush(_display);
+            }
+        }
+    }
+
+    private void EnforceMaxSizeConstraintsIfNeeded()
+    {
+        if (_disposed || _isClosed || _window == IntPtr.Zero || !PlatformInfo.IsLinux)
+            return;
+
+        if (!_windowOptions.Resizable || (_maxWidth <= 0 && _maxHeight <= 0))
+            return;
+
+        if (_windowState == MacWindowState.Minimized ||
+            _windowState == MacWindowState.Maximized ||
+            _windowState == MacWindowState.Fullscreen)
+        {
+            return;
+        }
+
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        int minW = Math.Max(160, (int)Math.Round(_windowOptions.MinWidth * scale));
+        int minH = Math.Max(120, (int)Math.Round(_windowOptions.MinHeight * scale));
+        int targetW = _pixelWidth;
+        int targetH = _pixelHeight;
+
+        if (_maxWidth > 0)
+        {
+            int maxW = Math.Max(minW, (int)Math.Round(_maxWidth * scale));
+            if (targetW > maxW)
+                targetW = maxW;
+        }
+
+        if (_maxHeight > 0)
+        {
+            int maxH = Math.Max(minH, (int)Math.Round(_maxHeight * scale));
+            if (targetH > maxH)
+                targetH = maxH;
+        }
+
+        if (targetW != _pixelWidth || targetH != _pixelHeight)
+        {
+            _pixelWidth = Math.Max(1, targetW);
+            _pixelHeight = Math.Max(1, targetH);
+            X11Native.XResizeWindow(_display, _window, (uint)_pixelWidth, (uint)_pixelHeight);
+            _presenter.Resize(_pixelWidth, _pixelHeight);
+            Resized?.Invoke(ClientSize);
+            Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// Requests or clears user attention for this X11 window by sending an EWMH
+    /// <c>_NET_WM_STATE</c> <c>_NET_WM_STATE_DEMANDS_ATTENTION</c> client message to the root window.
+    /// </summary>
+    public void FlashWindow(MacWindowFlashMode mode = MacWindowFlashMode.UntilForeground, int count = 3)
+    {
+        if (_disposed || _isClosed || _window == IntPtr.Zero)
+            return;
+
+        bool add = mode != MacWindowFlashMode.Stop;
+        _demandsAttention = add;
+
+        if (_netWmStateAtom == IntPtr.Zero || _netWmStateDemandsAttentionAtom == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (_isShown)
+                SendNetWmStateSingleAtom(_netWmStateDemandsAttentionAtom, add: add);
+            else
+                ApplyNetWmStateProperties();
+        }
+        catch
+        {
+            // Ignore non-fatal _NET_WM_STATE_DEMANDS_ATTENTION failures on minimal X11 window managers.
+        }
+    }
+
+    /// <summary>
+    /// Stores the optional taskbar overlay badge icon and accessibility description cleanly
+    /// without throwing on X11 desktops where native taskbar overlay badges are not supported.
+    /// </summary>
+    public void SetTaskbarOverlayIcon(MacImageSource? badgeIcon, string? description = null)
+    {
+        if (_disposed)
+            return;
+
+        _taskbarOverlayIcon = badgeIcon;
+        _taskbarOverlayDescription = badgeIcon != null ? description : null;
+    }
+
     /// <inheritdoc />
     public MacThemeMode QueryCurrentSystemThemeMode() => _systemThemeProvider.DetectSystemThemeMode();
 
@@ -1068,6 +1264,7 @@ public sealed class X11Window :
         bool firstMap = !_isShown;
         _isShown = true;
         X11Native.XMapWindow(_display, _window);
+        RegisterAsActiveModalChildIfNeeded();
 
         if (firstMap)
         {
@@ -1075,6 +1272,8 @@ public sealed class X11Window :
                 SendNetWmStateSingleAtom(_netWmStateAboveAtom, add: true);
             if (!_showInTaskbar)
                 SendNetWmStateSingleAtom(_netWmStateSkipTaskbarAtom, add: true);
+            if (_demandsAttention)
+                SendNetWmStateSingleAtom(_netWmStateDemandsAttentionAtom, add: true);
             if (_pendingStartFullscreen || _windowState == MacWindowState.Fullscreen)
             {
                 _pendingStartFullscreen = false;
@@ -1102,6 +1301,8 @@ public sealed class X11Window :
             return;
 
         _isClosed = true;
+        _isShown = false;
+        UnregisterAsActiveModalChild();
         DismissOwnedPopups();
         if (_window != IntPtr.Zero)
         {
@@ -1611,13 +1812,15 @@ public sealed class X11Window :
 
         try
         {
-            var atoms = new List<IntPtr>(6);
+            var atoms = new List<IntPtr>(7);
             if (_windowOptions.IsModal && _netWmStateModalAtom != IntPtr.Zero)
                 atoms.Add(_netWmStateModalAtom);
             if (_topMost && _netWmStateAboveAtom != IntPtr.Zero)
                 atoms.Add(_netWmStateAboveAtom);
             if (!_showInTaskbar && _netWmStateSkipTaskbarAtom != IntPtr.Zero)
                 atoms.Add(_netWmStateSkipTaskbarAtom);
+            if (_demandsAttention && _netWmStateDemandsAttentionAtom != IntPtr.Zero)
+                atoms.Add(_netWmStateDemandsAttentionAtom);
             if ((_pendingStartFullscreen || _windowState == MacWindowState.Fullscreen) && _netWmStateFullscreenAtom != IntPtr.Zero)
                 atoms.Add(_netWmStateFullscreenAtom);
 
@@ -1670,13 +1873,19 @@ public sealed class X11Window :
         if (_disposed || _window == IntPtr.Zero || _display == IntPtr.Zero)
             return;
 
-        if (_hasActiveCursor && _activeCursorType == cursor)
+        int targetPixelSize = X11CursorThemeHelper.ComputeCursorPixelSize(_dpiScale);
+        if (_hasActiveCursor && _activeCursorType == cursor && _cachedCursorPixelSize == targetPixelSize)
             return;
 
+        if (_cursorCache != null && _cachedCursorPixelSize != targetPixelSize)
+            FreeCursorCache();
+
         _cursorCache ??= new Dictionary<MacCursorType, IntPtr>(7);
+        _cachedCursorPixelSize = targetPixelSize;
+
         if (!_cursorCache.TryGetValue(cursor, out IntPtr cursorHandle) || cursorHandle == IntPtr.Zero)
         {
-            cursorHandle = X11Native.XCreateFontCursor(_display, X11Native.MapCursorShape(cursor));
+            cursorHandle = X11CursorThemeHelper.TryLoadHiDpiCursor(_display, cursor, _dpiScale);
             if (cursorHandle == IntPtr.Zero)
                 return;
 
@@ -1688,6 +1897,29 @@ public sealed class X11Window :
 
         _activeCursorType = cursor;
         _hasActiveCursor = true;
+    }
+
+    private void FreeCursorCache()
+    {
+        if (_cursorCache != null)
+        {
+            if (_display != IntPtr.Zero)
+            {
+                foreach (IntPtr cachedCursor in _cursorCache.Values)
+                {
+                    if (cachedCursor != IntPtr.Zero)
+                    {
+                        try { X11Native.XFreeCursor(_display, cachedCursor); } catch { }
+                    }
+                }
+            }
+
+            _cursorCache.Clear();
+            _cursorCache = null;
+        }
+
+        _cachedCursorPixelSize = 0;
+        _hasActiveCursor = false;
     }
 
     public void Invalidate()
@@ -2070,24 +2302,7 @@ public sealed class X11Window :
                 break;
 
             case X11Native.FocusIn:
-                if (_xic != IntPtr.Zero)
-                {
-                    try { X11Native.XSetICFocus(_xic); } catch { }
-                    ApplyXimSpotLocation();
-                }
-                RefreshXftResources(notifyDpiChanges: true, respectThrottle: false);
-                if (_windowState == MacWindowState.Minimized)
-                {
-                    _windowState = MacWindowState.Normal;
-                    if (!_isPlayingTransition)
-                        ReplaceMinimizedSnapshot(null);
-                }
-                if (!_isActive)
-                {
-                    _isActive = true;
-                    ActivationChanged?.Invoke(true);
-                    Invalidate();
-                }
+                HandleFocusIn();
                 break;
 
             case X11Native.FocusOut:
@@ -2112,13 +2327,23 @@ public sealed class X11Window :
                 break;
             }
 
+            case X11Native.EnterNotify:
+                _smoothScrollTracker.ResetValuatorHistory();
+                break;
+
             case X11Native.LeaveNotify:
+                _hasLastPointerPos = false;
                 PointerExited?.Invoke();
                 break;
 
             case X11Native.MotionNotify:
             {
+                if (GetActiveModalChild() != null)
+                    break;
+
                 var pos = new MacPoint(ev.MotionEvent.x / _dpiScale, ev.MotionEvent.y / _dpiScale);
+                _lastPointerPosDip = pos;
+                _hasLastPointerPos = true;
                 uint liveButtonMask = ev.MotionEvent.state &
                     (X11Native.Button1Mask | X11Native.Button2Mask | X11Native.Button3Mask);
                 uint effectiveButtonMask = liveButtonMask != 0 ? liveButtonMask : _pressedButtonMask;
@@ -2132,15 +2357,30 @@ public sealed class X11Window :
 
             case X11Native.ButtonPress:
             {
+                uint button = ev.ButtonEvent.button;
+                bool isWheelButton = button == 4 || button == 5 || button == 6 || button == 7;
+
+                X11Window? activeModalChild = GetActiveModalChild();
+                if (activeModalChild != null)
+                {
+                    if (!isWheelButton)
+                        activeModalChild.Activate();
+                    break;
+                }
+
                 var pos = new MacPoint(ev.ButtonEvent.x / _dpiScale, ev.ButtonEvent.y / _dpiScale);
                 MacKeyModifiers mods = X11Native.MapModifiers(ev.ButtonEvent.state);
-                uint button = ev.ButtonEvent.button;
 
-                if (button == 4 || button == 5 || button == 6 || button == 7)
+                if (isWheelButton)
                 {
-                    float dx = button == 6 ? 1f : button == 7 ? -1f : 0f;
-                    float dy = button == 4 ? 1f : button == 5 ? -1f : 0f;
-                    ScrollWheel?.Invoke(new MacScrollEventArgs(pos, dx, dy, mods));
+                    // Legacy Button 4/5/6/7 wheel fallback when XInput2 2.2+ smooth scrolling is unavailable
+                    // (or for explicitly synthesized XSendEvent wheel messages).
+                    if (!_xinput2SmoothScrollActive || !_smoothScrollTracker.HasRegisteredAxes || ev.ButtonEvent.send_event != 0)
+                    {
+                        float dx = button == 6 ? 1f : button == 7 ? -1f : 0f;
+                        float dy = button == 4 ? 1f : button == 5 ? -1f : 0f;
+                        ScrollWheel?.Invoke(new MacScrollEventArgs(pos, dx, dy, mods));
+                    }
                     break;
                 }
 
@@ -2185,6 +2425,9 @@ public sealed class X11Window :
             {
                 UpdatePressedButtonMask(ev.ButtonEvent.button, isPressed: false);
 
+                if (GetActiveModalChild() != null)
+                    break;
+
                 MacPointerButton macBtn = MapMouseButton(ev.ButtonEvent.button);
                 if (macBtn != MacPointerButton.None)
                 {
@@ -2200,6 +2443,9 @@ public sealed class X11Window :
 
             case X11Native.KeyPress:
             {
+                if (GetActiveModalChild() != null)
+                    break;
+
                 if (_xic != IntPtr.Zero)
                 {
                     try
@@ -2283,10 +2529,18 @@ public sealed class X11Window :
                     break;
                 }
 
-                if (keysym == 0)
-                    keysym = unchecked((ulong)X11Native.XLookupKeysym(ref keyEvent, 0).ToInt64());
+                ulong group0Keysym = X11KeyboardLayoutHelper.TryQueryGroup0Keysym(_display, keyEvent.keycode);
+                if (group0Keysym == 0UL)
+                    group0Keysym = unchecked((ulong)X11Native.XLookupKeysym(ref keyEvent, 0).ToInt64());
 
-                MacKey key = X11Native.MapKeySym(keysym);
+                if (keysym == 0UL)
+                    keysym = group0Keysym;
+
+                MacKey key = X11KeyboardLayoutHelper.ResolveShortcutKey(
+                    keyEvent.keycode,
+                    keysym,
+                    group0Keysym,
+                    mods);
                 var keyArgs = new MacKeyEventArgs(key, mods, isRepeat);
                 KeyDown?.Invoke(keyArgs);
 
@@ -2302,6 +2556,13 @@ public sealed class X11Window :
             case X11Native.KeyRelease:
             {
                 var keyEvent = ev.KeyEvent;
+                if (GetActiveModalChild() != null)
+                {
+                    _pressedKeyCodes.Remove(keyEvent.keycode);
+                    _pendingRepeatKeyCode = 0;
+                    break;
+                }
+
                 if (!_detectableAutoRepeatEnabled && X11Native.XPending(_display) > 0)
                 {
                     try
@@ -2324,23 +2585,34 @@ public sealed class X11Window :
                 }
 
                 _pressedKeyCodes.Remove(keyEvent.keycode);
-                ulong keysym = unchecked((ulong)X11Native.XLookupKeysym(ref keyEvent, 0).ToInt64());
-                MacKey key = X11Native.MapKeySym(keysym);
-                KeyUp?.Invoke(new MacKeyEventArgs(key, X11Native.MapModifiers(keyEvent.state), false));
+                MacKeyModifiers mods = X11Native.MapModifiers(keyEvent.state);
+                ulong activeKeysym = unchecked((ulong)X11Native.XLookupKeysym(ref keyEvent, 0).ToInt64());
+                ulong group0Keysym = X11KeyboardLayoutHelper.TryQueryGroup0Keysym(_display, keyEvent.keycode);
+                if (group0Keysym == 0UL)
+                    group0Keysym = activeKeysym;
+
+                MacKey key = X11KeyboardLayoutHelper.ResolveShortcutKey(
+                    keyEvent.keycode,
+                    activeKeysym,
+                    group0Keysym,
+                    mods);
+                KeyUp?.Invoke(new MacKeyEventArgs(key, mods, false));
                 break;
             }
 
+            case X11Native.GenericEvent:
+                HandleGenericEvent(ref ev);
+                break;
+
             case X11Native.SelectionRequest:
                 if (_xdndSelectionAtom != IntPtr.Zero && ev.SelectionRequestEvent.selection == _xdndSelectionAtom)
-                    HandleXdndSelectionRequest(ref ev.SelectionRequestEvent);
+                    RefuseXdndSelectionRequest(ref ev.SelectionRequestEvent);
                 else
                     _clipboard.HandleSelectionRequest(ref ev.SelectionRequestEvent);
                 break;
 
             case X11Native.SelectionClear:
-                if (_xdndSelectionAtom != IntPtr.Zero && ev.SelectionClearEvent.selection == _xdndSelectionAtom)
-                    HandleXdndSelectionClear();
-                else
+                if (_xdndSelectionAtom == IntPtr.Zero || ev.SelectionClearEvent.selection != _xdndSelectionAtom)
                     _clipboard.HandleSelectionClear(ref ev.SelectionClearEvent);
                 break;
 
@@ -2350,9 +2622,17 @@ public sealed class X11Window :
                 break;
 
             case X11Native.ClientMessage:
-                if (_wmDeleteWindowAtom != IntPtr.Zero && ev.ClientMessageEvent.ptr1 == _wmDeleteWindowAtom)
+            {
+                bool isWmProtocol = _wmProtocolsAtom == IntPtr.Zero ||
+                    ev.ClientMessageEvent.message_type == _wmProtocolsAtom;
+
+                if (isWmProtocol && _wmDeleteWindowAtom != IntPtr.Zero && ev.ClientMessageEvent.ptr1 == _wmDeleteWindowAtom)
                 {
                     RequestClose(MacWindowCloseReason.User);
+                }
+                else if (isWmProtocol && _netWmPingAtom != IntPtr.Zero && ev.ClientMessageEvent.ptr1 == _netWmPingAtom)
+                {
+                    HandleNetWmPing(ref ev);
                 }
                 else if (_xdndEnterAtom != IntPtr.Zero && ev.ClientMessageEvent.message_type == _xdndEnterAtom)
                 {
@@ -2371,8 +2651,11 @@ public sealed class X11Window :
                     HandleXdndLeave();
                 }
                 break;
+            }
 
             case X11Native.DestroyNotify:
+                _isShown = false;
+                UnregisterAsActiveModalChild();
                 if (!_isClosed)
                 {
                     _isClosed = true;
@@ -2386,6 +2669,496 @@ public sealed class X11Window :
                     DismissOwnedPopups();
                 }
                 break;
+
+            default:
+                if (_xrandrEventBase >= 0 &&
+                    (ev.type == _xrandrEventBase + X11Native.RRScreenChangeNotify ||
+                     ev.type == _xrandrEventBase + X11Native.RRNotify))
+                {
+                    HandleXRandRHotplugEvent(ref ev);
+                }
+                break;
+        }
+    }
+
+    private void HandleFocusIn()
+    {
+        _smoothScrollTracker.ResetValuatorHistory();
+        _demandsAttention = false;
+
+        if (_xic != IntPtr.Zero)
+        {
+            try { X11Native.XSetICFocus(_xic); } catch { }
+            ApplyXimSpotLocation();
+        }
+
+        RefreshXftResources(notifyDpiChanges: true, respectThrottle: false);
+        if (_windowState == MacWindowState.Minimized)
+        {
+            _windowState = MacWindowState.Normal;
+            if (!_isPlayingTransition)
+                ReplaceMinimizedSnapshot(null);
+        }
+
+        if (!_isActive)
+        {
+            _isActive = true;
+            ActivationChanged?.Invoke(true);
+            Invalidate();
+        }
+    }
+
+    private void InitializeXInput2()
+    {
+        if (!PlatformInfo.IsLinux || _display == IntPtr.Zero || _window == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (!X11Native.XQueryExtension(_display, "XInputExtension", out int opcode, out _, out _))
+                return;
+
+            int major = 2;
+            int minor = 2;
+            if (X11Native.XIQueryVersion(_display, ref major, ref minor) != 0)
+                return;
+
+            if (major < 2 || (major == 2 && minor < 2))
+                return;
+
+            int maskLen = Math.Max(4, X11Native.XIMaskLen(X11Native.XI_FocusIn));
+            byte[] maskBytes = new byte[maskLen];
+            X11Native.XISetMask(maskBytes, X11Native.XI_Motion);
+            X11Native.XISetMask(maskBytes, X11Native.XI_Enter);
+            X11Native.XISetMask(maskBytes, X11Native.XI_FocusIn);
+            X11Native.XISetMask(maskBytes, X11Native.XI_DeviceChanged);
+
+            IntPtr maskPtr = Marshal.AllocHGlobal(maskBytes.Length);
+            try
+            {
+                Marshal.Copy(maskBytes, 0, maskPtr, maskBytes.Length);
+                var evMask = new X11Native.XIEventMask
+                {
+                    deviceid = X11Native.XIAllMasterDevices,
+                    mask_len = maskBytes.Length,
+                    mask = maskPtr
+                };
+
+                if (X11Native.XISelectEvents(_display, _window, ref evMask, 1) == 0)
+                {
+                    _xiOpcode = opcode;
+                    _xinput2SmoothScrollActive = _smoothScrollTracker.TryDiscoverXInput2ScrollAxes(_display);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(maskPtr);
+            }
+        }
+        catch
+        {
+            _xiOpcode = 0;
+            _xinput2SmoothScrollActive = false;
+        }
+    }
+
+    private void HandleGenericEvent(ref X11Native.XEvent ev)
+    {
+        if (_disposed || _isClosed || _display == IntPtr.Zero)
+            return;
+
+        X11Native.XGenericEventCookie cookie = ev.GenericEventCookie;
+        if (_xiOpcode <= 0 || cookie.extension != _xiOpcode)
+            return;
+
+        bool ownsCookieData = false;
+        if (cookie.data == IntPtr.Zero)
+        {
+            try
+            {
+                if (!X11Native.XGetEventData(_display, ref cookie))
+                    return;
+                ownsCookieData = true;
+            }
+            catch
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            if (cookie.data == IntPtr.Zero)
+                return;
+
+            switch (cookie.evtype)
+            {
+                case X11Native.XI_Motion:
+                    HandleXiMotionEvent(cookie.data);
+                    break;
+
+                case X11Native.XI_Enter:
+                    HandleXiEnterEvent(cookie.data);
+                    break;
+
+                case X11Native.XI_FocusIn:
+                    HandleXiFocusInEvent(cookie.data);
+                    break;
+
+                case X11Native.XI_DeviceChanged:
+                    HandleXiDeviceChangedEvent(cookie.data);
+                    break;
+            }
+        }
+        catch
+        {
+            // Ignore malformed or unsupported XInput2 generic event payloads.
+        }
+        finally
+        {
+            if (ownsCookieData)
+            {
+                try { X11Native.XFreeEventData(_display, ref cookie); } catch { }
+            }
+        }
+    }
+
+    private void HandleXiMotionEvent(IntPtr cookieData)
+    {
+        X11Native.XIDeviceEvent devEv = Marshal.PtrToStructure<X11Native.XIDeviceEvent>(cookieData);
+        if (devEv.xevent != IntPtr.Zero && devEv.xevent != _window)
+            return;
+
+        if (GetActiveModalChild() != null)
+            return;
+
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        var pos = new MacPoint((float)(devEv.event_x / scale), (float)(devEv.event_y / scale));
+        MacKeyModifiers mods = X11Native.MapModifiers(unchecked((uint)devEv.mods.effective));
+
+        float totalScrollX = 0f;
+        float totalScrollY = 0f;
+        bool isPrecisionTouchpad = false;
+        bool hasScrollDelta = false;
+
+        if (_xinput2SmoothScrollActive &&
+            devEv.valuators.mask != IntPtr.Zero &&
+            devEv.valuators.values != IntPtr.Zero &&
+            devEv.valuators.mask_len > 0)
+        {
+            int maxBits = Math.Min(devEv.valuators.mask_len * 8, 256);
+            int valueIndex = 0;
+            for (int valuatorNumber = 0; valuatorNumber < maxBits; valuatorNumber++)
+            {
+                if (!X11Native.XIMaskIsSet(devEv.valuators.mask, devEv.valuators.mask_len, valuatorNumber))
+                    continue;
+
+                long rawBits = Marshal.ReadInt64(devEv.valuators.values, valueIndex * sizeof(double));
+                valueIndex++;
+                double rawValue = BitConverter.Int64BitsToDouble(rawBits);
+
+                int trackerDeviceId = _smoothScrollTracker.HasRegisteredValuator(devEv.sourceid, valuatorNumber)
+                    ? devEv.sourceid
+                    : devEv.deviceid;
+
+                var (dx, dy, precision, hasDelta) = _smoothScrollTracker.ProcessValuatorSample(
+                    trackerDeviceId,
+                    valuatorNumber,
+                    rawValue);
+
+                if (hasDelta)
+                {
+                    totalScrollX += dx;
+                    totalScrollY += dy;
+                    isPrecisionTouchpad |= precision;
+                    hasScrollDelta = true;
+                }
+            }
+        }
+
+        if (hasScrollDelta)
+        {
+            ScrollWheel?.Invoke(new MacScrollEventArgs(
+                pos,
+                totalScrollX,
+                totalScrollY,
+                mods,
+                isPrecisionTouchpad));
+        }
+
+        bool pointerMoved = !_hasLastPointerPos ||
+            Math.Abs(pos.X - _lastPointerPosDip.X) > 0.001f ||
+            Math.Abs(pos.Y - _lastPointerPosDip.Y) > 0.001f;
+
+        if (!hasScrollDelta || pointerMoved)
+        {
+            _lastPointerPosDip = pos;
+            _hasLastPointerPos = true;
+            uint liveButtonMask = ExtractXiButtonMask(devEv.buttons);
+            uint effectiveButtonMask = liveButtonMask != 0u ? liveButtonMask : _pressedButtonMask;
+            MacPointerButton activeButton = ResolvePointerButtonFromMask(effectiveButtonMask);
+            PointerMoved?.Invoke(new MacPointerEventArgs(pos, activeButton, mods));
+        }
+    }
+
+    private void HandleXiEnterEvent(IntPtr cookieData)
+    {
+        X11Native.XIEnterEvent enterEv = Marshal.PtrToStructure<X11Native.XIEnterEvent>(cookieData);
+        if (enterEv.xevent != IntPtr.Zero && enterEv.xevent != _window)
+            return;
+
+        _smoothScrollTracker.ResetValuatorHistory();
+    }
+
+    private void HandleXiFocusInEvent(IntPtr cookieData)
+    {
+        X11Native.XIEnterEvent focusEv = Marshal.PtrToStructure<X11Native.XIEnterEvent>(cookieData);
+        if (focusEv.xevent != IntPtr.Zero && focusEv.xevent != _window)
+            return;
+
+        HandleFocusIn();
+    }
+
+    private void HandleXiDeviceChangedEvent(IntPtr cookieData)
+    {
+        X11Native.XIDeviceChangedEvent changedEv = Marshal.PtrToStructure<X11Native.XIDeviceChangedEvent>(cookieData);
+        _smoothScrollTracker.ResetValuatorHistory();
+
+        if (changedEv.reason == X11Native.XIDeviceChange && PlatformInfo.IsLinux && _display != IntPtr.Zero)
+        {
+            try
+            {
+                _xinput2SmoothScrollActive = _smoothScrollTracker.TryDiscoverXInput2ScrollAxes(_display);
+            }
+            catch
+            {
+                // Preserve existing tracker state if re-discovery fails transiently.
+            }
+        }
+    }
+
+    private static uint ExtractXiButtonMask(X11Native.XIButtonState buttons)
+    {
+        if (buttons.mask == IntPtr.Zero || buttons.mask_len <= 0)
+            return 0u;
+
+        uint mask = 0u;
+        if (X11Native.XIMaskIsSet(buttons.mask, buttons.mask_len, 1))
+            mask |= X11Native.Button1Mask;
+        if (X11Native.XIMaskIsSet(buttons.mask, buttons.mask_len, 2))
+            mask |= X11Native.Button2Mask;
+        if (X11Native.XIMaskIsSet(buttons.mask, buttons.mask_len, 3))
+            mask |= X11Native.Button3Mask;
+        return mask;
+    }
+
+    private void HandleNetWmPing(ref X11Native.XEvent ev)
+    {
+        if (_disposed || _display == IntPtr.Zero || _rootWindow == IntPtr.Zero)
+            return;
+
+        try
+        {
+            X11Native.XEvent reply = ev;
+            reply.ClientMessageEvent.window = _rootWindow;
+            X11Native.XSendEvent(
+                _display,
+                _rootWindow,
+                false,
+                new IntPtr(X11Native.SubstructureRedirectMask | X11Native.SubstructureNotifyMask),
+                ref reply);
+            X11Native.XFlush(_display);
+        }
+        catch
+        {
+            // Ignore non-fatal _NET_WM_PING echo failures on disconnected displays.
+        }
+    }
+
+    private void InitializeXRandRHotplug()
+    {
+        if (!PlatformInfo.IsLinux || _display == IntPtr.Zero || _window == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (!X11Native.XRRQueryExtension(_display, out int eventBase, out _))
+                return;
+
+            _xrandrEventBase = eventBase;
+            X11Native.XRRSelectInput(_display, _window, X11Native.RRScreenChangeNotifyMask);
+        }
+        catch
+        {
+            _xrandrEventBase = -1;
+        }
+    }
+
+    private void HandleXRandRHotplugEvent(ref X11Native.XEvent ev)
+    {
+        if (_disposed || _isClosed || !PlatformInfo.IsLinux || _display == IntPtr.Zero)
+            return;
+
+        try
+        {
+            X11Native.XRRUpdateConfiguration(ref ev);
+        }
+        catch
+        {
+            // Ignore if XRRUpdateConfiguration is unavailable on legacy libXrandr.
+        }
+
+        RefreshXftResources(notifyDpiChanges: true, respectThrottle: false);
+
+        try
+        {
+            int refreshedHz = X11Native.QueryDisplayRefreshRate(_display);
+            if (refreshedHz >= 24 && refreshedHz <= 1000 && refreshedHz != _detectedDisplayHz)
+            {
+                _detectedDisplayHz = refreshedHz;
+                ApplyFrameRatePolicy(_frameRateMode, _configuredTargetFps);
+            }
+        }
+        catch
+        {
+            // Preserve previous display refresh rate on query failure.
+        }
+
+        Invalidate();
+    }
+
+    internal static bool HasActiveModalChild(IntPtr ownerHandle)
+    {
+        if (ownerHandle == IntPtr.Zero)
+            return false;
+
+        lock (s_modalChildrenLock)
+        {
+            return s_activeModalChildByOwner.TryGetValue(ownerHandle, out X11Window? child) &&
+                   !child._disposed &&
+                   !child._isClosed &&
+                   child._isShown;
+        }
+    }
+
+    private void RegisterAsActiveModalChildIfNeeded()
+    {
+        if (!_windowOptions.IsModal ||
+            _windowOptions.OwnerHandle == IntPtr.Zero ||
+            _windowOptions.OwnerHandle == _window ||
+            _disposed ||
+            _isClosed ||
+            !_isShown)
+        {
+            return;
+        }
+
+        IntPtr ownerHandle = _windowOptions.OwnerHandle;
+        lock (s_modalChildrenLock)
+        {
+            if (!s_modalChildStackByOwner.TryGetValue(ownerHandle, out List<X11Window>? stack))
+            {
+                stack = new List<X11Window>(2);
+                s_modalChildStackByOwner[ownerHandle] = stack;
+            }
+
+            stack.Remove(this);
+            stack.Add(this);
+            s_activeModalChildByOwner[ownerHandle] = this;
+        }
+    }
+
+    private void UnregisterAsActiveModalChild()
+    {
+        IntPtr ownerHandle = _windowOptions.OwnerHandle;
+        if (!_windowOptions.IsModal || ownerHandle == IntPtr.Zero)
+            return;
+
+        lock (s_modalChildrenLock)
+        {
+            if (s_modalChildStackByOwner.TryGetValue(ownerHandle, out List<X11Window>? stack))
+            {
+                stack.Remove(this);
+                while (stack.Count > 0)
+                {
+                    X11Window top = stack[stack.Count - 1];
+                    if (top._disposed || top._isClosed || !top._isShown)
+                        stack.RemoveAt(stack.Count - 1);
+                    else
+                        break;
+                }
+
+                if (stack.Count > 0)
+                {
+                    s_activeModalChildByOwner[ownerHandle] = stack[stack.Count - 1];
+                }
+                else
+                {
+                    s_modalChildStackByOwner.Remove(ownerHandle);
+                    s_activeModalChildByOwner.Remove(ownerHandle);
+                }
+            }
+            else if (s_activeModalChildByOwner.TryGetValue(ownerHandle, out X11Window? current) && ReferenceEquals(current, this))
+            {
+                s_activeModalChildByOwner.Remove(ownerHandle);
+            }
+        }
+    }
+
+    private X11Window? GetActiveModalChild()
+    {
+        IntPtr handle = _window;
+        if (handle == IntPtr.Zero)
+            return null;
+
+        lock (s_modalChildrenLock)
+        {
+            X11Window? active = null;
+            IntPtr cursor = handle;
+            for (int depth = 0; depth < 16; depth++)
+            {
+                if (!s_activeModalChildByOwner.TryGetValue(cursor, out X11Window? child))
+                    break;
+
+                if (child._disposed || child._isClosed || !child._isShown)
+                {
+                    s_activeModalChildByOwner.Remove(cursor);
+                    if (s_modalChildStackByOwner.TryGetValue(cursor, out List<X11Window>? stack))
+                    {
+                        stack.Remove(child);
+                        while (stack.Count > 0)
+                        {
+                            X11Window top = stack[stack.Count - 1];
+                            if (top._disposed || top._isClosed || !top._isShown)
+                                stack.RemoveAt(stack.Count - 1);
+                            else
+                                break;
+                        }
+
+                        if (stack.Count > 0)
+                        {
+                            child = stack[stack.Count - 1];
+                            s_activeModalChildByOwner[cursor] = child;
+                        }
+                        else
+                        {
+                            s_modalChildStackByOwner.Remove(cursor);
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                active = child;
+                if (child._window == IntPtr.Zero || child._window == cursor)
+                    break;
+                cursor = child._window;
+            }
+
+            return active;
         }
     }
 
@@ -2450,6 +3223,8 @@ public sealed class X11Window :
             return;
 
         _disposed = true;
+        _isShown = false;
+        UnregisterAsActiveModalChild();
         try
         {
             try { DisposeOwnedPopups(); } catch { }
@@ -2467,20 +3242,6 @@ public sealed class X11Window :
     private void DisposeNativeResources()
     {
         try { _clipboard?.ReleaseSelectionIfOwned(); } catch { }
-
-        if (_ownsXdndSelection && _xdndSelectionAtom != IntPtr.Zero && _display != IntPtr.Zero)
-        {
-            try
-            {
-                X11Native.XSetSelectionOwner(_display, _xdndSelectionAtom, IntPtr.Zero, new IntPtr(X11Native.CurrentTime));
-            }
-            catch
-            {
-                // Ignore Xdnd selection release failures during teardown.
-            }
-            _ownsXdndSelection = false;
-            _outboundXdndData = null;
-        }
 
         if (_xic != IntPtr.Zero)
         {
@@ -2512,23 +3273,7 @@ public sealed class X11Window :
             _window = IntPtr.Zero;
         }
 
-        if (_cursorCache != null)
-        {
-            if (_display != IntPtr.Zero)
-            {
-                foreach (IntPtr cachedCursor in _cursorCache.Values)
-                {
-                    if (cachedCursor != IntPtr.Zero)
-                    {
-                        try { X11Native.XFreeCursor(_display, cachedCursor); } catch { }
-                    }
-                }
-            }
-
-            _cursorCache.Clear();
-            _cursorCache = null;
-        }
-        _hasActiveCursor = false;
+        FreeCursorCache();
 
         if (_colormap != IntPtr.Zero)
         {
@@ -2766,13 +3511,51 @@ public sealed class X11Window :
 
     private void ApplySizeHints()
     {
+        float scale = _dpiScale > 0f ? _dpiScale : 1f;
+        int minW;
+        int minH;
+        int maxW;
+        int maxH;
+        long flags;
+
+        if (!_windowOptions.Resizable)
+        {
+            minW = Math.Max(1, _pixelWidth);
+            minH = Math.Max(1, _pixelHeight);
+            maxW = minW;
+            maxH = minH;
+            flags = X11Native.PMinSize | X11Native.PMaxSize;
+        }
+        else
+        {
+            minW = Math.Max(160, (int)Math.Round(_windowOptions.MinWidth * scale));
+            minH = Math.Max(120, (int)Math.Round(_windowOptions.MinHeight * scale));
+            flags = X11Native.PMinSize;
+
+            if (_maxWidth > 0 || _maxHeight > 0)
+            {
+                flags |= X11Native.PMaxSize;
+                maxW = _maxWidth > 0
+                    ? Math.Max(minW, (int)Math.Round(_maxWidth * scale))
+                    : UnconstrainedMaxHintDimension;
+                maxH = _maxHeight > 0
+                    ? Math.Max(minH, (int)Math.Round(_maxHeight * scale))
+                    : UnconstrainedMaxHintDimension;
+            }
+            else
+            {
+                maxW = _pixelWidth;
+                maxH = _pixelHeight;
+            }
+        }
+
         var hints = new X11Native.XSizeHints
         {
-            flags = new IntPtr(_windowOptions.Resizable ? X11Native.PMinSize : (X11Native.PMinSize | X11Native.PMaxSize)),
-            min_width = Math.Max(160, (int)Math.Round(_windowOptions.MinWidth * _dpiScale)),
-            min_height = Math.Max(120, (int)Math.Round(_windowOptions.MinHeight * _dpiScale)),
-            max_width = _pixelWidth,
-            max_height = _pixelHeight
+            flags = new IntPtr(flags),
+            min_width = minW,
+            min_height = minH,
+            max_width = maxW,
+            max_height = maxH
         };
 
         X11Native.XSetWMNormalHints(_display, _window, ref hints);
@@ -3337,6 +4120,18 @@ public sealed class X11Window :
             if (!_disposed && _window != IntPtr.Zero && _display != IntPtr.Zero && PlatformInfo.IsLinux)
             {
                 try { ApplySizeHints(); } catch { }
+
+                int nextCursorPixelSize = X11CursorThemeHelper.ComputeCursorPixelSize(_dpiScale);
+                if (_cachedCursorPixelSize != nextCursorPixelSize)
+                {
+                    bool hadActiveCursor = _hasActiveCursor;
+                    MacCursorType previousCursor = _activeCursorType;
+                    FreeCursorCache();
+                    if (hadActiveCursor)
+                    {
+                        try { SetCursor(previousCursor); } catch { }
+                    }
+                }
             }
             UpdateImeSpotCoordinates();
             ApplyXimSpotLocation();
@@ -3614,19 +4409,60 @@ public sealed class X11Window :
         }
     }
 
+    private static void EnsureX11LocaleInitialized()
+    {
+        if (!PlatformInfo.IsLinux || s_localeInitialized)
+            return;
+
+        lock (s_localeInitLock)
+        {
+            if (s_localeInitialized)
+                return;
+
+            try
+            {
+                X11Native.setlocale(X11Native.LC_CTYPE, string.Empty);
+            }
+            catch
+            {
+                // Ignore setlocale failures on minimal environments.
+            }
+
+            try
+            {
+                IntPtr modifiers = X11Native.XSetLocaleModifiers(string.Empty);
+                if (modifiers == IntPtr.Zero)
+                    X11Native.XSetLocaleModifiers("@im=none");
+            }
+            catch
+            {
+                // Ignore XSetLocaleModifiers failures on headless/minimal X11 environments.
+            }
+
+            s_localeInitialized = true;
+        }
+    }
+
     private void InitializeXim()
     {
         try
         {
-            X11Native.XSetLocaleModifiers(string.Empty);
+            EnsureX11LocaleInitialized();
             _xim = X11Native.XOpenIM(_display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             if (_xim == IntPtr.Zero)
-                return;
+            {
+                // Fallback when XMODIFIERS points to a non-running IM daemon so compose still works.
+                try { X11Native.XSetLocaleModifiers("@im=none"); } catch { }
+                _xim = X11Native.XOpenIM(_display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (_xim == IntPtr.Zero)
+                    return;
+            }
 
             _xic = TryCreatePreeditPositionXic();
             if (_xic != IntPtr.Zero)
             {
                 _ximUsesPreeditPosition = true;
+                ApplyXicFilterEventMask();
                 return;
             }
 
@@ -3651,7 +4487,10 @@ public sealed class X11Window :
             {
                 X11Native.XCloseIM(_xim);
                 _xim = IntPtr.Zero;
+                return;
             }
+
+            ApplyXicFilterEventMask();
         }
         catch
         {
@@ -3666,9 +4505,31 @@ public sealed class X11Window :
         }
     }
 
+    private void ApplyXicFilterEventMask()
+    {
+        if (_xic == IntPtr.Zero || _display == IntPtr.Zero || _window == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (X11Native.XGetICValues(_xic, X11Native.XNFilterEvents, out IntPtr filterEvents, IntPtr.Zero) == IntPtr.Zero &&
+                filterEvents != IntPtr.Zero)
+            {
+                long combinedMask = BaseWindowEventMask | filterEvents.ToInt64();
+                X11Native.XSelectInput(_display, _window, new IntPtr(combinedMask));
+            }
+        }
+        catch
+        {
+            // Ignore XGetICValues / XSelectInput failures on minimal XIM implementations.
+        }
+    }
+
     private IntPtr TryCreatePreeditPositionXic()
     {
         IntPtr spotPtr = IntPtr.Zero;
+        IntPtr spotKeyPtr = IntPtr.Zero;
+        IntPtr fontSetKeyPtr = IntPtr.Zero;
         IntPtr preeditAttr = IntPtr.Zero;
 
         try
@@ -3679,19 +4540,24 @@ public sealed class X11Window :
             spotPtr = Marshal.AllocHGlobal(Marshal.SizeOf<X11Native.XPoint>());
             Marshal.StructureToPtr<X11Native.XPoint>(initialSpot, spotPtr, false);
 
-            preeditAttr = _ximFontSet != IntPtr.Zero
-                ? X11Native.XVaCreateNestedList(
-                    0,
-                    X11Native.XNSpotLocation,
+            spotKeyPtr = Marshal.StringToHGlobalAnsi(X11Native.XNSpotLocation);
+            if (_ximFontSet != IntPtr.Zero)
+            {
+                fontSetKeyPtr = Marshal.StringToHGlobalAnsi(X11Native.XNFontSet);
+                preeditAttr = X11Native.XVaCreateNestedList(
+                    spotKeyPtr,
                     spotPtr,
-                    X11Native.XNFontSet,
+                    fontSetKeyPtr,
                     _ximFontSet,
-                    IntPtr.Zero)
-                : X11Native.XVaCreateNestedList(
-                    0,
-                    X11Native.XNSpotLocation,
+                    IntPtr.Zero);
+            }
+            else
+            {
+                preeditAttr = X11Native.XVaCreateNestedList(
+                    spotKeyPtr,
                     spotPtr,
                     IntPtr.Zero);
+            }
 
             if (preeditAttr == IntPtr.Zero)
                 return IntPtr.Zero;
@@ -3718,6 +4584,12 @@ public sealed class X11Window :
             {
                 try { X11Native.XFree(preeditAttr); } catch { }
             }
+
+            if (fontSetKeyPtr != IntPtr.Zero)
+                Marshal.FreeHGlobal(fontSetKeyPtr);
+
+            if (spotKeyPtr != IntPtr.Zero)
+                Marshal.FreeHGlobal(spotKeyPtr);
 
             if (spotPtr != IntPtr.Zero)
                 Marshal.FreeHGlobal(spotPtr);
@@ -3783,15 +4655,16 @@ public sealed class X11Window :
             return;
 
         IntPtr spotPtr = IntPtr.Zero;
+        IntPtr spotKeyPtr = IntPtr.Zero;
         IntPtr preeditAttr = IntPtr.Zero;
         try
         {
             spotPtr = Marshal.AllocHGlobal(Marshal.SizeOf<X11Native.XPoint>());
             Marshal.StructureToPtr<X11Native.XPoint>(spot, spotPtr, false);
 
+            spotKeyPtr = Marshal.StringToHGlobalAnsi(X11Native.XNSpotLocation);
             preeditAttr = X11Native.XVaCreateNestedList(
-                0,
-                X11Native.XNSpotLocation,
+                spotKeyPtr,
                 spotPtr,
                 IntPtr.Zero);
 
@@ -3817,6 +4690,9 @@ public sealed class X11Window :
             {
                 try { X11Native.XFree(preeditAttr); } catch { }
             }
+
+            if (spotKeyPtr != IntPtr.Zero)
+                Marshal.FreeHGlobal(spotKeyPtr);
 
             if (spotPtr != IntPtr.Zero)
                 Marshal.FreeHGlobal(spotPtr);
@@ -4257,7 +5133,6 @@ public sealed class X11Window :
             _isClosed ||
             !PlatformInfo.IsLinux ||
             _window == IntPtr.Zero ||
-            _xdndSelectionAtom == IntPtr.Zero ||
             data == null ||
             data.IsEmpty ||
             allowedEffects == MacDragDropEffects.None)
@@ -4265,95 +5140,17 @@ public sealed class X11Window :
             return MacDragDropEffects.None;
         }
 
-        try
-        {
-            _outboundXdndData = data.Clone();
-            PublishOutboundXdndTypeList(_outboundXdndData);
+        DismissOwnedPopups();
+        _pressedButtonMask = 0;
 
-            X11Native.XSetSelectionOwner(
-                _display,
-                _xdndSelectionAtom,
-                _window,
-                new IntPtr(X11Native.CurrentTime));
-            X11Native.XFlush(_display);
-
-            _ownsXdndSelection = X11Native.XGetSelectionOwner(_display, _xdndSelectionAtom) == _window;
-            if (!_ownsXdndSelection)
-            {
-                _outboundXdndData = null;
-                return MacDragDropEffects.None;
-            }
-
-            if ((allowedEffects & MacDragDropEffects.Copy) != 0)
-                return MacDragDropEffects.Copy;
-            if ((allowedEffects & MacDragDropEffects.Move) != 0)
-                return MacDragDropEffects.Move;
-            if ((allowedEffects & MacDragDropEffects.Link) != 0)
-                return MacDragDropEffects.Link;
-            return MacDragDropEffects.None;
-        }
-        catch
-        {
-            _ownsXdndSelection = false;
-            _outboundXdndData = null;
-            return MacDragDropEffects.None;
-        }
+        return _xdndManager.StartOutboundDrag(_display, _window, data, allowedEffects);
     }
 
-    private void PublishOutboundXdndTypeList(MacDataObject data)
+    private void RefuseXdndSelectionRequest(ref X11Native.XSelectionRequestEvent request)
     {
-        if (_xdndTypeListAtom == IntPtr.Zero || _window == IntPtr.Zero)
+        if (request.requestor == IntPtr.Zero || _display == IntPtr.Zero)
             return;
 
-        IntPtr[] targets = CollectOutboundXdndTargets(data);
-        if (targets.Length == 0)
-        {
-            X11Native.XDeleteProperty(_display, _window, _xdndTypeListAtom);
-            return;
-        }
-
-        IntPtr mem = Marshal.AllocHGlobal(targets.Length * IntPtr.Size);
-        try
-        {
-            Marshal.Copy(targets, 0, mem, targets.Length);
-            X11Native.XChangeProperty(
-                _display,
-                _window,
-                _xdndTypeListAtom,
-                new IntPtr(X11Native.XA_ATOM),
-                32,
-                X11Native.PropModeReplace,
-                mem,
-                targets.Length);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(mem);
-        }
-    }
-
-    private IntPtr[] CollectOutboundXdndTargets(MacDataObject data)
-    {
-        var atoms = new List<IntPtr>(6);
-        bool hasFiles = data.Files != null && data.Files.Count > 0;
-        bool hasText = !string.IsNullOrEmpty(data.Text);
-
-        if (hasFiles && _textUriListAtom != IntPtr.Zero)
-            atoms.Add(_textUriListAtom);
-
-        if (hasText || hasFiles)
-        {
-            if (_textPlainUtf8Atom != IntPtr.Zero) atoms.Add(_textPlainUtf8Atom);
-            if (_utf8StringAtom != IntPtr.Zero) atoms.Add(_utf8StringAtom);
-            if (_textPlainAtom != IntPtr.Zero) atoms.Add(_textPlainAtom);
-            if (_stringAtom != IntPtr.Zero) atoms.Add(_stringAtom);
-        }
-
-        return atoms.ToArray();
-    }
-
-    private void HandleXdndSelectionRequest(ref X11Native.XSelectionRequestEvent request)
-    {
         var notify = new X11Native.XEvent();
         notify.SelectionEvent = new X11Native.XSelectionEvent
         {
@@ -4368,147 +5165,13 @@ public sealed class X11Window :
 
         try
         {
-            MacDataObject? data = _outboundXdndData;
-            IntPtr targetProperty = request.property != IntPtr.Zero ? request.property : request.target;
-
-            if (_ownsXdndSelection &&
-                data != null &&
-                request.requestor != IntPtr.Zero &&
-                targetProperty != IntPtr.Zero)
-            {
-                if (_targetsAtom != IntPtr.Zero && request.target == _targetsAtom)
-                {
-                    IntPtr[] targets = CollectOutboundXdndTargets(data);
-                    if (targets.Length > 0)
-                    {
-                        var withTargets = new IntPtr[targets.Length + 1];
-                        withTargets[0] = _targetsAtom;
-                        Array.Copy(targets, 0, withTargets, 1, targets.Length);
-
-                        IntPtr mem = Marshal.AllocHGlobal(withTargets.Length * IntPtr.Size);
-                        try
-                        {
-                            Marshal.Copy(withTargets, 0, mem, withTargets.Length);
-                            X11Native.XChangeProperty(
-                                _display,
-                                request.requestor,
-                                targetProperty,
-                                new IntPtr(X11Native.XA_ATOM),
-                                32,
-                                X11Native.PropModeReplace,
-                                mem,
-                                withTargets.Length);
-                            notify.SelectionEvent.property = targetProperty;
-                        }
-                        finally
-                        {
-                            Marshal.FreeHGlobal(mem);
-                        }
-                    }
-                }
-                else if (_textUriListAtom != IntPtr.Zero && request.target == _textUriListAtom &&
-                         data.Files != null && data.Files.Count > 0)
-                {
-                    var sb = new StringBuilder();
-                    for (int i = 0; i < data.Files.Count; i++)
-                    {
-                        string path = data.Files[i];
-                        if (string.IsNullOrWhiteSpace(path))
-                            continue;
-
-                        try
-                        {
-                            string uri = path.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
-                                ? path
-                                : new Uri(path).AbsoluteUri;
-                            sb.Append(uri).Append("\r\n");
-                        }
-                        catch
-                        {
-                            // Skip malformed file paths.
-                        }
-                    }
-
-                    byte[] bytes = Encoding.UTF8.GetBytes(sb.ToString());
-                    if (WriteSelectionBytes(request.requestor, targetProperty, request.target, bytes))
-                        notify.SelectionEvent.property = targetProperty;
-                }
-                else if (request.target == _textPlainUtf8Atom ||
-                         request.target == _utf8StringAtom ||
-                         request.target == _textPlainAtom ||
-                         request.target == _stringAtom)
-                {
-                    string? text = data.Text;
-                    if (string.IsNullOrEmpty(text) && data.Files != null && data.Files.Count > 0)
-                        text = string.Join("\n", data.Files);
-
-                    if (text != null)
-                    {
-                        byte[] bytes = request.target == _stringAtom
-                            ? Encoding.ASCII.GetBytes(text)
-                            : Encoding.UTF8.GetBytes(text);
-                        if (WriteSelectionBytes(request.requestor, targetProperty, request.target, bytes))
-                            notify.SelectionEvent.property = targetProperty;
-                    }
-                }
-            }
+            X11Native.XSendEvent(_display, request.requestor, false, IntPtr.Zero, ref notify);
+            X11Native.XFlush(_display);
         }
         catch
         {
-            notify.SelectionEvent.property = IntPtr.Zero;
+            // Ignore disconnected requestor windows.
         }
-
-        if (request.requestor != IntPtr.Zero)
-        {
-            try
-            {
-                X11Native.XSendEvent(_display, request.requestor, false, IntPtr.Zero, ref notify);
-                X11Native.XFlush(_display);
-            }
-            catch
-            {
-                // Ignore disconnected requestor windows.
-            }
-        }
-    }
-
-    private bool WriteSelectionBytes(IntPtr requestor, IntPtr property, IntPtr typeAtom, byte[] bytes)
-    {
-        IntPtr mem = IntPtr.Zero;
-        try
-        {
-            if (bytes.Length > 0)
-            {
-                mem = Marshal.AllocHGlobal(bytes.Length);
-                Marshal.Copy(bytes, 0, mem, bytes.Length);
-            }
-
-            X11Native.XChangeProperty(
-                _display,
-                requestor,
-                property,
-                typeAtom,
-                8,
-                X11Native.PropModeReplace,
-                mem,
-                bytes.Length);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-        finally
-        {
-            if (mem != IntPtr.Zero)
-                Marshal.FreeHGlobal(mem);
-        }
-    }
-
-    private void HandleXdndSelectionClear()
-    {
-        _ownsXdndSelection = false;
-        _outboundXdndData = null;
     }
 
     private void HandleXdndEnter(ref X11Native.XClientMessageEvent msg)
@@ -4780,18 +5443,33 @@ public sealed class X11Window :
 
         if (selectionEvent.property != IntPtr.Zero)
         {
-            string? payload = ReadUtf8WindowProperty(selectionEvent.property, deleteProperty: true);
-            if (!string.IsNullOrEmpty(payload))
+            byte[]? rawBytes = X11XdndManager.ReadSelectionPropertyWithIncr(
+                _display,
+                _window,
+                selectionEvent.property,
+                _incrAtom,
+                X11XdndManager.DefaultMaxIncrBytes);
+
+            if (rawBytes != null && rawBytes.Length > 0)
             {
                 if (_textUriListAtom != IntPtr.Zero && targetAtom == _textUriListAtom)
                 {
+                    string payload = Encoding.UTF8.GetString(rawBytes);
                     droppedFiles = LinuxFileDialogProvider.DecodeFileUriList(payload);
                     if (droppedFiles.Count > 0)
                         dataObj.Files = droppedFiles;
                 }
                 else
                 {
-                    dataObj.Text = payload;
+                    string? mime = X11Native.TryGetAtomName(_display, targetAtom);
+                    if (!string.IsNullOrWhiteSpace(mime))
+                    {
+                        X11XdndManager.PopulateInboundPayload(dataObj, mime, rawBytes);
+                    }
+                    else
+                    {
+                        dataObj.Text = Encoding.UTF8.GetString(rawBytes);
+                    }
                 }
             }
         }
@@ -4958,52 +5636,6 @@ public sealed class X11Window :
         }
 
         return MacKeyModifiers.None;
-    }
-
-    private string? ReadUtf8WindowProperty(IntPtr property, bool deleteProperty)
-    {
-        try
-        {
-            int status = X11Native.XGetWindowProperty(
-                _display,
-                _window,
-                property,
-                IntPtr.Zero,
-                new IntPtr(1024 * 1024),
-                deleteProperty,
-                IntPtr.Zero,
-                out _,
-                out int actualFormat,
-                out IntPtr nitems,
-                out _,
-                out IntPtr propData);
-
-            if (status != 0 || propData == IntPtr.Zero)
-                return null;
-
-            try
-            {
-                if (actualFormat != 8)
-                    return null;
-
-                long itemCount = nitems.ToInt64();
-                if (itemCount <= 0)
-                    return string.Empty;
-
-                int byteLength = (int)Math.Min(int.MaxValue, itemCount);
-                byte[] buffer = new byte[byteLength];
-                Marshal.Copy(propData, buffer, 0, byteLength);
-                return Encoding.UTF8.GetString(buffer, 0, byteLength);
-            }
-            finally
-            {
-                X11Native.XFree(propData);
-            }
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     private static uint[] PackPremultipliedBgraToNetWmIcon(byte[] bgraPixels, int width, int height)

@@ -14,7 +14,8 @@ namespace MacUI.Sharp.Linux;
 /// <see cref="IOsPopupWindow"/> for menus, dropdowns, and tooltips rendered outside the owner window's bounds.
 /// Software-rasterizes Skia premultiplied BGRA via <c>XCreateImage</c>/<c>XPutImage</c> with
 /// <see cref="SKPixelGeometry.Unknown"/> and <see cref="SkiaFontCache.SuppressLcdSubpixel"/> to keep
-/// translucent rounded edges free of subpixel color fringing.
+/// translucent rounded edges free of subpixel color fringing. Supports opt-in asynchronous X11 pointer
+/// grabbing for click-outside dismissal, <c>XShape</c> non-rectangular input/bounding regions, and HiDPI cursors.
 /// </summary>
 internal sealed class X11OsPopupWindow : IOsPopupWindow
 {
@@ -25,6 +26,7 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
     private static readonly object s_popupsLock = new();
     private static readonly Dictionary<IntPtr, X11OsPopupWindow> s_activePopups = new();
+    private static volatile bool s_xshapeUnavailable;
 
     private readonly int _uiThreadId;
     private readonly object _renderSync = new();
@@ -45,6 +47,7 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
     private MacRect _boundsRelativeToOwner;
     private int _pixelWidth;
     private int _pixelHeight;
+    private float _dpiScale = 1f;
     private IntPtr _nativePixelBuffer;
     private int _nativeBufferCapacity;
     private IntPtr _cachedXImage;
@@ -53,6 +56,13 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
     private volatile bool _isVisible;
     private volatile bool _needsRender;
     private volatile bool _isRendering;
+    private volatile bool _hasPointerGrab;
+    private bool _xshapeChecked;
+    private bool _xshapeSupported;
+    private IntPtr _activeCursorHandle;
+    private MacCursorType _activeCursorType;
+    private float _activeCursorDpiScale;
+    private bool _hasActiveCursor;
     private int _renderQueued;
     private int _nativeUseDepth;
     private bool _nativeResourcesDisposed;
@@ -189,6 +199,18 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
     /// <inheritdoc />
     public bool IsVisible => _isVisible && !_disposed && _popupWindow != IntPtr.Zero;
+
+    /// <summary>
+    /// Gets or sets whether <see cref="Show"/> automatically acquires an asynchronous X11 pointer grab
+    /// so clicks outside the popup window automatically dismiss it. Defaults to <see langword="false"/>
+    /// for non-activating tooltips; set to <see langword="true"/> for context menus and dropdown popups.
+    /// </summary>
+    public bool GrabPointerOnShow { get; set; }
+
+    /// <summary>
+    /// Gets a value indicating whether this popup currently holds an active X11 pointer grab.
+    /// </summary>
+    public bool HasPointerGrab => _hasPointerGrab;
 
     /// <inheritdoc />
     public event Action<IMacCanvas, MacSize, float>? RenderFrame;
@@ -365,6 +387,9 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
                     }
                 }
 
+                if (GrabPointerOnShow && !_hasPointerGrab && _isVisible && !_disposed)
+                    TryAcquirePointerGrabCore();
+
                 X11Native.XFlush(_display);
                 hasPendingFollowUp = _needsRender && !_disposed && _isVisible && _popupWindow != IntPtr.Zero;
             }
@@ -372,6 +397,9 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
             {
                 X11Native.XRaiseWindow(_display, _popupWindow);
                 RenderNow();
+
+                if (GrabPointerOnShow && !_hasPointerGrab && _isVisible && !_disposed)
+                    TryAcquirePointerGrabCore();
             }
         }
         finally
@@ -386,6 +414,8 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
     /// <inheritdoc />
     public void Hide()
     {
+        ReleasePointerGrab();
+
         if (!TryEnterNativeUse())
             return;
 
@@ -401,6 +431,183 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
             X11Native.XUnmapWindow(_display, _popupWindow);
             X11Native.XFlush(_display);
+        }
+        finally
+        {
+            ExitNativeUse();
+        }
+    }
+
+    /// <summary>
+    /// Attempts to acquire an asynchronous X11 pointer grab (<c>XGrabPointer</c>) on this popup window
+    /// so pointer button presses outside the popup rectangle automatically dismiss it.
+    /// Returns <see langword="false"/> safely if the popup is hidden, disposed, or grab acquisition fails.
+    /// </summary>
+    public bool TryAcquirePointerGrab()
+    {
+        if (!TryEnterNativeUse())
+            return false;
+
+        try
+        {
+            return TryAcquirePointerGrabCore();
+        }
+        finally
+        {
+            ExitNativeUse();
+        }
+    }
+
+    /// <summary>
+    /// Releases any active X11 pointer grab (<c>XUngrabPointer</c>) held by this popup window so a closed
+    /// or dismissed popup can never leave the desktop pointer frozen. Safe to call repeatedly or during teardown.
+    /// </summary>
+    public void ReleasePointerGrab()
+    {
+        bool shouldUngrab;
+        lock (_renderSync)
+        {
+            shouldUngrab = _hasPointerGrab;
+            _hasPointerGrab = false;
+        }
+
+        if (!shouldUngrab || !PlatformInfo.IsLinux || _display == IntPtr.Zero)
+            return;
+
+        try
+        {
+            X11Native.XUngrabPointer(_display, new IntPtr(X11Native.CurrentTime));
+            X11Native.XFlush(_display);
+        }
+        catch
+        {
+            // Ignore non-fatal X11 ungrab errors during shutdown or lost display connection.
+        }
+    }
+
+    /// <summary>
+    /// Applies a non-rectangular <c>XShape</c> input region (<c>ShapeInput</c>) converted from logical DIP
+    /// rectangles into physical pixels scaled by the popup's active DPI scale, allowing transparent outer
+    /// drop-shadow margins to pass pointer clicks cleanly through to underlying windows.
+    /// </summary>
+    public bool ApplyInputShapeRects(IReadOnlyList<MacRect>? logicalRects) =>
+        ApplyShapeRectsCore(X11Native.ShapeInput, logicalRects);
+
+    /// <summary>
+    /// Applies a non-rectangular <c>XShape</c> bounding region (<c>ShapeBounding</c>) converted from logical DIP
+    /// rectangles into physical pixels scaled by the popup's active DPI scale.
+    /// </summary>
+    public bool ApplyBoundingShapeRects(IReadOnlyList<MacRect>? logicalRects) =>
+        ApplyShapeRectsCore(X11Native.ShapeBounding, logicalRects);
+
+    /// <summary>
+    /// Restores the full default <c>XShape</c> input region for this popup window so the entire popup bounds
+    /// receive pointer input again.
+    /// </summary>
+    public bool ResetInputShape()
+    {
+        if (!TryEnterNativeUse())
+            return false;
+
+        try
+        {
+            if (!PlatformInfo.IsLinux || _display == IntPtr.Zero || _popupWindow == IntPtr.Zero)
+                return false;
+
+            if (!EnsureXShapeSupported())
+                return false;
+
+            try
+            {
+                X11Native.XShapeCombineMask(
+                    _display,
+                    _popupWindow,
+                    X11Native.ShapeInput,
+                    0,
+                    0,
+                    IntPtr.Zero,
+                    X11Native.ShapeSet);
+                X11Native.XFlush(_display);
+                return true;
+            }
+            catch (DllNotFoundException)
+            {
+                s_xshapeUnavailable = true;
+                _xshapeSupported = false;
+                return false;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                s_xshapeUnavailable = true;
+                _xshapeSupported = false;
+                return false;
+            }
+            catch (BadImageFormatException)
+            {
+                s_xshapeUnavailable = true;
+                _xshapeSupported = false;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        finally
+        {
+            ExitNativeUse();
+        }
+    }
+
+    /// <summary>
+    /// Sets a DPI-scaled X11 cursor on this popup window using
+    /// <see cref="X11CursorThemeHelper.TryLoadHiDpiCursor"/> and <c>XDefineCursor</c>, releasing any
+    /// previously owned popup cursor handle safely.
+    /// </summary>
+    public void SetCursor(MacCursorType cursor)
+    {
+        if (!TryEnterNativeUse())
+            return;
+
+        try
+        {
+            if (!PlatformInfo.IsLinux || _display == IntPtr.Zero || _popupWindow == IntPtr.Zero)
+                return;
+
+            float currentDpi = GetSafeDpiScale();
+            if (_hasActiveCursor &&
+                _activeCursorType == cursor &&
+                _activeCursorHandle != IntPtr.Zero &&
+                Math.Abs(_activeCursorDpiScale - currentDpi) <= 0.01f)
+            {
+                return;
+            }
+
+            IntPtr newCursor = X11CursorThemeHelper.TryLoadHiDpiCursor(_display, cursor, currentDpi);
+            if (newCursor == IntPtr.Zero)
+                return;
+
+            IntPtr previousCursor = _activeCursorHandle;
+            try
+            {
+                X11Native.XDefineCursor(_display, _popupWindow, newCursor);
+                X11Native.XFlush(_display);
+
+                _activeCursorHandle = newCursor;
+                _activeCursorType = cursor;
+                _activeCursorDpiScale = currentDpi;
+                _hasActiveCursor = true;
+            }
+            catch
+            {
+                try { X11Native.XFreeCursor(_display, newCursor); } catch { }
+                return;
+            }
+
+            if (previousCursor != IntPtr.Zero && previousCursor != newCursor)
+            {
+                try { X11Native.XFreeCursor(_display, previousCursor); } catch { }
+            }
         }
         finally
         {
@@ -458,6 +665,7 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
             return;
 
         _pressedButtonMask = 0;
+        ReleasePointerGrab();
         DismissRequested?.Invoke();
     }
 
@@ -489,7 +697,18 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
                 case X11Native.ButtonPress:
                 {
-                    var pos = new MacPoint(ev.ButtonEvent.x / scale, ev.ButtonEvent.y / scale);
+                    int px = ev.ButtonEvent.x;
+                    int py = ev.ButtonEvent.y;
+                    if (_hasPointerGrab &&
+                        (px < 0 || py < 0 || px >= _pixelWidth || py >= _pixelHeight))
+                    {
+                        ReleasePointerGrab();
+                        Hide();
+                        DismissRequested?.Invoke();
+                        break;
+                    }
+
+                    var pos = new MacPoint(px / scale, py / scale);
                     MacKeyModifiers mods = X11Native.MapModifiers(ev.ButtonEvent.state);
                     uint button = ev.ButtonEvent.button;
 
@@ -533,6 +752,7 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
                 case X11Native.FocusOut:
                     _pressedButtonMask = 0;
+                    ReleasePointerGrab();
                     DismissRequested?.Invoke();
                     break;
 
@@ -541,11 +761,15 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
                     var keyEvent = ev.KeyEvent;
                     ulong keysym = unchecked((ulong)X11Native.XLookupKeysym(ref keyEvent, 0).ToInt64());
                     if (keysym == X11Native.XK_Escape)
+                    {
+                        ReleasePointerGrab();
                         DismissRequested?.Invoke();
+                    }
                     break;
                 }
 
                 case X11Native.DestroyNotify:
+                    ReleasePointerGrab();
                     UnregisterActivePopup();
                     _popupWindow = IntPtr.Zero;
                     _isVisible = false;
@@ -580,6 +804,7 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
         {
             if (Environment.CurrentManagedThreadId == _uiThreadId)
             {
+                ReleasePointerGrab();
                 ReleaseNativeResourcesSafely();
             }
             else if (firstDispose)
@@ -587,6 +812,7 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
                 if (!TryPostToUiThread(ReleaseNativeResourcesSafely))
                 {
                     // No active UI dispatcher/host; release only if no in-flight UI operation holds native memory.
+                    ReleasePointerGrab();
                     ReleaseNativeResourcesSafely();
                 }
             }
@@ -640,6 +866,8 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
             _nativeResourcesDisposed = true;
 
+            ReleasePointerGrab();
+
             try
             {
                 _surface?.Dispose();
@@ -656,20 +884,27 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
                 if (_gc != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
                 {
-                    X11Native.XFreeGC(_display, _gc);
+                    try { X11Native.XFreeGC(_display, _gc); } catch { }
                     _gc = IntPtr.Zero;
                 }
 
                 if (_popupWindow != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
                 {
-                    X11Native.XUnmapWindow(_display, _popupWindow);
-                    X11Native.XDestroyWindow(_display, _popupWindow);
+                    try { X11Native.XUnmapWindow(_display, _popupWindow); } catch { }
+                    try { X11Native.XDestroyWindow(_display, _popupWindow); } catch { }
                     _popupWindow = IntPtr.Zero;
                 }
 
+                if (_activeCursorHandle != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
+                {
+                    try { X11Native.XFreeCursor(_display, _activeCursorHandle); } catch { }
+                    _activeCursorHandle = IntPtr.Zero;
+                }
+                _hasActiveCursor = false;
+
                 if (_colormap != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
                 {
-                    X11Native.XFreeColormap(_display, _colormap);
+                    try { X11Native.XFreeColormap(_display, _colormap); } catch { }
                     _colormap = IntPtr.Zero;
                 }
 
@@ -681,6 +916,248 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
                 // Ignore non-fatal X11 teardown errors during shutdown.
             }
         }
+    }
+
+    private bool TryAcquirePointerGrabCore()
+    {
+        if (!PlatformInfo.IsLinux || _disposed || !_isVisible || _display == IntPtr.Zero || _popupWindow == IntPtr.Zero)
+            return false;
+
+        lock (_renderSync)
+        {
+            if (_hasPointerGrab)
+                return true;
+        }
+
+        try
+        {
+            uint eventMask = (uint)(
+                X11Native.ButtonPressMask |
+                X11Native.ButtonReleaseMask |
+                X11Native.PointerMotionMask |
+                X11Native.EnterWindowMask |
+                X11Native.LeaveWindowMask);
+
+            int status = X11Native.XGrabPointer(
+                _display,
+                _popupWindow,
+                ownerEvents: false,
+                eventMask,
+                X11Native.GrabModeAsync,
+                X11Native.GrabModeAsync,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                new IntPtr(X11Native.CurrentTime));
+
+            if (status == X11Native.GrabSuccess)
+            {
+                bool stillValid;
+                lock (_renderSync)
+                {
+                    stillValid = !_disposed && _isVisible && _popupWindow != IntPtr.Zero;
+                    _hasPointerGrab = stillValid;
+                }
+
+                if (!stillValid)
+                {
+                    try
+                    {
+                        X11Native.XUngrabPointer(_display, new IntPtr(X11Native.CurrentTime));
+                    }
+                    catch
+                    {
+                        // Ignore non-fatal ungrab errors during concurrent teardown.
+                    }
+                }
+
+                X11Native.XFlush(_display);
+                return stillValid;
+            }
+        }
+        catch
+        {
+            // Ignore non-fatal X11 grab errors.
+        }
+
+        return false;
+    }
+
+    private bool EnsureXShapeSupported()
+    {
+        if (!PlatformInfo.IsLinux || s_xshapeUnavailable || _display == IntPtr.Zero)
+            return false;
+
+        if (_xshapeChecked)
+            return _xshapeSupported;
+
+        _xshapeChecked = true;
+        try
+        {
+            _xshapeSupported = X11Native.XShapeQueryExtension(_display, out _, out _);
+            return _xshapeSupported;
+        }
+        catch (DllNotFoundException)
+        {
+            s_xshapeUnavailable = true;
+            _xshapeSupported = false;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_xshapeUnavailable = true;
+            _xshapeSupported = false;
+            return false;
+        }
+        catch (BadImageFormatException)
+        {
+            s_xshapeUnavailable = true;
+            _xshapeSupported = false;
+            return false;
+        }
+        catch
+        {
+            _xshapeSupported = false;
+            return false;
+        }
+    }
+
+    private bool ApplyShapeRectsCore(int destKind, IReadOnlyList<MacRect>? logicalRects)
+    {
+        if (logicalRects == null)
+            return false;
+
+        if (!TryEnterNativeUse())
+            return false;
+
+        try
+        {
+            if (!PlatformInfo.IsLinux || _display == IntPtr.Zero || _popupWindow == IntPtr.Zero)
+                return false;
+
+            if (!EnsureXShapeSupported())
+                return false;
+
+            GetSafeDpiScale();
+            X11Native.XRectangle[] rects = BuildPhysicalShapeRectangles(logicalRects, _dpiScale);
+            int count = rects.Length;
+
+            try
+            {
+                if (count == 0)
+                {
+                    X11Native.XShapeCombineRectangles(
+                        _display,
+                        _popupWindow,
+                        destKind,
+                        0,
+                        0,
+                        IntPtr.Zero,
+                        0,
+                        X11Native.ShapeSet,
+                        0);
+                }
+                else
+                {
+                    X11Native.XShapeCombineRectangles(
+                        _display,
+                        _popupWindow,
+                        destKind,
+                        0,
+                        0,
+                        rects,
+                        count,
+                        X11Native.ShapeSet,
+                        0);
+                }
+
+                X11Native.XFlush(_display);
+                return true;
+            }
+            catch (DllNotFoundException)
+            {
+                s_xshapeUnavailable = true;
+                _xshapeSupported = false;
+                return false;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                s_xshapeUnavailable = true;
+                _xshapeSupported = false;
+                return false;
+            }
+            catch (BadImageFormatException)
+            {
+                s_xshapeUnavailable = true;
+                _xshapeSupported = false;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        finally
+        {
+            ExitNativeUse();
+        }
+    }
+
+    private static X11Native.XRectangle[] BuildPhysicalShapeRectangles(
+        IReadOnlyList<MacRect> logicalRects,
+        float dpiScale)
+    {
+        if (logicalRects.Count == 0)
+            return Array.Empty<X11Native.XRectangle>();
+
+        float safeScale = float.IsNaN(dpiScale) || float.IsInfinity(dpiScale) || dpiScale <= 0f
+            ? 1f
+            : dpiScale;
+
+        var physical = new List<X11Native.XRectangle>(logicalRects.Count);
+        for (int i = 0; i < logicalRects.Count; i++)
+        {
+            MacRect rect = logicalRects[i];
+            if (float.IsNaN(rect.X) || float.IsInfinity(rect.X) ||
+                float.IsNaN(rect.Y) || float.IsInfinity(rect.Y) ||
+                float.IsNaN(rect.Width) || float.IsInfinity(rect.Width) ||
+                float.IsNaN(rect.Height) || float.IsInfinity(rect.Height) ||
+                rect.Width <= 0f || rect.Height <= 0f)
+            {
+                continue;
+            }
+
+            double leftPx = Math.Floor((double)rect.X * safeScale);
+            double topPx = Math.Floor((double)rect.Y * safeScale);
+            double rightPx = Math.Ceiling(((double)rect.X + rect.Width) * safeScale);
+            double bottomPx = Math.Ceiling(((double)rect.Y + rect.Height) * safeScale);
+
+            double clampedLeft = Math.Max(short.MinValue, Math.Min(short.MaxValue, leftPx));
+            double clampedTop = Math.Max(short.MinValue, Math.Min(short.MaxValue, topPx));
+            double clampedRight = Math.Max(short.MinValue, Math.Min(short.MaxValue, rightPx));
+            double clampedBottom = Math.Max(short.MinValue, Math.Min(short.MaxValue, bottomPx));
+
+            double widthPx = clampedRight - clampedLeft;
+            double heightPx = clampedBottom - clampedTop;
+            if (widthPx <= 0d || heightPx <= 0d)
+                continue;
+
+            int x = (int)clampedLeft;
+            int y = (int)clampedTop;
+            int w = (int)Math.Min(ushort.MaxValue, widthPx);
+            int h = (int)Math.Min(ushort.MaxValue, heightPx);
+
+            physical.Add(new X11Native.XRectangle
+            {
+                x = (short)x,
+                y = (short)y,
+                width = (ushort)w,
+                height = (ushort)h
+            });
+        }
+
+        return physical.Count == 0
+            ? Array.Empty<X11Native.XRectangle>()
+            : physical.ToArray();
     }
 
     private bool QueueDeferredRender()
@@ -1013,7 +1490,9 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
     private float GetSafeDpiScale()
     {
         float scale = _dpiScaleProvider();
-        return float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f ? 1f : scale;
+        float safe = float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f ? 1f : scale;
+        _dpiScale = safe;
+        return safe;
     }
 
     private static MacRect SanitizeBounds(MacRect rect)

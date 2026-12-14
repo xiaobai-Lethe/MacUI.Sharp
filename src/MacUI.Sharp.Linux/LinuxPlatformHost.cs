@@ -30,6 +30,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private const short POLLHUP = 0x0010;
     private const short POLLNVAL = 0x0020;
     private const int EINTR = 4;
+    private const int MaxModalPumpEventsPerTick = 256;
+    private const int MaxDeferredModalX11Events = 256;
 
 #pragma warning disable CS0649 // Populated from native Xlib XErrorEvent pointer
     [StructLayout(LayoutKind.Sequential)]
@@ -81,6 +83,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private static int s_lastX11MinorCode;
     private static long s_x11ErrorCount;
     private static volatile bool s_pollUnavailable;
+    private static volatile bool s_xrandrUnavailable;
     private static volatile LinuxPlatformHost? s_activeHost;
     private static readonly object s_screenProviderLock = new();
     private static volatile WaylandScreenProvider? s_waylandScreenProvider;
@@ -90,17 +93,28 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private readonly object _x11WakeLock = new();
     private readonly object _wakePipeReadLock = new();
     private readonly object _wakePipeWriteLock = new();
+    private readonly object _deferredModalEventsLock = new();
     private readonly AutoResetEvent _wakeEvent = new(false);
     private readonly Dictionary<IntPtr, X11Window> _windows = new();
     private readonly List<X11Window> _pendingDisposeX11Windows = new();
     private readonly List<WaylandWindow> _waylandWindows = new();
     private readonly Dictionary<WaylandWindow, IntPtr> _waylandWindowHandles = new();
     private readonly List<WaylandWindow> _pendingDisposeWaylandWindows = new();
+    private readonly Queue<X11Native.XEvent> _deferredModalX11Events = new();
+    private readonly Action _portalWaitPumpCallback;
     private IntPtr _display;
     private IntPtr _wakeAtom;
+    private IntPtr _wmProtocolsAtom;
+    private IntPtr _netWmPingAtom;
     private IntPtr _waylandDisplay;
+    private IntPtr _activeWaylandLoopDisplay;
     private int _wakeReadFd = -1;
     private int _wakeWriteFd = -1;
+    private int _xrandrEventBase = -1;
+    private bool _hasXrandrEventBase;
+    private volatile int _deferredModalX11EventCount;
+    private volatile int _eventLoopThreadId;
+    private bool _isPumpingModalDialog;
     private volatile MacPerformanceMode _performanceMode = MacConfig.PerformanceMode;
     private volatile MacFrameRateLimitMode _frameRateMode = MacConfig.FrameRateMode;
     private volatile int _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
@@ -122,6 +136,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
     public LinuxPlatformHost()
     {
+        _portalWaitPumpCallback = PumpEventsDuringModalDialog;
         RegisterTrayBackend();
         RegisterFileDialogProvider(overwriteExisting: false);
         RegisterScreenProvider();
@@ -498,6 +513,11 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
         _exitRequested = true;
         _disposed = true;
+        if (ReferenceEquals(LinuxFileDialogProvider.PortalWaitPumpCallback, _portalWaitPumpCallback))
+            LinuxFileDialogProvider.PortalWaitPumpCallback = null;
+        _eventLoopThreadId = 0;
+        _activeWaylandLoopDisplay = IntPtr.Zero;
+        ClearDeferredModalX11Events();
         CloseWakePipe();
 
         X11Window[] x11ToDispose;
@@ -568,6 +588,10 @@ public sealed class LinuxPlatformHost : IPlatformHost
             displayToClose = _display;
             _display = IntPtr.Zero;
             _wakeAtom = IntPtr.Zero;
+            _wmProtocolsAtom = IntPtr.Zero;
+            _netWmPingAtom = IntPtr.Zero;
+            _hasXrandrEventBase = false;
+            _xrandrEventBase = -1;
         }
 
         if (displayToClose != IntPtr.Zero)
@@ -608,36 +632,22 @@ public sealed class LinuxPlatformHost : IPlatformHost
         double idleSinceMs = double.NaN;
         bool idlePurged = false;
 
-        x11Main.Show();
-        ApplyActivePolicyToX11Windows(renderSnapshot);
-        _policySyncPending = false;
+        int previousLoopThreadId = _eventLoopThreadId;
+        IntPtr previousWaylandLoopDisplay = _activeWaylandLoopDisplay;
+        Action? previousPortalPumpCallback = LinuxFileDialogProvider.PortalWaitPumpCallback;
+        _eventLoopThreadId = Environment.CurrentManagedThreadId;
+        _activeWaylandLoopDisplay = IntPtr.Zero;
+        LinuxFileDialogProvider.PortalWaitPumpCallback = _portalWaitPumpCallback;
 
         try
         {
+            x11Main.Show();
+            ApplyActivePolicyToX11Windows(renderSnapshot);
+            _policySyncPending = false;
+
             while (!_exitRequested && !x11Main.IsClosed && _display != IntPtr.Zero)
             {
-                while (X11Native.XPending(_display) > 0)
-                {
-                    X11Native.XNextEvent(_display, out var ev);
-                    IntPtr wakeAtom = _wakeAtom;
-                    if (ev.type == X11Native.ClientMessage &&
-                        wakeAtom != IntPtr.Zero &&
-                        ev.ClientMessageEvent.message_type == wakeAtom)
-                    {
-                        continue;
-                    }
-
-                    X11Window? target;
-                    lock (_windowsLock)
-                    {
-                        _windows.TryGetValue(ev.AnyEvent.window, out target);
-                    }
-
-                    if (target != null)
-                        target.ProcessEvent(ref ev);
-                    else
-                        X11OsPopupWindow.TryDispatchEvent(ref ev);
-                }
+                DrainPendingX11Events();
 
                 if (_exitRequested || x11Main.IsClosed)
                     break;
@@ -704,7 +714,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
                     if (_exitRequested || x11Main.IsClosed)
                         break;
 
-                    if (X11Native.XPending(_display) == 0 && _uiQueue.IsEmpty)
+                    if (!HasPendingX11Events() && _uiQueue.IsEmpty)
                     {
                         double postRenderNowMs = stopwatch.Elapsed.TotalMilliseconds;
                         EvaluateX11WakeState(
@@ -758,7 +768,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
                     idlePurged = false;
                     nextFrameAtMs = nowMs;
 
-                    if (X11Native.XPending(_display) == 0 && _uiQueue.IsEmpty)
+                    if (!HasPendingX11Events() && _uiQueue.IsEmpty)
                     {
                         int waitMs = MathHelper.Clamp((int)Math.Ceiling(minWakeDelaySeconds.Value * 1000.0), 1, 1000);
                         WaitForX11EventsOrSleep(waitMs);
@@ -781,13 +791,18 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
                     nextFrameAtMs = nowMs;
 
-                    if (X11Native.XPending(_display) == 0 && _uiQueue.IsEmpty)
+                    if (!HasPendingX11Events() && _uiQueue.IsEmpty)
                         WaitForX11EventsOrSleep(idleWaitMs);
                 }
             }
         }
         finally
         {
+            if (ReferenceEquals(LinuxFileDialogProvider.PortalWaitPumpCallback, _portalWaitPumpCallback))
+                LinuxFileDialogProvider.PortalWaitPumpCallback = previousPortalPumpCallback;
+            _activeWaylandLoopDisplay = previousWaylandLoopDisplay;
+            _eventLoopThreadId = previousLoopThreadId;
+            ClearDeferredModalX11Events();
             MacConfig.PerformanceModeChanged -= OnMacConfigPerformanceModeChanged;
             MacConfig.FrameRatePolicyChanged -= OnMacConfigFrameRatePolicyChanged;
             x11Main.Closed -= OnMainWindowClosed;
@@ -819,13 +834,18 @@ public sealed class LinuxPlatformHost : IPlatformHost
         double idleSinceMs = double.NaN;
         bool idlePurged = false;
         IntPtr activeDisplay = _waylandDisplay != IntPtr.Zero ? _waylandDisplay : waylandMain.WaylandDisplayHandle;
-
-        waylandMain.Show();
-        ApplyActivePolicyToWaylandWindows(waylandMain, renderSnapshot);
-        _policySyncPending = false;
+        int previousLoopThreadId = _eventLoopThreadId;
+        IntPtr previousWaylandLoopDisplay = _activeWaylandLoopDisplay;
+        Action? previousPortalPumpCallback = LinuxFileDialogProvider.PortalWaitPumpCallback;
+        _eventLoopThreadId = Environment.CurrentManagedThreadId;
+        _activeWaylandLoopDisplay = activeDisplay;
+        LinuxFileDialogProvider.PortalWaitPumpCallback = _portalWaitPumpCallback;
 
         try
         {
+            waylandMain.Show();
+            ApplyActivePolicyToWaylandWindows(waylandMain, renderSnapshot);
+            _policySyncPending = false;
             while (!_exitRequested && !waylandMain.IsClosed)
             {
                 if (!DispatchPendingWaylandEvents(activeDisplay))
@@ -1046,6 +1066,10 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
         finally
         {
+            if (ReferenceEquals(LinuxFileDialogProvider.PortalWaitPumpCallback, _portalWaitPumpCallback))
+                LinuxFileDialogProvider.PortalWaitPumpCallback = previousPortalPumpCallback;
+            _activeWaylandLoopDisplay = previousWaylandLoopDisplay;
+            _eventLoopThreadId = previousLoopThreadId;
             MacConfig.PerformanceModeChanged -= OnMacConfigPerformanceModeChanged;
             MacConfig.FrameRatePolicyChanged -= OnMacConfigFrameRatePolicyChanged;
             waylandMain.Closed -= OnMainWindowClosed;
@@ -1121,7 +1145,27 @@ public sealed class LinuxPlatformHost : IPlatformHost
             {
                 _wakeAtom = IntPtr.Zero;
             }
+
+            try
+            {
+                _wmProtocolsAtom = X11Native.XInternAtom(_display, "WM_PROTOCOLS", false);
+            }
+            catch
+            {
+                _wmProtocolsAtom = IntPtr.Zero;
+            }
+
+            try
+            {
+                _netWmPingAtom = X11Native.XInternAtom(_display, "_NET_WM_PING", false);
+            }
+            catch
+            {
+                _netWmPingAtom = IntPtr.Zero;
+            }
         }
+
+        TryInitializeXrandrEvents(display);
 
         if (PlatformInfo.IsLinux)
         {
@@ -1131,6 +1175,466 @@ public sealed class LinuxPlatformHost : IPlatformHost
                 return active != IntPtr.Zero ? active : (_disposed ? IntPtr.Zero : _display);
             });
             MacScreen.RegisterProvider(new CompositeLinuxScreenProvider(GetOrCreateWaylandScreenProvider(), x11Provider));
+        }
+    }
+
+    internal int XrandrEventBase => _hasXrandrEventBase ? _xrandrEventBase : -1;
+
+    internal static bool IsXrandrScreenChangeEvent(int eventType, int xrandrEventBase) =>
+        xrandrEventBase > 0 && eventType == (xrandrEventBase + X11Native.RRScreenChangeNotify);
+
+    private bool IsXrandrScreenChangeEvent(int eventType) =>
+        _hasXrandrEventBase && IsXrandrScreenChangeEvent(eventType, _xrandrEventBase);
+
+    private void TryInitializeXrandrEvents(IntPtr display)
+    {
+        _hasXrandrEventBase = false;
+        _xrandrEventBase = -1;
+
+        if (!PlatformInfo.IsLinux || s_xrandrUnavailable || display == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (!X11Native.XRRQueryExtension(display, out int eventBase, out _) || eventBase <= 0)
+                return;
+
+            _xrandrEventBase = eventBase;
+            _hasXrandrEventBase = true;
+        }
+        catch (DllNotFoundException)
+        {
+            s_xrandrUnavailable = true;
+            return;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_xrandrUnavailable = true;
+            return;
+        }
+        catch
+        {
+            return;
+        }
+
+        try
+        {
+            int screen = X11Native.XDefaultScreen(display);
+            IntPtr rootWindow = X11Native.XRootWindow(display, screen);
+            if (rootWindow != IntPtr.Zero)
+                X11Native.XRRSelectInput(display, rootWindow, X11Native.RRScreenChangeNotifyMask);
+        }
+        catch (DllNotFoundException)
+        {
+            s_xrandrUnavailable = true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Keep _hasXrandrEventBase active even if XRRSelectInput is unavailable on legacy libXrandr.
+        }
+        catch
+        {
+            // Ignore non-fatal XRRSelectInput failures on headless/Xvfb servers.
+        }
+    }
+
+    private bool HasPendingX11Events()
+    {
+        if (_deferredModalX11EventCount > 0)
+            return true;
+
+        IntPtr display = _display;
+        return display != IntPtr.Zero && X11Native.XPending(display) > 0;
+    }
+
+    private void DrainPendingX11Events()
+    {
+        while (!_exitRequested && _display != IntPtr.Zero)
+        {
+            if (TryDequeueDeferredModalX11Event(out X11Native.XEvent deferredEv))
+            {
+                DispatchX11Event(ref deferredEv);
+                continue;
+            }
+
+            if (X11Native.XPending(_display) <= 0)
+                break;
+
+            X11Native.XNextEvent(_display, out var ev);
+            DispatchX11Event(ref ev);
+        }
+    }
+
+    private void DispatchX11Event(ref X11Native.XEvent ev)
+    {
+        IntPtr wakeAtom = _wakeAtom;
+        if (ev.type == X11Native.ClientMessage &&
+            wakeAtom != IntPtr.Zero &&
+            ev.ClientMessageEvent.message_type == wakeAtom)
+        {
+            return;
+        }
+
+        if (IsXrandrScreenChangeEvent(ev.type))
+        {
+            HandleXrandrScreenChangeNotify(ref ev);
+            return;
+        }
+
+        // Call XFilterEvent at the top level of the X11 event pump BEFORE dispatching KeyPress,
+        // KeyRelease, or XIM transport events to X11Window so IBus, Fcitx5, and other XIM input
+        // methods intercept compose sequences and candidate keystrokes cleanly.
+        if (TryFilterX11Event(ref ev))
+            return;
+
+        X11Window? target;
+        lock (_windowsLock)
+        {
+            _windows.TryGetValue(ev.AnyEvent.window, out target);
+        }
+
+        if (target != null)
+            target.ProcessEvent(ref ev);
+        else
+            X11OsPopupWindow.TryDispatchEvent(ref ev);
+    }
+
+    private static bool TryFilterX11Event(ref X11Native.XEvent ev)
+    {
+        if (!PlatformInfo.IsLinux)
+            return false;
+
+        try
+        {
+            return X11Native.XFilterEvent(ref ev, IntPtr.Zero);
+        }
+        catch
+        {
+            // Ignore XIM filter failures and continue standard X11 event dispatch.
+            return false;
+        }
+    }
+
+    private void HandleXrandrScreenChangeNotify(ref X11Native.XEvent ev)
+    {
+        IntPtr display = _display;
+        if (PlatformInfo.IsLinux && display != IntPtr.Zero && !s_xrandrUnavailable)
+        {
+            try
+            {
+                X11Native.XRRUpdateConfiguration(ref ev);
+            }
+            catch (DllNotFoundException)
+            {
+                s_xrandrUnavailable = true;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Ignore if XRRUpdateConfiguration is unavailable on legacy libXrandr.
+            }
+            catch
+            {
+                // Ignore transient XRandR configuration update errors.
+            }
+        }
+
+        try
+        {
+            X11ScreenProvider.NotifyMonitorsChanged();
+        }
+        catch
+        {
+            // Keep the event loop resilient if a monitor-change listener throws.
+        }
+
+        RefreshX11DisplayHz(display);
+    }
+
+    private void RefreshX11DisplayHz(IntPtr display)
+    {
+        if (!PlatformInfo.IsLinux || display == IntPtr.Zero)
+            return;
+
+        try
+        {
+            int refreshedHz = X11Native.QueryDisplayRefreshRate(display);
+            if (refreshedHz > 0)
+            {
+                int clampedHz = MathHelper.Clamp(refreshedHz, 24, 1000);
+                if (_detectedDisplayHz != clampedHz)
+                {
+                    _detectedDisplayHz = clampedHz;
+                    _policySyncPending = true;
+                }
+            }
+        }
+        catch
+        {
+            // Keep existing refresh rate when XRandR refresh-rate probing is unavailable.
+        }
+    }
+
+    private void PumpEventsDuringModalDialog()
+    {
+        if (_disposed || _isPumpingModalDialog || !PlatformInfo.IsLinux)
+            return;
+
+        int loopThreadId = _eventLoopThreadId;
+        if (loopThreadId == 0 || Environment.CurrentManagedThreadId != loopThreadId)
+            return;
+
+        _isPumpingModalDialog = true;
+        try
+        {
+            IntPtr waylandDisplay = _activeWaylandLoopDisplay;
+            if (waylandDisplay != IntPtr.Zero)
+            {
+                PumpWaylandEventsDuringModalDialog(waylandDisplay);
+                return;
+            }
+
+            if (_display != IntPtr.Zero)
+                PumpX11EventsDuringModalDialog();
+        }
+        finally
+        {
+            _isPumpingModalDialog = false;
+        }
+    }
+
+    private void PumpWaylandEventsDuringModalDialog(IntPtr waylandDisplay)
+    {
+        if (waylandDisplay == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (!DispatchPendingWaylandEvents(waylandDisplay))
+                _exitRequested = true;
+        }
+        catch
+        {
+            // Keep native file dialog wait resilient against transient Wayland dispatch failures.
+        }
+    }
+
+    private void PumpX11EventsDuringModalDialog()
+    {
+        IntPtr display = _display;
+        if (display == IntPtr.Zero)
+            return;
+
+        List<X11Window>? exposedWindows = null;
+        bool renderDirtyPopups = false;
+
+        try
+        {
+            int processed = 0;
+            while (processed < MaxModalPumpEventsPerTick &&
+                   !_disposed &&
+                   _display == display &&
+                   X11Native.XPending(display) > 0)
+            {
+                processed++;
+                X11Native.XNextEvent(display, out var ev);
+
+                IntPtr wakeAtom = _wakeAtom;
+                if (ev.type == X11Native.ClientMessage &&
+                    wakeAtom != IntPtr.Zero &&
+                    ev.ClientMessageEvent.message_type == wakeAtom)
+                {
+                    continue;
+                }
+
+                if (IsXrandrScreenChangeEvent(ev.type))
+                {
+                    HandleXrandrScreenChangeNotify(ref ev);
+                    continue;
+                }
+
+                if (IsNetWmPingEvent(ref ev))
+                {
+                    ReplyToNetWmPing(ref ev);
+                    continue;
+                }
+
+                switch (ev.type)
+                {
+                    case X11Native.Expose:
+                    {
+                        X11Window? target;
+                        lock (_windowsLock)
+                        {
+                            _windows.TryGetValue(ev.ExposeEvent.window, out target);
+                        }
+
+                        if (target != null)
+                        {
+                            target.ProcessEvent(ref ev);
+                            if (ev.ExposeEvent.count == 0)
+                            {
+                                exposedWindows ??= new List<X11Window>(2);
+                                if (!exposedWindows.Contains(target))
+                                    exposedWindows.Add(target);
+                            }
+                        }
+                        else if (X11OsPopupWindow.TryDispatchEvent(ref ev))
+                        {
+                            renderDirtyPopups = true;
+                        }
+                        break;
+                    }
+
+                    case X11Native.SelectionRequest:
+                    {
+                        X11Window? target;
+                        lock (_windowsLock)
+                        {
+                            _windows.TryGetValue(ev.SelectionRequestEvent.owner, out target);
+                        }
+
+                        if (target != null)
+                            target.ProcessEvent(ref ev);
+                        break;
+                    }
+
+                    case X11Native.SelectionClear:
+                    {
+                        X11Window? target;
+                        lock (_windowsLock)
+                        {
+                            _windows.TryGetValue(ev.SelectionClearEvent.window, out target);
+                        }
+
+                        if (target != null)
+                            target.ProcessEvent(ref ev);
+                        break;
+                    }
+
+                    // Swallow user pointer/keyboard/XInput2 input events while a modal native
+                    // file dialog is open so clicks or keys on the parent window cannot re-enter
+                    // modal user handlers or fire stale activations once the dialog closes.
+                    case X11Native.ButtonPress:
+                    case X11Native.ButtonRelease:
+                    case X11Native.MotionNotify:
+                    case X11Native.KeyPress:
+                    case X11Native.KeyRelease:
+                    case X11Native.EnterNotify:
+                    case X11Native.LeaveNotify:
+                    case X11Native.GenericEvent:
+                        break;
+
+                    default:
+                        EnqueueDeferredModalX11Event(in ev);
+                        break;
+                }
+            }
+
+            if (exposedWindows != null)
+            {
+                for (int i = 0; i < exposedWindows.Count; i++)
+                {
+                    X11Window window = exposedWindows[i];
+                    if (!window.IsClosed && window.CanRender && window.WindowState != MacWindowState.Minimized)
+                        window.RenderNow();
+                }
+            }
+
+            if (renderDirtyPopups)
+                X11OsPopupWindow.RenderDirtyPopups();
+
+            if (!_disposed && _display == display)
+                X11Native.XFlush(display);
+        }
+        catch
+        {
+            // Keep modal file dialog wait resilient against transient X11 errors.
+        }
+    }
+
+    private bool IsNetWmPingEvent(ref X11Native.XEvent ev)
+    {
+        if (ev.type != X11Native.ClientMessage)
+            return false;
+
+        IntPtr wmProtocolsAtom = _wmProtocolsAtom;
+        IntPtr netWmPingAtom = _netWmPingAtom;
+        return wmProtocolsAtom != IntPtr.Zero &&
+               netWmPingAtom != IntPtr.Zero &&
+               ev.ClientMessageEvent.message_type == wmProtocolsAtom &&
+               ev.ClientMessageEvent.ptr1 == netWmPingAtom;
+    }
+
+    private void ReplyToNetWmPing(ref X11Native.XEvent ev)
+    {
+        IntPtr display = _display;
+        if (!PlatformInfo.IsLinux || display == IntPtr.Zero)
+            return;
+
+        try
+        {
+            int screen = X11Native.XDefaultScreen(display);
+            IntPtr rootWindow = X11Native.XRootWindow(display, screen);
+            if (rootWindow == IntPtr.Zero)
+                return;
+
+            X11Native.XEvent reply = ev;
+            reply.ClientMessageEvent.window = rootWindow;
+            X11Native.XSendEvent(
+                display,
+                rootWindow,
+                false,
+                new IntPtr(X11Native.SubstructureRedirectMask | X11Native.SubstructureNotifyMask),
+                ref reply);
+            X11Native.XFlush(display);
+        }
+        catch
+        {
+            // Ignore transient X11 errors while replying to _NET_WM_PING.
+        }
+    }
+
+    private void EnqueueDeferredModalX11Event(in X11Native.XEvent ev)
+    {
+        lock (_deferredModalEventsLock)
+        {
+            if (_deferredModalX11Events.Count >= MaxDeferredModalX11Events)
+                return;
+
+            _deferredModalX11Events.Enqueue(ev);
+            _deferredModalX11EventCount = _deferredModalX11Events.Count;
+        }
+    }
+
+    private bool TryDequeueDeferredModalX11Event(out X11Native.XEvent ev)
+    {
+        if (_deferredModalX11EventCount == 0)
+        {
+            ev = default;
+            return false;
+        }
+
+        lock (_deferredModalEventsLock)
+        {
+            if (_deferredModalX11Events.Count == 0)
+            {
+                _deferredModalX11EventCount = 0;
+                ev = default;
+                return false;
+            }
+
+            ev = _deferredModalX11Events.Dequeue();
+            _deferredModalX11EventCount = _deferredModalX11Events.Count;
+            return true;
+        }
+    }
+
+    private void ClearDeferredModalX11Events()
+    {
+        lock (_deferredModalEventsLock)
+        {
+            _deferredModalX11Events.Clear();
+            _deferredModalX11EventCount = 0;
         }
     }
 
@@ -2086,7 +2590,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
     private void WaitForX11EventsOrSleep(int timeoutMs)
     {
-        if (timeoutMs <= 0)
+        if (timeoutMs <= 0 || _deferredModalX11EventCount > 0)
             return;
 
         int displayFd = -1;

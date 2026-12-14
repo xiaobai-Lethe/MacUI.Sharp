@@ -22,7 +22,9 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
     private const int PortalProbeTimeoutMs = 500;
     private const int PortalCallTimeoutMs = 5000;
     private const int StdoutDrainGraceMs = 500;
+    private const int ModalWaitPumpSliceMs = 16;
 
+    private static readonly char[] PathSeparators = { '/', '\\' };
     private static readonly object s_probeSync = new();
     private static bool s_toolsProbed;
     private static string? s_gdbusPath;
@@ -32,7 +34,21 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
     private static bool s_portalAvailable;
     private static bool s_zenityVersionProbed;
     private static bool s_zenitySupportsConfirmOverwrite;
+    private static bool s_zenityKnownV4OrHigher;
     private static long s_portalTokenCounter;
+    private static volatile Action? s_portalWaitPumpCallback;
+
+    /// <summary>
+    /// Gets or sets an optional UI-thread event-pump callback invoked in short (~16 ms) slices
+    /// while waiting for a modal XDG Desktop Portal, <c>zenity</c>, or <c>kdialog</c> dialog to complete.
+    /// Wired by <see cref="LinuxPlatformHost"/> so X11 <c>_NET_WM_PING</c> keep-alive replies, expose
+    /// repaints, and Wayland protocol events continue being serviced while native modal dialogs are open.
+    /// </summary>
+    public static Action? PortalWaitPumpCallback
+    {
+        get => s_portalWaitPumpCallback;
+        set => s_portalWaitPumpCallback = value;
+    }
 
     /// <summary>
     /// Gets the resolved <c>gdbus</c> binary path on Linux, or <see langword="null"/> if unavailable.
@@ -120,15 +136,19 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         }
 
         bool supported = false;
-        if (RunProcessCaptureStdout(zenityPath!, new[] { "--version" }, VersionProbeTimeoutMs, out int exitCode, out string stdout) &&
-            exitCode == 0)
+        bool knownV4OrHigher = false;
+        if (RunProcessCaptureOutput(zenityPath!, new[] { "--version" }, VersionProbeTimeoutMs, pumpUi: false, out int exitCode, out string stdout, out _) &&
+            exitCode == 0 &&
+            TryParseZenityMajorVersion(stdout, out int major))
         {
-            supported = ParseZenitySupportsConfirmOverwrite(stdout);
+            supported = major > 0 && major < 4;
+            knownV4OrHigher = major >= 4;
         }
 
         lock (s_probeSync)
         {
             s_zenitySupportsConfirmOverwrite = supported;
+            s_zenityKnownV4OrHigher = knownV4OrHigher;
             s_zenityVersionProbed = true;
             return s_zenitySupportsConfirmOverwrite;
         }
@@ -141,6 +161,12 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
     /// </summary>
     public static bool ParseZenitySupportsConfirmOverwrite(string? versionOutput)
     {
+        return TryParseZenityMajorVersion(versionOutput, out int major) && major > 0 && major < 4;
+    }
+
+    private static bool TryParseZenityMajorVersion(string? versionOutput, out int major)
+    {
+        major = 0;
         if (string.IsNullOrWhiteSpace(versionOutput))
             return false;
 
@@ -157,10 +183,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             end++;
 
         string majorToken = text.Substring(start, end - start);
-        if (!int.TryParse(majorToken, NumberStyles.Integer, CultureInfo.InvariantCulture, out int major))
-            return false;
-
-        return major > 0 && major < 4;
+        return int.TryParse(majorToken, NumberStyles.Integer, CultureInfo.InvariantCulture, out major);
     }
 
     /// <inheritdoc />
@@ -234,13 +257,39 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 
         if (!string.IsNullOrEmpty(s_zenityPath))
         {
-            IReadOnlyList<string> args = BuildZenityArgs(options, includeConfirmOverwrite: SupportsZenityConfirmOverwrite());
-            return ExecuteDialogProcess(s_zenityPath!, args, allowMultiple: false, defaultExtension: options.DefaultExtension);
+            bool includeConfirmOverwrite = ShouldTryZenityConfirmOverwrite();
+            IReadOnlyList<string> args = BuildSaveOverwriteSafeArgs("zenity", options, includeConfirmOverwrite);
+            MacFileDialogResult zenityResult = ExecuteDialogProcess(
+                s_zenityPath!,
+                args,
+                allowMultiple: false,
+                defaultExtension: options.DefaultExtension,
+                out int exitCode,
+                out string stderr);
+
+            if (!zenityResult.Confirmed &&
+                includeConfirmOverwrite &&
+                IsZenityConfirmOverwriteRejected(exitCode, stderr))
+            {
+                // Zenity 4.0+ (GTK4 GtkFileDialog) always confirms overwrites natively and exits
+                // with an option error if --confirm-overwrite is supplied; cache and retry cleanly.
+                lock (s_probeSync)
+                {
+                    s_zenitySupportsConfirmOverwrite = false;
+                    s_zenityKnownV4OrHigher = true;
+                    s_zenityVersionProbed = true;
+                }
+
+                IReadOnlyList<string> retryArgs = BuildSaveOverwriteSafeArgs("zenity", options, includeZenityConfirmOverwrite: false);
+                return ExecuteDialogProcess(s_zenityPath!, retryArgs, allowMultiple: false, defaultExtension: options.DefaultExtension);
+            }
+
+            return zenityResult;
         }
 
         if (!string.IsNullOrEmpty(s_kdialogPath))
         {
-            IReadOnlyList<string> args = BuildKDialogArgs(options);
+            IReadOnlyList<string> args = BuildSaveOverwriteSafeArgs("kdialog", options, includeZenityConfirmOverwrite: false);
             return ExecuteDialogProcess(s_kdialogPath!, args, allowMultiple: false, defaultExtension: options.DefaultExtension);
         }
 
@@ -445,6 +494,135 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
 
         paths = decodedPaths;
         return true;
+    }
+
+    /// <summary>
+    /// Extracts and decodes all <c>file://</c> URIs from XDG Desktop Portal
+    /// <c>org.freedesktop.portal.Request.Response</c> monitor output (supporting both
+    /// <c>gdbus monitor</c> single-line GVariant tuples and <c>dbus-monitor</c> multi-line
+    /// signal dumps), performing UTF-8 percent-decoding for spaces, CJK, and Unicode paths.
+    /// Returns an empty list when the response indicates cancellation/failure (non-zero response code)
+    /// or contains no valid <c>file://</c> URIs.
+    /// </summary>
+    public static IReadOnlyList<string> ParsePortalResponseUris(string? dbusMonitorOutput)
+    {
+        if (string.IsNullOrWhiteSpace(dbusMonitorOutput))
+            return Array.Empty<string>();
+
+        string text = dbusMonitorOutput!;
+
+        // 1. gdbus monitor format:
+        //    /org/freedesktop/portal/desktop/request/...: org.freedesktop.portal.Request.Response (uint32 0, {'uris': <['file:///...']>})
+        int gdbusMarker = text.IndexOf("Request.Response", StringComparison.Ordinal);
+        if (gdbusMarker >= 0)
+        {
+            int gdbusTupleStart = text.IndexOf('(', gdbusMarker);
+            if (gdbusTupleStart >= 0 &&
+                TryReadResponseCodeAfterTupleOpen(text, gdbusTupleStart, out int gdbusCode, out int afterGdbusCodePos))
+            {
+                if (gdbusCode != 0)
+                    return Array.Empty<string>();
+
+                return ExtractPortalFileUrisFromDictionary(text, afterGdbusCodePos, text.Length);
+            }
+
+            return Array.Empty<string>();
+        }
+
+        // 2. dbus-monitor multi-line signal format:
+        //    signal ... interface=org.freedesktop.portal.Request; member=Response
+        //       uint32 0
+        //       array [ dict entry( string "uris" variant array [ string "file:///..." ] ) ]
+        int dbusMemberIdx = FindDbusMonitorResponseMarker(text);
+        if (dbusMemberIdx >= 0)
+            return ParseDbusMonitorResponseSection(text, dbusMemberIdx);
+
+        // 3. Standalone gdbus tuple without signal header:
+        //    (uint32 0, {'uris': <['file:///...']>})
+        int tupleStart = text.IndexOf('(');
+        if (tupleStart >= 0 &&
+            TryReadResponseCodeAfterTupleOpen(text, tupleStart, out int standaloneCode, out int afterCodePos))
+        {
+            if (standaloneCode != 0)
+                return Array.Empty<string>();
+
+            return ExtractPortalFileUrisFromDictionary(text, afterCodePos, text.Length);
+        }
+
+        // 4. Partial Response fragment containing a 'uris' / "uris" array.
+        int urisKeyIdx = FindUrisKeyIndex(text, 0, text.Length);
+        if (urisKeyIdx >= 0)
+        {
+            if (TryReadFirstUint32Value(text, 0, urisKeyIdx, out int prefixCode) && prefixCode != 0)
+                return Array.Empty<string>();
+
+            return ExtractPortalFileUrisFromDictionary(text, urisKeyIdx, text.Length);
+        }
+
+        return Array.Empty<string>();
+    }
+
+    /// <summary>
+    /// Builds save-file dialog CLI arguments for the specified Linux dialog tool (<c>zenity</c> or
+    /// <c>kdialog</c>) while preserving native overwrite confirmation and ensuring silent-clobber
+    /// flags (such as <c>--overwrite</c>) are never emitted.
+    /// </summary>
+    /// <param name="toolName">Dialog binary name or path (e.g. <c>zenity</c>, <c>/usr/bin/zenity</c>, or <c>kdialog</c>).</param>
+    /// <param name="options">Save-file dialog options.</param>
+    /// <param name="includeZenityConfirmOverwrite">
+    /// Whether to include <c>--confirm-overwrite</c> when targeting <c>zenity</c> (<see langword="true"/>
+    /// for Zenity 3.x; <see langword="false"/> for Zenity 4.0+ where GTK4 <c>GtkFileDialog</c> always
+    /// confirms overwrites natively and rejects <c>--confirm-overwrite</c>).
+    /// </param>
+    /// <returns>
+    /// Safe argument list for <paramref name="toolName"/>, or an empty list when <paramref name="toolName"/>
+    /// is empty or unrecognized.
+    /// </returns>
+    public static IReadOnlyList<string> BuildSaveOverwriteSafeArgs(
+        string toolName,
+        MacSaveFileOptions options,
+        bool includeZenityConfirmOverwrite)
+    {
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+
+        if (string.IsNullOrWhiteSpace(toolName))
+            return Array.Empty<string>();
+
+        string trimmed = toolName.Trim();
+        int lastSep = trimmed.LastIndexOfAny(PathSeparators);
+        string binaryName = lastSep >= 0 ? trimmed.Substring(lastSep + 1) : trimmed;
+
+        IReadOnlyList<string> rawArgs;
+        if (string.Equals(binaryName, "zenity", StringComparison.OrdinalIgnoreCase))
+        {
+            rawArgs = BuildZenityArgs(options, includeConfirmOverwrite: includeZenityConfirmOverwrite);
+        }
+        else if (string.Equals(binaryName, "kdialog", StringComparison.OrdinalIgnoreCase))
+        {
+            rawArgs = BuildKDialogArgs(options);
+        }
+        else
+        {
+            return Array.Empty<string>();
+        }
+
+        // Defensive invariant: never pass silent-clobber / skip-overwrite-confirmation flags.
+        for (int i = 0; i < rawArgs.Count; i++)
+        {
+            if (IsSilentOverwriteFlag(rawArgs[i]))
+            {
+                var filtered = new List<string>(rawArgs.Count - 1);
+                for (int j = 0; j < rawArgs.Count; j++)
+                {
+                    if (!IsSilentOverwriteFlag(rawArgs[j]))
+                        filtered.Add(rawArgs[j]);
+                }
+                return filtered;
+            }
+        }
+
+        return rawArgs;
     }
 
     /// <summary>
@@ -792,7 +970,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         }
 
         bool available = false;
-        if (RunProcessCaptureStdout(
+        if (RunProcessCaptureOutput(
                 gdbusPath!,
                 new[]
                 {
@@ -804,8 +982,10 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
                     "org.freedesktop.portal.Desktop"
                 },
                 PortalProbeTimeoutMs,
+                pumpUi: false,
                 out int exitCode,
-                out string stdout) &&
+                out string stdout,
+                out _) &&
             exitCode == 0 &&
             stdout.IndexOf("true", StringComparison.OrdinalIgnoreCase) >= 0)
         {
@@ -940,8 +1120,9 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
                 monitorProc.BeginOutputReadLine();
                 monitorProc.BeginErrorReadLine();
 
-                // Brief yield so gdbus monitor installs its session-bus match rule before our call.
-                Thread.Sleep(25);
+                // Brief yield so gdbus monitor installs its session-bus match rule before our call,
+                // pumping the UI callback in short slices so the host window stays responsive.
+                WaitDelayWithPump(25);
 
                 string[] callArgs =
                 {
@@ -955,7 +1136,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
                     optionsVariant
                 };
 
-                if (!RunProcessCaptureStdout(gdbus, callArgs, PortalCallTimeoutMs, out int callExitCode, out string callStdout) ||
+                if (!RunProcessCaptureOutput(gdbus, callArgs, PortalCallTimeoutMs, pumpUi: true, out int callExitCode, out string callStdout, out _) ||
                     callExitCode != 0)
                 {
                     return false;
@@ -970,7 +1151,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
                     bufferedLines.Clear();
                 }
 
-                if (!responseReceived.Wait(DefaultProcessTimeoutMs))
+                if (!WaitEventWithPump(responseReceived, DefaultProcessTimeoutMs, CancellationToken.None))
                 {
                     result = MacFileDialogResult.Cancelled;
                     return true;
@@ -1274,7 +1455,18 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         bool allowMultiple,
         string? defaultExtension)
     {
-        if (!RunProcessCaptureStdout(executablePath, args, DefaultProcessTimeoutMs, out int exitCode, out string stdout) ||
+        return ExecuteDialogProcess(executablePath, args, allowMultiple, defaultExtension, out _, out _);
+    }
+
+    private static MacFileDialogResult ExecuteDialogProcess(
+        string executablePath,
+        IReadOnlyList<string> args,
+        bool allowMultiple,
+        string? defaultExtension,
+        out int exitCode,
+        out string stderr)
+    {
+        if (!RunProcessCaptureOutput(executablePath, args, DefaultProcessTimeoutMs, pumpUi: true, out exitCode, out string stdout, out stderr) ||
             exitCode != 0)
         {
             return MacFileDialogResult.Cancelled;
@@ -1296,15 +1488,19 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         return new MacFileDialogResult(true, paths);
     }
 
-    private static bool RunProcessCaptureStdout(
+    private static bool RunProcessCaptureOutput(
         string executablePath,
         IReadOnlyList<string> args,
         int timeoutMs,
+        bool pumpUi,
         out int exitCode,
-        out string stdout)
+        out string stdout,
+        out string stderr,
+        CancellationToken cancellationToken = default)
     {
         exitCode = -1;
         stdout = string.Empty;
+        stderr = string.Empty;
 
         try
         {
@@ -1315,43 +1511,35 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
             };
 
-#if NET5_0_OR_GREATER
-            for (int i = 0; i < args.Count; i++)
-                startInfo.ArgumentList.Add(args[i]);
-#else
-            var joined = new StringBuilder();
-            for (int i = 0; i < args.Count; i++)
-            {
-                if (i > 0)
-                    joined.Append(' ');
-                joined.Append(EscapeProcessArgument(args[i]));
-            }
-            startInfo.Arguments = joined.ToString();
-#endif
+            ApplyProcessArguments(startInfo, args);
 
             using Process? proc = Process.Start(startInfo);
             if (proc == null)
                 return false;
 
             var stdoutLock = new object();
+            var stderrLock = new object();
             var stdoutBuilder = new StringBuilder();
+            var stderrBuilder = new StringBuilder();
             int completedDisposed = 0;
-            using var stdoutCompleted = new ManualResetEventSlim(false);
+            int pendingStreams = 2;
+            using var streamsCompleted = new ManualResetEventSlim(false);
 
             try
             {
-                // Read BOTH stdout and stderr asynchronously BEFORE WaitForExit(timeoutMs) so a hung child
+                // Read BOTH stdout and stderr asynchronously BEFORE waiting so a hung child
                 // process can never block ReadToEnd() past the configured timeout.
                 proc.OutputDataReceived += (_, e) =>
                 {
                     if (e.Data == null)
                     {
-                        if (Volatile.Read(ref completedDisposed) == 0)
+                        if (Interlocked.Decrement(ref pendingStreams) == 0 && Volatile.Read(ref completedDisposed) == 0)
                         {
-                            try { stdoutCompleted.Set(); } catch (ObjectDisposedException) { }
+                            try { streamsCompleted.Set(); } catch (ObjectDisposedException) { }
                         }
                         return;
                     }
@@ -1363,12 +1551,29 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
                         stdoutBuilder.Append(e.Data);
                     }
                 };
-                proc.ErrorDataReceived += (_, _) => { };
+                proc.ErrorDataReceived += (_, e) =>
+                {
+                    if (e.Data == null)
+                    {
+                        if (Interlocked.Decrement(ref pendingStreams) == 0 && Volatile.Read(ref completedDisposed) == 0)
+                        {
+                            try { streamsCompleted.Set(); } catch (ObjectDisposedException) { }
+                        }
+                        return;
+                    }
+
+                    lock (stderrLock)
+                    {
+                        if (stderrBuilder.Length > 0)
+                            stderrBuilder.Append('\n');
+                        stderrBuilder.Append(e.Data);
+                    }
+                };
 
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
 
-                if (!proc.WaitForExit(timeoutMs))
+                if (!WaitProcessExitWithPump(proc, timeoutMs, pumpUi, cancellationToken))
                 {
                     try { proc.Kill(); } catch { }
                     try { proc.CancelOutputRead(); } catch { }
@@ -1376,12 +1581,18 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
                     return false;
                 }
 
-                // Wait briefly for async stdout reader EOF after process exit (bounded so inherited pipes never hang).
-                stdoutCompleted.Wait(StdoutDrainGraceMs);
+                // Wait briefly for async stdout/stderr EOF after process exit (bounded so inherited pipes never hang).
+                if (pumpUi)
+                    WaitEventWithPump(streamsCompleted, StdoutDrainGraceMs, cancellationToken);
+                else
+                    streamsCompleted.Wait(StdoutDrainGraceMs);
+
                 exitCode = proc.ExitCode;
 
                 lock (stdoutLock)
                     stdout = stdoutBuilder.ToString();
+                lock (stderrLock)
+                    stderr = stderrBuilder.ToString();
 
                 return true;
             }
@@ -1394,6 +1605,420 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         {
             return false;
         }
+    }
+
+    private static bool WaitProcessExitWithPump(
+        Process proc,
+        int timeoutMs,
+        bool pumpUi,
+        CancellationToken cancellationToken)
+    {
+        if (!pumpUi && !cancellationToken.CanBeCanceled)
+            return proc.WaitForExit(timeoutMs);
+
+        Stopwatch? stopwatch = timeoutMs >= 0 ? Stopwatch.StartNew() : null;
+        while (true)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return false;
+
+            int sliceMs = ModalWaitPumpSliceMs;
+            if (stopwatch != null)
+            {
+                long remainingMs = timeoutMs - stopwatch.ElapsedMilliseconds;
+                if (remainingMs <= 0)
+                {
+                    try { return proc.HasExited; }
+                    catch { return false; }
+                }
+
+                if (remainingMs < sliceMs)
+                    sliceMs = (int)remainingMs;
+            }
+
+            if (proc.WaitForExit(sliceMs))
+                return true;
+
+            if (pumpUi)
+                InvokePortalWaitPumpSafe();
+        }
+    }
+
+    private static bool WaitEventWithPump(
+        ManualResetEventSlim waitHandle,
+        int timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        if (waitHandle.IsSet)
+            return true;
+
+        Stopwatch? stopwatch = timeoutMs >= 0 ? Stopwatch.StartNew() : null;
+        while (true)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return false;
+
+            int sliceMs = ModalWaitPumpSliceMs;
+            if (stopwatch != null)
+            {
+                long remainingMs = timeoutMs - stopwatch.ElapsedMilliseconds;
+                if (remainingMs <= 0)
+                    return waitHandle.IsSet;
+
+                if (remainingMs < sliceMs)
+                    sliceMs = (int)remainingMs;
+            }
+
+            bool signaled;
+            if (cancellationToken.CanBeCanceled)
+            {
+                try
+                {
+                    signaled = waitHandle.Wait(sliceMs, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                signaled = waitHandle.Wait(sliceMs);
+            }
+
+            if (signaled)
+                return true;
+
+            InvokePortalWaitPumpSafe();
+        }
+    }
+
+    private static void WaitDelayWithPump(int delayMs)
+    {
+        if (delayMs <= 0)
+            return;
+
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            long remainingMs = delayMs - stopwatch.ElapsedMilliseconds;
+            if (remainingMs <= 0)
+                break;
+
+            int sliceMs = remainingMs < ModalWaitPumpSliceMs ? (int)remainingMs : ModalWaitPumpSliceMs;
+            Thread.Sleep(sliceMs);
+            InvokePortalWaitPumpSafe();
+        }
+    }
+
+    private static void InvokePortalWaitPumpSafe()
+    {
+        Action? callback = s_portalWaitPumpCallback;
+        if (callback == null)
+            return;
+
+        try
+        {
+            callback();
+        }
+        catch
+        {
+            // Never allow an event-pump callback failure to interrupt an active native modal dialog wait.
+        }
+    }
+
+    private static bool ShouldTryZenityConfirmOverwrite()
+    {
+        if (SupportsZenityConfirmOverwrite())
+            return true;
+
+        lock (s_probeSync)
+            return !s_zenityKnownV4OrHigher;
+    }
+
+    internal static bool IsZenityConfirmOverwriteRejected(int exitCode, string? stderr)
+    {
+        if (exitCode == 0 || string.IsNullOrWhiteSpace(stderr))
+            return false;
+
+        string err = stderr!;
+        if (err.IndexOf("--confirm-overwrite", StringComparison.OrdinalIgnoreCase) >= 0)
+            return true;
+
+        return err.IndexOf("This option is not available", StringComparison.OrdinalIgnoreCase) >= 0 ||
+               err.IndexOf("Unknown option", StringComparison.OrdinalIgnoreCase) >= 0 ||
+               err.IndexOf("Unrecognized option", StringComparison.OrdinalIgnoreCase) >= 0 ||
+               err.IndexOf("invalid option", StringComparison.OrdinalIgnoreCase) >= 0 ||
+               err.IndexOf("Please see --help for all possible usages", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static bool IsSilentOverwriteFlag(string arg)
+    {
+        return string.Equals(arg, "--overwrite", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(arg, "--force-overwrite", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(arg, "--dontconfirmoverwrite", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(arg, "--no-confirm-overwrite", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryReadResponseCodeAfterTupleOpen(
+        string text,
+        int tupleStart,
+        out int responseCode,
+        out int afterCodePos)
+    {
+        responseCode = -1;
+        afterCodePos = tupleStart + 1;
+
+        int pos = tupleStart + 1;
+        while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+            pos++;
+
+        if (pos + 6 <= text.Length &&
+            string.Compare(text, pos, "uint32", 0, 6, StringComparison.OrdinalIgnoreCase) == 0 &&
+            (pos + 6 == text.Length || !char.IsLetterOrDigit(text[pos + 6])))
+        {
+            pos += 6;
+            while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+                pos++;
+        }
+
+        int numStart = pos;
+        while (pos < text.Length && char.IsDigit(text[pos]))
+            pos++;
+
+        if (pos == numStart)
+            return false;
+
+        if (!int.TryParse(text.Substring(numStart, pos - numStart), NumberStyles.Integer, CultureInfo.InvariantCulture, out responseCode))
+            return false;
+
+        afterCodePos = pos;
+        return true;
+    }
+
+    private static int FindDbusMonitorResponseMarker(string text)
+    {
+        int searchPos = 0;
+        int firstAny = -1;
+        while (searchPos < text.Length)
+        {
+            int idx = text.IndexOf("member=Response", searchPos, StringComparison.Ordinal);
+            if (idx < 0)
+                break;
+
+            if (firstAny < 0)
+                firstAny = idx;
+
+            int lineStart = text.LastIndexOf('\n', idx);
+            lineStart = lineStart < 0 ? 0 : lineStart + 1;
+            if (text.IndexOf("org.freedesktop.portal.Request", lineStart, idx - lineStart, StringComparison.Ordinal) >= 0)
+                return idx;
+
+            searchPos = idx + "member=Response".Length;
+        }
+
+        return firstAny;
+    }
+
+    private static IReadOnlyList<string> ParseDbusMonitorResponseSection(string text, int dbusMemberIdx)
+    {
+        int sectionEnd = FindNextDbusMessageStart(text, dbusMemberIdx);
+        int urisIdx = FindUrisKeyIndex(text, dbusMemberIdx, sectionEnd);
+
+        int codeSearchEnd = sectionEnd;
+        int arrayIdx = text.IndexOf("array [", dbusMemberIdx, sectionEnd - dbusMemberIdx, StringComparison.Ordinal);
+        if (arrayIdx >= 0 && arrayIdx < codeSearchEnd)
+            codeSearchEnd = arrayIdx;
+        int dictIdx = text.IndexOf("dict entry", dbusMemberIdx, sectionEnd - dbusMemberIdx, StringComparison.Ordinal);
+        if (dictIdx >= 0 && dictIdx < codeSearchEnd)
+            codeSearchEnd = dictIdx;
+        if (urisIdx >= 0 && urisIdx < codeSearchEnd)
+            codeSearchEnd = urisIdx;
+
+        if (TryReadFirstUint32Value(text, dbusMemberIdx, codeSearchEnd, out int responseCode) && responseCode != 0)
+            return Array.Empty<string>();
+
+        if (urisIdx >= 0)
+            return ExtractPortalFileUrisFromDictionary(text, urisIdx, sectionEnd);
+
+        return ExtractQuotedFileUrisFromRange(text, dbusMemberIdx, sectionEnd);
+    }
+
+    private static int FindNextDbusMessageStart(string text, int afterIndex)
+    {
+        int pos = text.IndexOf('\n', afterIndex);
+        while (pos >= 0 && pos + 1 < text.Length)
+        {
+            int lineStart = pos + 1;
+            if (StartsWithAt(text, lineStart, "signal ") ||
+                StartsWithAt(text, lineStart, "method call ") ||
+                StartsWithAt(text, lineStart, "method return ") ||
+                StartsWithAt(text, lineStart, "error "))
+            {
+                return lineStart;
+            }
+
+            pos = text.IndexOf('\n', lineStart);
+        }
+
+        return text.Length;
+    }
+
+    private static bool StartsWithAt(string text, int index, string prefix)
+    {
+        if (index < 0 || index + prefix.Length > text.Length)
+            return false;
+
+        return string.Compare(text, index, prefix, 0, prefix.Length, StringComparison.Ordinal) == 0;
+    }
+
+    private static int FindUrisKeyIndex(string text, int startIndex, int endIndex)
+    {
+        int count = endIndex - startIndex;
+        if (count <= 0)
+            return -1;
+
+        int singleQuoted = text.IndexOf("'uris'", startIndex, count, StringComparison.OrdinalIgnoreCase);
+        int doubleQuoted = text.IndexOf("\"uris\"", startIndex, count, StringComparison.OrdinalIgnoreCase);
+        if (singleQuoted < 0) return doubleQuoted;
+        if (doubleQuoted < 0) return singleQuoted;
+        return Math.Min(singleQuoted, doubleQuoted);
+    }
+
+    private static bool TryReadFirstUint32Value(string text, int startIndex, int endIndex, out int value)
+    {
+        value = -1;
+        int searchPos = startIndex;
+        while (searchPos < endIndex)
+        {
+            int idx = text.IndexOf("uint32", searchPos, endIndex - searchPos, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+                return false;
+
+            bool leftOk = idx == startIndex || !char.IsLetterOrDigit(text[idx - 1]);
+            int pos = idx + 6;
+            bool rightOk = pos < endIndex && char.IsWhiteSpace(text[pos]);
+            if (leftOk && rightOk)
+            {
+                while (pos < endIndex && char.IsWhiteSpace(text[pos]))
+                    pos++;
+
+                int numStart = pos;
+                while (pos < endIndex && char.IsDigit(text[pos]))
+                    pos++;
+
+                if (pos > numStart &&
+                    int.TryParse(text.Substring(numStart, pos - numStart), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                {
+                    return true;
+                }
+            }
+
+            searchPos = idx + 6;
+        }
+
+        return false;
+    }
+
+    private static IReadOnlyList<string> ExtractPortalFileUrisFromDictionary(string text, int startIndex, int endIndex)
+    {
+        int urisIdx = FindUrisKeyIndex(text, startIndex, endIndex);
+        if (urisIdx < 0)
+            return Array.Empty<string>();
+
+        int openBracket = text.IndexOf('[', urisIdx, endIndex - urisIdx);
+        if (openBracket < 0)
+            return Array.Empty<string>();
+
+        return ExtractFileUrisFromBracketBlock(text, openBracket, endIndex);
+    }
+
+    private static IReadOnlyList<string> ExtractFileUrisFromBracketBlock(string text, int openBracketIndex, int endIndex)
+    {
+        var results = new List<string>();
+        int cursor = openBracketIndex + 1;
+        int depth = 1;
+
+        while (cursor < endIndex && depth > 0)
+        {
+            char c = text[cursor];
+            if (c == '\'' || c == '"')
+            {
+                string literal = ReadQuotedLiteral(text, ref cursor, endIndex);
+                string? decoded = DecodeFileSchemeUri(literal);
+                if (!string.IsNullOrEmpty(decoded))
+                    results.Add(decoded!);
+                continue;
+            }
+
+            if (c == '[')
+                depth++;
+            else if (c == ']')
+                depth--;
+
+            cursor++;
+        }
+
+        return results;
+    }
+
+    private static IReadOnlyList<string> ExtractQuotedFileUrisFromRange(string text, int startIndex, int endIndex)
+    {
+        var results = new List<string>();
+        int cursor = startIndex;
+        while (cursor < endIndex)
+        {
+            char c = text[cursor];
+            if (c == '\'' || c == '"')
+            {
+                string literal = ReadQuotedLiteral(text, ref cursor, endIndex);
+                string? decoded = DecodeFileSchemeUri(literal);
+                if (!string.IsNullOrEmpty(decoded))
+                    results.Add(decoded!);
+                continue;
+            }
+
+            cursor++;
+        }
+
+        return results;
+    }
+
+    private static string ReadQuotedLiteral(string text, ref int cursor, int endIndex)
+    {
+        char quote = text[cursor++];
+        var literal = new StringBuilder();
+        while (cursor < endIndex)
+        {
+            char ch = text[cursor++];
+            if (ch == '\\' && cursor < endIndex)
+            {
+                literal.Append(text[cursor++]);
+                continue;
+            }
+
+            if (ch == quote)
+                break;
+
+            literal.Append(ch);
+        }
+
+        return literal.ToString();
+    }
+
+    private static string? DecodeFileSchemeUri(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        string trimmed = raw.Trim();
+        if (!trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("file:/", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return DecodeSingleFileUri(trimmed);
     }
 
     private static string FormatOwnerHandle(IntPtr handle)

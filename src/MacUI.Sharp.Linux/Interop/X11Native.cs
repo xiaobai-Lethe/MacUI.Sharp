@@ -9,16 +9,19 @@ using MacUI.Sharp.Primitives;
 namespace MacUI.Sharp.Linux;
 
 /// <summary>
-/// Linux X11, GLX, EGL, and dynamic loader (libdl) P/Invoke declarations.
-/// Compatible with .NET Framework 4.8 and .NET 8-11.
+/// Linux X11, XInput2, Xcursor, XShape, XRandR, XIM, GLX, EGL, and dynamic loader (libdl) P/Invoke declarations.
+/// Compatible with .NET Framework 4.8 and .NET 8-11 (including NativeAOT).
 /// </summary>
 public static class X11Native
 {
     public const string LibX11 = "libX11.so.6";
+    public const string LibXi = "libXi.so.6";
+    public const string LibXcursor = "libXcursor.so.1";
     public const string LibXext = "libXext.so.6";
     public const string LibGl = "libGL.so.1";
     public const string LibEgl = "libEGL.so.1";
     public const string LibXrandr = "libXrandr.so.2";
+    public const string LibDbus = "libdbus-1.so.3";
     public const string LibDl = "libdl.so.2";
     public const string LibC = "libc";
 
@@ -49,12 +52,23 @@ public static class X11Native
     public const long EnterWindowMask = 1L << 4;
     public const long LeaveWindowMask = 1L << 5;
     public const long PointerMotionMask = 1L << 6;
+    public const long ButtonMotionMask = 1L << 13;
     public const long ExposureMask = 1L << 15;
     public const long StructureNotifyMask = 1L << 17;
     public const long SubstructureRedirectMask = 1L << 20;
     public const long SubstructureNotifyMask = 1L << 19;
     public const long FocusChangeMask = 1L << 21;
     public const long PropertyChangeMask = 1L << 22;
+    public const long OwnerGrabButtonMask = 1L << 24;
+
+    // Pointer / Keyboard grab constants
+    public const int GrabModeSync = 0;
+    public const int GrabModeAsync = 1;
+    public const int GrabSuccess = 0;
+    public const int AlreadyGrabbed = 1;
+    public const int GrabInvalidTime = 2;
+    public const int GrabNotViewable = 3;
+    public const int GrabFrozen = 4;
 
     // Event Types
     public const int KeyPress = 2;
@@ -76,6 +90,46 @@ public static class X11Native
     public const int SelectionRequest = 30;
     public const int SelectionNotify = 31;
     public const int ClientMessage = 33;
+    public const int GenericEvent = 35;
+
+    // XInput2 2.2+ constants (<X11/extensions/XI2.h>)
+    public const int XIAllDevices = 0;
+    public const int XIAllMasterDevices = 1;
+    public const int XIMasterPointer = 1;
+    public const int XIMasterKeyboard = 2;
+    public const int XISlavePointer = 3;
+    public const int XISlaveKeyboard = 4;
+    public const int XIFloatingSlave = 5;
+    public const int XI_DeviceChanged = 1;
+    public const int XI_KeyPress = 2;
+    public const int XI_KeyRelease = 3;
+    public const int XI_ButtonPress = 4;
+    public const int XI_ButtonRelease = 5;
+    public const int XI_Motion = 6;
+    public const int XI_Enter = 7;
+    public const int XI_Leave = 8;
+    public const int XI_FocusIn = 9;
+    public const int XI_FocusOut = 10;
+    public const int XI_HierarchyChanged = 11;
+    public const int XI_PropertyEvent = 12;
+    public const int XI_RawMotion = 17;
+    public const int XI_TouchBegin = 18;
+    public const int XI_TouchUpdate = 19;
+    public const int XI_TouchEnd = 20;
+    public const int XIKeyClass = 0;
+    public const int XIButtonClass = 1;
+    public const int XIValuatorClass = 2;
+    public const int XIScrollClass = 3;
+    public const int XITouchClass = 8;
+    public const int XIScrollTypeVertical = 1;
+    public const int XIScrollTypeHorizontal = 2;
+    public const int XIScrollFlagNoEmulation = 1 << 0;
+    public const int XIScrollFlagPreferred = 1 << 1;
+    public const int XIModeRelative = 0;
+    public const int XIModeAbsolute = 1;
+    public const int XISlaveSwitch = 1;
+    public const int XIDeviceChange = 2;
+    public const int XIPointerEmulated = 1 << 16;
 
     // Selection & Predefined Atoms
     public const long CurrentTime = 0L;
@@ -94,11 +148,31 @@ public static class X11Native
 
     // XShape extension constants
     public const int ShapeSet = 0;
+    public const int ShapeUnion = 1;
+    public const int ShapeIntersect = 2;
+    public const int ShapeSubtract = 3;
+    public const int ShapeInvert = 4;
     public const int ShapeBounding = 0;
     public const int ShapeClip = 1;
     public const int ShapeInput = 2;
     public const int Unsorted = 0;
     public const int YXBanded = 3;
+
+    // XRandR hotplug & mode constants (<X11/extensions/randr.h>)
+    public const int RRScreenChangeNotifyMask = 1;
+    public const int RRCrtcChangeNotifyMask = 2;
+    public const int RROutputChangeNotifyMask = 4;
+    public const int RROutputPropertyNotifyMask = 8;
+    public const int RRScreenChangeNotify = 0;
+    public const int RRNotify = 1;
+    public const int RRNotify_CrtcChange = 0;
+    public const int RRNotify_OutputChange = 1;
+    public const int RRNotify_OutputProperty = 2;
+    public const ushort RR_Connected = 0;
+    public const ushort RR_Disconnected = 1;
+    public const ushort RR_UnknownConnection = 2;
+    public const uint RR_Interlace = 0x00000010u;
+    public const uint RR_DoubleScan = 0x00000020u;
 
     // Property Modes
     public const int PropModeReplace = 0;
@@ -143,9 +217,13 @@ public static class X11Native
     public const long PMaxSize = 1L << 5;
 
     // OpenGL / GLX constants
+    public const uint GL_NO_ERROR = 0;
     public const uint GL_VENDOR = 0x1F00;
     public const uint GL_RENDERER = 0x1F01;
     public const uint GL_VERSION = 0x1F02;
+    public const uint GL_GUILTY_CONTEXT_RESET_ARB = 0x8253;
+    public const uint GL_INNOCENT_CONTEXT_RESET_ARB = 0x8254;
+    public const uint GL_UNKNOWN_CONTEXT_RESET_ARB = 0x8255;
 
     public const int GLX_RGBA = 4;
     public const int GLX_DOUBLEBUFFER = 5;
@@ -155,6 +233,27 @@ public static class X11Native
     public const int GLX_ALPHA_SIZE = 11;
     public const int GLX_DEPTH_SIZE = 12;
     public const int GLX_STENCIL_SIZE = 13;
+    public const int GLX_X_VISUAL_TYPE = 0x22;
+    public const int GLX_NONE = 0x8000;
+    public const int GLX_TRUE_COLOR = 0x8002;
+    public const int GLX_VISUAL_ID = 0x800B;
+    public const int GLX_DRAWABLE_TYPE = 0x8010;
+    public const int GLX_RENDER_TYPE = 0x8011;
+    public const int GLX_X_RENDERABLE = 0x8012;
+    public const int GLX_WINDOW_BIT = 0x00000001;
+    public const int GLX_RGBA_BIT = 0x00000001;
+
+    // GLX_ARB_create_context / GLX_ARB_create_context_profile / GLX_ARB_create_context_robustness
+    public const int GLX_CONTEXT_MAJOR_VERSION_ARB = 0x2091;
+    public const int GLX_CONTEXT_MINOR_VERSION_ARB = 0x2092;
+    public const int GLX_CONTEXT_FLAGS_ARB = 0x2094;
+    public const int GLX_CONTEXT_ROBUST_ACCESS_BIT_ARB = 0x00000004;
+    public const int GLX_CONTEXT_PROFILE_MASK_ARB = 0x9126;
+    public const int GLX_CONTEXT_CORE_PROFILE_BIT_ARB = 0x00000001;
+    public const int GLX_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB = 0x00000002;
+    public const int GLX_CONTEXT_RESET_NOTIFICATION_STRATEGY_ARB = 0x8256;
+    public const int GLX_LOSE_CONTEXT_ON_RESET_ARB = 0x8252;
+    public const int GLX_NO_RESET_NOTIFICATION_ARB = 0x8261;
 
     // EGL constants
     public const int EGL_NONE = 0x3038;
@@ -261,6 +360,10 @@ public static class X11Native
     public const ulong XK_grave = 0x0060;
     public const ulong XK_asciitilde = 0x007E;
 
+    // Linux POSIX locale categories (<locale.h> on glibc & musl)
+    public const int LC_CTYPE = 0;
+    public const int LC_ALL = 6;
+
     // XIM (X Input Method) constants
     public const long XIMPreeditPosition = 0x0004L;
     public const long XIMPreeditNothing = 0x0008L;
@@ -268,6 +371,7 @@ public static class X11Native
     public const string XNInputStyle = "inputStyle";
     public const string XNClientWindow = "clientWindow";
     public const string XNFocusWindow = "focusWindow";
+    public const string XNFilterEvents = "filterEvents";
     public const string XNPreeditAttributes = "preeditAttributes";
     public const string XNSpotLocation = "spotLocation";
     public const string XNFontSet = "fontSet";
@@ -354,6 +458,14 @@ public static class X11Native
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate int XErrorHandlerDelegate(IntPtr display, ref XErrorEvent errorEvent);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate IntPtr GlXCreateContextAttribsArbDelegate(
+        IntPtr display,
+        IntPtr config,
+        IntPtr shareContext,
+        int direct,
+        IntPtr attribList);
+
     [StructLayout(LayoutKind.Sequential)]
     public struct XRRMonitorInfo
     {
@@ -368,6 +480,239 @@ public static class X11Native
         public int mwidth;
         public int mheight;
         public IntPtr outputs;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XRRModeInfo
+    {
+        public IntPtr id;
+        public uint width;
+        public uint height;
+        public UIntPtr dotClock;
+        public uint hSyncStart;
+        public uint hSyncEnd;
+        public uint hTotal;
+        public uint hSkew;
+        public uint vSyncStart;
+        public uint vSyncEnd;
+        public uint vTotal;
+        public IntPtr name;
+        public uint nameLength;
+        public UIntPtr modeFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XRRScreenResources
+    {
+        public IntPtr timestamp;
+        public IntPtr configTimestamp;
+        public int ncrtc;
+        public IntPtr crtcs;
+        public int noutput;
+        public IntPtr outputs;
+        public int nmode;
+        public IntPtr modes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XRROutputInfo
+    {
+        public IntPtr timestamp;
+        public IntPtr crtc;
+        public IntPtr name;
+        public int nameLen;
+        public UIntPtr mm_width;
+        public UIntPtr mm_height;
+        public ushort connection;
+        public ushort subpixel_order;
+        public int ncrtc;
+        public IntPtr crtcs;
+        public int nclone;
+        public IntPtr clones;
+        public int nmode;
+        public int npreferred;
+        public IntPtr modes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XRRCrtcInfo
+    {
+        public IntPtr timestamp;
+        public int x;
+        public int y;
+        public uint width;
+        public uint height;
+        public IntPtr mode;
+        public ushort rotation;
+        public int noutput;
+        public IntPtr outputs;
+        public ushort rotations;
+        public int npossible;
+        public IntPtr possible;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIEventMask
+    {
+        public int deviceid;
+        public int mask_len;
+        public IntPtr mask;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIAnyClassInfo
+    {
+        public int type;
+        public int sourceid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIValuatorClassInfo
+    {
+        public int type;
+        public int sourceid;
+        public int number;
+        public IntPtr label;
+        public double min;
+        public double max;
+        public double value;
+        public int resolution;
+        public int mode;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIScrollClassInfo
+    {
+        public int type;
+        public int sourceid;
+        public int number;
+        public int scroll_type;
+        public double increment;
+        public int flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIDeviceInfo
+    {
+        public int deviceid;
+        public IntPtr name;
+        public int use;
+        public int attachment;
+        public int enabled;
+        public int num_classes;
+        public IntPtr classes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIButtonState
+    {
+        public int mask_len;
+        public IntPtr mask;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIValuatorState
+    {
+        public int mask_len;
+        public IntPtr mask;
+        public IntPtr values;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIModifierState
+    {
+        /// <summary>Base modifier or group state (C field <c>base</c>).</summary>
+        public int base_mods;
+        public int latched;
+        public int locked;
+        public int effective;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIDeviceEvent
+    {
+        public int type;
+        public IntPtr serial;
+        public int send_event;
+        public IntPtr display;
+        public int extension;
+        public int evtype;
+        public IntPtr time;
+        public int deviceid;
+        public int sourceid;
+        public int detail;
+        public IntPtr root;
+        /// <summary>Target event window (C field <c>Window event</c>).</summary>
+        public IntPtr xevent;
+        public IntPtr child;
+        public double root_x;
+        public double root_y;
+        public double event_x;
+        public double event_y;
+        public int flags;
+        public XIButtonState buttons;
+        public XIValuatorState valuators;
+        public XIModifierState mods;
+        public XIModifierState group;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIDeviceChangedEvent
+    {
+        public int type;
+        public IntPtr serial;
+        public int send_event;
+        public IntPtr display;
+        public int extension;
+        public int evtype;
+        public IntPtr time;
+        public int deviceid;
+        public int sourceid;
+        public int reason;
+        public int num_classes;
+        public IntPtr classes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XIEnterEvent
+    {
+        public int type;
+        public IntPtr serial;
+        public int send_event;
+        public IntPtr display;
+        public int extension;
+        public int evtype;
+        public IntPtr time;
+        public int deviceid;
+        public int sourceid;
+        public int detail;
+        public IntPtr root;
+        /// <summary>Target event window (C field <c>Window event</c>).</summary>
+        public IntPtr xevent;
+        public IntPtr child;
+        public double root_x;
+        public double root_y;
+        public double event_x;
+        public double event_y;
+        public int mode;
+        public int focus;
+        public int same_screen;
+        public XIButtonState buttons;
+        public XIModifierState mods;
+        public XIModifierState group;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct XGenericEventCookie
+    {
+        public int type;
+        public IntPtr serial;
+        public int send_event;
+        public IntPtr display;
+        public int extension;
+        public int evtype;
+        public uint cookie;
+        public IntPtr data;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -692,6 +1037,7 @@ public static class X11Native
         [FieldOffset(0)] public XSelectionClearEvent SelectionClearEvent;
         [FieldOffset(0)] public XSelectionRequestEvent SelectionRequestEvent;
         [FieldOffset(0)] public XSelectionEvent SelectionEvent;
+        [FieldOffset(0)] public XGenericEventCookie GenericEventCookie;
         [FieldOffset(0)] public XEventPad Pad;
     }
 
@@ -1106,6 +1452,53 @@ public static class X11Native
         ref XEvent eventSend);
 
     [DllImport(LibX11)]
+    public static extern int XQueryTree(
+        IntPtr display,
+        IntPtr window,
+        out IntPtr rootReturn,
+        out IntPtr parentReturn,
+        out IntPtr childrenReturn,
+        out uint numChildrenReturn);
+
+    [DllImport(LibX11)]
+    public static extern int XSelectInput(IntPtr display, IntPtr window, IntPtr eventMask);
+
+    [DllImport(LibX11, CharSet = CharSet.Ansi)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XQueryExtension(
+        IntPtr display,
+        string name,
+        out int majorOpcodeReturn,
+        out int firstEventReturn,
+        out int firstErrorReturn);
+
+    [DllImport(LibX11)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XGetEventData(IntPtr display, ref XGenericEventCookie cookie);
+
+    [DllImport(LibX11)]
+    public static extern void XFreeEventData(IntPtr display, ref XGenericEventCookie cookie);
+
+    [DllImport(LibX11)]
+    public static extern int XGrabPointer(
+        IntPtr display,
+        IntPtr grabWindow,
+        [MarshalAs(UnmanagedType.Bool)] bool ownerEvents,
+        uint eventMask,
+        int pointerMode,
+        int keyboardMode,
+        IntPtr confineTo,
+        IntPtr cursor,
+        IntPtr time);
+
+    [DllImport(LibX11)]
+    public static extern int XChangeActivePointerGrab(
+        IntPtr display,
+        uint eventMask,
+        IntPtr cursor,
+        IntPtr time);
+
+    [DllImport(LibX11)]
     public static extern int XUngrabPointer(IntPtr display, IntPtr time);
 
     [DllImport(LibX11)]
@@ -1137,6 +1530,9 @@ public static class X11Native
 
     [DllImport(LibC, EntryPoint = "poll", SetLastError = true)]
     public static extern int poll(ref PollFd fds, UIntPtr nfds, int timeout);
+
+    [DllImport(LibC, EntryPoint = "setlocale", CharSet = CharSet.Ansi)]
+    public static extern IntPtr setlocale(int category, string? locale);
 
     [DllImport(LibX11)]
     public static extern int XFree(IntPtr data);
@@ -1189,8 +1585,12 @@ public static class X11Native
     public static extern int XLookupString(ref XKeyEvent keyEvent, byte[] bufferReturn, int bytesBuffer, out IntPtr keysymReturn, IntPtr statusInOut);
 
     // XIM (X Input Method) P/Invokes
+    [DllImport(LibX11, EntryPoint = "XSupportsLocale")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XSupportsLocale();
+
     [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XSetLocaleModifiers")]
-    public static extern IntPtr XSetLocaleModifiers(string modifierList);
+    public static extern IntPtr XSetLocaleModifiers(string? modifierList);
 
     [DllImport(LibX11, EntryPoint = "XOpenIM")]
     public static extern IntPtr XOpenIM(IntPtr display, IntPtr rdb, IntPtr resName, IntPtr resClass);
@@ -1221,6 +1621,30 @@ public static class X11Native
         string name4,
         IntPtr value4,
         IntPtr terminator);
+
+    [DllImport(LibX11, EntryPoint = "XCreateIC", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XCreateIC(
+        IntPtr im,
+        IntPtr key1,
+        IntPtr value1,
+        IntPtr key2,
+        IntPtr value2,
+        IntPtr key3,
+        IntPtr value3,
+        IntPtr sentinel);
+
+    [DllImport(LibX11, EntryPoint = "XCreateIC", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XCreateIC(
+        IntPtr im,
+        IntPtr key1,
+        IntPtr value1,
+        IntPtr key2,
+        IntPtr value2,
+        IntPtr key3,
+        IntPtr value3,
+        IntPtr key4,
+        IntPtr value4,
+        IntPtr sentinel);
 
     [DllImport(LibX11, EntryPoint = "XDestroyIC")]
     public static extern void XDestroyIC(IntPtr ic);
@@ -1255,6 +1679,34 @@ public static class X11Native
         IntPtr value2,
         IntPtr terminator);
 
+    [DllImport(LibX11, EntryPoint = "XVaCreateNestedList", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XVaCreateNestedList(
+        int unused,
+        IntPtr key1,
+        IntPtr value1,
+        IntPtr sentinel);
+
+    [DllImport(LibX11, EntryPoint = "XVaCreateNestedList", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XVaCreateNestedList(
+        int unused,
+        IntPtr key1,
+        IntPtr value1,
+        IntPtr key2,
+        IntPtr value2,
+        IntPtr sentinel);
+
+    /// <summary>
+    /// Non-variadic fixed-arity 1-pair wrapper for <c>XVaCreateNestedList(0, key1, value1, sentinel)</c>.
+    /// </summary>
+    public static IntPtr XVaCreateNestedList(IntPtr key1, IntPtr value1, IntPtr sentinel) =>
+        XVaCreateNestedList(0, key1, value1, sentinel);
+
+    /// <summary>
+    /// Non-variadic fixed-arity 2-pair wrapper for <c>XVaCreateNestedList(0, key1, value1, key2, value2, sentinel)</c>.
+    /// </summary>
+    public static IntPtr XVaCreateNestedList(IntPtr key1, IntPtr value1, IntPtr key2, IntPtr value2, IntPtr sentinel) =>
+        XVaCreateNestedList(0, key1, value1, key2, value2, sentinel);
+
     [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XSetICValues", CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr XSetICValues(
         IntPtr ic,
@@ -1262,15 +1714,43 @@ public static class X11Native
         IntPtr value1,
         IntPtr terminator);
 
+    [DllImport(LibX11, EntryPoint = "XSetICValues", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XSetICValues(
+        IntPtr ic,
+        IntPtr key1,
+        IntPtr value1,
+        IntPtr sentinel);
+
+    [DllImport(LibX11, CharSet = CharSet.Ansi, EntryPoint = "XGetICValues", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XGetICValues(
+        IntPtr ic,
+        string name1,
+        out IntPtr value1,
+        IntPtr terminator);
+
+    [DllImport(LibX11, EntryPoint = "XGetICValues", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr XGetICValues(
+        IntPtr ic,
+        IntPtr key1,
+        out IntPtr value1,
+        IntPtr sentinel);
+
     [DllImport(LibX11, EntryPoint = "XSetICFocus")]
     public static extern void XSetICFocus(IntPtr ic);
 
     [DllImport(LibX11, EntryPoint = "XUnsetICFocus")]
     public static extern void XUnsetICFocus(IntPtr ic);
 
+    [DllImport(LibX11, EntryPoint = "Xutf8ResetIC")]
+    public static extern IntPtr Xutf8ResetIC(IntPtr ic);
+
     [DllImport(LibX11, EntryPoint = "XFilterEvent")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool XFilterEvent(ref XEvent ev, IntPtr window);
+
+    [DllImport(LibX11, EntryPoint = "XFilterEvent")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XFilterEvent(IntPtr xevent, IntPtr window);
 
     [DllImport(LibX11, EntryPoint = "Xutf8LookupString")]
     public static extern int Xutf8LookupString(
@@ -1299,6 +1779,15 @@ public static class X11Native
     // libGL.so.1 (GLX + OpenGL)
     [DllImport(LibGl)]
     public static extern IntPtr glXChooseVisual(IntPtr display, int screen, int[] attribList);
+
+    [DllImport(LibGl)]
+    public static extern IntPtr glXChooseFBConfig(IntPtr display, int screen, int[]? attribList, out int nelements);
+
+    [DllImport(LibGl)]
+    public static extern IntPtr glXGetVisualFromFBConfig(IntPtr display, IntPtr config);
+
+    [DllImport(LibGl)]
+    public static extern int glXGetFBConfigAttrib(IntPtr display, IntPtr config, int attribute, out int value);
 
     [DllImport(LibGl)]
     public static extern IntPtr glXCreateContext(IntPtr display, IntPtr visualInfo, IntPtr shareList, [MarshalAs(UnmanagedType.Bool)] bool direct);
@@ -1350,7 +1839,80 @@ public static class X11Native
     [DllImport(LibEgl)]
     public static extern int eglGetConfigAttrib(IntPtr display, IntPtr config, int attribute, out int value);
 
+    // libXi.so.6 (optional XInput2 2.2+ smooth scroll & high-precision input)
+    [DllImport(LibXi)]
+    public static extern int XIQueryVersion(IntPtr display, ref int majorVersionInOut, ref int minorVersionInOut);
+
+    [DllImport(LibXi)]
+    public static extern int XISelectEvents(IntPtr display, IntPtr window, ref XIEventMask masks, int numMasks);
+
+    [DllImport(LibXi)]
+    public static extern int XISelectEvents(IntPtr display, IntPtr window, XIEventMask[] masks, int numMasks);
+
+    [DllImport(LibXi)]
+    public static extern IntPtr XIQueryDevice(IntPtr display, int deviceId, out int numDevicesReturn);
+
+    [DllImport(LibXi)]
+    public static extern void XIFreeDeviceInfo(IntPtr info);
+
+    /// <summary>
+    /// Computes the minimum byte length required for an XInput2 event mask covering <paramref name="ev"/>.
+    /// </summary>
+    public static int XIMaskLen(int ev) => ev < 0 ? 0 : (ev >> 3) + 1;
+
+    /// <summary>
+    /// Sets the bit corresponding to XInput2 event <paramref name="ev"/> in <paramref name="mask"/>.
+    /// </summary>
+    public static void XISetMask(byte[] mask, int ev)
+    {
+        if (mask == null || ev < 0)
+            return;
+
+        int byteIndex = ev >> 3;
+        if ((uint)byteIndex < (uint)mask.Length)
+            mask[byteIndex] |= (byte)(1 << (ev & 7));
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="bit"/> is set in an unmanaged XInput2 mask buffer.
+    /// </summary>
+    public static bool XIMaskIsSet(IntPtr mask, int maskLen, int bit)
+    {
+        if (mask == IntPtr.Zero || bit < 0)
+            return false;
+
+        int byteIndex = bit >> 3;
+        if (byteIndex >= maskLen)
+            return false;
+
+        return (Marshal.ReadByte(mask, byteIndex) & (1 << (bit & 7))) != 0;
+    }
+
+    // libXcursor.so.1 (optional HiDPI themed cursor support)
+    [DllImport(LibXcursor, CharSet = CharSet.Ansi)]
+    public static extern IntPtr XcursorLibraryLoadCursor(IntPtr display, string file);
+
+    [DllImport(LibXcursor)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XcursorSetDefaultSize(IntPtr display, int size);
+
+    [DllImport(LibXcursor)]
+    public static extern int XcursorGetDefaultSize(IntPtr display);
+
     // libXext.so.6 (optional XShape extension)
+    [DllImport(LibXext)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XShapeQueryExtension(
+        IntPtr display,
+        out int eventBaseReturn,
+        out int errorBaseReturn);
+
+    [DllImport(LibXext)]
+    public static extern int XShapeQueryVersion(
+        IntPtr display,
+        out int majorVersionReturn,
+        out int minorVersionReturn);
+
     [DllImport(LibXext)]
     public static extern void XShapeCombineRectangles(
         IntPtr display,
@@ -1359,6 +1921,18 @@ public static class X11Native
         int xOff,
         int yOff,
         IntPtr rectangles,
+        int nRects,
+        int op,
+        int ordering);
+
+    [DllImport(LibXext)]
+    public static extern void XShapeCombineRectangles(
+        IntPtr display,
+        IntPtr dest,
+        int destKind,
+        int xOff,
+        int yOff,
+        XRectangle[] rectangles,
         int nRects,
         int op,
         int ordering);
@@ -1373,7 +1947,7 @@ public static class X11Native
         IntPtr srcPixmap,
         int op);
 
-    // libXrandr.so.2 (optional XRandR 1.5+ monitor enumeration)
+    // libXrandr.so.2 (optional XRandR 1.2–1.5+ monitor enumeration, mode queries & hotplug)
     [DllImport(LibXrandr)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool XRRQueryExtension(
@@ -1386,6 +1960,33 @@ public static class X11Native
         IntPtr display,
         out int majorVersionReturn,
         out int minorVersionReturn);
+
+    [DllImport(LibXrandr)]
+    public static extern void XRRSelectInput(IntPtr display, IntPtr window, int mask);
+
+    [DllImport(LibXrandr)]
+    public static extern int XRRUpdateConfiguration(ref XEvent ev);
+
+    [DllImport(LibXrandr)]
+    public static extern IntPtr XRRGetScreenResourcesCurrent(IntPtr display, IntPtr window);
+
+    [DllImport(LibXrandr)]
+    public static extern IntPtr XRRGetScreenResources(IntPtr display, IntPtr window);
+
+    [DllImport(LibXrandr)]
+    public static extern void XRRFreeScreenResources(IntPtr resources);
+
+    [DllImport(LibXrandr)]
+    public static extern IntPtr XRRGetOutputInfo(IntPtr display, IntPtr resources, IntPtr output);
+
+    [DllImport(LibXrandr)]
+    public static extern void XRRFreeOutputInfo(IntPtr outputInfo);
+
+    [DllImport(LibXrandr)]
+    public static extern IntPtr XRRGetCrtcInfo(IntPtr display, IntPtr resources, IntPtr crtc);
+
+    [DllImport(LibXrandr)]
+    public static extern void XRRFreeCrtcInfo(IntPtr crtcInfo);
 
     [DllImport(LibXrandr)]
     public static extern IntPtr XRRGetMonitors(
