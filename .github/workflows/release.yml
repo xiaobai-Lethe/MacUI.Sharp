@@ -72,6 +72,14 @@ jobs:
               $pre = "rc.1"
             } elseif ($pre -match '^rc(\d+)$') {
               $pre = "rc.$([int]$Matches[1])"
+            } elseif ($pre -eq "beta") {
+              $pre = "beta.1"
+            } elseif ($pre -match '^beta(\d+)$') {
+              $pre = "beta.$([int]$Matches[1])"
+            } elseif ($pre -eq "alpha") {
+              $pre = "alpha.1"
+            } elseif ($pre -match '^alpha(\d+)$') {
+              $pre = "alpha.$([int]$Matches[1])"
             }
             if ($pre -notmatch '^[0-9a-z-]+(\.[0-9a-z-]+)*$') {
               Write-Error "Release tag '$tag' produced an invalid SemVer 2.0 prerelease suffix '$pre'."

@@ -47,15 +47,12 @@ public sealed class Win32PlatformHost : IPlatformHost
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfoExW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
 
-    [DllImport(Win32Native.Ole32)]
-    private static extern int OleInitialize(IntPtr pvReserved);
-
-    [DllImport(Win32Native.Ole32)]
-    private static extern void OleUninitialize();
-
     private readonly ConcurrentQueue<Action> _uiQueue = new();
     private readonly object _windowsLock = new();
     private readonly object _policyLock = new();
+    private readonly object _oleLock = new();
+    private readonly Dictionary<int, int> _oleInitRefCounts = new();
+    private readonly Dictionary<int, int> _comInitRefCounts = new();
     private readonly List<Win32Window> _windows = new();
     private readonly List<Win32Window> _pendingDisposeWindows = new();
     private readonly List<Win32Window> _renderSnapshot = new();
@@ -96,6 +93,7 @@ public sealed class Win32PlatformHost : IPlatformHost
     public Win32PlatformHost()
     {
         Win32Native.TryEnablePerMonitorDpiAwareness();
+        EnsureHostOleInitializedOnCurrentThread();
         RegisterTrayBackend();
         DetectedRefreshRateHz = Win32Native.QueryPrimaryMonitorRefreshRate();
         lock (_policyLock)
@@ -265,6 +263,10 @@ public sealed class Win32PlatformHost : IPlatformHost
         if (effectiveOptions.EnablePerMonitorDpi)
             Win32Native.TryEnablePerMonitorDpiAwareness();
 
+        // Ensure OLE is initialized on the calling UI thread BEFORE creating the window so
+        // Win32OleDropTarget.TryCreateAndRegister sees an active OLE apartment immediately.
+        EnsureHostOleInitializedOnCurrentThread();
+
         var window = new Win32Window(windowOptions, effectiveOptions);
         void OnWindowClosed()
         {
@@ -304,29 +306,7 @@ public sealed class Win32PlatformHost : IPlatformHost
         // Initialize OLE (which also initializes STA COM) on the Win32 UI thread for Shell dialogs,
         // UI Automation, ITaskbarList3, and OLE RegisterDragDrop / DoDragDrop. Track S_OK (0) / S_FALSE (1)
         // so OleUninitialize() (or fallback CoUninitialize()) is strictly paired only when refcount incremented.
-        bool oleInitialized = false;
-        bool comInitialized = false;
-        if (PlatformInfo.IsWindows)
-        {
-            try
-            {
-                int hr = OleInitialize(IntPtr.Zero);
-                oleInitialized = hr == 0 || hr == 1;
-            }
-            catch
-            {
-                oleInitialized = false;
-                try
-                {
-                    int hr = Win32Native.CoInitializeEx(IntPtr.Zero, Win32Native.COINIT_APARTMENTTHREADED);
-                    comInitialized = hr == 0 || hr == 1;
-                }
-                catch
-                {
-                    comInitialized = false;
-                }
-            }
-        }
+        TryInitializeOleOrComOnCurrentThread(out bool oleInitialized, out bool comInitialized);
 
         using IDisposable uiSyncContext = MacDispatcher.InstallSynchronizationContext(this);
 
@@ -585,28 +565,9 @@ public sealed class Win32PlatformHost : IPlatformHost
                     s_activeHost = previousActiveHost;
             }
 
-            if (oleInitialized)
-            {
-                try
-                {
-                    OleUninitialize();
-                }
-                catch
-                {
-                    // Ignore OLE teardown errors during shutdown.
-                }
-            }
-            else if (comInitialized)
-            {
-                try
-                {
-                    Win32Native.CoUninitialize();
-                }
-                catch
-                {
-                    // Ignore COM teardown errors during shutdown.
-                }
-            }
+            UninitializeOleOrComOnCurrentThread(oleInitialized, comInitialized);
+            if (_disposed)
+                ReleaseHostOleOnCurrentThread();
         }
     }
 
@@ -712,6 +673,129 @@ public sealed class Win32PlatformHost : IPlatformHost
             toDispose[i].Dispose();
 
         _mainWindow = null;
+        ReleaseHostOleOnCurrentThread();
+    }
+
+    private void EnsureHostOleInitializedOnCurrentThread()
+    {
+        if (_disposed || !PlatformInfo.IsWindows)
+            return;
+
+        int threadId = Thread.CurrentThread.ManagedThreadId;
+        lock (_oleLock)
+        {
+            if (_disposed)
+                return;
+
+            if ((_oleInitRefCounts.TryGetValue(threadId, out int existingOle) && existingOle > 0) ||
+                (_comInitRefCounts.TryGetValue(threadId, out int existingCom) && existingCom > 0))
+            {
+                return;
+            }
+        }
+
+        TryInitializeOleOrComOnCurrentThread(out bool oleInitialized, out bool comInitialized);
+        if (!oleInitialized && !comInitialized)
+            return;
+
+        bool rollbackImmediately = false;
+        lock (_oleLock)
+        {
+            if (_disposed)
+            {
+                rollbackImmediately = true;
+            }
+            else if (oleInitialized)
+            {
+                _oleInitRefCounts.TryGetValue(threadId, out int current);
+                _oleInitRefCounts[threadId] = current + 1;
+            }
+            else if (comInitialized)
+            {
+                _comInitRefCounts.TryGetValue(threadId, out int current);
+                _comInitRefCounts[threadId] = current + 1;
+            }
+        }
+
+        if (rollbackImmediately)
+            UninitializeOleOrComOnCurrentThread(oleInitialized, comInitialized);
+    }
+
+    private void ReleaseHostOleOnCurrentThread()
+    {
+        if (!PlatformInfo.IsWindows)
+            return;
+
+        int threadId = Thread.CurrentThread.ManagedThreadId;
+        int oleCount = 0;
+        int comCount = 0;
+
+        lock (_oleLock)
+        {
+            if (_oleInitRefCounts.TryGetValue(threadId, out oleCount))
+                _oleInitRefCounts.Remove(threadId);
+            if (_comInitRefCounts.TryGetValue(threadId, out comCount))
+                _comInitRefCounts.Remove(threadId);
+        }
+
+        for (int i = 0; i < oleCount; i++)
+            UninitializeOleOrComOnCurrentThread(oleInitialized: true, comInitialized: false);
+
+        for (int i = 0; i < comCount; i++)
+            UninitializeOleOrComOnCurrentThread(oleInitialized: false, comInitialized: true);
+    }
+
+    private static void TryInitializeOleOrComOnCurrentThread(out bool oleInitialized, out bool comInitialized)
+    {
+        oleInitialized = false;
+        comInitialized = false;
+        if (!PlatformInfo.IsWindows)
+            return;
+
+        try
+        {
+            int hr = Win32Native.OleInitialize(IntPtr.Zero);
+            oleInitialized = hr == Win32Native.S_OK || hr == Win32Native.S_FALSE;
+        }
+        catch
+        {
+            oleInitialized = false;
+            try
+            {
+                int hr = Win32Native.CoInitializeEx(IntPtr.Zero, Win32Native.COINIT_APARTMENTTHREADED);
+                comInitialized = hr == Win32Native.S_OK || hr == Win32Native.S_FALSE;
+            }
+            catch
+            {
+                comInitialized = false;
+            }
+        }
+    }
+
+    private static void UninitializeOleOrComOnCurrentThread(bool oleInitialized, bool comInitialized)
+    {
+        if (oleInitialized)
+        {
+            try
+            {
+                Win32Native.OleUninitialize();
+            }
+            catch
+            {
+                // Ignore OLE teardown errors during shutdown.
+            }
+        }
+        else if (comInitialized)
+        {
+            try
+            {
+                Win32Native.CoUninitialize();
+            }
+            catch
+            {
+                // Ignore COM teardown errors during shutdown.
+            }
+        }
     }
 
     private void OnMainWindowClosed()

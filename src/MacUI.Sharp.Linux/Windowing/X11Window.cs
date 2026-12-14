@@ -87,8 +87,8 @@ public sealed class X11Window :
     private readonly IntPtr _rootWindow;
     private readonly MacWindowOptions _windowOptions;
     private readonly MacPlatformOptions _platformOptions;
-    private readonly IntPtr _colormap;
-    private readonly IntPtr _visualInfoPtr;
+    private IntPtr _colormap;
+    private IntPtr _visualInfoPtr;
     private readonly X11Native.XVisualInfo _visualInfo;
     private readonly bool _has32BitArgb;
     private ISurfacePresenter _presenter;
@@ -176,7 +176,9 @@ public sealed class X11Window :
     private MacImageSource? _windowIcon;
 
     private IntPtr _window;
-    private IntPtr _currentCursor;
+    private bool _hasActiveCursor;
+    private MacCursorType _activeCursorType;
+    private Dictionary<MacCursorType, IntPtr>? _cursorCache;
     private IntPtr _xim;
     private IntPtr _xic;
     private IntPtr _ximFontSet;
@@ -199,7 +201,8 @@ public sealed class X11Window :
     private string _title;
     private bool _isShown;
     private bool _isClosed;
-    private bool _disposed;
+    private int _disposeState;
+    private volatile bool _disposed;
     private bool _needsRender = true;
     private bool _hasLastClick;
     private long _lastClickTimeMs;
@@ -1643,20 +1646,27 @@ public sealed class X11Window :
 
     public void SetCursor(MacCursorType cursor)
     {
-        if (_disposed || _window == IntPtr.Zero)
+        if (_disposed || _window == IntPtr.Zero || _display == IntPtr.Zero)
             return;
 
-        IntPtr nextCursor = X11Native.XCreateFontCursor(_display, X11Native.MapCursorShape(cursor));
-        if (nextCursor == IntPtr.Zero)
+        if (_hasActiveCursor && _activeCursorType == cursor)
             return;
 
-        X11Native.XDefineCursor(_display, _window, nextCursor);
+        _cursorCache ??= new Dictionary<MacCursorType, IntPtr>(7);
+        if (!_cursorCache.TryGetValue(cursor, out IntPtr cursorHandle) || cursorHandle == IntPtr.Zero)
+        {
+            cursorHandle = X11Native.XCreateFontCursor(_display, X11Native.MapCursorShape(cursor));
+            if (cursorHandle == IntPtr.Zero)
+                return;
+
+            _cursorCache[cursor] = cursorHandle;
+        }
+
+        X11Native.XDefineCursor(_display, _window, cursorHandle);
         X11Native.XFlush(_display);
 
-        if (_currentCursor != IntPtr.Zero)
-            X11Native.XFreeCursor(_display, _currentCursor);
-
-        _currentCursor = nextCursor;
+        _activeCursorType = cursor;
+        _hasActiveCursor = true;
     }
 
     public void Invalidate()
@@ -2109,6 +2119,8 @@ public sealed class X11Window :
                     break;
                 }
 
+                DismissOwnedPopups();
+
                 long timeMs = ev.ButtonEvent.time.ToInt64();
                 int clickCount = ResolveClickCount(button, pos, timeMs);
 
@@ -2340,7 +2352,13 @@ public sealed class X11Window :
                 {
                     _isClosed = true;
                     _window = IntPtr.Zero;
+                    DismissOwnedPopups();
                     Closed?.Invoke();
+                }
+                else
+                {
+                    _window = IntPtr.Zero;
+                    DismissOwnedPopups();
                 }
                 break;
         }
@@ -2403,21 +2421,27 @@ public sealed class X11Window :
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0)
             return;
 
         _disposed = true;
-        DisposeOwnedPopups();
-        _systemThemeProvider.Dispose();
-        _nativeChildHost.DetachAll();
-        ReplaceMinimizedSnapshot(null);
-        _presenter.Dispose();
-        DisposeNativeResources();
+        try
+        {
+            try { DisposeOwnedPopups(); } catch { }
+            try { _systemThemeProvider.Dispose(); } catch { }
+            try { _nativeChildHost.DetachAll(); } catch { }
+            try { ReplaceMinimizedSnapshot(null); } catch { }
+            try { _presenter.Dispose(); } catch { }
+        }
+        finally
+        {
+            DisposeNativeResources();
+        }
     }
 
     private void DisposeNativeResources()
     {
-        _clipboard?.ReleaseSelectionIfOwned();
+        try { _clipboard?.ReleaseSelectionIfOwned(); } catch { }
 
         if (_ownsXdndSelection && _xdndSelectionAtom != IntPtr.Zero && _display != IntPtr.Zero)
         {
@@ -2441,7 +2465,10 @@ public sealed class X11Window :
 
         if (_ximFontSet != IntPtr.Zero)
         {
-            try { X11Native.XFreeFontSet(_display, _ximFontSet); } catch { }
+            if (_display != IntPtr.Zero)
+            {
+                try { X11Native.XFreeFontSet(_display, _ximFontSet); } catch { }
+            }
             _ximFontSet = IntPtr.Zero;
         }
 
@@ -2451,25 +2478,52 @@ public sealed class X11Window :
             _xim = IntPtr.Zero;
         }
 
-        if (_currentCursor != IntPtr.Zero)
-        {
-            X11Native.XFreeCursor(_display, _currentCursor);
-            _currentCursor = IntPtr.Zero;
-        }
-
         if (_window != IntPtr.Zero)
         {
-            X11Native.XDestroyWindow(_display, _window);
+            if (_display != IntPtr.Zero)
+            {
+                try { X11Native.XDestroyWindow(_display, _window); } catch { }
+            }
             _window = IntPtr.Zero;
         }
 
+        if (_cursorCache != null)
+        {
+            if (_display != IntPtr.Zero)
+            {
+                foreach (IntPtr cachedCursor in _cursorCache.Values)
+                {
+                    if (cachedCursor != IntPtr.Zero)
+                    {
+                        try { X11Native.XFreeCursor(_display, cachedCursor); } catch { }
+                    }
+                }
+            }
+
+            _cursorCache.Clear();
+            _cursorCache = null;
+        }
+        _hasActiveCursor = false;
+
         if (_colormap != IntPtr.Zero)
-            X11Native.XFreeColormap(_display, _colormap);
+        {
+            if (_display != IntPtr.Zero)
+            {
+                try { X11Native.XFreeColormap(_display, _colormap); } catch { }
+            }
+            _colormap = IntPtr.Zero;
+        }
 
         if (_visualInfoPtr != IntPtr.Zero)
+        {
             Marshal.FreeHGlobal(_visualInfoPtr);
+            _visualInfoPtr = IntPtr.Zero;
+        }
 
-        X11Native.XFlush(_display);
+        if (_display != IntPtr.Zero)
+        {
+            try { X11Native.XFlush(_display); } catch { }
+        }
     }
 
     private void ApplyWindowChromeConstraints()
@@ -2750,6 +2804,8 @@ public sealed class X11Window :
     {
         if (_disposed || _window == IntPtr.Zero || _netWmMoveResizeAtom == IntPtr.Zero)
             return;
+
+        DismissOwnedPopups();
 
         int rx = rootX ?? 0;
         int ry = rootY ?? 0;

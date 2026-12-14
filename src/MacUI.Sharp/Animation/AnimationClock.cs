@@ -28,6 +28,12 @@ public sealed class AnimationClock
     private bool _clearRequested;
 
     /// <summary>
+    /// Raised whenever a new active animation callback is registered on this clock,
+    /// allowing hosts such as <c>MacWindowRoot</c> to wake from idle under demand-driven rendering.
+    /// </summary>
+    public event Action? AnimationRegistered;
+
+    /// <summary>
     /// Total number of currently active animation callbacks (including callbacks queued during a tick).
     /// </summary>
     public int ActiveCount
@@ -81,6 +87,7 @@ public sealed class AnimationClock
             _entries.Add(entry);
         }
 
+        AnimationRegistered?.Invoke();
         return entry;
     }
 
@@ -114,7 +121,17 @@ public sealed class AnimationClock
                     continue;
 
                 anyTicked = true;
-                bool keepRunning = entry.Callback(deltaTimeSeconds);
+                bool keepRunning;
+                try
+                {
+                    keepRunning = entry.Callback(deltaTimeSeconds);
+                }
+                catch
+                {
+                    entry.IsActive = false;
+                    throw;
+                }
+
                 if (!keepRunning)
                     entry.IsActive = false;
             }

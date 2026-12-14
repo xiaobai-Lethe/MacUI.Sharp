@@ -2,6 +2,7 @@ using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -24,7 +25,9 @@ public class MacImage : MacElement
 
     // Animated image playback state (GIF / APNG / animated WebP)
     private bool _playAnimation = true;
+    private bool _ignoreReduceMotion;
     private bool _triedAnimatedDecode;
+    private IMacAnimatedImageDecoder? _lastTriedDecoder;
     private MacAnimatedImageData? _animatedData;
     private MacImageSource?[]? _frameSources;
     private int _currentFrameIndex;
@@ -116,6 +119,23 @@ public class MacImage : MacElement
     }
 
     /// <summary>
+    /// When <see langword="true"/>, allows multi-frame animated image playback to continue even when
+    /// <see cref="MacConfig.ReduceMotion"/> is enabled. Defaults to <see langword="false"/> (freezes on frame 0).
+    /// </summary>
+    public bool IgnoreReduceMotion
+    {
+        get => _ignoreReduceMotion;
+        set
+        {
+            if (_ignoreReduceMotion == value) return;
+            _ignoreReduceMotion = value;
+            InvalidateVisual();
+        }
+    }
+
+    private bool IsMotionReduced => !_ignoreReduceMotion && MacConfig.ReduceMotion;
+
+    /// <summary>
     /// Gets a value indicating whether the current <see cref="Source"/> contains multiple animation frames.
     /// </summary>
     public bool IsAnimated
@@ -128,9 +148,9 @@ public class MacImage : MacElement
     }
 
     /// <summary>
-    /// Gets the zero-based index of the currently displayed frame (always <c>0</c> for static images).
+    /// Gets the zero-based index of the currently displayed frame (always <c>0</c> for static images or when frozen by reduced motion).
     /// </summary>
-    public int CurrentFrameIndex => _currentFrameIndex;
+    public int CurrentFrameIndex => IsMotionReduced ? 0 : _currentFrameIndex;
 
     /// <summary>
     /// Gets the total number of frames in the current <see cref="Source"/> (<c>0</c> when no source is assigned).
@@ -147,11 +167,12 @@ public class MacImage : MacElement
         }
     }
 
-    public override bool HasActiveAnimation => IsAnimated && _playAnimation && !HasCompletedRepetitions();
+    public override bool HasActiveAnimation =>
+        IsVisible && _playAnimation && !IsMotionReduced && IsAnimated && !HasCompletedRepetitions();
 
     public override double? GetNextAnimationWakeDelaySeconds()
     {
-        if (!IsVisible || !_playAnimation || HasCompletedRepetitions())
+        if (!IsVisible || !_playAnimation || IsMotionReduced || HasCompletedRepetitions())
             return null;
 
         EnsureAnimatedDataInitialized();
@@ -180,6 +201,17 @@ public class MacImage : MacElement
     {
         if (!IsVisible || !_playAnimation || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0d)
             return;
+
+        if (IsMotionReduced)
+        {
+            if (_currentFrameIndex != 0 || _frameElapsedMs != 0d)
+            {
+                _currentFrameIndex = 0;
+                _frameElapsedMs = 0d;
+                InvalidateVisual();
+            }
+            return;
+        }
 
         EnsureAnimatedDataInitialized();
         MacAnimatedImageData? data = _animatedData;
@@ -330,6 +362,7 @@ public class MacImage : MacElement
         _frameElapsedMs = 0d;
         _completedLoops = 0;
         _triedAnimatedDecode = false;
+        _lastTriedDecoder = null;
 
         EnsureAnimatedDataInitialized();
     }
@@ -339,11 +372,15 @@ public class MacImage : MacElement
         if (_animatedData != null || _source == null)
             return;
 
-        // If a decoder is now available, retry even if an earlier check happened before decoder registration
-        if (_triedAnimatedDecode && MacImageSource.AnimatedDecoder == null)
+        IMacAnimatedImageDecoder? currentDecoder = MacImageSource.AnimatedDecoder;
+
+        // Negative cache: skip re-probing static sources unless a different AnimatedDecoder was registered later.
+        if (_triedAnimatedDecode && ReferenceEquals(_lastTriedDecoder, currentDecoder))
             return;
 
         _triedAnimatedDecode = true;
+        _lastTriedDecoder = currentDecoder;
+
         if (_source.TryGetAnimatedData(out MacAnimatedImageData? data) && data != null && data.FrameCount > 1)
         {
             _animatedData = data;
@@ -365,7 +402,7 @@ public class MacImage : MacElement
         if (data == null || data.FrameCount <= 1)
             return _source!;
 
-        int idx = MathHelper.Clamp(_currentFrameIndex, 0, data.FrameCount - 1);
+        int idx = IsMotionReduced ? 0 : MathHelper.Clamp(_currentFrameIndex, 0, data.FrameCount - 1);
         _frameSources ??= new MacImageSource?[data.FrameCount];
 
         MacImageSource? cached = _frameSources[idx];

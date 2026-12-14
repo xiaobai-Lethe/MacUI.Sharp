@@ -4,6 +4,39 @@
 
 ---
 
+## [V0.5-RC2] (0.5.0-rc.2) — 2026-12-15
+
+**MacUI.Sharp** V0.5 稳定化与全链路 P0 缺陷清零候选版（对应 NuGet 包版本 `0.5.0-rc.2` / Post-V0.5-RC P0 Stability, Rendering API & Packaging Release）：聚焦核心布局/动画/控件健壮性、Skia 渲染API 资源安全、Windows（Win32）与 Linux（X11 / 原生 Wayland）平台后端加固、`MacUI.Sharp.Desktop` 传递性打包与 NativeAOT 静态裁剪、`.NET Framework 4.8` 约 **201.5 MB** 无效跨平台原生依赖精简、Demo 交互生命周期修复，以及 `release.yml` 预发布标签 SemVer 2.0 归一化。
+
+### 问题修复与稳定性加固（P0 Fixes & Hardening）
+- **核心引擎（Core — 布局 / 动画 / 主题 / 图元）**：
+  - 加固 `MacGrid`、`MacWrapPanel` 在极端约束与动态子节点增删场景下的测量/排列边界处理，防止 NaN / 无穷大尺寸传播；
+  - 修复 `AnimationClock` 与 `EasingCurves` 在异常时间步长与边界参数下的计算稳定性问题，并加固 `MacTheme` 与 `MacImagePrimitives` 的状态与图像元数据校验。
+- **内置控件与交互（Controls）**：
+  - 修复 `MacTransitionContentControl` 与 `MacTabView` 在高频连续切换或卸载时的过渡状态清理与视觉树一致性问题；
+  - 修复 `MacImage` 与 `MacSvgDocument` 的图像/矢量解析与渲染边界隐患，以及 `MacScrollBar` 与 `MacContextMenu` 的交互命中与状态恢复细节。
+- **Skia 渲染API 与资源缓存（Skia Rendering API）**：
+  - 加固 `SkiaSurfaceHost`、`SkiaResourceCaches`、`SkiaTypefaceCache`、`SkiaAnimatedImageDecoder` 与 `SkiaSnapshotExporter` 在离屏渲染API 切换、并发缓存回收、字体回退与动图帧解码中的生命周期与原生内存安全。
+- **Windows（Win32）原生平台后端**：
+  - 修复 `Win32PlatformHost`、`Win32Native`、`Win32OsPopupWindow` 与 `Win32TrayIcon` 在事件循环退出、原生互操作签名、跨出窗口边界的独立 OS 浮层定位/关闭及系统托盘生命周期中的 P0 稳定性问题。
+- **Linux（X11 与原生 Wayland）原生平台后端**：
+  - 加固 `LinuxPlatformHost`、`X11Window`、`X11OsPopupWindow`、`X11Clipboard`、`X11ScreenProvider` 与 `WaylandNative` 的底层协议互操作、多显示器几何查询、富格式剪贴板读写、独立 OS 顶层浮层弹窗及原生 Wayland 交互稳定性；同步更新 `MacUI.Sharp.Linux` NuGet 描述以完整体现 X11 与原生 Wayland 能力。
+- **`MacUI.Sharp.Desktop` 打包、NativeAOT 裁剪与 `.NET Framework 4.8` 201.5 MB 体积精简**：
+  - 修复 `MacUI.Sharp.Desktop.csproj` 依赖传递：为全部 4 个核心与平台子项目引用设置 `PrivateAssets="none"`，确保 `buildTransitive` 规则完整传递至使用一键聚合包的应用项目；
+  - 优化 `MacDesktopApp` 与 `UseDesktopPlatform()`：在 `.NET 8+` 改用直接 `OperatingSystem.IsWindows()` / `OperatingSystem.IsLinux()` 分支与 `[MethodImpl(MethodImplOptions.NoInlining)]`，使 ILLink / NativeAOT 可在编译期常量折叠并完整裁剪未使用的另一操作系统平台后端程序集；
+  - **`.NET Framework 4.8` 瘦身 ~201.5 MB**：`MacUI.Sharp.Skia.csproj` 在 `net48` 目标上条件排除 `SkiaSharp.NativeAssets.Linux` 与 `HarfBuzzSharp.NativeAssets.Linux`，并新增 `buildTransitive/net48/MacUI.Sharp.Skia.props` 默认剔除不可用的 macOS `.dylib` 二进制，消除 Windows `.NET Framework 4.8` 构建与发布输出中约 **201.5 MB** 的无效跨平台原生文件；
+  - 全库项目统一采用 `[MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0')` 精确判定 `IsTrimmable` 与 `IsAotCompatible`（严格保持 `net48;net8.0;net9.0;net10.0;net11.0` 五框架支持）。
+- **Demo 交互生命周期与启动顺序修复**：
+  - 修复 `samples/MacUI.Sharp.Demo/Program.cs` 与 `ProStudioPage.cs` 使用 `--page prostudio` 直接启动时的窗口挂载顺序问题：在绑定 `MacDispatcher` / `MacWindowManager` 并调用 `root.AttachPlatformWindow(window)` 后立即同步 `ProStudioPage` 的多显示器拓扑与高级窗口控制卡片，确保首帧即显示真实的「原生连接 / Live OS」与「当前窗口 / Current」显示器状态，不再错误停留于「离屏模式 / Headless」；
+  - 修复 `ProStudioPage.BuildV05FormAndAsyncCommandCard` 异步提交生命周期泄漏：通过 `CancellationTokenSource` 协作取消与代际校验挂接 `DetachedFromVisualTree` / `AttachedToVisualTree`，切换页面或切换语言时立即取消进行中的异步提交，杜绝修改已卸载控件或触发过期 Toast，切回页面后自动恢复干净可提交状态。
+- **发布流水线 SemVer 2.0 标签归一化（`.github/workflows/release.yml`）**：
+  - 扩展 `prepare` 作业的预发布标签规范化逻辑：在原有 `rc` / `rc(\d+)` 基础上补充 `beta` → `beta.1`、`beta(\d+)` → `beta.$1`、`alpha` → `alpha.1`、`alpha(\d+)` → `alpha.$1`，确保 `V0.5-RC2`、`V0.6-RC1`、`V1.0-BETA`、`V1.0-BETA2`、`V1.0-ALPHA` 等标签均稳定映射为规范 SemVer 2.0 预发布版本号（`0.5.0-rc.2`、`0.6.0-rc.1`、`1.0.0-beta.1`、`1.0.0-beta.2`、`1.0.0-alpha.1`）。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容，覆盖 Windows（Win32）与 Linux（X11 / 原生 Wayland）双平台全量回归验证与 6 包 NuGet 发布流程。
+
+---
+
 ## [V0.5-RC] - 2026-12-14
 
 **MacUI.Sharp** 桌面生态与核心架构大版本升级（对应 NuGet 包版本 `0.5.0-rc.1`）：全新推出一键安装聚合包 **`MacUI.Sharp.Desktop`** 与 **342 个内置苹果风格矢量图标**，全面补齐应用内与操作系统双向拖拽、富格式剪贴板、高级窗口控制与多屏/独立 OS 浮层弹窗、视觉树生命周期与 2D 变换、完整 `ICommand` / `INotifyDataErrorInfo` / `MacForm` 校验体系，并实现 Linux 真实原生 Wayland 交互协议、系统托盘与 XDG Desktop Portal 文件框，同时清零新一轮跨平台 P0 / P1 / P2 缺陷。

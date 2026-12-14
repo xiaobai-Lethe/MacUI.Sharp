@@ -235,7 +235,15 @@ public sealed class SkiaAnimatedImageDecoder : IMacAnimatedImageDecoder
                 return false;
             }
 
-            animatedData = new MacAnimatedImageData(decodedFrames, codec.RepetitionCount);
+            // SkiaSharp SKCodec.RepetitionCount uses: -1 = infinite, 0 = play once (0 repeats),
+            // N > 0 = repeat N times (N + 1 total plays). MacAnimatedImageData / MacImage uses:
+            // 0 = infinite, N > 0 = total play count (_completedLoops >= RepetitionCount).
+            int codecRepetitions = codec.RepetitionCount;
+            int normalizedLoops = codecRepetitions < 0
+                ? 0
+                : (codecRepetitions == int.MaxValue ? int.MaxValue : codecRepetitions + 1);
+
+            animatedData = new MacAnimatedImageData(decodedFrames, normalizedLoops);
             return true;
         }
         catch

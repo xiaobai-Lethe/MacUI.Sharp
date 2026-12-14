@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using SkiaSharp;
@@ -12,6 +11,13 @@ namespace MacUI.Sharp.Skia;
 /// </summary>
 public sealed class SkiaTypefaceCache : IDisposable
 {
+    /// <summary>
+    /// Default maximum number of primary font-family/weight mappings retained in the LRU cache.
+    /// Underlying native <see cref="SKTypeface"/> instances are deduplicated in the typeface pool
+    /// so evicting a family mapping never disposes a typeface still held by callers or shared caches.
+    /// </summary>
+    public const int DefaultMaxPrimaryEntries = 512;
+
     /// <summary>
     /// Default maximum number of per-codepoint character-fallback mappings retained in the LRU cache.
     /// Underlying native <see cref="SKTypeface"/> instances are deduplicated by family and style in a
@@ -104,12 +110,22 @@ public sealed class SkiaTypefaceCache : IDisposable
         "Noto Sans"
     };
 
+    // Serializes cold-miss native SKFontManager resolution and isolated-cache disposal so
+    // SkiaSharp's global HandleDictionary can never hand out a deduplicated SKTypeface handle
+    // that another thread is concurrently probing or disposing.
+    // Strict lock ordering: ResolveSync -> instance _sync -> Shared._sync -> GlobalHandleSync.
+    private static readonly object ResolveSync = new();
+    private static readonly object GlobalHandleSync = new();
+    private static readonly Dictionary<IntPtr, int> GlobalHandleRefCounts = new();
+
     private readonly object _sync = new();
-    private readonly ConcurrentDictionary<PrimaryCacheKey, SKTypeface> _primaryCache = new();
+    private readonly Dictionary<PrimaryCacheKey, LinkedListNode<PrimaryCacheEntry>> _primaryEntries = new();
+    private readonly LinkedList<PrimaryCacheEntry> _primaryLru = new();
     private readonly Dictionary<FallbackCharKey, LinkedListNode<FallbackCharEntry>> _charFallbackEntries = new();
     private readonly LinkedList<FallbackCharEntry> _charFallbackLru = new();
     private readonly Dictionary<TypefacePoolKey, SKTypeface> _typefacePool = new();
     private readonly Dictionary<IntPtr, SKTypeface> _typefaceByHandle = new();
+    private readonly int _maxPrimaryEntries;
     private readonly int _maxCharFallbackEntries;
     private readonly bool _isSharedInstance;
     private int _disposed;
@@ -117,13 +133,16 @@ public sealed class SkiaTypefaceCache : IDisposable
     /// <summary>
     /// Gets the process-wide shared typeface cache.
     /// </summary>
-    public static SkiaTypefaceCache Shared { get; } = new(DefaultMaxCharFallbackEntries, isSharedInstance: true);
+    public static SkiaTypefaceCache Shared { get; } = new(
+        DefaultMaxPrimaryEntries,
+        DefaultMaxCharFallbackEntries,
+        isSharedInstance: true);
 
     /// <summary>
     /// Initializes a new isolated <see cref="SkiaTypefaceCache"/> instance.
     /// </summary>
     public SkiaTypefaceCache()
-        : this(DefaultMaxCharFallbackEntries, isSharedInstance: false)
+        : this(DefaultMaxPrimaryEntries, DefaultMaxCharFallbackEntries, isSharedInstance: false)
     {
     }
 
@@ -132,12 +151,19 @@ public sealed class SkiaTypefaceCache : IDisposable
     /// per-codepoint character-fallback LRU capacity bound.
     /// </summary>
     public SkiaTypefaceCache(int maxCharFallbackEntries)
-        : this(maxCharFallbackEntries, isSharedInstance: false)
+        : this(DefaultMaxPrimaryEntries, maxCharFallbackEntries, isSharedInstance: false)
     {
     }
 
-    private SkiaTypefaceCache(int maxCharFallbackEntries, bool isSharedInstance)
+    private SkiaTypefaceCache(int maxPrimaryEntries, int maxCharFallbackEntries, bool isSharedInstance)
     {
+        if (maxPrimaryEntries <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxPrimaryEntries),
+                "Maximum primary cache entries must be at least 1.");
+        }
+
         if (maxCharFallbackEntries <= 0)
         {
             throw new ArgumentOutOfRangeException(
@@ -145,8 +171,28 @@ public sealed class SkiaTypefaceCache : IDisposable
                 "Maximum character fallback entries must be at least 1.");
         }
 
+        _maxPrimaryEntries = maxPrimaryEntries;
         _maxCharFallbackEntries = maxCharFallbackEntries;
         _isSharedInstance = isSharedInstance;
+    }
+
+    /// <summary>
+    /// Gets the maximum number of primary font-family mappings retained in the LRU cache.
+    /// </summary>
+    public int MaxPrimaryEntries => _maxPrimaryEntries;
+
+    /// <summary>
+    /// Gets the current number of primary font-family mappings stored in the bounded LRU cache.
+    /// </summary>
+    public int PrimaryCacheCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _primaryEntries.Count;
+            }
+        }
     }
 
     /// <summary>
@@ -232,7 +278,9 @@ public sealed class SkiaTypefaceCache : IDisposable
     }
 
     /// <summary>
-    /// Releases cached <see cref="SKTypeface"/> instances owned by this cache.
+    /// Releases cached <see cref="SKTypeface"/> instances exclusively owned by this cache.
+    /// Never disposes <see cref="SKTypeface.Default"/> or handles still tracked by
+    /// <see cref="Shared"/> or another active <see cref="SkiaTypefaceCache"/> instance.
     /// Calling <see cref="Dispose"/> on <see cref="Shared"/> is a safe no-op.
     /// </summary>
     public void Dispose()
@@ -247,118 +295,248 @@ public sealed class SkiaTypefaceCache : IDisposable
             return;
         }
 
-        List<SKTypeface> toDispose;
-        lock (_sync)
+        lock (ResolveSync)
         {
-            var seenHandles = new HashSet<IntPtr>();
+            List<KeyValuePair<IntPtr, SKTypeface>>? trackedEntries = null;
+            lock (_sync)
+            {
+                if (_typefaceByHandle.Count > 0)
+                {
+                    trackedEntries = new List<KeyValuePair<IntPtr, SKTypeface>>(_typefaceByHandle.Count);
+                    foreach (KeyValuePair<IntPtr, SKTypeface> kvp in _typefaceByHandle)
+                    {
+                        trackedEntries.Add(kvp);
+                    }
+                }
+
+                _primaryEntries.Clear();
+                _primaryLru.Clear();
+                _charFallbackEntries.Clear();
+                _charFallbackLru.Clear();
+                _typefacePool.Clear();
+                _typefaceByHandle.Clear();
+            }
+
+            if (trackedEntries is null)
+            {
+                return;
+            }
+
             IntPtr defaultHandle = SKTypeface.Default?.Handle ?? IntPtr.Zero;
-            toDispose = new List<SKTypeface>(_typefaceByHandle.Count + _primaryCache.Count);
+            var seenHandles = new HashSet<IntPtr>();
+            var toDispose = new List<SKTypeface>(trackedEntries.Count);
 
-            foreach (SKTypeface typeface in _typefaceByHandle.Values)
+            for (int i = 0; i < trackedEntries.Count; i++)
             {
-                CollectOwnedForDispose(typeface, defaultHandle, seenHandles, toDispose);
+                IntPtr trackedHandle = trackedEntries[i].Key;
+                SKTypeface typeface = trackedEntries[i].Value;
+
+                bool stillTrackedGlobally = ReleaseGlobalHandle(trackedHandle);
+                IntPtr liveHandle = typeface.Handle;
+
+                // Never dispose SKTypeface.Default or any handle still owned by Shared
+                // (or another live isolated SkiaTypefaceCache) because SkiaSharp deduplicates
+                // SkTypeface* pointers in its global HandleDictionary.
+                if (!stillTrackedGlobally &&
+                    liveHandle != IntPtr.Zero &&
+                    liveHandle == trackedHandle &&
+                    liveHandle != defaultHandle &&
+                    !Shared.ContainsHandle(liveHandle) &&
+                    seenHandles.Add(liveHandle))
+                {
+                    toDispose.Add(typeface);
+                }
             }
 
-            foreach (SKTypeface typeface in _primaryCache.Values)
+            for (int i = 0; i < toDispose.Count; i++)
             {
-                CollectOwnedForDispose(typeface, defaultHandle, seenHandles, toDispose);
+                toDispose[i].Dispose();
             }
-
-            foreach (FallbackCharEntry entry in _charFallbackLru)
-            {
-                CollectOwnedForDispose(entry.Typeface, defaultHandle, seenHandles, toDispose);
-            }
-
-            _primaryCache.Clear();
-            _charFallbackEntries.Clear();
-            _charFallbackLru.Clear();
-            _typefacePool.Clear();
-            _typefaceByHandle.Clear();
-        }
-
-        for (int i = 0; i < toDispose.Count; i++)
-        {
-            toDispose[i].Dispose();
         }
     }
 
     private SKTypeface GetOrAddPrimaryTypeface(PrimaryCacheKey primaryKey)
     {
-        if (_primaryCache.TryGetValue(primaryKey, out SKTypeface? cached))
+        lock (_sync)
         {
-            return cached;
+            ThrowIfDisposedLocked();
+            if (_primaryEntries.TryGetValue(primaryKey, out LinkedListNode<PrimaryCacheEntry>? cachedNode))
+            {
+                PromoteToMostRecentLocked(_primaryLru, cachedNode);
+                return cachedNode.Value.Typeface;
+            }
         }
 
-        // Resolve outside the lock using only canonical CJK probing (U+4E2D '中') when RequiresCjk is true.
-        SKTypeface candidate = ResolveUncached(primaryKey.Family, primaryKey.Weight, primaryKey.RequiresCjk);
-        IntPtr defaultHandle = SKTypeface.Default?.Handle ?? IntPtr.Zero;
-        SKTypeface? redundantToDispose = null;
-        SKTypeface result;
+        lock (ResolveSync)
+        {
+            lock (_sync)
+            {
+                ThrowIfDisposedLocked();
+                if (_primaryEntries.TryGetValue(primaryKey, out LinkedListNode<PrimaryCacheEntry>? racedBeforeResolve))
+                {
+                    PromoteToMostRecentLocked(_primaryLru, racedBeforeResolve);
+                    return racedBeforeResolve.Value.Typeface;
+                }
+            }
+
+            // Resolve using only canonical CJK probing (U+4E2D '中') when RequiresCjk is true.
+            IntPtr defaultHandle = SKTypeface.Default?.Handle ?? IntPtr.Zero;
+            SKTypeface candidate = ResolveUncached(primaryKey.Family, primaryKey.Weight, primaryKey.RequiresCjk, defaultHandle);
+            SKTypeface? redundantToDispose = null;
+            SKTypeface result;
+
+            lock (_sync)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    redundantToDispose = candidate;
+                    result = candidate;
+                }
+                else if (_primaryEntries.TryGetValue(primaryKey, out LinkedListNode<PrimaryCacheEntry>? raced))
+                {
+                    PromoteToMostRecentLocked(_primaryLru, raced);
+                    result = raced.Value.Typeface;
+                    if (!ReferenceEquals(candidate, result) &&
+                        candidate.Handle != result.Handle &&
+                        candidate.Handle != defaultHandle &&
+                        !_typefaceByHandle.ContainsKey(candidate.Handle))
+                    {
+                        redundantToDispose = candidate;
+                    }
+                }
+                else
+                {
+                    result = InternTypefaceLocked(candidate, verifyCodePoint: 0, defaultHandle, out redundantToDispose);
+                    var node = new LinkedListNode<PrimaryCacheEntry>(new PrimaryCacheEntry(primaryKey, result));
+                    _primaryLru.AddFirst(node);
+                    _primaryEntries[primaryKey] = node;
+
+                    while (_primaryEntries.Count > _maxPrimaryEntries && _primaryLru.Last is not null)
+                    {
+                        LinkedListNode<PrimaryCacheEntry> oldest = _primaryLru.Last;
+                        _primaryLru.RemoveLast();
+                        _primaryEntries.Remove(oldest.Value.Key);
+                        // Do NOT dispose oldest.Value.Typeface here: shared deduplicated typefaces remain
+                        // retained in _typefacePool/_typefaceByHandle (and possibly Shared) so callers never hit UAF.
+                    }
+                }
+            }
+
+            DisposeIfUnowned(redundantToDispose, defaultHandle);
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(SkiaTypefaceCache));
+            }
+
+            return result;
+        }
+    }
+
+    private bool ContainsHandle(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
 
         lock (_sync)
         {
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                redundantToDispose = candidate;
-                result = candidate;
-            }
-            else if (_primaryCache.TryGetValue(primaryKey, out SKTypeface? raced))
-            {
-                result = raced;
-                if (!ReferenceEquals(candidate, raced) &&
-                    candidate.Handle != raced.Handle &&
-                    candidate.Handle != defaultHandle &&
-                    !_typefaceByHandle.ContainsKey(candidate.Handle))
-                {
-                    redundantToDispose = candidate;
-                }
-            }
-            else
-            {
-                result = InternTypefaceLocked(candidate, verifyCodePoint: 0, defaultHandle, out redundantToDispose);
-                _primaryCache[primaryKey] = result;
-            }
+            return _typefaceByHandle.ContainsKey(handle);
         }
-
-        DisposeIfNotDefault(redundantToDispose, defaultHandle);
-
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            throw new ObjectDisposedException(nameof(SkiaTypefaceCache));
-        }
-
-        return result;
     }
 
-    private static void CollectOwnedForDispose(
-        SKTypeface? typeface,
-        IntPtr defaultHandle,
-        HashSet<IntPtr> seenHandles,
-        List<SKTypeface> toDispose)
+    private static void RegisterGlobalHandle(IntPtr handle)
     {
-        if (typeface is null || typeface.Handle == IntPtr.Zero || typeface.Handle == defaultHandle)
+        if (handle == IntPtr.Zero)
         {
             return;
         }
 
-        if (seenHandles.Add(typeface.Handle))
+        lock (GlobalHandleSync)
         {
-            toDispose.Add(typeface);
+            if (GlobalHandleRefCounts.TryGetValue(handle, out int count))
+            {
+                GlobalHandleRefCounts[handle] = count + 1;
+            }
+            else
+            {
+                GlobalHandleRefCounts[handle] = 1;
+            }
         }
     }
 
-    private static void DisposeIfNotDefault(SKTypeface? typeface, IntPtr defaultHandle)
+    private static bool ReleaseGlobalHandle(IntPtr handle)
     {
-        if (typeface is not null && typeface.Handle != IntPtr.Zero && typeface.Handle != defaultHandle)
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        lock (GlobalHandleSync)
+        {
+            if (!GlobalHandleRefCounts.TryGetValue(handle, out int count))
+            {
+                return false;
+            }
+
+            if (count > 1)
+            {
+                GlobalHandleRefCounts[handle] = count - 1;
+                return true;
+            }
+
+            GlobalHandleRefCounts.Remove(handle);
+            return false;
+        }
+    }
+
+    private static bool IsHandleTrackedGlobally(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        lock (GlobalHandleSync)
+        {
+            return GlobalHandleRefCounts.ContainsKey(handle);
+        }
+    }
+
+    private bool CanSafelyDisposeHandle(IntPtr handle, IntPtr defaultHandle)
+    {
+        if (handle == IntPtr.Zero || handle == defaultHandle)
+        {
+            return false;
+        }
+
+        if (ContainsHandle(handle))
+        {
+            return false;
+        }
+
+        if (!_isSharedInstance && Shared.ContainsHandle(handle))
+        {
+            return false;
+        }
+
+        return !IsHandleTrackedGlobally(handle);
+    }
+
+    private void DisposeIfUnowned(SKTypeface? typeface, IntPtr defaultHandle)
+    {
+        if (typeface is not null && CanSafelyDisposeHandle(typeface.Handle, defaultHandle))
         {
             typeface.Dispose();
         }
     }
 
-    private static SKTypeface ResolveUncached(
+    private SKTypeface ResolveUncached(
         string normalizedFamily,
         MacFontWeight weight,
-        bool requiresCjk)
+        bool requiresCjk,
+        IntPtr defaultHandle)
     {
         SKFontManager fontManager = SKFontManager.Default;
         using SKFontStyle fontStyle = CreateFontStyle(weight);
@@ -379,7 +557,7 @@ public sealed class SkiaTypefaceCache : IDisposable
                     continue;
                 }
 
-                SKTypeface? matched = TryMatchExactFamily(fontManager, candidate, fontStyle, probeCodePoint);
+                SKTypeface? matched = TryMatchExactFamily(fontManager, candidate, fontStyle, probeCodePoint, defaultHandle);
                 if (matched is not null)
                 {
                     return matched;
@@ -391,7 +569,7 @@ public sealed class SkiaTypefaceCache : IDisposable
         string[] fallbackChain = GetFallbackChain(isMonospaceRequest, isDisplayRequest, requiresCjk);
         for (int i = 0; i < fallbackChain.Length; i++)
         {
-            SKTypeface? matched = TryMatchExactFamily(fontManager, fallbackChain[i], fontStyle, probeCodePoint);
+            SKTypeface? matched = TryMatchExactFamily(fontManager, fallbackChain[i], fontStyle, probeCodePoint, defaultHandle);
             if (matched is not null)
             {
                 return matched;
@@ -432,66 +610,79 @@ public sealed class SkiaTypefaceCache : IDisposable
             }
         }
 
-        // Query system font manager outside the lock so DirectWrite/FontConfig matching never blocks readers.
-        SKTypeface? matched;
-        using (SKFontStyle style = CreateFontStyle(weight))
+        lock (ResolveSync)
         {
-            matched = SKFontManager.Default.MatchCharacter(null, style, null, codePoint);
-        }
-
-        IntPtr defaultHandle = SKTypeface.Default?.Handle ?? IntPtr.Zero;
-        SKTypeface? redundantToDispose = null;
-        SKTypeface result;
-
-        lock (_sync)
-        {
-            if (Volatile.Read(ref _disposed) != 0)
+            lock (_sync)
             {
-                redundantToDispose = matched;
-                result = fallback;
+                ThrowIfDisposedLocked();
+                if (_charFallbackEntries.TryGetValue(key, out LinkedListNode<FallbackCharEntry>? racedBeforeMatch))
+                {
+                    PromoteToMostRecentLocked(_charFallbackLru, racedBeforeMatch);
+                    return racedBeforeMatch.Value.Typeface;
+                }
             }
-            else if (_charFallbackEntries.TryGetValue(key, out LinkedListNode<FallbackCharEntry>? racedNode))
+
+            // Query system font manager outside _sync so DirectWrite/FontConfig matching never blocks cache hits.
+            SKTypeface? matched;
+            using (SKFontStyle style = CreateFontStyle(weight))
             {
-                PromoteToMostRecentLocked(_charFallbackLru, racedNode);
-                result = racedNode.Value.Typeface;
-                if (matched is not null &&
-                    !ReferenceEquals(matched, result) &&
-                    matched.Handle != result.Handle &&
-                    matched.Handle != defaultHandle &&
-                    !_typefaceByHandle.ContainsKey(matched.Handle))
+                matched = SKFontManager.Default.MatchCharacter(null, style, null, codePoint);
+            }
+
+            IntPtr defaultHandle = SKTypeface.Default?.Handle ?? IntPtr.Zero;
+            SKTypeface? redundantToDispose = null;
+            SKTypeface result;
+
+            lock (_sync)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
                 {
                     redundantToDispose = matched;
+                    result = fallback;
                 }
-            }
-            else
-            {
-                result = matched is not null
-                    ? InternTypefaceLocked(matched, verifyCodePoint: codePoint, defaultHandle, out redundantToDispose)
-                    : fallback;
-
-                var node = new LinkedListNode<FallbackCharEntry>(new FallbackCharEntry(key, result));
-                _charFallbackLru.AddFirst(node);
-                _charFallbackEntries[key] = node;
-
-                while (_charFallbackEntries.Count > _maxCharFallbackEntries && _charFallbackLru.Last is not null)
+                else if (_charFallbackEntries.TryGetValue(key, out LinkedListNode<FallbackCharEntry>? racedNode))
                 {
-                    LinkedListNode<FallbackCharEntry> oldest = _charFallbackLru.Last;
-                    _charFallbackLru.RemoveLast();
-                    _charFallbackEntries.Remove(oldest.Value.Key);
-                    // Do NOT dispose oldest.Value.Typeface here: shared deduplicated typefaces remain
-                    // retained in _typefacePool for the lifetime of this cache so callers never hit UAF.
+                    PromoteToMostRecentLocked(_charFallbackLru, racedNode);
+                    result = racedNode.Value.Typeface;
+                    if (matched is not null &&
+                        !ReferenceEquals(matched, result) &&
+                        matched.Handle != result.Handle &&
+                        matched.Handle != defaultHandle &&
+                        !_typefaceByHandle.ContainsKey(matched.Handle))
+                    {
+                        redundantToDispose = matched;
+                    }
+                }
+                else
+                {
+                    result = matched is not null
+                        ? InternTypefaceLocked(matched, verifyCodePoint: codePoint, defaultHandle, out redundantToDispose)
+                        : fallback;
+
+                    var node = new LinkedListNode<FallbackCharEntry>(new FallbackCharEntry(key, result));
+                    _charFallbackLru.AddFirst(node);
+                    _charFallbackEntries[key] = node;
+
+                    while (_charFallbackEntries.Count > _maxCharFallbackEntries && _charFallbackLru.Last is not null)
+                    {
+                        LinkedListNode<FallbackCharEntry> oldest = _charFallbackLru.Last;
+                        _charFallbackLru.RemoveLast();
+                        _charFallbackEntries.Remove(oldest.Value.Key);
+                        // Do NOT dispose oldest.Value.Typeface here: shared deduplicated typefaces remain
+                        // retained in _typefacePool for the lifetime of this cache so callers never hit UAF.
+                    }
                 }
             }
+
+            DisposeIfUnowned(redundantToDispose, defaultHandle);
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(SkiaTypefaceCache));
+            }
+
+            return result;
         }
-
-        DisposeIfNotDefault(redundantToDispose, defaultHandle);
-
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            throw new ObjectDisposedException(nameof(SkiaTypefaceCache));
-        }
-
-        return result;
     }
 
     private SKTypeface InternTypefaceLocked(
@@ -541,6 +732,7 @@ public sealed class SkiaTypefaceCache : IDisposable
         }
 
         _typefaceByHandle[candidate.Handle] = candidate;
+        RegisterGlobalHandle(candidate.Handle);
         return candidate;
     }
 
@@ -561,14 +753,15 @@ public sealed class SkiaTypefaceCache : IDisposable
         }
     }
 
-    private static SKTypeface? TryMatchExactFamily(
+    private SKTypeface? TryMatchExactFamily(
         SKFontManager fontManager,
         string candidate,
         SKFontStyle style,
-        int requiredCodePoint)
+        int requiredCodePoint,
+        IntPtr defaultHandle)
     {
         SKTypeface? match = fontManager.MatchFamily(candidate, style);
-        if (match is null)
+        if (match is null || match.Handle == IntPtr.Zero)
         {
             return null;
         }
@@ -581,33 +774,149 @@ public sealed class SkiaTypefaceCache : IDisposable
             return match;
         }
 
-        if (match.Handle != SKTypeface.Default.Handle)
-        {
-            match.Dispose();
-        }
-
+        // CRITICAL: SkiaSharp deduplicates SkTypeface* handles in its global HandleDictionary,
+        // so probing a font already cached in this instance, Shared, or another active cache
+        // returns that live managed SKTypeface. NEVER dispose a tracked handle or SKTypeface.Default.
+        DisposeIfUnowned(match, defaultHandle);
         return null;
     }
 
-    private static bool IsFamilyMatch(string? resolvedName, string requestedName)
+    internal static bool IsFamilyMatch(string? resolvedName, string requestedName)
     {
-        if (string.IsNullOrEmpty(resolvedName) || string.IsNullOrEmpty(requestedName))
+        if (string.IsNullOrWhiteSpace(resolvedName) || string.IsNullOrWhiteSpace(requestedName))
         {
             return false;
         }
 
-        if (string.Equals(resolvedName, requestedName, StringComparison.OrdinalIgnoreCase))
+        string resolved = resolvedName!.Trim();
+        string requested = requestedName.Trim();
+
+        if (string.Equals(resolved, requested, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        // Handle variable font sub-families (e.g. "Segoe UI Variable" -> "Segoe UI Variable Text")
-        if (resolvedName!.StartsWith(requestedName, StringComparison.OrdinalIgnoreCase))
+        // Allow sub-family matches only at a clean word/hyphen boundary where every trailing
+        // token is a recognized optical-size, variable-font, or weight/style variant
+        // (e.g., "Segoe UI Variable" -> "Segoe UI Variable Text", "Segoe UI" -> "Segoe UI Semibold").
+        // Distinct families such as "Inter" vs "Interstate" or "SF" vs "SF Mono" are rejected.
+        if (resolved.Length <= requested.Length ||
+            !resolved.StartsWith(requested, StringComparison.OrdinalIgnoreCase))
         {
-            return true;
+            return false;
         }
 
-        return false;
+        char boundary = resolved[requested.Length];
+        if (boundary != ' ' && boundary != '-')
+        {
+            return false;
+        }
+
+        int pos = requested.Length + 1;
+        int tokenCount = 0;
+        while (pos < resolved.Length)
+        {
+            while (pos < resolved.Length && (resolved[pos] == ' ' || resolved[pos] == '-'))
+            {
+                pos++;
+            }
+
+            if (pos >= resolved.Length)
+            {
+                break;
+            }
+
+            int tokenStart = pos;
+            while (pos < resolved.Length && resolved[pos] != ' ' && resolved[pos] != '-')
+            {
+                pos++;
+            }
+
+            int tokenLength = pos - tokenStart;
+            if (!IsRecognizedFamilyVariantToken(resolved, tokenStart, tokenLength))
+            {
+                return false;
+            }
+
+            tokenCount++;
+        }
+
+        return tokenCount > 0;
+    }
+
+    private static bool IsRecognizedFamilyVariantToken(string source, int start, int length)
+    {
+        return EqualsTokenIgnoreCase(source, start, length, "Variable") ||
+               EqualsTokenIgnoreCase(source, start, length, "Var") ||
+               EqualsTokenIgnoreCase(source, start, length, "VF") ||
+               EqualsTokenIgnoreCase(source, start, length, "Text") ||
+               EqualsTokenIgnoreCase(source, start, length, "Display") ||
+               EqualsTokenIgnoreCase(source, start, length, "Small") ||
+               EqualsTokenIgnoreCase(source, start, length, "Caption") ||
+               EqualsTokenIgnoreCase(source, start, length, "Subhead") ||
+               EqualsTokenIgnoreCase(source, start, length, "Headline") ||
+               EqualsTokenIgnoreCase(source, start, length, "Micro") ||
+               EqualsTokenIgnoreCase(source, start, length, "Poster") ||
+               EqualsTokenIgnoreCase(source, start, length, "Deck") ||
+               EqualsTokenIgnoreCase(source, start, length, "Optical") ||
+               EqualsTokenIgnoreCase(source, start, length, "Thin") ||
+               EqualsTokenIgnoreCase(source, start, length, "Hairline") ||
+               EqualsTokenIgnoreCase(source, start, length, "UltraLight") ||
+               EqualsTokenIgnoreCase(source, start, length, "ExtraLight") ||
+               EqualsTokenIgnoreCase(source, start, length, "Light") ||
+               EqualsTokenIgnoreCase(source, start, length, "SemiLight") ||
+               EqualsTokenIgnoreCase(source, start, length, "DemiLight") ||
+               EqualsTokenIgnoreCase(source, start, length, "Book") ||
+               EqualsTokenIgnoreCase(source, start, length, "Regular") ||
+               EqualsTokenIgnoreCase(source, start, length, "Normal") ||
+               EqualsTokenIgnoreCase(source, start, length, "Roman") ||
+               EqualsTokenIgnoreCase(source, start, length, "Medium") ||
+               EqualsTokenIgnoreCase(source, start, length, "SemiBold") ||
+               EqualsTokenIgnoreCase(source, start, length, "DemiBold") ||
+               EqualsTokenIgnoreCase(source, start, length, "Demi") ||
+               EqualsTokenIgnoreCase(source, start, length, "Bold") ||
+               EqualsTokenIgnoreCase(source, start, length, "ExtraBold") ||
+               EqualsTokenIgnoreCase(source, start, length, "UltraBold") ||
+               EqualsTokenIgnoreCase(source, start, length, "Heavy") ||
+               EqualsTokenIgnoreCase(source, start, length, "Black") ||
+               EqualsTokenIgnoreCase(source, start, length, "ExtraBlack") ||
+               EqualsTokenIgnoreCase(source, start, length, "UltraBlack") ||
+               EqualsTokenIgnoreCase(source, start, length, "Semi") ||
+               EqualsTokenIgnoreCase(source, start, length, "Extra") ||
+               EqualsTokenIgnoreCase(source, start, length, "Ultra") ||
+               EqualsTokenIgnoreCase(source, start, length, "Italic") ||
+               EqualsTokenIgnoreCase(source, start, length, "Oblique") ||
+               IsOpticalPointSizeToken(source, start, length);
+    }
+
+    private static bool EqualsTokenIgnoreCase(string source, int start, int length, string expected) =>
+        length == expected.Length &&
+        string.Compare(source, start, expected, 0, length, StringComparison.OrdinalIgnoreCase) == 0;
+
+    private static bool IsOpticalPointSizeToken(string source, int start, int length)
+    {
+        if (length < 3 || length > 5)
+        {
+            return false;
+        }
+
+        char p = source[start + length - 2];
+        char t = source[start + length - 1];
+        if ((p != 'p' && p != 'P') || (t != 't' && t != 'T'))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < length - 2; i++)
+        {
+            char c = source[start + i];
+            if (c < '0' || c > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string[] GetFallbackChain(bool isMonospace, bool isDisplay, bool requiresCjk)
@@ -768,6 +1077,18 @@ public sealed class SkiaTypefaceCache : IDisposable
                 return hash;
             }
         }
+    }
+
+    private readonly struct PrimaryCacheEntry
+    {
+        public PrimaryCacheEntry(PrimaryCacheKey key, SKTypeface typeface)
+        {
+            Key = key;
+            Typeface = typeface;
+        }
+
+        public PrimaryCacheKey Key { get; }
+        public SKTypeface Typeface { get; }
     }
 
     private readonly struct FallbackCharKey : IEquatable<FallbackCharKey>

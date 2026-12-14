@@ -13,10 +13,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" />
-    <ProjectReference Include="..\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" />
-    <ProjectReference Include="..\MacUI.Sharp.Win32\MacUI.Sharp.Win32.csproj" />
-    <ProjectReference Include="..\MacUI.Sharp.Linux\MacUI.Sharp.Linux.csproj" />
+    <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" PrivateAssets="none" />
+    <ProjectReference Include="..\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" PrivateAssets="none" />
+    <ProjectReference Include="..\MacUI.Sharp.Win32\MacUI.Sharp.Win32.csproj" PrivateAssets="none" />
+    <ProjectReference Include="..\MacUI.Sharp.Linux\MacUI.Sharp.Linux.csproj" PrivateAssets="none" />
   </ItemGroup>
 
 </Project>

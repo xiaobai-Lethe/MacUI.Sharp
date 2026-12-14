@@ -32,6 +32,9 @@ public sealed class X11Clipboard : IRichClipboard
     private const int PropertyNewValue = 0;
 
     private static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+    private static readonly object s_processOwnerSync = new();
+    private static IntPtr s_processOwnerWindow;
+    private static MacDataObject? s_processOwnerData;
 
 #pragma warning disable CS0649 // Populated from native Xlib XEvent memory
     [StructLayout(LayoutKind.Sequential)]
@@ -127,6 +130,10 @@ public sealed class X11Clipboard : IRichClipboard
                 if (owner == IntPtr.Zero)
                     return null;
 
+                // Same-process multi-window short-circuit: avoid XConvertSelection UI-thread deadlock.
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return inProcessData?.Text;
+
                 return RequestExternalTextLocked();
             }
             catch
@@ -174,6 +181,9 @@ public sealed class X11Clipboard : IRichClipboard
                 if (owner == IntPtr.Zero)
                     return false;
 
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return !string.IsNullOrEmpty(inProcessData?.Text);
+
                 HashSet<IntPtr>? targets = RequestExternalTargetsLocked();
                 if (targets != null)
                 {
@@ -213,6 +223,9 @@ public sealed class X11Clipboard : IRichClipboard
                 _ownsSelection = false;
                 if (owner == IntPtr.Zero)
                     return null;
+
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return inProcessData?.Html;
 
                 byte[]? bytes = RequestExternalSelectionBytesLocked(_textHtmlAtom);
                 return bytes != null ? DecodeHtmlPayload(bytes) : null;
@@ -260,6 +273,9 @@ public sealed class X11Clipboard : IRichClipboard
                 if (owner == IntPtr.Zero)
                     return false;
 
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return !string.IsNullOrEmpty(inProcessData?.Html);
+
                 HashSet<IntPtr>? targets = RequestExternalTargetsLocked();
                 if (targets != null)
                     return targets.Contains(_textHtmlAtom);
@@ -298,6 +314,9 @@ public sealed class X11Clipboard : IRichClipboard
                 _ownsSelection = false;
                 if (owner == IntPtr.Zero)
                     return null;
+
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return inProcessData?.Image;
 
                 byte[]? pngBytes = RequestExternalSelectionBytesLocked(_imagePngAtom);
                 return DecodeImageFromPng(pngBytes);
@@ -352,6 +371,9 @@ public sealed class X11Clipboard : IRichClipboard
                 if (owner == IntPtr.Zero)
                     return false;
 
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return inProcessData?.Image != null;
+
                 HashSet<IntPtr>? targets = RequestExternalTargetsLocked();
                 return targets != null && targets.Contains(_imagePngAtom);
             }
@@ -386,6 +408,9 @@ public sealed class X11Clipboard : IRichClipboard
                 _ownsSelection = false;
                 if (owner == IntPtr.Zero)
                     return null;
+
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return inProcessData?.Files;
 
                 return RequestExternalFilesLocked();
             }
@@ -444,6 +469,9 @@ public sealed class X11Clipboard : IRichClipboard
                 if (owner == IntPtr.Zero)
                     return false;
 
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return inProcessData?.Files != null && inProcessData.Files.Count > 0;
+
                 HashSet<IntPtr>? targets = RequestExternalTargetsLocked();
                 if (targets != null)
                     return ContainsAnyTarget(targets, _textUriListAtom, _gnomeCopiedFilesAtom);
@@ -482,6 +510,9 @@ public sealed class X11Clipboard : IRichClipboard
                 _ownsSelection = false;
                 if (owner == IntPtr.Zero)
                     return null;
+
+                if (TryGetProcessOwnedData(owner, out MacDataObject? inProcessData))
+                    return inProcessData != null && !inProcessData.IsEmpty ? inProcessData : null;
 
                 HashSet<IntPtr>? targets = RequestExternalTargetsLocked();
                 var data = new MacDataObject();
@@ -804,7 +835,10 @@ public sealed class X11Clipboard : IRichClipboard
         lock (_sync)
         {
             if (_clipboardAtom == IntPtr.Zero || clearEvent.selection == _clipboardAtom)
+            {
                 _ownsSelection = false;
+                ClearProcessOwnerIfMatches(_window);
+            }
         }
     }
 
@@ -812,6 +846,8 @@ public sealed class X11Clipboard : IRichClipboard
     {
         lock (_sync)
         {
+            ClearProcessOwnerIfMatches(_window);
+
             if (!IsConnected || !_ownsSelection)
                 return;
 
@@ -834,10 +870,70 @@ public sealed class X11Clipboard : IRichClipboard
         }
     }
 
+    internal static void RegisterProcessOwner(IntPtr ownerWindow, MacDataObject? data)
+    {
+        if (ownerWindow == IntPtr.Zero)
+            return;
+
+        MacDataObject? snapshot = data?.Clone();
+        lock (s_processOwnerSync)
+        {
+            if (snapshot == null || snapshot.IsEmpty)
+            {
+                if (s_processOwnerWindow == ownerWindow)
+                {
+                    s_processOwnerWindow = IntPtr.Zero;
+                    s_processOwnerData = null;
+                }
+                return;
+            }
+
+            s_processOwnerWindow = ownerWindow;
+            s_processOwnerData = snapshot;
+        }
+    }
+
+    internal static void ClearProcessOwnerIfMatches(IntPtr ownerWindow)
+    {
+        if (ownerWindow == IntPtr.Zero)
+            return;
+
+        lock (s_processOwnerSync)
+        {
+            if (s_processOwnerWindow == ownerWindow)
+            {
+                s_processOwnerWindow = IntPtr.Zero;
+                s_processOwnerData = null;
+            }
+        }
+    }
+
+    internal static bool TryGetProcessOwnedData(IntPtr ownerWindow, out MacDataObject? data)
+    {
+        if (ownerWindow == IntPtr.Zero)
+        {
+            data = null;
+            return false;
+        }
+
+        lock (s_processOwnerSync)
+        {
+            if (s_processOwnerWindow == ownerWindow && s_processOwnerData != null)
+            {
+                data = s_processOwnerData.Clone();
+                return true;
+            }
+        }
+
+        data = null;
+        return false;
+    }
+
     private void ClearLocked()
     {
         _local.Clear();
         _cachedPngBytes = null;
+        ClearProcessOwnerIfMatches(_window);
 
         if (!IsConnected)
             return;
@@ -874,10 +970,15 @@ public sealed class X11Clipboard : IRichClipboard
             X11Native.XSetSelectionOwner(_display, _clipboardAtom, _window, new IntPtr(X11Native.CurrentTime));
             X11Native.XFlush(_display);
             _ownsSelection = X11Native.XGetSelectionOwner(_display, _clipboardAtom) == _window;
+            if (_ownsSelection)
+                RegisterProcessOwner(_window, _local.GetDataObject());
+            else
+                ClearProcessOwnerIfMatches(_window);
         }
         catch
         {
             _ownsSelection = false;
+            ClearProcessOwnerIfMatches(_window);
         }
     }
 

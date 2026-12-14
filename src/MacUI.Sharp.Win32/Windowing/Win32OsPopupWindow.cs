@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
@@ -16,22 +17,34 @@ namespace MacUI.Sharp.Win32;
 internal sealed class Win32OsPopupWindow : IOsPopupWindow
 {
     private const int MaxPopupPixelDimension = 8192;
+    private const int MaxConsecutiveRenderPasses = 3;
+    private const string SharedWindowClassName = "MacUISharpWin32OsPopupWindow";
+
+    private static readonly object s_classLock = new();
+    private static readonly ConcurrentDictionary<IntPtr, Win32OsPopupWindow> s_livePopups = new();
+    private static readonly Win32Native.WndProcDelegate s_sharedWndProc = SharedWndProc;
+    private static bool s_classRegistered;
+    private static IntPtr s_registeredHInstance;
+
+    [ThreadStatic]
+    private static Win32OsPopupWindow? s_creatingPopup;
 
     private readonly IntPtr _ownerHwnd;
     private readonly Func<float> _dpiScaleProvider;
     private readonly Func<MacPerformanceMode> _performanceModeProvider;
     private readonly Action<Win32OsPopupWindow>? _onDisposed;
     private readonly IntPtr _hInstance;
-    private readonly string _className;
+    private readonly int _uiThreadId;
+    private readonly object _pinSync = new();
     private readonly Win32Native.WndProcDelegate _wndProcDelegate;
     private readonly IntPtr _arrowCursorHandle;
 
     private GCHandle _wndProcPin;
     private bool _wndProcPinAllocated;
-    private bool _classRegistered;
     private IntPtr _hwnd;
-    private bool _wmDestroySeen;
+    private volatile bool _wmDestroySeen;
     private int _wndProcDepth;
+    private int _disposedFlag;
 
     private MacRect _boundsRelativeToOwner;
     private int _screenX;
@@ -40,7 +53,6 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
     private int _pixelHeight;
     private float _dpiScale = 1f;
 
-    private IntPtr _screenDc;
     private IntPtr _memDc;
     private IntPtr _hBitmap;
     private IntPtr _oldBitmap;
@@ -50,9 +62,12 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
     private bool _isVisible;
     private bool _trackingMouse;
+    private int _pressedButtonMask;
+    private bool _hasPointerCapture;
+    private bool _releasingCaptureInternally;
     private bool _isRendering;
-    private bool _needsRender;
-    private bool _disposed;
+    private volatile bool _needsRender;
+    private volatile bool _disposed;
 
     internal Win32OsPopupWindow(
         IntPtr ownerHwnd,
@@ -67,7 +82,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         _onDisposed = onDisposed;
         _boundsRelativeToOwner = SanitizeBounds(dipBoundsRelativeToOwner);
         _hInstance = Win32Native.GetModuleHandleW(null);
-        _className = $"MacUISharpPopup_{Guid.NewGuid():N}";
+        _uiThreadId = Environment.CurrentManagedThreadId;
         _wndProcDelegate = WndProc;
         _arrowCursorHandle = Win32Native.LoadCursorW(IntPtr.Zero, new IntPtr(Win32Native.IDC_ARROW));
 
@@ -106,7 +121,10 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
         if (_isVisible)
         {
-            RenderAndPresent();
+            if (_isRendering)
+                _needsRender = true;
+            else
+                RenderAndPresent();
         }
         else
         {
@@ -141,6 +159,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         if (_disposed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
             return;
 
+        ReleasePointerCaptureInternal();
         _isVisible = false;
         _trackingMouse = false;
         Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
@@ -157,10 +176,18 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
             return;
         }
 
+        if (Environment.CurrentManagedThreadId != _uiThreadId)
+        {
+            _needsRender = true;
+            IntPtr hwnd = _hwnd;
+            if (hwnd != IntPtr.Zero)
+                Win32Native.PostMessageW(hwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
+            return;
+        }
+
         if (_isRendering)
         {
             _needsRender = true;
-            Win32Native.PostMessageW(_hwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
             return;
         }
 
@@ -177,7 +204,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
             return;
 
         _disposed = true;
@@ -193,22 +220,39 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
             // Ignore owner bookkeeping errors during teardown.
         }
 
-        ReleaseDibResources();
-
-        if (_hwnd != IntPtr.Zero)
+        bool onUiThread = Environment.CurrentManagedThreadId == _uiThreadId;
+        if (onUiThread)
         {
-            IntPtr hwndToDestroy = _hwnd;
-            _hwnd = IntPtr.Zero;
+            ReleasePointerCaptureInternal();
+            if (!_isRendering)
+                ReleaseDibResources();
+        }
+
+        IntPtr hwndToDestroy = _hwnd;
+        if (hwndToDestroy != IntPtr.Zero)
+        {
             try
             {
-                if (Win32Native.IsWindow(hwndToDestroy))
+                if (_wmDestroySeen || !Win32Native.IsWindow(hwndToDestroy))
                 {
-                    if (Win32Native.DestroyWindow(hwndToDestroy))
-                        _wmDestroySeen = true;
+                    _wmDestroySeen = true;
+                    _hwnd = IntPtr.Zero;
+                    s_livePopups.TryRemove(hwndToDestroy, out _);
+                    if (!_isRendering)
+                        ReleaseDibResources();
+                }
+                else if (Win32Native.DestroyWindow(hwndToDestroy))
+                {
+                    _wmDestroySeen = true;
+                    _hwnd = IntPtr.Zero;
+                    s_livePopups.TryRemove(hwndToDestroy, out _);
                 }
                 else
                 {
-                    _wmDestroySeen = true;
+                    // DestroyWindow returns false when called off the owning UI thread.
+                    // Keep _hwnd intact and _wndProcPin alive; post WM_CLOSE so teardown executes
+                    // safely on the UI thread and frees _wndProcPin inside WM_NCDESTROY.
+                    Win32Native.PostMessageW(hwndToDestroy, Win32Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                 }
             }
             catch
@@ -219,10 +263,63 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         else
         {
             _wmDestroySeen = true;
+            if (!_isRendering)
+                ReleaseDibResources();
         }
 
-        if (_wndProcDepth == 0)
-            FinalizeClassAndPinTeardown();
+        if (_wmDestroySeen && Volatile.Read(ref _wndProcDepth) == 0)
+            FinalizePinTeardown();
+    }
+
+    private static bool EnsureWindowClassRegistered(IntPtr hInstance)
+    {
+        lock (s_classLock)
+        {
+            if (s_classRegistered && s_registeredHInstance == hInstance)
+                return true;
+
+            var wndClass = new Win32Native.WNDCLASSEXW
+            {
+                cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
+                style = Win32Native.CS_DBLCLKS,
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate<Win32Native.WndProcDelegate>(s_sharedWndProc),
+                hInstance = hInstance,
+                hCursor = Win32Native.LoadCursorW(IntPtr.Zero, new IntPtr(Win32Native.IDC_ARROW)),
+                hbrBackground = IntPtr.Zero,
+                lpszClassName = SharedWindowClassName
+            };
+
+            ushort atom = Win32Native.RegisterClassExW(ref wndClass);
+            if (atom == 0)
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (err != Win32Native.ERROR_CLASS_ALREADY_EXISTS)
+                    return false;
+            }
+
+            s_classRegistered = true;
+            s_registeredHInstance = hInstance;
+            return true;
+        }
+    }
+
+    private static IntPtr SharedWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (!s_livePopups.TryGetValue(hWnd, out Win32OsPopupWindow? popup))
+        {
+            Win32OsPopupWindow? creating = s_creatingPopup;
+            if (creating != null && (creating._hwnd == IntPtr.Zero || creating._hwnd == hWnd))
+            {
+                creating._hwnd = hWnd;
+                s_livePopups[hWnd] = creating;
+                popup = creating;
+            }
+        }
+
+        if (popup != null)
+            return popup.WndProc(hWnd, msg, wParam, lParam);
+
+        return Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
     }
 
     private void CreatePopupWindow()
@@ -230,25 +327,12 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         _wndProcPin = GCHandle.Alloc(_wndProcDelegate);
         _wndProcPinAllocated = true;
 
-        var wndClass = new Win32Native.WNDCLASSEXW
+        if (!EnsureWindowClassRegistered(_hInstance))
         {
-            cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
-            style = Win32Native.CS_DBLCLKS,
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate),
-            hInstance = _hInstance,
-            hCursor = _arrowCursorHandle,
-            hbrBackground = IntPtr.Zero,
-            lpszClassName = _className
-        };
-
-        ushort atom = Win32Native.RegisterClassExW(ref wndClass);
-        if (atom == 0)
-        {
-            FinalizeClassAndPinTeardown();
+            _wmDestroySeen = true;
+            FinalizePinTeardown();
             return;
         }
-
-        _classRegistered = true;
 
         uint exStyle = Win32Native.WS_EX_TOOLWINDOW |
                        Win32Native.WS_EX_NOACTIVATE |
@@ -265,54 +349,59 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                 exStyle |= Win32Native.WS_EX_TOPMOST;
         }
 
-        _hwnd = Win32Native.CreateWindowExW(
-            exStyle,
-            _className,
-            string.Empty,
-            Win32Native.WS_POPUP,
-            _screenX,
-            _screenY,
-            _pixelWidth,
-            _pixelHeight,
-            validOwner,
-            IntPtr.Zero,
-            _hInstance,
-            IntPtr.Zero);
-
-        if (_hwnd == IntPtr.Zero)
+        Win32OsPopupWindow? prevCreating = s_creatingPopup;
+        s_creatingPopup = this;
+        IntPtr createdHwnd;
+        try
         {
-            _wmDestroySeen = true;
-            FinalizeClassAndPinTeardown();
+            createdHwnd = Win32Native.CreateWindowExW(
+                exStyle,
+                SharedWindowClassName,
+                string.Empty,
+                Win32Native.WS_POPUP,
+                _screenX,
+                _screenY,
+                _pixelWidth,
+                _pixelHeight,
+                validOwner,
+                IntPtr.Zero,
+                _hInstance,
+                IntPtr.Zero);
         }
+        finally
+        {
+            s_creatingPopup = prevCreating;
+        }
+
+        if (createdHwnd == IntPtr.Zero)
+        {
+            if (_hwnd != IntPtr.Zero)
+            {
+                s_livePopups.TryRemove(_hwnd, out _);
+                _hwnd = IntPtr.Zero;
+            }
+            _wmDestroySeen = true;
+            FinalizePinTeardown();
+            return;
+        }
+
+        _hwnd = createdHwnd;
+        s_livePopups[_hwnd] = this;
     }
 
-    private void FinalizeClassAndPinTeardown()
+    private void FinalizePinTeardown()
     {
-        bool windowGone = _wmDestroySeen || (_hwnd == IntPtr.Zero);
-        if (!windowGone && _hwnd != IntPtr.Zero)
-            windowGone = !Win32Native.IsWindow(_hwnd);
-
-        if (!windowGone)
+        if (!_wmDestroySeen)
             return;
 
-        if (_classRegistered)
+        lock (_pinSync)
         {
-            _classRegistered = false;
-            try
+            if (_wndProcPinAllocated)
             {
-                Win32Native.UnregisterClassW(_className, _hInstance);
+                _wndProcPinAllocated = false;
+                if (_wndProcPin.IsAllocated)
+                    _wndProcPin.Free();
             }
-            catch
-            {
-                // Ignore class cleanup failures during shutdown.
-            }
-        }
-
-        if (_wndProcPinAllocated)
-        {
-            _wndProcPinAllocated = false;
-            if (_wndProcPin.IsAllocated)
-                _wndProcPin.Free();
         }
     }
 
@@ -345,11 +434,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
         ReleaseDibResources();
 
-        _screenDc = Win32Native.GetDC(IntPtr.Zero);
-        if (_screenDc == IntPtr.Zero)
-            return false;
-
-        _memDc = Win32Native.CreateCompatibleDC(_screenDc);
+        _memDc = Win32Native.CreateCompatibleDC(IntPtr.Zero);
         if (_memDc == IntPtr.Zero)
         {
             ReleaseDibResources();
@@ -372,7 +457,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         };
 
         _hBitmap = Win32Native.CreateDIBSection(
-            _screenDc,
+            _memDc,
             ref bmi,
             Win32Native.DIB_RGB_COLORS,
             out IntPtr dibBits,
@@ -429,12 +514,6 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
             Win32Native.DeleteDC(_memDc);
             _memDc = IntPtr.Zero;
         }
-
-        if (_screenDc != IntPtr.Zero)
-        {
-            Win32Native.ReleaseDC(IntPtr.Zero, _screenDc);
-            _screenDc = IntPtr.Zero;
-        }
     }
 
     private void RenderAndPresent()
@@ -448,60 +527,92 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
             return;
         }
 
-        if (!EnsureDibResources(_pixelWidth, _pixelHeight) || _dibSurface == null)
-            return;
-
         _isRendering = true;
-        _needsRender = false;
+        bool shouldPostWake = false;
         try
         {
-            SKCanvas skCanvas = _dibSurface.Canvas;
-            skCanvas.Clear(SKColors.Transparent);
-            skCanvas.Save();
-            if (Math.Abs(_dpiScale - 1f) > 0.001f)
-                skCanvas.Scale(_dpiScale, _dpiScale);
-
-            using (SkiaFontCache.SuppressLcdSubpixel())
-            using (var canvas = new SkiaMacCanvas(skCanvas) { PerformanceMode = _performanceModeProvider() })
+            for (int pass = 0; pass < MaxConsecutiveRenderPasses; pass++)
             {
-                var logicalSize = new MacSize(_boundsRelativeToOwner.Width, _boundsRelativeToOwner.Height);
-                RenderFrame?.Invoke(canvas, logicalSize, _dpiScale);
+                if (_disposed || !_isVisible || _hwnd == IntPtr.Zero)
+                    break;
+
+                _needsRender = false;
+
+                if (!EnsureDibResources(_pixelWidth, _pixelHeight) || _dibSurface == null || _memDc == IntPtr.Zero)
+                    break;
+
+                SKCanvas skCanvas = _dibSurface.Canvas;
+                skCanvas.Clear(SKColors.Transparent);
+                skCanvas.Save();
+                try
+                {
+                    if (Math.Abs(_dpiScale - 1f) > 0.001f)
+                        skCanvas.Scale(_dpiScale, _dpiScale);
+
+                    using (SkiaFontCache.SuppressLcdSubpixel())
+                    using (var canvas = new SkiaMacCanvas(skCanvas) { PerformanceMode = _performanceModeProvider() })
+                    {
+                        var logicalSize = new MacSize(_boundsRelativeToOwner.Width, _boundsRelativeToOwner.Height);
+                        RenderFrame?.Invoke(canvas, logicalSize, _dpiScale);
+                    }
+                }
+                finally
+                {
+                    skCanvas.Restore();
+                }
+
+                if (_disposed || _dibSurface == null || _memDc == IntPtr.Zero || _hwnd == IntPtr.Zero)
+                    break;
+
+                _dibSurface.Flush();
+
+                var dstPoint = new Win32Native.POINT { X = _screenX, Y = _screenY };
+                var dstSize = new Win32Native.SIZE { cx = _pixelWidth, cy = _pixelHeight };
+                var srcPoint = new Win32Native.POINT { X = 0, Y = 0 };
+                var blend = new Win32Native.BLENDFUNCTION
+                {
+                    BlendOp = Win32Native.AC_SRC_OVER,
+                    BlendFlags = 0,
+                    SourceConstantAlpha = 255,
+                    AlphaFormat = Win32Native.AC_SRC_ALPHA
+                };
+
+                Win32Native.UpdateLayeredWindow(
+                    _hwnd,
+                    IntPtr.Zero,
+                    ref dstPoint,
+                    ref dstSize,
+                    _memDc,
+                    ref srcPoint,
+                    0,
+                    ref blend,
+                    Win32Native.ULW_ALPHA);
+
+                if (!_needsRender)
+                    break;
+
+                if (pass == MaxConsecutiveRenderPasses - 1)
+                    shouldPostWake = true;
             }
-
-            skCanvas.Restore();
-            _dibSurface.Flush();
-
-            var dstPoint = new Win32Native.POINT { X = _screenX, Y = _screenY };
-            var dstSize = new Win32Native.SIZE { cx = _pixelWidth, cy = _pixelHeight };
-            var srcPoint = new Win32Native.POINT { X = 0, Y = 0 };
-            var blend = new Win32Native.BLENDFUNCTION
-            {
-                BlendOp = Win32Native.AC_SRC_OVER,
-                BlendFlags = 0,
-                SourceConstantAlpha = 255,
-                AlphaFormat = Win32Native.AC_SRC_ALPHA
-            };
-
-            Win32Native.UpdateLayeredWindow(
-                _hwnd,
-                _screenDc,
-                ref dstPoint,
-                ref dstSize,
-                _memDc,
-                ref srcPoint,
-                0,
-                ref blend,
-                Win32Native.ULW_ALPHA);
         }
         finally
         {
             _isRendering = false;
+            if (_disposed)
+            {
+                ReleaseDibResources();
+            }
+            else if ((shouldPostWake || _needsRender) && _isVisible && _hwnd != IntPtr.Zero)
+            {
+                _needsRender = true;
+                Win32Native.PostMessageW(_hwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
+            }
         }
     }
 
     private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
-        _wndProcDepth++;
+        Interlocked.Increment(ref _wndProcDepth);
         try
         {
             switch (msg)
@@ -514,7 +625,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
                 case Win32Native.WM_SETCURSOR:
                 {
-                    int hitTest = Win32Native.LowWord(lParam) & 0xFFFF;
+                    int hitTest = Win32Native.LowWord(lParam);
                     if (hitTest == Win32Native.HTCLIENT && _arrowCursorHandle != IntPtr.Zero)
                     {
                         Win32Native.SetCursor(_arrowCursorHandle);
@@ -537,76 +648,54 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                     PointerExited?.Invoke();
                     return IntPtr.Zero;
 
+                case Win32Native.WM_CAPTURECHANGED:
+                {
+                    if (lParam == hWnd)
+                        break;
+
+                    bool lostExternally = !_releasingCaptureInternally &&
+                                          (_pressedButtonMask != 0 || _hasPointerCapture);
+                    _pressedButtonMask = 0;
+                    _hasPointerCapture = false;
+                    if (lostExternally)
+                        _trackingMouse = false;
+                    return IntPtr.Zero;
+                }
+
                 case Win32Native.WM_LBUTTONDOWN:
-                    PointerPressed?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Left,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 1));
+                    HandlePointerButtonDown(hWnd, MacPointerButton.Left, lParam, clickCount: 1);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_LBUTTONDBLCLK:
-                    PointerPressed?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Left,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 2));
+                    HandlePointerButtonDown(hWnd, MacPointerButton.Left, lParam, clickCount: 2);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_LBUTTONUP:
-                    PointerReleased?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Left,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 1));
+                    HandlePointerButtonUp(MacPointerButton.Left, lParam);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_RBUTTONDOWN:
-                    PointerPressed?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Right,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 1));
+                    HandlePointerButtonDown(hWnd, MacPointerButton.Right, lParam, clickCount: 1);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_RBUTTONDBLCLK:
-                    PointerPressed?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Right,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 2));
+                    HandlePointerButtonDown(hWnd, MacPointerButton.Right, lParam, clickCount: 2);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_RBUTTONUP:
-                    PointerReleased?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Right,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 1));
+                    HandlePointerButtonUp(MacPointerButton.Right, lParam);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_MBUTTONDOWN:
-                    PointerPressed?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Middle,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 1));
+                    HandlePointerButtonDown(hWnd, MacPointerButton.Middle, lParam, clickCount: 1);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_MBUTTONDBLCLK:
-                    PointerPressed?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Middle,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 2));
+                    HandlePointerButtonDown(hWnd, MacPointerButton.Middle, lParam, clickCount: 2);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_MBUTTONUP:
-                    PointerReleased?.Invoke(new MacPointerEventArgs(
-                        ExtractClientDipPoint(lParam),
-                        MacPointerButton.Middle,
-                        Win32Native.GetCurrentKeyModifiers(),
-                        clickCount: 1));
+                    HandlePointerButtonUp(MacPointerButton.Middle, lParam);
                     return IntPtr.Zero;
 
                 case Win32Native.WM_MOUSEWHEEL:
@@ -627,13 +716,14 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                 }
 
                 case Win32Native.WM_CANCELMODE:
+                    ReleasePointerCaptureInternal();
                     if (_isVisible && !_disposed)
                         DismissRequested?.Invoke();
                     return IntPtr.Zero;
 
                 case Win32Native.WM_ACTIVATE:
                 {
-                    bool active = (Win32Native.LowWord(wParam) & 0xFFFF) != 0;
+                    bool active = Win32Native.LowWord(wParam) != 0;
                     if (!active && _isVisible && !_disposed)
                         DismissRequested?.Invoke();
                     return IntPtr.Zero;
@@ -651,23 +741,104 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                         RenderAndPresent();
                     return IntPtr.Zero;
 
+                case Win32Native.WM_CLOSE:
+                    ReleasePointerCaptureInternal();
+                    Win32Native.DestroyWindow(hWnd);
+                    return IntPtr.Zero;
+
                 case Win32Native.WM_DESTROY:
+                    _isVisible = false;
+                    _trackingMouse = false;
+                    ReleasePointerCaptureInternal();
+                    return IntPtr.Zero;
+
+                case Win32Native.WM_NCDESTROY:
                     _wmDestroySeen = true;
                     _isVisible = false;
+                    _trackingMouse = false;
+                    _pressedButtonMask = 0;
+                    _hasPointerCapture = false;
                     _hwnd = IntPtr.Zero;
-                    return IntPtr.Zero;
+                    s_livePopups.TryRemove(hWnd, out _);
+                    if (!_isRendering)
+                        ReleaseDibResources();
+                    return Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
             }
 
             return Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
         }
         finally
         {
-            _wndProcDepth--;
-            if (_disposed && _wndProcDepth == 0)
-                FinalizeClassAndPinTeardown();
+            if (Interlocked.Decrement(ref _wndProcDepth) == 0 && (_disposed || _wmDestroySeen))
+                FinalizePinTeardown();
             GC.KeepAlive(_wndProcDelegate);
         }
     }
+
+    private void HandlePointerButtonDown(IntPtr hWnd, MacPointerButton button, IntPtr lParam, int clickCount)
+    {
+        int buttonBit = GetButtonMask(button);
+        if (_pressedButtonMask == 0)
+        {
+            Win32Native.SetCapture(hWnd);
+            _hasPointerCapture = true;
+        }
+        _pressedButtonMask |= buttonBit;
+
+        PointerPressed?.Invoke(new MacPointerEventArgs(
+            ExtractClientDipPoint(lParam),
+            button,
+            Win32Native.GetCurrentKeyModifiers(),
+            clickCount));
+    }
+
+    private void HandlePointerButtonUp(MacPointerButton button, IntPtr lParam)
+    {
+        int buttonBit = GetButtonMask(button);
+        bool hadCapture = _pressedButtonMask != 0 || _hasPointerCapture;
+        _pressedButtonMask &= ~buttonBit;
+        if (hadCapture && _pressedButtonMask == 0)
+        {
+            ReleasePointerCaptureInternal();
+        }
+
+        PointerReleased?.Invoke(new MacPointerEventArgs(
+            ExtractClientDipPoint(lParam),
+            button,
+            Win32Native.GetCurrentKeyModifiers(),
+            clickCount: 1));
+    }
+
+    private void ReleasePointerCaptureInternal()
+    {
+        if (!_hasPointerCapture && _pressedButtonMask == 0)
+            return;
+
+        _pressedButtonMask = 0;
+        bool hadCapture = _hasPointerCapture;
+        _hasPointerCapture = false;
+        if (!hadCapture)
+            return;
+
+        _releasingCaptureInternally = true;
+        try
+        {
+            if (_hwnd != IntPtr.Zero && Win32Native.GetCapture() == _hwnd)
+                Win32Native.ReleaseCapture();
+        }
+        finally
+        {
+            _releasingCaptureInternally = false;
+        }
+    }
+
+    private static int GetButtonMask(MacPointerButton button) => button switch
+    {
+        MacPointerButton.Left => 1 << 0,
+        MacPointerButton.Right => 1 << 1,
+        MacPointerButton.Middle => 1 << 2,
+        _ => 0
+    };
 
     private void EnsureMouseTracking(IntPtr hWnd)
     {
@@ -692,15 +863,23 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         return new MacPoint(x / _dpiScale, y / _dpiScale);
     }
 
-    private static MacPointerButton ResolveActiveButton(IntPtr wParam)
+    private MacPointerButton ResolveActiveButton(IntPtr wParam)
     {
-        int mk = unchecked((int)(wParam.ToInt64() & 0xFFFFL));
+        int mk = Win32Native.LowWord(wParam);
         if ((mk & Win32Native.MK_LBUTTON) != 0)
             return MacPointerButton.Left;
         if ((mk & Win32Native.MK_RBUTTON) != 0)
             return MacPointerButton.Right;
         if ((mk & Win32Native.MK_MBUTTON) != 0)
             return MacPointerButton.Middle;
+
+        if ((_pressedButtonMask & (1 << 0)) != 0)
+            return MacPointerButton.Left;
+        if ((_pressedButtonMask & (1 << 1)) != 0)
+            return MacPointerButton.Right;
+        if ((_pressedButtonMask & (1 << 2)) != 0)
+            return MacPointerButton.Middle;
+
         return MacPointerButton.None;
     }
 

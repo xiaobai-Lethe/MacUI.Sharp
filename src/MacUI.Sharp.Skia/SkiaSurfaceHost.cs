@@ -53,6 +53,7 @@ public sealed class SkiaSurfaceHost : IDisposable
         IsGpuAccelerated = isGpuAccelerated;
         _enableRetainedLayer = enableRetainedLayer;
         _requiresPerPixelAlpha = requiresPerPixelAlpha;
+        _retainedLayerNeedsFullFrame = retainedLayer is not null;
     }
 
     /// <summary>
@@ -524,7 +525,7 @@ public sealed class SkiaSurfaceHost : IDisposable
                     _requiresPerPixelAlpha);
             }
 
-            _retainedLayerNeedsFullFrame = true;
+            _retainedLayerNeedsFullFrame = _retainedLayer is not null;
         }
 
         if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed && _surface is not null)
@@ -612,7 +613,6 @@ public sealed class SkiaSurfaceHost : IDisposable
                 return;
             }
 
-            bool sameDimensions = safeWidth == PixelWidth && safeHeight == PixelHeight;
             _grContext.Flush();
 
             // Attempt atomic replacement first so a transient failure leaves the previous surface intact.
@@ -648,7 +648,7 @@ public sealed class SkiaSurfaceHost : IDisposable
                         _requiresPerPixelAlpha);
                 }
 
-                _retainedLayerNeedsFullFrame = sameDimensions && _retainedLayer is not null;
+                _retainedLayerNeedsFullFrame = _retainedLayer is not null;
                 _framebufferId = framebufferId;
                 PixelWidth = safeWidth;
                 PixelHeight = safeHeight;
@@ -703,7 +703,7 @@ public sealed class SkiaSurfaceHost : IDisposable
                         _requiresPerPixelAlpha);
                 }
 
-                _retainedLayerNeedsFullFrame = sameDimensions && _retainedLayer is not null;
+                _retainedLayerNeedsFullFrame = _retainedLayer is not null;
                 _framebufferId = framebufferId;
                 PixelWidth = safeWidth;
                 PixelHeight = safeHeight;
@@ -799,12 +799,30 @@ public sealed class SkiaSurfaceHost : IDisposable
     {
         ThrowIfDisposed();
 
+        if (_grContext?.IsAbandoned == true)
+        {
+            IsGpuContextLost = true;
+        }
+
+        if (IsGpuContextLost || _surface is null)
+        {
+            throw new InvalidOperationException(
+                "The Skia surface is unavailable because the GPU context was lost or failed to resize.");
+        }
+
         int rowBytes = checked(PixelWidth * 4);
         var buffer = new byte[checked(rowBytes * PixelHeight)];
 
+        bool readSucceeded;
         fixed (byte* ptr = buffer)
         {
-            ReadPixelsTo((IntPtr)ptr, rowBytes);
+            readSucceeded = ReadPixelsTo((IntPtr)ptr, rowBytes);
+        }
+
+        if (!readSucceeded)
+        {
+            throw new InvalidOperationException(
+                "Failed to read BGRA8888 pixels from the Skia surface.");
         }
 
         return buffer;
@@ -818,7 +836,13 @@ public sealed class SkiaSurfaceHost : IDisposable
     {
         ThrowIfDisposed();
 
-        if (IsGpuContextLost || _surface is null || destPtr == IntPtr.Zero || destRowBytes < PixelWidth * 4)
+        if (_grContext?.IsAbandoned == true)
+        {
+            IsGpuContextLost = true;
+            return false;
+        }
+
+        if (IsGpuContextLost || _surface is null || destPtr == IntPtr.Zero || destRowBytes < (long)PixelWidth * 4L)
         {
             return false;
         }

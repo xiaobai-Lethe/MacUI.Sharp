@@ -124,13 +124,9 @@ public class MacScrollBar : MacElement
     {
         get
         {
-            if (!CanScroll)
+            if (!CanScroll || !_autoHide)
                 return false;
-            if (_isDragging)
-                return true;
-            if (!_autoHide)
-                return false;
-            if (IsHovered)
+            if (IsHovered || _isDragging)
                 return _visibilityAlpha < 0.999f;
             return _visibilityAlpha > 0.221f && _idleTimer < 2.2d;
         }

@@ -23,6 +23,7 @@ public class MacTextField : MacElement, IMacValidatable
     private string _text = string.Empty;
     private string _placeholder = string.Empty;
     private bool _isPassword;
+    private bool _isReadOnly;
     private int _maxLength;
     private int _caretIndex;
     private MacTextSelection _selection = MacTextSelection.Empty;
@@ -60,8 +61,8 @@ public class MacTextField : MacElement, IMacValidatable
                 return;
 
             _text = next;
-            _imeCompositionText = string.Empty;
-            _imeCursorIndex = 0;
+            _undoStack.Clear();
+            ClearImeCompositionState();
             _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
             _selection = MacTextSelection.CaretAt(_caretIndex);
             if (_text.Length == 0)
@@ -93,6 +94,23 @@ public class MacTextField : MacElement, IMacValidatable
         {
             if (_isPassword == value) return;
             _isPassword = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// When <see langword="true"/>, blocks text input, deletion, cut, paste, and undo/redo while still
+    /// allowing focus, cursor navigation, text selection, and clipboard copy (<c>Ctrl+C</c>).
+    /// </summary>
+    public bool IsReadOnly
+    {
+        get => _isReadOnly;
+        set
+        {
+            if (_isReadOnly == value) return;
+            _isReadOnly = value;
+            if (_isReadOnly)
+                ClearImeCompositionState();
             InvalidateVisual();
         }
     }
@@ -168,10 +186,10 @@ public class MacTextField : MacElement, IMacValidatable
 
     public override bool IsAcceptingTextInput => IsEnabled;
 
-    public override bool HasActiveAnimation => IsFocused && IsEnabled;
+    public override bool HasActiveAnimation => IsFocused && IsEnabled && !_isReadOnly;
 
     public override double? GetNextAnimationWakeDelaySeconds() =>
-        (IsFocused && IsEnabled) ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
+        (IsFocused && IsEnabled && !_isReadOnly) ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
 
     public ControlSize Size
     {
@@ -230,8 +248,17 @@ public class MacTextField : MacElement, IMacValidatable
 
     public bool Undo()
     {
-        if (!IsEnabled || !_undoStack.TryUndo(_text, out string previous))
+        if (!IsEnabled || _isReadOnly)
             return false;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (!_undoStack.TryUndo(_text, out string previous))
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return false;
+        }
 
         ApplyHistorySnapshot(previous);
         return true;
@@ -239,8 +266,17 @@ public class MacTextField : MacElement, IMacValidatable
 
     public bool Redo()
     {
-        if (!IsEnabled || !_undoStack.TryRedo(_text, out string next))
+        if (!IsEnabled || _isReadOnly)
             return false;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (!_undoStack.TryRedo(_text, out string next))
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return false;
+        }
 
         ApplyHistorySnapshot(next);
         return true;
@@ -260,12 +296,25 @@ public class MacTextField : MacElement, IMacValidatable
 
     public void Cut()
     {
-        if (!IsEnabled || _isPassword || _selection.IsEmpty)
+        if (!IsEnabled || _isReadOnly || _isPassword)
             return;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (_selection.IsEmpty)
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return;
+        }
 
         string selected = SelectedText;
         if (selected.Length == 0)
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         ResolveClipboard().SetText(selected);
         CommitInteractiveEdit(_selection.ReplaceSelection(_text, string.Empty, out int newCaret), newCaret);
@@ -273,16 +322,26 @@ public class MacTextField : MacElement, IMacValidatable
 
     public void Paste()
     {
-        if (!IsEnabled)
+        if (!IsEnabled || _isReadOnly)
             return;
 
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
         string? raw = ResolveClipboard().GetText();
         if (string.IsNullOrEmpty(raw))
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         string sanitized = MacInputHelpers.SanitizeSingleLineText(raw);
         if (sanitized.Length == 0)
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         InsertAtSelection(sanitized);
     }
@@ -357,15 +416,16 @@ public class MacTextField : MacElement, IMacValidatable
         {
             if (EnableDefaultContextMenu)
             {
+                bool editable = !_isReadOnly;
                 bool hasSelection = !_selection.IsEmpty;
                 if (MacTextEditContextMenu.TryShow(
                     this,
                     e.Position,
-                    canUndo: CanUndo,
-                    canRedo: CanRedo,
-                    canCut: !_isPassword && hasSelection,
+                    canUndo: editable && CanUndo,
+                    canRedo: editable && CanRedo,
+                    canCut: editable && !_isPassword && hasSelection,
                     canCopy: !_isPassword && hasSelection,
-                    canPaste: MacTextEditContextMenu.HasClipboardText(ResolveClipboard()),
+                    canPaste: editable && MacTextEditContextMenu.HasClipboardText(ResolveClipboard()),
                     canSelectAll: _text.Length > 0,
                     onUndo: () => Undo(),
                     onRedo: () => Redo(),
@@ -455,7 +515,7 @@ public class MacTextField : MacElement, IMacValidatable
 
     public override void OnTextInput(MacTextInputEventArgs e)
     {
-        if (!IsEnabled || !IsFocused || string.IsNullOrEmpty(e.Text))
+        if (e == null || !IsEnabled || !IsFocused || _isReadOnly || string.IsNullOrEmpty(e.Text))
             return;
 
         ClearImeCompositionState();
@@ -478,7 +538,7 @@ public class MacTextField : MacElement, IMacValidatable
 
     public override void OnImeComposition(MacImeCompositionEventArgs e)
     {
-        if (e == null || !IsEnabled || !IsFocused)
+        if (e == null || !IsEnabled || !IsFocused || _isReadOnly)
             return;
 
         if (e.IsCommitted)
@@ -526,7 +586,7 @@ public class MacTextField : MacElement, IMacValidatable
 
     public override MacRect? GetImeCaretRect()
     {
-        if (!IsFocused || !IsEnabled || Bounds.IsEmpty)
+        if (!IsFocused || !IsEnabled || _isReadOnly || Bounds.IsEmpty)
             return null;
 
         MacRect textRect = GetTextContentRect();
@@ -552,8 +612,14 @@ public class MacTextField : MacElement, IMacValidatable
 
     public override void OnKeyDown(MacKeyEventArgs e)
     {
-        if (!IsEnabled || !IsFocused)
+        if (e == null || !IsEnabled || !IsFocused)
             return;
+
+        if (_imeCompositionText.Length > 0)
+        {
+            e.Handled = true;
+            return;
+        }
 
         bool primary = MacInputHelpers.HasPrimaryShortcutModifier(e.Modifiers);
         bool shift = MacInputHelpers.HasShiftModifier(e.Modifiers);
@@ -598,31 +664,37 @@ public class MacTextField : MacElement, IMacValidatable
         switch (e.Key)
         {
             case MacKey.Backspace:
-                if (!_selection.IsEmpty)
+                if (!_isReadOnly)
                 {
-                    CommitInteractiveEdit(_selection.ReplaceSelection(_text, string.Empty, out int newCaret), newCaret);
-                }
-                else if (_caretIndex > 0 && _text.Length > 0)
-                {
-                    int removeAt = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
-                    int removeLen = _caretIndex - removeAt;
-                    if (removeLen > 0)
-                        CommitInteractiveEdit(_text.Remove(removeAt, removeLen), removeAt);
+                    if (!_selection.IsEmpty)
+                    {
+                        CommitInteractiveEdit(_selection.ReplaceSelection(_text, string.Empty, out int newCaret), newCaret);
+                    }
+                    else if (_caretIndex > 0 && _text.Length > 0)
+                    {
+                        int removeAt = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
+                        int removeLen = _caretIndex - removeAt;
+                        if (removeLen > 0)
+                            CommitInteractiveEdit(_text.Remove(removeAt, removeLen), removeAt);
+                    }
                 }
                 e.Handled = true;
                 break;
 
             case MacKey.Delete:
-                if (!_selection.IsEmpty)
+                if (!_isReadOnly)
                 {
-                    CommitInteractiveEdit(_selection.ReplaceSelection(_text, string.Empty, out int newCaret), newCaret);
-                }
-                else if (_caretIndex < _text.Length)
-                {
-                    int nextIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
-                    int removeLen = nextIndex - _caretIndex;
-                    if (removeLen > 0)
-                        CommitInteractiveEdit(_text.Remove(_caretIndex, removeLen), _caretIndex);
+                    if (!_selection.IsEmpty)
+                    {
+                        CommitInteractiveEdit(_selection.ReplaceSelection(_text, string.Empty, out int newCaret), newCaret);
+                    }
+                    else if (_caretIndex < _text.Length)
+                    {
+                        int nextIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
+                        int removeLen = nextIndex - _caretIndex;
+                        if (removeLen > 0)
+                            CommitInteractiveEdit(_text.Remove(_caretIndex, removeLen), _caretIndex);
+                    }
                 }
                 e.Handled = true;
                 break;
@@ -695,7 +767,7 @@ public class MacTextField : MacElement, IMacValidatable
 
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!IsFocused || !IsEnabled || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
+        if (!IsFocused || !IsEnabled || _isReadOnly || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
         bool prevVisible = _caretVisible;
@@ -776,6 +848,10 @@ public class MacTextField : MacElement, IMacValidatable
         }
 
         // Recessed macOS input well
+        MacColor surfaceColor = _isReadOnly
+            ? (theme.IsDark ? theme.InputBackground.Lighten(3) : theme.InputBackground.Darken(2))
+            : theme.InputBackground;
+
         MacColor borderColor = hasError
             ? errorRed.WithOpacity(IsFocused ? 0.95 : 0.85)
             : IsFocused
@@ -789,7 +865,7 @@ public class MacTextField : MacElement, IMacValidatable
         canvas.DrawRoundRect(
             boxRect,
             corner,
-            new MacSolidBrush(ApplyElementOpacity(theme.InputBackground)),
+            new MacSolidBrush(ApplyElementOpacity(surfaceColor)),
             stroke: ApplyElementOpacity(borderColor),
             strokeWidth: strokeW,
             squircle: true);
@@ -866,7 +942,7 @@ public class MacTextField : MacElement, IMacValidatable
                             roundCap: true);
                     }
 
-                    if (IsFocused && _caretVisible && IsEnabled && (_selection.IsEmpty || hasComposition))
+                    if (IsFocused && _caretVisible && IsEnabled && !_isReadOnly && (_selection.IsEmpty || hasComposition))
                     {
                         float caretX = textRect.X + caretOffsetX - scrollShift;
                         float caretH = Math.Min(textRect.Height - 8f, style.FontSize * 1.25f);
@@ -888,7 +964,7 @@ public class MacTextField : MacElement, IMacValidatable
                         canvas.DrawText(_placeholder, textRect, phStyle);
                     }
 
-                    if (IsFocused && _caretVisible && IsEnabled)
+                    if (IsFocused && _caretVisible && IsEnabled && !_isReadOnly)
                     {
                         float fontSize = ControlSizeMetrics.GetFontSize(_size);
                         float caretH = Math.Min(textRect.Height - 8f, fontSize * 1.25f);
@@ -990,7 +1066,7 @@ public class MacTextField : MacElement, IMacValidatable
         out int compositionLength,
         out int visualCaretIndex)
     {
-        if (_imeCompositionText.Length == 0 || !IsFocused || !IsEnabled)
+        if (_imeCompositionText.Length == 0 || !IsFocused || !IsEnabled || _isReadOnly)
         {
             compositionStart = 0;
             compositionLength = 0;

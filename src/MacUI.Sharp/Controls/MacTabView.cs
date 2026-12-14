@@ -124,7 +124,7 @@ public class MacTabView : MacElement
 
             _cacheTransitionSnapshots = value;
             if (!value)
-                DisposeTabSnapshots();
+                DisposeTransitionSnapshots();
         }
     }
 
@@ -171,7 +171,7 @@ public class MacTabView : MacElement
         _outgoingTabIndex = -1;
         _isContentTransitioning = false;
         _transitionElapsed = 0.0;
-        DisposeTabSnapshots();
+        DisposeTransitionSnapshots();
         _segmentedHeader.SetSegments(Array.Empty<string>());
         InvalidateMeasure();
         InvalidateVisual();
@@ -223,7 +223,7 @@ public class MacTabView : MacElement
 
         int oldIndex = _selectedIndex;
         _selectedIndex = newIndex;
-        DisposeTabSnapshots();
+        DisposeTransitionSnapshots();
 
         bool canAnimate =
             oldIndex >= 0 &&
@@ -269,12 +269,19 @@ public class MacTabView : MacElement
         _isContentTransitioning = false;
         _outgoingTabIndex = -1;
         _transitionElapsed = _activeTransitionDuration;
-        DisposeTabSnapshots();
+        DisposeTransitionSnapshots();
         UpdateTabVisibility();
         InvalidateVisual();
     }
 
-    private void DisposeTabSnapshots()
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        DisposeTransitionSnapshots();
+        base.OnDetachedFromVisualTree();
+    }
+
+    private void DisposeTransitionSnapshots()
     {
         _outgoingTabSnapshot?.Dispose();
         _outgoingTabSnapshot = null;
@@ -519,7 +526,7 @@ public class MacTabView : MacElement
                 !_cachedTabSnapshotBounds.IsEmpty &&
                 !ApproximatelyRect(_cachedTabSnapshotBounds, contentRect))
             {
-                DisposeTabSnapshots();
+                DisposeTransitionSnapshots();
             }
 
             if (_outgoingTabIndex >= 0 &&

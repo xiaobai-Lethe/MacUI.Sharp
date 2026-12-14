@@ -550,14 +550,14 @@ public sealed class V05FeatureAndRegressionTests
         var root = new MacWindowRoot(MacTheme.Light()) { Content = stack };
         root.RenderToCanvas(new RecordingCanvas(), new MacSize(400f, 340f));
 
-        // 5a. MacScrollBar dragging -> CancelCapture resets IsDragging and HasActiveAnimation to false.
+        // 5a. MacScrollBar dragging -> stationary drag does not spin idle frames, and CancelCapture resets IsDragging to false.
         Assert.False(scrollBar.IsDragging);
         Assert.False(scrollBar.HasActiveAnimation);
 
         root.PointerRouter.RoutePress(root, new MacPointerEventArgs(scrollBar.Bounds.Center, MacPointerButton.Left));
         Assert.Same(scrollBar, root.PointerRouter.CapturedElement);
         Assert.True(scrollBar.IsDragging);
-        Assert.True(scrollBar.HasActiveAnimation);
+        Assert.False(scrollBar.HasActiveAnimation);
 
         root.PointerRouter.CancelCapture();
         Assert.Null(root.PointerRouter.CapturedElement);

@@ -14,6 +14,14 @@ namespace MacUI.Sharp.Linux;
 /// </summary>
 internal sealed class X11ScreenProvider : IMacScreenProvider
 {
+    [DllImport(X11Native.LibXrandr, EntryPoint = "XRRQueryExtension")]
+    private static extern int XRRQueryExtension(IntPtr display, out int eventBase, out int errorBase);
+
+    [DllImport(X11Native.LibXrandr, EntryPoint = "XRRQueryVersion")]
+    private static extern int XRRQueryVersion(IntPtr display, out int majorVersion, out int minorVersion);
+
+    private static volatile bool s_xrandrUnavailable;
+
     private readonly Func<IntPtr>? _displayAccessor;
 
     public X11ScreenProvider(Func<IntPtr>? displayAccessor = null)
@@ -147,6 +155,7 @@ internal sealed class X11ScreenProvider : IMacScreenProvider
 
         try
         {
+            LinuxPlatformHost.EnsureXInitThreads();
             IntPtr opened = X11Native.XOpenDisplay(null);
             if (opened != IntPtr.Zero)
             {
@@ -189,6 +198,7 @@ internal sealed class X11ScreenProvider : IMacScreenProvider
         bool hasNetWorkarea = TryQueryNetWorkarea(display, rootWindow, displayW, displayH, out MacRect netWorkarea);
 
         if (rootWindow != IntPtr.Zero &&
+            SupportsXrandr15(display) &&
             X11Native.TryQueryMonitors(display, rootWindow, out MacRect[] monitors, out string[] names, out int primaryIndex) &&
             monitors.Length > 0)
         {
@@ -238,6 +248,37 @@ internal sealed class X11ScreenProvider : IMacScreenProvider
                 refreshHz,
                 isPrimary: true)
         };
+    }
+
+    private static bool SupportsXrandr15(IntPtr display)
+    {
+        if (!PlatformInfo.IsLinux || s_xrandrUnavailable || display == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            if (XRRQueryExtension(display, out _, out _) == 0)
+                return false;
+
+            if (XRRQueryVersion(display, out int major, out int minor) == 0)
+                return false;
+
+            return major > 1 || (major == 1 && minor >= 5);
+        }
+        catch (DllNotFoundException)
+        {
+            s_xrandrUnavailable = true;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_xrandrUnavailable = true;
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool TryQueryNetWorkarea(

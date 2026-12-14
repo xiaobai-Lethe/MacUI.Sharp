@@ -21,10 +21,13 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
     private const long DoubleClickThresholdMs = 400;
     private const float DoubleClickMaxDistancePx = 4f;
     private const int MaxPopupDimensionPx = 8192;
+    private const int MaxReentrantRenderPasses = 2;
 
     private static readonly object s_popupsLock = new();
     private static readonly Dictionary<IntPtr, X11OsPopupWindow> s_activePopups = new();
 
+    private readonly int _uiThreadId;
+    private readonly object _renderSync = new();
     private readonly IntPtr _display;
     private readonly int _screen;
     private readonly IntPtr _rootWindow;
@@ -35,9 +38,9 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
     private readonly IntPtr _visual;
     private readonly uint _depth;
     private readonly bool _has32BitArgb;
-    private readonly IntPtr _colormap;
-    private readonly IntPtr _gc;
 
+    private IntPtr _colormap;
+    private IntPtr _gc;
     private IntPtr _popupWindow;
     private MacRect _boundsRelativeToOwner;
     private int _pixelWidth;
@@ -47,11 +50,14 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
     private IntPtr _cachedXImage;
     private SKSurface? _surface;
     private bool _isDirectBuffer;
-    private bool _isVisible;
-    private bool _needsRender;
-    private bool _isRendering;
+    private volatile bool _isVisible;
+    private volatile bool _needsRender;
+    private volatile bool _isRendering;
     private int _renderQueued;
-    private bool _disposed;
+    private int _nativeUseDepth;
+    private bool _nativeResourcesDisposed;
+    private int _disposeRequested;
+    private volatile bool _disposed;
 
     private uint _pressedButtonMask;
     private bool _hasLastClick;
@@ -75,6 +81,7 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
         if (rootWindow == IntPtr.Zero)
             throw new ArgumentException("X11 root window handle is null.", nameof(rootWindow));
 
+        _uiThreadId = Environment.CurrentManagedThreadId;
         _display = display;
         _screen = screen;
         _rootWindow = rootWindow;
@@ -255,109 +262,150 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
     /// <inheritdoc />
     public void UpdateBounds(MacRect dipBoundsRelativeToOwner)
     {
-        if (_disposed || _popupWindow == IntPtr.Zero)
+        if (!TryEnterNativeUse())
             return;
 
-        _boundsRelativeToOwner = SanitizeBounds(dipBoundsRelativeToOwner);
-        float scale = GetSafeDpiScale();
-        ComputeTargetScreenGeometry(_boundsRelativeToOwner, scale, out int screenX, out int screenY, out int nextW, out int nextH);
-
-        bool sizeChanged = nextW != _pixelWidth || nextH != _pixelHeight;
-        if (sizeChanged)
+        bool shouldInvalidate = false;
+        try
         {
-            RebuildSurfaceAndXImage(nextW, nextH);
+            if (_popupWindow == IntPtr.Zero)
+                return;
+
+            _boundsRelativeToOwner = SanitizeBounds(dipBoundsRelativeToOwner);
+            float scale = GetSafeDpiScale();
+            ComputeTargetScreenGeometry(_boundsRelativeToOwner, scale, out int screenX, out int screenY, out int nextW, out int nextH);
+
+            bool sizeChanged = nextW != _pixelWidth || nextH != _pixelHeight;
+            if (sizeChanged)
+            {
+                RebuildSurfaceAndXImage(nextW, nextH);
+            }
+
+            X11Native.XMoveResizeWindow(_display, _popupWindow, screenX, screenY, (uint)_pixelWidth, (uint)_pixelHeight);
+            X11Native.XFlush(_display);
+
+            shouldInvalidate = _isVisible && !_disposed;
+        }
+        finally
+        {
+            ExitNativeUse();
         }
 
-        X11Native.XMoveResizeWindow(_display, _popupWindow, screenX, screenY, (uint)_pixelWidth, (uint)_pixelHeight);
-        X11Native.XFlush(_display);
-
-        if (_isVisible)
+        if (shouldInvalidate)
             Invalidate();
     }
 
     /// <inheritdoc />
     public void Show()
     {
-        if (_disposed || _popupWindow == IntPtr.Zero)
+        if (!TryEnterNativeUse())
             return;
 
-        float scale = GetSafeDpiScale();
-        ComputeTargetScreenGeometry(_boundsRelativeToOwner, scale, out int screenX, out int screenY, out int nextW, out int nextH);
-
-        if (nextW != _pixelWidth || nextH != _pixelHeight)
-            RebuildSurfaceAndXImage(nextW, nextH);
-
-        X11Native.XMoveResizeWindow(_display, _popupWindow, screenX, screenY, (uint)_pixelWidth, (uint)_pixelHeight);
-
-        bool wasVisible = _isVisible;
-        _isVisible = true;
-        _needsRender = false;
-        Interlocked.Exchange(ref _renderQueued, 0);
-
-        if (!wasVisible)
+        bool hasPendingFollowUp = false;
+        try
         {
-            RenderBufferOnly();
+            if (_popupWindow == IntPtr.Zero)
+                return;
 
-            IntPtr bgPixmap = IntPtr.Zero;
-            if (_has32BitArgb && _gc != IntPtr.Zero && _cachedXImage != IntPtr.Zero)
+            float scale = GetSafeDpiScale();
+            ComputeTargetScreenGeometry(_boundsRelativeToOwner, scale, out int screenX, out int screenY, out int nextW, out int nextH);
+
+            if (nextW != _pixelWidth || nextH != _pixelHeight)
+                RebuildSurfaceAndXImage(nextW, nextH);
+
+            X11Native.XMoveResizeWindow(_display, _popupWindow, screenX, screenY, (uint)_pixelWidth, (uint)_pixelHeight);
+
+            bool wasVisible = _isVisible;
+            _isVisible = true;
+            _needsRender = false;
+            Interlocked.Exchange(ref _renderQueued, 0);
+
+            if (!wasVisible)
             {
-                try
+                RenderBufferOnly();
+
+                if (_disposed || !_isVisible || _popupWindow == IntPtr.Zero)
+                    return;
+
+                IntPtr bgPixmap = IntPtr.Zero;
+                if (_has32BitArgb && _gc != IntPtr.Zero && _cachedXImage != IntPtr.Zero)
                 {
-                    bgPixmap = X11Native.XCreatePixmap(_display, _popupWindow, (uint)_pixelWidth, (uint)_pixelHeight, _depth);
-                    if (bgPixmap != IntPtr.Zero)
+                    try
                     {
-                        X11Native.XPutImage(_display, bgPixmap, _gc, _cachedXImage, 0, 0, 0, 0, (uint)_pixelWidth, (uint)_pixelHeight);
-                        X11Native.XSetWindowBackgroundPixmap(_display, _popupWindow, bgPixmap);
+                        bgPixmap = X11Native.XCreatePixmap(_display, _popupWindow, (uint)_pixelWidth, (uint)_pixelHeight, _depth);
+                        if (bgPixmap != IntPtr.Zero)
+                        {
+                            X11Native.XPutImage(_display, bgPixmap, _gc, _cachedXImage, 0, 0, 0, 0, (uint)_pixelWidth, (uint)_pixelHeight);
+                            X11Native.XSetWindowBackgroundPixmap(_display, _popupWindow, bgPixmap);
+                        }
+                    }
+                    catch
+                    {
+                        if (bgPixmap != IntPtr.Zero)
+                        {
+                            try { X11Native.XFreePixmap(_display, bgPixmap); } catch { }
+                            bgPixmap = IntPtr.Zero;
+                        }
                     }
                 }
-                catch
+
+                X11Native.XMapRaised(_display, _popupWindow);
+                PresentBufferToWindow();
+
+                if (bgPixmap != IntPtr.Zero)
                 {
-                    if (bgPixmap != IntPtr.Zero)
+                    try
                     {
-                        try { X11Native.XFreePixmap(_display, bgPixmap); } catch { }
-                        bgPixmap = IntPtr.Zero;
+                        X11Native.XSetWindowBackgroundPixmap(_display, _popupWindow, IntPtr.Zero);
+                        X11Native.XFreePixmap(_display, bgPixmap);
+                    }
+                    catch
+                    {
+                        // Ignore non-fatal background pixmap cleanup errors.
                     }
                 }
+
+                X11Native.XFlush(_display);
+                hasPendingFollowUp = _needsRender && !_disposed && _isVisible && _popupWindow != IntPtr.Zero;
             }
-
-            X11Native.XMapRaised(_display, _popupWindow);
-            PresentBufferToWindow();
-
-            if (bgPixmap != IntPtr.Zero)
+            else
             {
-                try
-                {
-                    X11Native.XSetWindowBackgroundPixmap(_display, _popupWindow, IntPtr.Zero);
-                    X11Native.XFreePixmap(_display, bgPixmap);
-                }
-                catch
-                {
-                    // Ignore non-fatal background pixmap cleanup errors.
-                }
+                X11Native.XRaiseWindow(_display, _popupWindow);
+                RenderNow();
             }
-
-            X11Native.XFlush(_display);
         }
-        else
+        finally
         {
-            X11Native.XRaiseWindow(_display, _popupWindow);
-            RenderNow();
+            ExitNativeUse();
         }
+
+        if (hasPendingFollowUp)
+            QueueDeferredRender();
     }
 
     /// <inheritdoc />
     public void Hide()
     {
-        if (_disposed || _popupWindow == IntPtr.Zero || !_isVisible)
+        if (!TryEnterNativeUse())
             return;
 
-        _isVisible = false;
-        _needsRender = false;
-        _pressedButtonMask = 0;
-        Interlocked.Exchange(ref _renderQueued, 0);
+        try
+        {
+            if (_popupWindow == IntPtr.Zero || !_isVisible)
+                return;
 
-        X11Native.XUnmapWindow(_display, _popupWindow);
-        X11Native.XFlush(_display);
+            _isVisible = false;
+            _needsRender = false;
+            _pressedButtonMask = 0;
+            Interlocked.Exchange(ref _renderQueued, 0);
+
+            X11Native.XUnmapWindow(_display, _popupWindow);
+            X11Native.XFlush(_display);
+        }
+        finally
+        {
+            ExitNativeUse();
+        }
     }
 
     /// <inheritdoc />
@@ -370,56 +418,37 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
         if (_isRendering)
             return;
 
-        if (Interlocked.CompareExchange(ref _renderQueued, 1, 0) != 0)
-            return;
-
-        if (MacDispatcher.IsBound)
-        {
-            try
-            {
-                MacDispatcher.Post(RenderIfNeeded);
-                return;
-            }
-            catch
-            {
-                // Fall through to host or immediate render.
-            }
-        }
-
-        LinuxPlatformHost? activeHost = LinuxPlatformHost.ActiveHost;
-        if (activeHost != null)
-        {
-            try
-            {
-                activeHost.PostToUiThread(RenderIfNeeded);
-                return;
-            }
-            catch
-            {
-                // Fall through to immediate render.
-            }
-        }
-
-        RenderIfNeeded();
+        if (!QueueDeferredRender() && Environment.CurrentManagedThreadId == _uiThreadId)
+            RenderIfNeeded();
     }
 
     internal void SyncPositionWithOwner()
     {
-        if (_disposed || !_isVisible || _popupWindow == IntPtr.Zero)
+        if (!TryEnterNativeUse())
             return;
 
-        float scale = GetSafeDpiScale();
-        ComputeTargetScreenGeometry(_boundsRelativeToOwner, scale, out int screenX, out int screenY, out int nextW, out int nextH);
-        if (nextW != _pixelWidth || nextH != _pixelHeight)
+        try
         {
-            RebuildSurfaceAndXImage(nextW, nextH);
-            X11Native.XMoveResizeWindow(_display, _popupWindow, screenX, screenY, (uint)_pixelWidth, (uint)_pixelHeight);
-            RenderNow();
+            if (!_isVisible || _popupWindow == IntPtr.Zero)
+                return;
+
+            float scale = GetSafeDpiScale();
+            ComputeTargetScreenGeometry(_boundsRelativeToOwner, scale, out int screenX, out int screenY, out int nextW, out int nextH);
+            if (nextW != _pixelWidth || nextH != _pixelHeight)
+            {
+                RebuildSurfaceAndXImage(nextW, nextH);
+                X11Native.XMoveResizeWindow(_display, _popupWindow, screenX, screenY, (uint)_pixelWidth, (uint)_pixelHeight);
+                RenderNow();
+            }
+            else
+            {
+                X11Native.XMoveWindow(_display, _popupWindow, screenX, screenY);
+                X11Native.XFlush(_display);
+            }
         }
-        else
+        finally
         {
-            X11Native.XMoveWindow(_display, _popupWindow, screenX, screenY);
-            X11Native.XFlush(_display);
+            ExitNativeUse();
         }
     }
 
@@ -434,144 +463,271 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
     internal void ProcessEvent(ref X11Native.XEvent ev)
     {
-        if (_disposed)
+        if (!TryEnterNativeUse())
             return;
 
-        float scale = GetSafeDpiScale();
-        switch (ev.type)
+        try
         {
-            case X11Native.Expose:
-                if (ev.ExposeEvent.count == 0 && _isVisible)
-                    RenderNow();
-                break;
-
-            case X11Native.MotionNotify:
+            float scale = GetSafeDpiScale();
+            switch (ev.type)
             {
-                var pos = new MacPoint(ev.MotionEvent.x / scale, ev.MotionEvent.y / scale);
-                uint liveButtons = ev.MotionEvent.state &
-                    (X11Native.Button1Mask | X11Native.Button2Mask | X11Native.Button3Mask);
-                uint effectiveMask = liveButtons != 0 ? liveButtons : _pressedButtonMask;
-                MacPointerButton btn = ResolvePointerButtonFromMask(effectiveMask);
-                PointerMoved?.Invoke(new MacPointerEventArgs(pos, btn, X11Native.MapModifiers(ev.MotionEvent.state)));
-                break;
-            }
+                case X11Native.Expose:
+                    if (ev.ExposeEvent.count == 0 && _isVisible)
+                        RenderNow();
+                    break;
 
-            case X11Native.ButtonPress:
-            {
-                var pos = new MacPoint(ev.ButtonEvent.x / scale, ev.ButtonEvent.y / scale);
-                MacKeyModifiers mods = X11Native.MapModifiers(ev.ButtonEvent.state);
-                uint button = ev.ButtonEvent.button;
-
-                if (button == 4 || button == 5 || button == 6 || button == 7)
+                case X11Native.MotionNotify:
                 {
-                    float dx = button == 6 ? 1f : button == 7 ? -1f : 0f;
-                    float dy = button == 4 ? 1f : button == 5 ? -1f : 0f;
-                    ScrollWheel?.Invoke(new MacScrollEventArgs(pos, dx, dy, mods));
+                    var pos = new MacPoint(ev.MotionEvent.x / scale, ev.MotionEvent.y / scale);
+                    uint liveButtons = ev.MotionEvent.state &
+                        (X11Native.Button1Mask | X11Native.Button2Mask | X11Native.Button3Mask);
+                    uint effectiveMask = liveButtons != 0 ? liveButtons : _pressedButtonMask;
+                    MacPointerButton btn = ResolvePointerButtonFromMask(effectiveMask);
+                    PointerMoved?.Invoke(new MacPointerEventArgs(pos, btn, X11Native.MapModifiers(ev.MotionEvent.state)));
                     break;
                 }
 
-                UpdatePressedButtonMask(button, isPressed: true);
-                MacPointerButton macBtn = MapMouseButton(button);
-                if (macBtn != MacPointerButton.None)
-                {
-                    int clickCount = ResolveClickCount(button, pos, ev.ButtonEvent.time.ToInt64());
-                    PointerPressed?.Invoke(new MacPointerEventArgs(pos, macBtn, mods, clickCount));
-                }
-                break;
-            }
-
-            case X11Native.ButtonRelease:
-            {
-                UpdatePressedButtonMask(ev.ButtonEvent.button, isPressed: false);
-                MacPointerButton macBtn = MapMouseButton(ev.ButtonEvent.button);
-                if (macBtn != MacPointerButton.None)
+                case X11Native.ButtonPress:
                 {
                     var pos = new MacPoint(ev.ButtonEvent.x / scale, ev.ButtonEvent.y / scale);
-                    PointerReleased?.Invoke(new MacPointerEventArgs(
-                        pos,
-                        macBtn,
-                        X11Native.MapModifiers(ev.ButtonEvent.state),
-                        1));
+                    MacKeyModifiers mods = X11Native.MapModifiers(ev.ButtonEvent.state);
+                    uint button = ev.ButtonEvent.button;
+
+                    if (button == 4 || button == 5 || button == 6 || button == 7)
+                    {
+                        float dx = button == 6 ? 1f : button == 7 ? -1f : 0f;
+                        float dy = button == 4 ? 1f : button == 5 ? -1f : 0f;
+                        ScrollWheel?.Invoke(new MacScrollEventArgs(pos, dx, dy, mods));
+                        break;
+                    }
+
+                    UpdatePressedButtonMask(button, isPressed: true);
+                    MacPointerButton macBtn = MapMouseButton(button);
+                    if (macBtn != MacPointerButton.None)
+                    {
+                        int clickCount = ResolveClickCount(button, pos, ev.ButtonEvent.time.ToInt64());
+                        PointerPressed?.Invoke(new MacPointerEventArgs(pos, macBtn, mods, clickCount));
+                    }
+                    break;
                 }
-                break;
-            }
 
-            case X11Native.LeaveNotify:
-                PointerExited?.Invoke();
-                break;
+                case X11Native.ButtonRelease:
+                {
+                    UpdatePressedButtonMask(ev.ButtonEvent.button, isPressed: false);
+                    MacPointerButton macBtn = MapMouseButton(ev.ButtonEvent.button);
+                    if (macBtn != MacPointerButton.None)
+                    {
+                        var pos = new MacPoint(ev.ButtonEvent.x / scale, ev.ButtonEvent.y / scale);
+                        PointerReleased?.Invoke(new MacPointerEventArgs(
+                            pos,
+                            macBtn,
+                            X11Native.MapModifiers(ev.ButtonEvent.state),
+                            1));
+                    }
+                    break;
+                }
 
-            case X11Native.FocusOut:
-                _pressedButtonMask = 0;
-                DismissRequested?.Invoke();
-                break;
+                case X11Native.LeaveNotify:
+                    PointerExited?.Invoke();
+                    break;
 
-            case X11Native.KeyPress:
-            {
-                var keyEvent = ev.KeyEvent;
-                ulong keysym = unchecked((ulong)X11Native.XLookupKeysym(ref keyEvent, 0).ToInt64());
-                if (keysym == X11Native.XK_Escape)
+                case X11Native.FocusOut:
+                    _pressedButtonMask = 0;
                     DismissRequested?.Invoke();
-                break;
-            }
+                    break;
 
-            case X11Native.DestroyNotify:
-                UnregisterActivePopup();
-                _popupWindow = IntPtr.Zero;
-                _isVisible = false;
-                DismissRequested?.Invoke();
-                break;
+                case X11Native.KeyPress:
+                {
+                    var keyEvent = ev.KeyEvent;
+                    ulong keysym = unchecked((ulong)X11Native.XLookupKeysym(ref keyEvent, 0).ToInt64());
+                    if (keysym == X11Native.XK_Escape)
+                        DismissRequested?.Invoke();
+                    break;
+                }
+
+                case X11Native.DestroyNotify:
+                    UnregisterActivePopup();
+                    _popupWindow = IntPtr.Zero;
+                    _isVisible = false;
+                    DismissRequested?.Invoke();
+                    break;
+            }
+        }
+        finally
+        {
+            ExitNativeUse();
         }
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed)
-            return;
+        bool firstDispose = Interlocked.Exchange(ref _disposeRequested, 1) == 0;
+        if (firstDispose)
+        {
+            lock (_renderSync)
+            {
+                _disposed = true;
+                _isVisible = false;
+                _needsRender = false;
+            }
 
-        _disposed = true;
-        _isVisible = false;
-        _needsRender = false;
-        UnregisterActivePopup();
+            Interlocked.Exchange(ref _renderQueued, 0);
+            UnregisterActivePopup();
+        }
 
         try
         {
-            _surface?.Dispose();
-            _surface = null;
-
-            ReleaseCachedXImage();
-
-            if (_nativePixelBuffer != IntPtr.Zero)
+            if (Environment.CurrentManagedThreadId == _uiThreadId)
             {
-                Marshal.FreeHGlobal(_nativePixelBuffer);
-                _nativePixelBuffer = IntPtr.Zero;
-                _nativeBufferCapacity = 0;
+                ReleaseNativeResourcesSafely();
             }
-
-            if (_gc != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
-                X11Native.XFreeGC(_display, _gc);
-
-            if (_popupWindow != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
+            else if (firstDispose)
             {
-                X11Native.XUnmapWindow(_display, _popupWindow);
-                X11Native.XDestroyWindow(_display, _popupWindow);
-                _popupWindow = IntPtr.Zero;
+                if (!TryPostToUiThread(ReleaseNativeResourcesSafely))
+                {
+                    // No active UI dispatcher/host; release only if no in-flight UI operation holds native memory.
+                    ReleaseNativeResourcesSafely();
+                }
             }
-
-            if (_colormap != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
-                X11Native.XFreeColormap(_display, _colormap);
-
-            if (PlatformInfo.IsLinux && _display != IntPtr.Zero)
-                X11Native.XFlush(_display);
-        }
-        catch
-        {
-            // Ignore non-fatal X11 teardown errors during shutdown.
         }
         finally
         {
-            _onDisposed?.Invoke(this);
+            if (firstDispose)
+                _onDisposed?.Invoke(this);
         }
+    }
+
+    private bool TryEnterNativeUse()
+    {
+        lock (_renderSync)
+        {
+            if (_disposed || _nativeResourcesDisposed)
+                return false;
+
+            _nativeUseDepth++;
+            return true;
+        }
+    }
+
+    private void ExitNativeUse()
+    {
+        bool shouldFinalizeNative = false;
+        lock (_renderSync)
+        {
+            if (_nativeUseDepth > 0)
+                _nativeUseDepth--;
+
+            if (_nativeUseDepth == 0 &&
+                _disposed &&
+                !_nativeResourcesDisposed &&
+                Environment.CurrentManagedThreadId == _uiThreadId)
+            {
+                shouldFinalizeNative = true;
+            }
+        }
+
+        if (shouldFinalizeNative)
+            ReleaseNativeResourcesSafely();
+    }
+
+    private void ReleaseNativeResourcesSafely()
+    {
+        lock (_renderSync)
+        {
+            if (_nativeResourcesDisposed || _nativeUseDepth > 0)
+                return;
+
+            _nativeResourcesDisposed = true;
+
+            try
+            {
+                _surface?.Dispose();
+                _surface = null;
+
+                ReleaseCachedXImage();
+
+                if (_nativePixelBuffer != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(_nativePixelBuffer);
+                    _nativePixelBuffer = IntPtr.Zero;
+                    _nativeBufferCapacity = 0;
+                }
+
+                if (_gc != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
+                {
+                    X11Native.XFreeGC(_display, _gc);
+                    _gc = IntPtr.Zero;
+                }
+
+                if (_popupWindow != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
+                {
+                    X11Native.XUnmapWindow(_display, _popupWindow);
+                    X11Native.XDestroyWindow(_display, _popupWindow);
+                    _popupWindow = IntPtr.Zero;
+                }
+
+                if (_colormap != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
+                {
+                    X11Native.XFreeColormap(_display, _colormap);
+                    _colormap = IntPtr.Zero;
+                }
+
+                if (PlatformInfo.IsLinux && _display != IntPtr.Zero)
+                    X11Native.XFlush(_display);
+            }
+            catch
+            {
+                // Ignore non-fatal X11 teardown errors during shutdown.
+            }
+        }
+    }
+
+    private bool QueueDeferredRender()
+    {
+        if (_disposed || !_isVisible || _popupWindow == IntPtr.Zero)
+            return false;
+
+        if (Interlocked.CompareExchange(ref _renderQueued, 1, 0) != 0)
+            return true;
+
+        if (TryPostToUiThread(RenderIfNeeded))
+            return true;
+
+        Interlocked.Exchange(ref _renderQueued, 0);
+        return false;
+    }
+
+    private static bool TryPostToUiThread(Action action)
+    {
+        if (MacDispatcher.IsBound)
+        {
+            try
+            {
+                MacDispatcher.Post(action);
+                return true;
+            }
+            catch
+            {
+                // Fall through to host or dirty-popup tick.
+            }
+        }
+
+        LinuxPlatformHost? activeHost = LinuxPlatformHost.ActiveHost;
+        if (activeHost != null)
+        {
+            try
+            {
+                activeHost.PostToUiThread(action);
+                return true;
+            }
+            catch
+            {
+                // No active host queue available.
+            }
+        }
+
+        return false;
     }
 
     private void RenderIfNeeded()
@@ -585,13 +741,42 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
 
     private void RenderNow()
     {
-        if (_disposed || !_isVisible || _popupWindow == IntPtr.Zero || _isRendering)
+        if (_isRendering || !TryEnterNativeUse())
             return;
 
-        _needsRender = false;
-        RenderBufferOnly();
-        PresentBufferToWindow();
-        X11Native.XFlush(_display);
+        try
+        {
+            if (!_isVisible || _popupWindow == IntPtr.Zero)
+                return;
+
+            for (int pass = 0; pass < MaxReentrantRenderPasses; pass++)
+            {
+                if (_disposed || !_isVisible || _popupWindow == IntPtr.Zero)
+                    break;
+
+                _needsRender = false;
+                RenderBufferOnly();
+
+                if (_disposed || !_isVisible || _popupWindow == IntPtr.Zero)
+                    break;
+
+                PresentBufferToWindow();
+                X11Native.XFlush(_display);
+
+                if (!_needsRender)
+                    break;
+            }
+        }
+        finally
+        {
+            bool hasPendingRender = _needsRender && !_disposed && _isVisible && _popupWindow != IntPtr.Zero;
+            ExitNativeUse();
+
+            // If RenderFrame() called Invalidate() again after exhausting bounded passes,
+            // keep _needsRender set for RenderDirtyPopups() and schedule a deferred UI tick.
+            if (hasPendingRender)
+                QueueDeferredRender();
+        }
     }
 
     private void RenderBufferOnly()
@@ -622,6 +807,9 @@ internal sealed class X11OsPopupWindow : IOsPopupWindow
                     canvas.Restore();
                 }
             }
+
+            if (_disposed || _surface == null)
+                return;
 
             _surface.Flush();
 

@@ -94,7 +94,13 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
     }
 
     /// <summary>
-    /// Clears all cached measurement and line-layout entries held by this measurer.
+    /// Gets the number of cached HarfBuzz hit-test <see cref="SKShaper"/> instances currently held.
+    /// </summary>
+    public int HitTestShaperCacheCount => SharedHitTestShapers.Count;
+
+    /// <summary>
+    /// Clears all cached measurement, line-layout, and HarfBuzz hit-test shaper entries held by
+    /// this measurer and disposes all unleased native hit-test <see cref="SKShaper"/> instances.
     /// </summary>
     public void ClearCaches()
     {
@@ -109,6 +115,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             _layoutEntries.Clear();
             _layoutLru.Clear();
         }
+
+        SharedHitTestShapers.Clear();
     }
 
     /// <summary>
@@ -259,13 +267,15 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
     {
         if (!TryGetFallbackRuns(text, primaryFont, style, out List<TextRun>? runs) || runs is null)
         {
-            return MeasureSimpleRunPrefixWidth(
-                text,
-                clampedLength,
-                primaryFont,
-                hasLetterSpacing,
-                letterSpacing,
-                hasFollowingChars: false);
+            return Math.Max(
+                0f,
+                MeasureSimpleRunPrefixWidth(
+                    text,
+                    clampedLength,
+                    primaryFont,
+                    hasLetterSpacing,
+                    letterSpacing,
+                    hasFollowingChars: false));
         }
 
         SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
@@ -376,7 +386,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                     cursorX += runWidth;
                     if (hasLetterSpacing && r + 1 < runs.Count)
                     {
-                        cursorX = Math.Max(0f, cursorX + effectiveSpacing);
+                        cursorX += effectiveSpacing;
                     }
 
                     if (clampedLength == runEnd)
@@ -463,12 +473,15 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 ? widths[glyphIndex]
                 : font.MeasureText(segment.Substring(offset, nextOffset - offset));
             bool hasNext = hasFollowingChars || nextOffset < segment.Length;
-            cursorX += Math.Max(0f, glyphW + (hasNext ? letterSpacing : 0f));
+            // Match SkiaHarfBuzzTextShaper.BuildTextBlob and SkiaMacCanvas.DrawLetterSpacedLine
+            // exactly: do not clamp per-glyph negative-tracking steps to zero so subsequent
+            // caret positions stay aligned with rendered glyph X origins. Callers clamp the final X.
+            cursorX += glyphW + (hasNext ? letterSpacing : 0f);
             glyphIndex++;
             offset = nextOffset;
         }
 
-        return Math.Max(0f, cursorX);
+        return cursorX;
     }
 
     private static float MeasureLtrPrefixInVisualClusters(
@@ -497,7 +510,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
             if (localLength < c.ClusterEnd)
             {
-                float hitSpan = Math.Min(c.AdvanceWidth, c.Width);
+                float hitSpan = Math.Max(0f, Math.Min(c.AdvanceWidth, c.Width));
                 if (c.ClusterEnd - c.ClusterStart > 1 &&
                     IsPureAsciiSpan(segment, c.ClusterStart, c.ClusterEnd))
                 {
@@ -536,14 +549,14 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                     ? widths[glyphIndex]
                     : primaryFont.MeasureText(text.Substring(charIndex, nextIndex - charIndex));
                 bool hasNext = nextIndex < text.Length;
-                float step = Math.Max(0f, glyphW + (hasLetterSpacing && hasNext ? letterSpacing : 0f));
-                float splitHalf = Math.Min(Math.Max(0f, glyphW), step) * 0.5f;
+                float rawStep = glyphW + (hasLetterSpacing && hasNext ? letterSpacing : 0f);
+                float splitHalf = Math.Max(0f, Math.Min(glyphW, rawStep)) * 0.5f;
                 if (localX < cursorX + splitHalf)
                 {
                     return charIndex;
                 }
 
-                cursorX += step;
+                cursorX += rawStep;
                 glyphIndex++;
                 charIndex = nextIndex;
             }
@@ -572,14 +585,14 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                         ? runWidths[localGlyphIndex]
                         : activeFont.MeasureText(segment.Substring(segOffset, nextSegOffset - segOffset));
                     bool hasNext = (run.Start + nextSegOffset) < text.Length;
-                    float step = Math.Max(0f, glyphW + (hasLetterSpacing && hasNext ? letterSpacing : 0f));
-                    float splitHalf = Math.Min(Math.Max(0f, glyphW), step) * 0.5f;
+                    float rawStep = glyphW + (hasLetterSpacing && hasNext ? letterSpacing : 0f);
+                    float splitHalf = Math.Max(0f, Math.Min(glyphW, rawStep)) * 0.5f;
                     if (localX < cursorX + splitHalf)
                     {
                         return run.Start + segOffset;
                     }
 
-                    cursorX += step;
+                    cursorX += rawStep;
                     localGlyphIndex++;
                     segOffset = nextSegOffset;
                 }
@@ -685,7 +698,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                             return true;
                         }
 
-                        cursorX = Math.Max(0f, cursorX + letterSpacing);
+                        cursorX += letterSpacing;
                     }
                 }
                 else
@@ -725,15 +738,15 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                             applySpacingToGlyph = false;
                         }
 
-                        float step = Math.Max(0f, glyphW + (applySpacingToGlyph ? letterSpacing : 0f));
-                        float splitHalf = Math.Min(Math.Max(0f, glyphW), step) * 0.5f;
+                        float rawStep = glyphW + (applySpacingToGlyph ? letterSpacing : 0f);
+                        float splitHalf = Math.Max(0f, Math.Min(glyphW, rawStep)) * 0.5f;
                         if (localX < cursorX + splitHalf)
                         {
                             caretIndex = run.Start + segOffset;
                             return true;
                         }
 
-                        cursorX += step;
+                        cursorX += rawStep;
                         localGlyphIndex++;
                         segOffset = nextSegOffset;
                     }
@@ -746,7 +759,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                             return true;
                         }
 
-                        cursorX = Math.Max(0f, cursorX + letterSpacing);
+                        cursorX += letterSpacing;
                     }
                 }
             }
@@ -848,6 +861,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         // Pass 2: assign visual StartX and cell stride, adding letterSpacing ONLY between
         // advancing clusters so zero-advance marks/control glyphs never inflate width or detach.
+        // Do not clamp individual negative-tracking cluster strides to zero so subsequent cluster
+        // origins match SkiaHarfBuzzTextShaper.BuildHarfBuzzTextBlob glyph positions.
         var resolved = new List<VisualCluster>(rawClusterStarts.Count);
         float relX = 0f;
         for (int i = 0; i < rawClusterStarts.Count; i++)
@@ -856,7 +871,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             float advanceWidth = rawClusterAdvances[i];
             bool applyTrailingSpacing = hasLetterSpacing && rawClusterHasAdvance[i] && i < lastAdvancingClusterIndex;
             float cellWidth = applyTrailingSpacing
-                ? Math.Max(0f, advanceWidth + letterSpacing)
+                ? advanceWidth + letterSpacing
                 : advanceWidth;
 
             int pos = uniqueStarts.BinarySearch(0, uniqueCount, clusterStart, Comparer<int>.Default);
@@ -897,7 +912,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             float endX = c.StartX + c.Width;
             if (relX < endX || i == clusters.Count - 1)
             {
-                float hitSpan = Math.Min(c.AdvanceWidth, c.Width);
+                float hitSpan = Math.Max(0f, Math.Min(c.AdvanceWidth, c.Width));
 
                 // Subdivide pure-ASCII multi-character ligatures (e.g. "fi", "->", "===") proportionally
                 // while keeping combining marks, Indic conjuncts, ZWJ emoji, and RTL clusters atomic.
@@ -2159,13 +2174,14 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public float Width { get; }
     }
 
-    private sealed class HitTestShaperPool
+    private sealed class HitTestShaperPool : IDisposable
     {
         private readonly object _sync = new();
         private readonly Dictionary<IntPtr, LinkedListNode<ShaperEntry>> _entries = new();
         private readonly LinkedList<ShaperEntry> _lruList = new();
         private readonly int _maxEntries;
         private int _nativeUnavailable;
+        private bool _disposed;
 
         public HitTestShaperPool(int maxEntries)
         {
@@ -2173,6 +2189,75 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         }
 
         public bool IsAvailable => Volatile.Read(ref _nativeUnavailable) == 0;
+
+        public int Count
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _entries.Count;
+                }
+            }
+        }
+
+        public void Clear()
+        {
+            List<SKShaper>? shapersToDispose = null;
+            lock (_sync)
+            {
+                if (_disposed || _entries.Count == 0)
+                {
+                    return;
+                }
+
+                shapersToDispose = new List<SKShaper>(_entries.Count);
+                foreach (ShaperEntry entry in _lruList)
+                {
+                    SKShaper? shaper = MarkEvictedLocked(entry);
+                    if (shaper is not null)
+                    {
+                        shapersToDispose.Add(shaper);
+                    }
+                }
+
+                _entries.Clear();
+                _lruList.Clear();
+            }
+
+            DisposeShapers(shapersToDispose);
+        }
+
+        public void Dispose()
+        {
+            List<SKShaper>? shapersToDispose = null;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                if (_lruList.Count > 0)
+                {
+                    shapersToDispose = new List<SKShaper>(_lruList.Count);
+                    foreach (ShaperEntry entry in _lruList)
+                    {
+                        SKShaper? shaper = MarkEvictedLocked(entry);
+                        if (shaper is not null)
+                        {
+                            shapersToDispose.Add(shaper);
+                        }
+                    }
+                }
+
+                _entries.Clear();
+                _lruList.Clear();
+            }
+
+            DisposeShapers(shapersToDispose);
+        }
 
         public bool TryShapeUtf16(
             string text,
@@ -2252,6 +2337,11 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             SKShaper? staleToDispose = null;
             lock (_sync)
             {
+                if (_disposed)
+                {
+                    return null;
+                }
+
                 if (_entries.TryGetValue(handle, out LinkedListNode<ShaperEntry>? existingNode))
                 {
                     if (ReferenceEquals(existingNode.Value.Typeface, typeface) &&
@@ -2287,13 +2377,17 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
             List<SKShaper>? evictedShapers = null;
             SKShaper? duplicateToDispose = null;
-            ShaperEntry resultEntry;
+            ShaperEntry? resultEntry = null;
 
             lock (_sync)
             {
-                if (_entries.TryGetValue(handle, out LinkedListNode<ShaperEntry>? racedNode) &&
-                    ReferenceEquals(racedNode.Value.Typeface, typeface) &&
-                    racedNode.Value.Typeface.Handle == handle)
+                if (_disposed)
+                {
+                    duplicateToDispose = created;
+                }
+                else if (_entries.TryGetValue(handle, out LinkedListNode<ShaperEntry>? racedNode) &&
+                         ReferenceEquals(racedNode.Value.Typeface, typeface) &&
+                         racedNode.Value.Typeface.Handle == handle)
                 {
                     duplicateToDispose = created;
                     PromoteToMostRecentLocked(_lruList, racedNode);
@@ -2340,14 +2434,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
 
             duplicateToDispose?.Dispose();
-            if (evictedShapers is not null)
-            {
-                for (int i = 0; i < evictedShapers.Count; i++)
-                {
-                    evictedShapers[i].Dispose();
-                }
-            }
-
+            DisposeShapers(evictedShapers);
             return resultEntry;
         }
 
@@ -2381,6 +2468,19 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
 
             return null;
+        }
+
+        private static void DisposeShapers(List<SKShaper>? shapers)
+        {
+            if (shapers is null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < shapers.Count; i++)
+            {
+                shapers[i].Dispose();
+            }
         }
 
         private static bool IsNativeHarfBuzzLoadFailure(Exception ex)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -19,8 +20,8 @@ namespace MacUI.Sharp.Win32;
 /// </summary>
 public sealed class Win32Clipboard : IRichClipboard
 {
-    private const int OpenRetryAttempts = 10;
-    private const int OpenRetryDelayMs = 5;
+    private const int OpenRetryAttempts = 8;
+    private const double OpenRetryBudgetMs = 10.0;
     private const int MaxClipboardPayloadBytes = 256 * 1024 * 1024;
 
     private const uint CfDib = 8;
@@ -749,15 +750,21 @@ public sealed class Win32Clipboard : IRichClipboard
         if (!PlatformInfo.IsWindows)
             return 0;
 
-        uint cached = s_pngFormat;
+        uint cached = Volatile.Read(ref s_pngFormat);
         if (cached != 0)
             return cached;
 
         lock (FormatInitLock)
         {
-            if (s_pngFormat == 0)
-                s_pngFormat = RegisterClipboardFormatW("PNG");
-            return s_pngFormat;
+            cached = Volatile.Read(ref s_pngFormat);
+            if (cached == 0)
+            {
+                cached = RegisterClipboardFormatW("PNG");
+                if (cached != 0)
+                    Volatile.Write(ref s_pngFormat, cached);
+            }
+
+            return cached;
         }
     }
 
@@ -766,15 +773,21 @@ public sealed class Win32Clipboard : IRichClipboard
         if (!PlatformInfo.IsWindows)
             return 0;
 
-        uint cached = s_htmlFormat;
+        uint cached = Volatile.Read(ref s_htmlFormat);
         if (cached != 0)
             return cached;
 
         lock (FormatInitLock)
         {
-            if (s_htmlFormat == 0)
-                s_htmlFormat = RegisterClipboardFormatW("HTML Format");
-            return s_htmlFormat;
+            cached = Volatile.Read(ref s_htmlFormat);
+            if (cached == 0)
+            {
+                cached = RegisterClipboardFormatW("HTML Format");
+                if (cached != 0)
+                    Volatile.Write(ref s_htmlFormat, cached);
+            }
+
+            return cached;
         }
     }
 
@@ -783,15 +796,21 @@ public sealed class Win32Clipboard : IRichClipboard
         if (!PlatformInfo.IsWindows)
             return 0;
 
-        uint cached = s_rtfFormat;
+        uint cached = Volatile.Read(ref s_rtfFormat);
         if (cached != 0)
             return cached;
 
         lock (FormatInitLock)
         {
-            if (s_rtfFormat == 0)
-                s_rtfFormat = RegisterClipboardFormatW("Rich Text Format");
-            return s_rtfFormat;
+            cached = Volatile.Read(ref s_rtfFormat);
+            if (cached == 0)
+            {
+                cached = RegisterClipboardFormatW("Rich Text Format");
+                if (cached != 0)
+                    Volatile.Write(ref s_rtfFormat, cached);
+            }
+
+            return cached;
         }
     }
 
@@ -1298,6 +1317,9 @@ public sealed class Win32Clipboard : IRichClipboard
     private bool TryOpenClipboard()
     {
         IntPtr owner = ResolveOwnerHandle();
+        long startTicks = Stopwatch.GetTimestamp();
+        double ticksPerMs = Stopwatch.Frequency / 1000.0;
+
         for (int attempt = 0; attempt < OpenRetryAttempts; attempt++)
         {
             if (Win32Native.OpenClipboard(owner))
@@ -1311,8 +1333,31 @@ public sealed class Win32Clipboard : IRichClipboard
                     return true;
             }
 
-            if (attempt + 1 < OpenRetryAttempts)
-                Thread.Sleep(OpenRetryDelayMs);
+            if (attempt + 1 >= OpenRetryAttempts)
+                break;
+
+            double elapsedMs = (Stopwatch.GetTimestamp() - startTicks) / ticksPerMs;
+            if (elapsedMs >= OpenRetryBudgetMs)
+                break;
+
+            // Prefer non-stalling Thread.Yield()/Sleep(0) for transient contention, then tightly
+            // bounded millisecond backoff capped strictly <= 12ms total so UI frames never stall.
+            if (attempt < 3)
+            {
+                Thread.Yield();
+            }
+            else if (attempt == 3)
+            {
+                Thread.Sleep(0);
+            }
+            else
+            {
+                int sleepMs = attempt - 3; // 1ms, 2ms, 3ms (<= 6ms nominal, strictly bounded by OpenRetryBudgetMs)
+                if (elapsedMs + sleepMs > OpenRetryBudgetMs)
+                    Thread.Yield();
+                else
+                    Thread.Sleep(sleepMs);
+            }
         }
 
         return false;

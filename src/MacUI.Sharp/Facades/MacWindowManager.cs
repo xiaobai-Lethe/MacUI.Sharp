@@ -175,6 +175,7 @@ public static class MacWindowManager
 {
     private static readonly object Sync = new();
     private static readonly List<MacManagedWindow> ManagedWindows = new();
+    private static readonly MacWindowTransitionOptions DefaultTransitionOptions = new();
     private static IPlatformHost? _host;
     private static MacManagedWindow? _activeWindow;
     private static MacPlatformOptions? _defaultPlatformOptions;
@@ -363,6 +364,28 @@ public static class MacWindowManager
                 "MacWindowManager is not bound to an IPlatformHost. Call MacWindowManager.BindHost(host) or launch via MacApp.Create().Run().");
         }
 
+        bool hasExplicitBackdrop = options.Backdrop != MacWindowBackdropType.None;
+        bool hasCustomTransitions = HasCustomTransitionOptions(options.TransitionOptions);
+        MacWindowTransitionOptions effectiveTransitions = hasCustomTransitions
+            ? new MacWindowTransitionOptions
+            {
+                MinimizeEffect = options.TransitionOptions!.MinimizeEffect,
+                DurationMs = options.TransitionOptions.DurationMs,
+                MaximizeEffect = options.TransitionOptions.MaximizeEffect,
+                MaximizeDurationMs = options.TransitionOptions.MaximizeDurationMs,
+                MeshColumns = options.TransitionOptions.MeshColumns,
+                MeshRows = options.TransitionOptions.MeshRows
+            }
+            : new MacWindowTransitionOptions
+            {
+                MinimizeEffect = MacConfig.MinimizeEffect,
+                DurationMs = MacConfig.MinimizeDurationMs,
+                MaximizeEffect = MacConfig.MaximizeEffect,
+                MaximizeDurationMs = MacConfig.MaximizeDurationMs,
+                MeshColumns = options.TransitionOptions?.MeshColumns ?? DefaultTransitionOptions.MeshColumns,
+                MeshRows = options.TransitionOptions?.MeshRows ?? DefaultTransitionOptions.MeshRows
+            };
+
         MacWindowOptions effectiveOptions = new()
         {
             Title = options.Title,
@@ -374,9 +397,9 @@ public static class MacWindowManager
             Resizable = options.Resizable,
             StartCentered = options.StartCentered,
             TitleBarHeight = options.TitleBarHeight,
-            TransitionOptions = options.TransitionOptions,
+            TransitionOptions = effectiveTransitions,
             Icon = options.Icon,
-            Backdrop = options.Backdrop != MacWindowBackdropType.None ? options.Backdrop : MacConfig.Backdrop,
+            Backdrop = hasExplicitBackdrop ? options.Backdrop : MacConfig.Backdrop,
             OwnerHandle = options.OwnerHandle,
             IsModal = modal || options.IsModal,
             TopMost = options.TopMost,
@@ -419,36 +442,50 @@ public static class MacWindowManager
 
         IPlatformWindow window = host.CreateWindow(effectiveOptions, platformOptions);
         var root = new MacWindowRoot(MacConfig.Theme);
-        root.TitleBar.Title = effectiveOptions.Title ?? string.Empty;
-
-        if (effectiveOptions.TopMost)
-            root.TopMost = true;
-        if (!effectiveOptions.ShowInTaskbar)
-            root.ShowInTaskbar = false;
-        if (effectiveOptions.WindowOpacity < 0.999f)
-            root.WindowOpacity = effectiveOptions.WindowOpacity;
-        if (effectiveOptions.ClickThrough)
-            root.ClickThrough = true;
-        if (!effectiveOptions.CanMinimize)
-            root.CanMinimize = false;
-        if (!effectiveOptions.CanMaximize)
-            root.CanMaximize = false;
-
-        if (effectiveOptions.Icon != null)
-            root.SetWindowIcon(effectiveOptions.Icon);
-        if (effectiveOptions.Backdrop != MacWindowBackdropType.None)
-            root.SetBackdrop(effectiveOptions.Backdrop);
-
-        var feedbackHost = new MacFeedbackHost();
-        IDisposable configBinding = MacConfig.AttachWindow(root, window);
+        IDisposable? configBinding = null;
         MacManagedWindow? managed = null;
 
         try
         {
+            root.TitleBar.Title = effectiveOptions.Title ?? string.Empty;
+
+            if (effectiveOptions.TopMost)
+                root.TopMost = true;
+            if (!effectiveOptions.ShowInTaskbar)
+                root.ShowInTaskbar = false;
+            if (effectiveOptions.WindowOpacity < 0.999f)
+                root.WindowOpacity = effectiveOptions.WindowOpacity;
+            if (effectiveOptions.ClickThrough)
+                root.ClickThrough = true;
+            if (!effectiveOptions.CanMinimize)
+                root.CanMinimize = false;
+            if (!effectiveOptions.CanMaximize)
+                root.CanMaximize = false;
+
+            if (effectiveOptions.Icon != null)
+                root.SetWindowIcon(effectiveOptions.Icon);
+            if (effectiveOptions.Backdrop != MacWindowBackdropType.None)
+                root.SetBackdrop(effectiveOptions.Backdrop);
+
+            var feedbackHost = new MacFeedbackHost();
+            root.AttachPlatformWindow(window);
+            configBinding = MacConfig.AttachWindow(root, window);
+
+            // Re-apply explicit caller overrides so global MacConfig defaults do not clobber them.
+            if (hasExplicitBackdrop)
+                root.SetBackdrop(effectiveOptions.Backdrop);
+
+            if (hasCustomTransitions)
+            {
+                window.MinimizeEffect = effectiveTransitions.MinimizeEffect;
+                window.MinimizeEffectDurationMs = effectiveTransitions.DurationMs;
+                window.MaximizeEffect = effectiveTransitions.MaximizeEffect;
+                window.MaximizeEffectDurationMs = effectiveTransitions.MaximizeDurationMs;
+            }
+
             MacElement content = contentFactory(root);
             feedbackHost.Content = content;
             root.Content = feedbackHost;
-            root.AttachPlatformWindow(window);
 
             // Register BEFORE invoking configure so any window.Closed handler subscribed by configure
             // executes AFTER MacWindowManager removes the closed window from Windows.
@@ -483,7 +520,7 @@ public static class MacWindowManager
             }
             else
             {
-                configBinding.Dispose();
+                configBinding?.Dispose();
                 window.Dispose();
             }
 
@@ -542,7 +579,9 @@ public static class MacWindowManager
     }
 
     /// <summary>
-    /// Closes and cleans up all currently managed windows (secondary and modal windows first).
+    /// Requests all currently managed windows (secondary and modal windows first) to close,
+    /// honoring <see cref="MacWindowClosingEventArgs.Cancel"/> so windows that cancel closing
+    /// remain open and undisposed.
     /// </summary>
     public static void CloseAll()
     {
@@ -553,17 +592,37 @@ public static class MacWindowManager
         for (int i = snapshot.Length - 1; i >= 0; i--)
         {
             MacManagedWindow managed = snapshot[i];
+            if (managed.IsClosed)
+            {
+                HandleManagedWindowClosed(managed);
+                continue;
+            }
+
+            bool closingCancelled = false;
+            Action<MacWindowClosingEventArgs> closingObserver = args =>
+            {
+                if (args != null && args.Cancel)
+                    closingCancelled = true;
+            };
+
+            managed.Window.Closing += closingObserver;
             try
             {
-                if (!managed.IsClosed)
-                    managed.Close();
+                managed.Close();
             }
             catch
             {
                 // Continue closing remaining windows cleanly
             }
+            finally
+            {
+                managed.Window.Closing -= closingObserver;
+            }
 
-            HandleManagedWindowClosed(managed);
+            if (!closingCancelled && managed.IsClosed)
+            {
+                HandleManagedWindowClosed(managed);
+            }
         }
     }
 
@@ -626,6 +685,19 @@ public static class MacWindowManager
         {
             WindowClosed?.Invoke(managed);
         }
+    }
+
+    private static bool HasCustomTransitionOptions(MacWindowTransitionOptions? options)
+    {
+        if (options == null)
+            return false;
+
+        return options.MinimizeEffect != DefaultTransitionOptions.MinimizeEffect ||
+               options.DurationMs != DefaultTransitionOptions.DurationMs ||
+               options.MaximizeEffect != DefaultTransitionOptions.MaximizeEffect ||
+               options.MaximizeDurationMs != DefaultTransitionOptions.MaximizeDurationMs ||
+               options.MeshColumns != DefaultTransitionOptions.MeshColumns ||
+               options.MeshRows != DefaultTransitionOptions.MeshRows;
     }
 
     private static MacPlatformOptions ClonePlatformOptions(MacPlatformOptions source)

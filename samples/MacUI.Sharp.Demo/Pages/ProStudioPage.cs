@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,6 +28,26 @@ namespace MacUI.Sharp.Demo.Pages;
 /// </summary>
 public static class ProStudioPage
 {
+    private sealed class AttachedWindowRefreshSlot
+    {
+        public Action? Refresh;
+    }
+
+    private static readonly ConditionalWeakTable<MacWindowRoot, AttachedWindowRefreshSlot> WindowRefreshSlots = new();
+
+    /// <summary>
+    /// Synchronizes the Pro Studio multi-monitor and advanced window controls card with the
+    /// live <see cref="MacWindowRoot.AttachedWindow"/> after platform window attachment.
+    /// </summary>
+    internal static void RefreshAttachedWindowState(MacWindowRoot? root)
+    {
+        if (root == null)
+            return;
+
+        if (WindowRefreshSlots.TryGetValue(root, out AttachedWindowRefreshSlot? slot))
+            slot.Refresh?.Invoke();
+    }
+
     public static MacElement Build(DemoContext ctx)
     {
         MacStackPanel page = DemoChrome.CreatePageRoot();
@@ -632,58 +653,132 @@ public static class ProStudioPage
         };
 
         int completedSubmits = 0;
+        var lifecycleSync = new object();
+        CancellationTokenSource? pageLifecycleCts = new CancellationTokenSource();
+        int lifecycleGeneration = 0;
+        bool isDetached = false;
+
+        int CaptureLifecycleState(out bool detachedNow)
+        {
+            lock (lifecycleSync)
+            {
+                detachedNow = isDetached;
+                return lifecycleGeneration;
+            }
+        }
+
+        bool IsLifecycleActive(int expectedGeneration)
+        {
+            lock (lifecycleSync)
+                return !isDetached && lifecycleGeneration == expectedGeneration;
+        }
+
+        bool TryCreateLinkedSubmissionCts(
+            CancellationToken commandToken,
+            out CancellationTokenSource? linkedCts,
+            out int submitGeneration)
+        {
+            lock (lifecycleSync)
+            {
+                if (isDetached || pageLifecycleCts == null || pageLifecycleCts.IsCancellationRequested)
+                {
+                    linkedCts = null;
+                    submitGeneration = lifecycleGeneration;
+                    return false;
+                }
+
+                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(commandToken, pageLifecycleCts.Token);
+                submitGeneration = lifecycleGeneration;
+                return true;
+            }
+        }
 
         var submitCommand = new MacAsyncRelayCommand(
             execute: async ct =>
             {
-                bool ok = await form.TrySubmitAsync(ct);
-                if (!ok)
+                if (!TryCreateLinkedSubmissionCts(ct, out CancellationTokenSource? linkedCts, out int submitGeneration) ||
+                    linkedCts == null)
                 {
-                    MacDispatcher.Post(() =>
-                    {
-                        statusChip.Text = DemoStrings.F("校验失败 ({0})", "Invalid ({0})", form.Errors.Count);
-                        resultLabel.Text = DemoStrings.T(
-                            "表单校验未通过：已自动定位并聚焦首个错误字段。",
-                            "Validation failed: automatically focused the first invalid field.");
-                        ctx.ToastManager.Warning(DemoStrings.T("请先修正标红的表单校验错误。", "Please resolve the highlighted validation errors first."));
-                    });
                     return;
                 }
 
-                MacDispatcher.Post(() =>
+                using (linkedCts)
                 {
-                    resultLabel.Text = DemoStrings.T(
-                        "异步提交执行中（900 ms）… IsRunning = true 已自动锁定按钮防止重入，可随时点击「取消」。",
-                        "Submitting asynchronously (900 ms)... IsRunning = true locks re-entrancy; click Cancel anytime.");
-                });
+                    CancellationToken token = linkedCts.Token;
+                    bool ok = await form.TrySubmitAsync(token);
+                    if (token.IsCancellationRequested || !IsLifecycleActive(submitGeneration))
+                        return;
 
-                await Task.Delay(900, ct);
+                    if (!ok)
+                    {
+                        MacDispatcher.Post(() =>
+                        {
+                            if (!IsLifecycleActive(submitGeneration))
+                                return;
 
-                int count = Interlocked.Increment(ref completedSubmits);
+                            statusChip.Text = DemoStrings.F("校验失败 ({0})", "Invalid ({0})", form.Errors.Count);
+                            resultLabel.Text = DemoStrings.T(
+                                "表单校验未通过：已自动定位并聚焦首个错误字段。",
+                                "Validation failed: automatically focused the first invalid field.");
+                            ctx.ToastManager.Warning(DemoStrings.T("请先修正标红的表单校验错误。", "Please resolve the highlighted validation errors first."));
+                        });
+                        return;
+                    }
 
-                MacDispatcher.Post(() =>
-                {
-                    string finalName = nameInput.Text.Trim();
-                    string finalEmail = emailInput.Text.Trim();
-                    form.ResetDirty();
-                    statusChip.Text = DemoStrings.F("已提交 #{0}", "Submitted #{0}", count);
-                    resultLabel.Text = DemoStrings.F(
-                        "第 {0} 次异步提交成功：{1} <{2}>（零重入 · 表单脏状态已重置）",
-                        "Async submission #{0} succeeded: {1} <{2}> (re-entrancy guarded · dirty state reset)",
-                        count,
-                        finalName,
-                        finalEmail);
-                    ctx.ToastManager.Success(DemoStrings.F(
-                        "表单已通过 MacAsyncRelayCommand 提交：{0}",
-                        "Form submitted via MacAsyncRelayCommand: {0}",
-                        finalName));
-                });
+                    MacDispatcher.Post(() =>
+                    {
+                        if (!IsLifecycleActive(submitGeneration))
+                            return;
+
+                        resultLabel.Text = DemoStrings.T(
+                            "异步提交执行中（900 ms）… IsRunning = true 已自动锁定按钮防止重入，可随时点击「取消」。",
+                            "Submitting asynchronously (900 ms)... IsRunning = true locks re-entrancy; click Cancel anytime.");
+                    });
+
+                    await Task.Delay(900, token);
+                    if (token.IsCancellationRequested || !IsLifecycleActive(submitGeneration))
+                        return;
+
+                    int count = Interlocked.Increment(ref completedSubmits);
+
+                    MacDispatcher.Post(() =>
+                    {
+                        if (!IsLifecycleActive(submitGeneration) || token.IsCancellationRequested)
+                            return;
+
+                        string finalName = nameInput.Text.Trim();
+                        string finalEmail = emailInput.Text.Trim();
+                        form.ResetDirty();
+                        statusChip.Text = DemoStrings.F("已提交 #{0}", "Submitted #{0}", count);
+                        resultLabel.Text = DemoStrings.F(
+                            "第 {0} 次异步提交成功：{1} <{2}>（零重入 · 表单脏状态已重置）",
+                            "Async submission #{0} succeeded: {1} <{2}> (re-entrancy guarded · dirty state reset)",
+                            count,
+                            finalName,
+                            finalEmail);
+                        ctx.ToastManager.Success(DemoStrings.F(
+                            "表单已通过 MacAsyncRelayCommand 提交：{0}",
+                            "Form submitted via MacAsyncRelayCommand: {0}",
+                            finalName));
+                    });
+                }
             },
-            canExecute: () => form.IsValid,
+            canExecute: () =>
+            {
+                CaptureLifecycleState(out bool detachedNow);
+                return !detachedNow && form.IsValid;
+            },
             onException: ex =>
             {
+                int eventGeneration = CaptureLifecycleState(out bool detachedNow);
+                if (detachedNow)
+                    return;
+
                 MacDispatcher.Post(() =>
                 {
+                    if (!IsLifecycleActive(eventGeneration))
+                        return;
+
                     resultLabel.Text = ex.Message;
                     ctx.ToastManager.Error(ex.Message);
                 });
@@ -708,6 +803,10 @@ public static class ProStudioPage
         };
         cancelButton.Clicked += () =>
         {
+            CaptureLifecycleState(out bool detachedNow);
+            if (detachedNow)
+                return;
+
             submitCommand.Cancel();
             statusChip.Text = DemoStrings.T("已取消执行", "Cancelled");
             resultLabel.Text = DemoStrings.T(
@@ -744,23 +843,47 @@ public static class ProStudioPage
             submitCommand.NotifyCanExecuteChanged();
         };
 
+        void SyncRunningVisualState(bool running, bool resetIdleStatus = false)
+        {
+            cancelButton.IsEnabled = running;
+            runningTag.Text = running ? "IsRunning: true" : "IsRunning: false";
+            runningTag.TagColor = running ? MacTagColor.Orange : MacTagColor.Neutral;
+            submitButton.Text = running
+                ? DemoStrings.T("提交中...", "Submitting...")
+                : DemoStrings.T("异步提交（防重入）", "Submit Async");
+            if (running)
+            {
+                statusChip.Text = DemoStrings.T("异步执行中…", "Running Async...");
+            }
+            else if (resetIdleStatus)
+            {
+                statusChip.Text = form.IsValid
+                    ? DemoStrings.T("就绪 · 校验通过", "Ready · Valid")
+                    : DemoStrings.F("校验未通过 ({0})", "Invalid ({0})", form.Errors.Count);
+            }
+        }
+
         submitCommand.IsRunningChanged += running =>
         {
+            int eventGeneration = CaptureLifecycleState(out bool detachedNow);
+            if (detachedNow)
+                return;
+
             MacDispatcher.Post(() =>
             {
-                cancelButton.IsEnabled = running;
-                runningTag.Text = running ? "IsRunning: true" : "IsRunning: false";
-                runningTag.TagColor = running ? MacTagColor.Orange : MacTagColor.Neutral;
-                submitButton.Text = running
-                    ? DemoStrings.T("提交中...", "Submitting...")
-                    : DemoStrings.T("异步提交（防重入）", "Submit Async");
-                if (running)
-                    statusChip.Text = DemoStrings.T("异步执行中…", "Running Async...");
+                if (!IsLifecycleActive(eventGeneration))
+                    return;
+
+                SyncRunningVisualState(running);
             });
         };
 
         form.ValidationChanged += result =>
         {
+            CaptureLifecycleState(out bool detachedNow);
+            if (detachedNow)
+                return;
+
             submitCommand.NotifyCanExecuteChanged();
             if (!submitCommand.IsRunning)
             {
@@ -772,6 +895,10 @@ public static class ProStudioPage
 
         form.DirtyChanged += dirty =>
         {
+            CaptureLifecycleState(out bool detachedNow);
+            if (detachedNow)
+                return;
+
             dirtyTag.Text = dirty ? DemoStrings.T("已修改 (Dirty)", "Modified (Dirty)") : DemoStrings.T("未修改", "Clean");
             dirtyTag.TagColor = dirty ? MacTagColor.Blue : MacTagColor.Neutral;
         };
@@ -803,7 +930,7 @@ public static class ProStudioPage
             Padding = new MacThickness(14f, 12f)
         };
 
-        return new MacCard(
+        var card = new MacCard(
             DemoStrings.T("V0.5 表单校验与异步命令（MacForm + MacAsyncRelayCommand）", "V0.5 Live Form Validation & Async Command"),
             DemoStrings.T(
                 "集成 MacFormField 必填/邮箱正则实时校验、提交按钮自动禁用，以及 MacAsyncRelayCommand 防重入与协作取消",
@@ -811,6 +938,62 @@ public static class ProStudioPage
         {
             Content = formTile
         };
+
+        card.DetachedFromVisualTree += () =>
+        {
+            CancellationTokenSource? ctsToCancel;
+            lock (lifecycleSync)
+            {
+                isDetached = true;
+                lifecycleGeneration++;
+                ctsToCancel = pageLifecycleCts;
+                pageLifecycleCts = null;
+            }
+
+            if (ctsToCancel != null)
+            {
+                try
+                {
+                    ctsToCancel.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                finally
+                {
+                    ctsToCancel.Dispose();
+                }
+            }
+
+            submitCommand.Cancel();
+        };
+
+        card.AttachedToVisualTree += () =>
+        {
+            bool wasDetached;
+            CancellationTokenSource? oldCts = null;
+            lock (lifecycleSync)
+            {
+                wasDetached = isDetached;
+                isDetached = false;
+                if (wasDetached || pageLifecycleCts == null || pageLifecycleCts.IsCancellationRequested)
+                {
+                    lifecycleGeneration++;
+                    oldCts = pageLifecycleCts;
+                    pageLifecycleCts = new CancellationTokenSource();
+                }
+            }
+
+            oldCts?.Dispose();
+
+            if (wasDetached)
+            {
+                SyncRunningVisualState(submitCommand.IsRunning, resetIdleStatus: true);
+                submitCommand.NotifyCanExecuteChanged();
+            }
+        };
+
+        return card;
     }
 
     // =========================================================================
@@ -895,22 +1078,12 @@ public static class ProStudioPage
                 screens.Count);
         }
 
-        PopulateScreenList();
-
         var refreshScreensBtn = new MacPushButton(
             DemoStrings.T("刷新屏幕", "Refresh"),
             MacButtonVariant.Secondary,
             ControlSize.Small)
         {
             Icon = MacIconGlyph.Refresh
-        };
-        refreshScreensBtn.Clicked += () =>
-        {
-            PopulateScreenList();
-            ctx.ToastManager.Show(
-                DemoStrings.F("已刷新显示器列表：共 {0} 台。", "Refreshed displays: {0} detected.", MacScreen.AllScreens.Count),
-                MacAlertSeverity.Info,
-                2.0);
         };
 
         var screenHeaderGrid = new MacGrid { ColumnSpacing = 8f };
@@ -939,8 +1112,6 @@ public static class ProStudioPage
         };
 
         // --- Right Tile: Interactive IAdvancedWindowCapability Controls ---
-        bool hasAdvancedWindow = ctx.Root.AttachedWindow is IAdvancedWindowCapability;
-
         var topMostSwitch = new MacSwitch(
             ctx.Root.TopMost,
             DemoStrings.T("窗口置顶（TopMost）", "Always On Top (TopMost)"),
@@ -981,18 +1152,76 @@ public static class ProStudioPage
             TickCount = 5
         };
 
-        var windowStatusNote = new MacLabel(
-            hasAdvancedWindow
+        var windowStatusTag = new MacTag(
+            DemoStrings.T("离屏模式", "Headless"),
+            MacTagColor.Neutral,
+            icon: MacIconGlyph.Pin);
+
+        var windowStatusNote = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        IPlatformWindow? lastSyncedWindow = null;
+        bool hasSyncedWindowState = false;
+
+        void SyncAttachedWindowState(bool forceRefresh = false)
+        {
+            IPlatformWindow? attached = ctx.Root.AttachedWindow;
+            bool windowChanged = !hasSyncedWindowState || !ReferenceEquals(lastSyncedWindow, attached);
+            if (!windowChanged && !forceRefresh)
+                return;
+
+            lastSyncedWindow = attached;
+            hasSyncedWindowState = true;
+
+            bool hasAdvanced = attached is IAdvancedWindowCapability;
+            windowStatusTag.Text = hasAdvanced
+                ? DemoStrings.T("原生连接", "Live OS")
+                : DemoStrings.T("离屏模式", "Headless");
+            windowStatusTag.TagColor = hasAdvanced ? MacTagColor.Green : MacTagColor.Neutral;
+            windowStatusNote.Text = hasAdvanced
                 ? DemoStrings.T(
                     "已连接原生 IAdvancedWindowCapability，所有开关与不透明度实时作用于当前桌面窗口。",
                     "Connected to native IAdvancedWindowCapability — toggles and opacity apply live to this desktop window.")
                 : DemoStrings.T(
                     "当前为离屏预览模式；在桌面窗口中运行时，所有控制将直接作用于原生 OS 窗口。",
-                    "Running headless — when launched as a desktop window, all controls apply directly to the native OS window."),
-            MacTypographyRole.Caption1)
+                    "Running headless — when launched as a desktop window, all controls apply directly to the native OS window.");
+
+            syncingWindowControls = true;
+            try
+            {
+                topMostSwitch.IsOn = ctx.Root.TopMost;
+                topMostSwitch.SnapAnimation();
+                fullscreenSwitch.IsOn = ctx.Root.IsFullscreen;
+                fullscreenSwitch.SnapAnimation();
+                canMinimizeSwitch.IsOn = ctx.Root.CanMinimize;
+                canMinimizeSwitch.SnapAnimation();
+                canMaximizeSwitch.IsOn = ctx.Root.CanMaximize;
+                canMaximizeSwitch.SnapAnimation();
+
+                int opacityPercent = MathHelper.Clamp((int)Math.Round(ctx.Root.WindowOpacity * 100f), 35, 100);
+                opacitySlider.Value = opacityPercent;
+                opacityReadout.Text = DemoStrings.F("窗口不透明度：{0}%", "Window Opacity: {0}%", opacityPercent);
+            }
+            finally
+            {
+                syncingWindowControls = false;
+            }
+
+            PopulateScreenList();
+        }
+
+        SyncAttachedWindowState(forceRefresh: true);
+
+        refreshScreensBtn.Clicked += () =>
         {
-            IsSecondary = true,
-            WordWrap = true
+            SyncAttachedWindowState(forceRefresh: true);
+            ctx.ToastManager.Show(
+                DemoStrings.F("已刷新显示器列表：共 {0} 台。", "Refreshed displays: {0} detected.", MacScreen.AllScreens.Count),
+                MacAlertSeverity.Info,
+                2.0);
         };
 
         topMostSwitch.Toggled += isOn =>
@@ -1111,10 +1340,7 @@ public static class ProStudioPage
                     VerticalChildAlignment = MacVerticalAlignment.Center
                 }.AddRange(
                     new MacLabel(DemoStrings.T("高级窗口控制", "Advanced Window Controls"), MacTypographyRole.Headline),
-                    new MacTag(
-                        hasAdvancedWindow ? DemoStrings.T("原生连接", "Live OS") : DemoStrings.T("离屏模式", "Headless"),
-                        hasAdvancedWindow ? MacTagColor.Green : MacTagColor.Neutral,
-                        icon: MacIconGlyph.Pin)),
+                    windowStatusTag),
                 topMostSwitch,
                 fullscreenSwitch,
                 new MacWrapPanel(MacOrientation.Horizontal, 14f, 6f).AddRange(canMinimizeSwitch, canMaximizeSwitch),
@@ -1127,14 +1353,22 @@ public static class ProStudioPage
             Padding = new MacThickness(14f, 12f)
         };
 
-        return new MacCard(
+        var card = new AttachedWindowAwareCard(
             DemoStrings.T("V0.5 多显示器拓扑与高级窗口控制", "V0.5 Multi-Monitor & Advanced Window Controls"),
             DemoStrings.T(
                 "实时展示 MacScreen.AllScreens 物理/逻辑分辨率、DPI 缩放与刷新率，并提供 TopMost、无边框全屏与窗口透明度实时控制",
-                "Inspect live MacScreen.AllScreens resolution, DPI scale, and refresh Hz, plus interactive TopMost, SetFullscreen, and WindowOpacity controls"))
+                "Inspect live MacScreen.AllScreens resolution, DPI scale, and refresh Hz, plus interactive TopMost, SetFullscreen, and WindowOpacity controls"),
+            () => SyncAttachedWindowState(forceRefresh: false))
         {
             Content = DemoChrome.CreateTwoColumnGrid(screensTile, windowControlsTile, 14f)
         };
+
+        card.AttachedToVisualTree += () => SyncAttachedWindowState(forceRefresh: ctx.Root.AttachedWindow != null);
+
+        WindowRefreshSlots.GetValue(ctx.Root, _ => new AttachedWindowRefreshSlot()).Refresh =
+            () => SyncAttachedWindowState(forceRefresh: true);
+
+        return card;
     }
 
     // =========================================================================
@@ -5729,6 +5963,26 @@ public static class ProStudioPage
                 iconSize,
                 iconSize);
             MacGlyphPaths.DrawGlyph(canvas, _glyph, iconRect, ApplyElementOpacity(fg), 1.65f);
+        }
+    }
+
+    // =========================================================================
+    // Custom Visual 10: MacCard Synchronizing Live AttachedWindow Before Measure
+    // =========================================================================
+    private sealed class AttachedWindowAwareCard : MacCard
+    {
+        private readonly Action _syncBeforeMeasure;
+
+        public AttachedWindowAwareCard(string title, string subtitle, Action syncBeforeMeasure)
+            : base(title, subtitle)
+        {
+            _syncBeforeMeasure = syncBeforeMeasure;
+        }
+
+        protected override MacSize MeasureOverride(MacSize availableSize)
+        {
+            _syncBeforeMeasure();
+            return base.MeasureOverride(availableSize);
         }
     }
 }

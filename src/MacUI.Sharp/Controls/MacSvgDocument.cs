@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Xml;
 using System.Xml.Linq;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
@@ -75,7 +76,18 @@ public sealed class MacSvgDocument
         if (string.IsNullOrWhiteSpace(svgXml))
             throw new ArgumentException("SVG XML content cannot be null or empty.", nameof(svgXml));
 
-        XDocument xml = XDocument.Parse(svgXml, LoadOptions.None);
+        var readerSettings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null
+        };
+
+        XDocument xml;
+        using (var stringReader = new StringReader(svgXml))
+        using (XmlReader xmlReader = XmlReader.Create(stringReader, readerSettings))
+        {
+            xml = XDocument.Load(xmlReader, LoadOptions.None);
+        }
         XElement? root = xml.Root;
         if (root == null || !string.Equals(root.Name.LocalName, "svg", StringComparison.OrdinalIgnoreCase))
             throw new FormatException("SVG XML must contain a root <svg> element.");

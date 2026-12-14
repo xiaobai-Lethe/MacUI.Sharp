@@ -1288,6 +1288,7 @@ public class MacCodeEditor : MacElement
                 return;
 
             _text = next;
+            _undoStack.Clear();
             ClearImeCompositionState();
             RebuildLineIndex();
             _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
@@ -1371,6 +1372,8 @@ public class MacCodeEditor : MacElement
             if (_isReadOnly == value)
                 return;
             _isReadOnly = value;
+            if (_isReadOnly)
+                ClearImeCompositionState();
             InvalidateVisual();
         }
     }
@@ -1625,8 +1628,17 @@ public class MacCodeEditor : MacElement
 
     public bool Undo()
     {
-        if (!IsEnabled || _isReadOnly || !_undoStack.TryUndo(new CodeSnapshot(_text, _caretIndex), out CodeSnapshot previous))
+        if (!IsEnabled || _isReadOnly)
             return false;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (!_undoStack.TryUndo(new CodeSnapshot(_text, _caretIndex), out CodeSnapshot previous))
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return false;
+        }
 
         ApplySnapshot(previous);
         return true;
@@ -1634,8 +1646,17 @@ public class MacCodeEditor : MacElement
 
     public bool Redo()
     {
-        if (!IsEnabled || _isReadOnly || !_undoStack.TryRedo(new CodeSnapshot(_text, _caretIndex), out CodeSnapshot next))
+        if (!IsEnabled || _isReadOnly)
             return false;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (!_undoStack.TryRedo(new CodeSnapshot(_text, _caretIndex), out CodeSnapshot next))
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return false;
+        }
 
         ApplySnapshot(next);
         return true;
@@ -1653,12 +1674,25 @@ public class MacCodeEditor : MacElement
 
     public void Cut()
     {
-        if (!IsEnabled || _isReadOnly || _selection.IsEmpty)
+        if (!IsEnabled || _isReadOnly)
             return;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (_selection.IsEmpty)
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return;
+        }
 
         string selected = SelectedText;
         if (selected.Length == 0)
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         ResolveClipboard().SetText(selected);
         CommitEdit(_selection.ReplaceSelection(_text, string.Empty, out int newCaret), newCaret);
@@ -1669,13 +1703,23 @@ public class MacCodeEditor : MacElement
         if (!IsEnabled || _isReadOnly)
             return;
 
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
         string? raw = ResolveClipboard().GetText();
         if (string.IsNullOrEmpty(raw))
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         string sanitized = MacInputHelpers.SanitizeMultiLineText(raw);
         if (sanitized.Length == 0)
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         CommitEdit(_selection.ReplaceSelection(_text, sanitized, out int newCaret), newCaret);
     }
@@ -1930,8 +1974,14 @@ public class MacCodeEditor : MacElement
 
     public override void OnKeyDown(MacKeyEventArgs e)
     {
-        if (!IsEnabled)
+        if (e == null || !IsEnabled)
             return;
+
+        if (_imeCompositionText.Length > 0)
+        {
+            e.Handled = true;
+            return;
+        }
 
         bool primary = MacInputHelpers.HasPrimaryShortcutModifier(e.Modifiers);
         bool shift = MacInputHelpers.HasShiftModifier(e.Modifiers);
@@ -2173,19 +2223,7 @@ public class MacCodeEditor : MacElement
         float radius = theme.IsLiquidGlass ? 12f : 8f;
         MacCornerRadius corner = new(radius);
 
-        // 1. Focus ring halo
-        if (IsFocused && IsEnabled)
-        {
-            canvas.DrawRoundRect(
-                Bounds.Inflate(2.5f, 2.5f),
-                new MacCornerRadius(radius + 2.5f),
-                fill: null,
-                stroke: ApplyElementOpacity(theme.FocusRingColor),
-                strokeWidth: 3f,
-                squircle: true);
-        }
-
-        // 2. Xcode surface (Classic crisp surface or Liquid Glass frosted backdrop)
+        // 1. Xcode surface (Classic crisp surface or Liquid Glass frosted backdrop)
         if (theme.IsLiquidGlass)
         {
             canvas.DrawBackdropBlur(Bounds, corner, theme.CardGlass, squircle: true);
@@ -2420,6 +2458,22 @@ public class MacCodeEditor : MacElement
         finally
         {
             canvas.Restore();
+        }
+
+        // 4. Inset focus ring halo drawn inside Bounds so ClipToBounds never clips it away
+        if (IsFocused && IsEffectivelyEnabled && ShowFocusRing && IsFocusable && (IsFocusVisible || IsAcceptingTextInput))
+        {
+            MacRect focusRect = Bounds.Deflate(1.5f);
+            if (!focusRect.IsEmpty)
+            {
+                canvas.DrawRoundRect(
+                    focusRect,
+                    new MacCornerRadius(Math.Max(0f, radius - 1.5f)),
+                    fill: null,
+                    stroke: ApplyElementOpacity(theme.FocusRingColor),
+                    strokeWidth: 3f,
+                    squircle: true);
+            }
         }
     }
 

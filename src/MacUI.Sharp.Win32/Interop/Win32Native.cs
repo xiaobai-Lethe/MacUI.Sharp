@@ -97,6 +97,7 @@ public static class Win32Native
     public const uint WM_CONTEXTMENU = 0x007B;
     public const uint WM_DISPLAYCHANGE = 0x007E;
     public const uint WM_SETICON = 0x0080;
+    public const uint WM_NCDESTROY = 0x0082;
     public const uint WM_NCCALCSIZE = 0x0083;
     public const uint WM_NCHITTEST = 0x0084;
     public const uint WM_NCACTIVATE = 0x0086;
@@ -264,6 +265,7 @@ public static class Win32Native
     public const uint RRF_RT_REG_DWORD = 0x00000010;
     public const uint REG_NOTIFY_CHANGE_LAST_SET = 0x00000004;
     public const int ERROR_SUCCESS = 0;
+    public const int ERROR_CLASS_ALREADY_EXISTS = 1410;
     public const uint WAIT_OBJECT_0 = 0x00000000;
     public const uint INFINITE = 0xFFFFFFFF;
 
@@ -1063,6 +1065,9 @@ public static class Win32Native
 
     [DllImport(User32)]
     public static extern IntPtr SetCapture(IntPtr hWnd);
+
+    [DllImport(User32)]
+    public static extern IntPtr GetCapture();
 
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -2166,9 +2171,9 @@ public static class Win32Native
         }
     }
 
-    public static int LowWord(IntPtr value) => unchecked((short)(value.ToInt64() & 0xFFFF));
+    public static int LowWord(IntPtr value) => unchecked((ushort)(value.ToInt64() & 0xFFFF));
 
-    public static int HighWord(IntPtr value) => unchecked((short)((value.ToInt64() >> 16) & 0xFFFF));
+    public static int HighWord(IntPtr value) => unchecked((ushort)((value.ToInt64() >> 16) & 0xFFFF));
 
     public static int SignedLowWord(IntPtr value) => unchecked((short)(value.ToInt64() & 0xFFFF));
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
+using MacUI.Sharp.Demo.Pages;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Linux;
 using MacUI.Sharp.Localization;
@@ -538,20 +539,22 @@ public static class Program
         using IPlatformWindow window = host.CreateWindow(windowOptions, platformOptions);
 
         string activeBackendSummary = $"{window.ActiveBackend} ({window.RendererDescription})";
-        var (root, context) = ShowcaseWindowFactory.CreateWithContext(
-            initialMode: options.ThemeMode,
-            initialStyle: options.VisualStyle,
-            initialAccent: options.AccentColor,
-            initialPage: options.Page,
-            backendLabel: activeBackendSummary,
-            initialLanguage: options.Language,
-            showPerformanceHud: options.ShowHud);
-
         IDisposable? configBinding = null;
+        DemoContext? context = null;
         try
         {
             MacDispatcher.Bind(host);
             MacWindowManager.BindHost(host);
+
+            var (root, createdContext) = ShowcaseWindowFactory.CreateWithContext(
+                initialMode: options.ThemeMode,
+                initialStyle: options.VisualStyle,
+                initialAccent: options.AccentColor,
+                initialPage: options.Page,
+                backendLabel: activeBackendSummary,
+                initialLanguage: options.Language,
+                showPerformanceHud: options.ShowHud);
+            context = createdContext;
 
             MacConfig.SetTheme(root.Theme);
             configBinding = MacConfig.AttachWindow(root, window);
@@ -560,6 +563,7 @@ public static class Program
             root.AttachPlatformWindow(window);
             context.BindPlatformWindow(window);
             MacWindowManager.RegisterExistingWindow(root, window, feedbackHost: context.FeedbackHost, binding: null, isModal: false, owner: null, ownsWindow: false);
+            ProStudioPage.RefreshAttachedWindowState(root);
             ShowcaseWindowFactory.UpdateBackendSubtitle(root, activeBackendSummary);
 
             if (options.InitialMinimizeEffect != MacWindowMinimizeEffect.None)
@@ -583,7 +587,7 @@ public static class Program
             MacDispatcher.CancelAll();
             MacDispatcher.Unbind();
             configBinding?.Dispose();
-            context.DisposePlatformResources();
+            context?.DisposePlatformResources();
         }
     }
 

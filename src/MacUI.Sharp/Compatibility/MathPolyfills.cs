@@ -7,6 +7,8 @@ public static class MathHelper
 {
     public static int Clamp(int value, int min, int max)
     {
+        if (min > max)
+            return min;
 #if NET5_0_OR_GREATER
         return Math.Clamp(value, min, max);
 #else
@@ -18,6 +20,8 @@ public static class MathHelper
 
     public static float Clamp(float value, float min, float max)
     {
+        if (min > max)
+            return min;
 #if NET5_0_OR_GREATER
         return Math.Clamp(value, min, max);
 #else
@@ -29,6 +33,8 @@ public static class MathHelper
 
     public static double Clamp(double value, double min, double max)
     {
+        if (min > max)
+            return min;
 #if NET5_0_OR_GREATER
         return Math.Clamp(value, min, max);
 #else

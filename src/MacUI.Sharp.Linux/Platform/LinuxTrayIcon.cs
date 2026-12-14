@@ -17,9 +17,10 @@ namespace MacUI.Sharp.Linux;
 /// Native Linux desktop system tray / notification area adapter implementing <see cref="IMacTrayIconBackend"/>.
 /// Docks directly into X11 system trays via <c>_NET_SYSTEM_TRAY_S{n}</c> XEmbed (painting custom
 /// <see cref="MacImageSource"/> icons or a MacUI badge via Skia + <c>XPutImage</c> with left/double-click
-/// and right-click context menu support on a dedicated lightweight X11 thread), detects D-Bus
-/// <c>org.kde.StatusNotifierWatcher</c> hosts, forwards desktop notifications to <c>notify-send</c>,
-/// and honestly reports <see cref="IsSupported"/> as <see langword="false"/> on headless or non-Linux systems.
+/// and right-click context menu support on a dedicated lightweight X11 thread), forwards desktop
+/// notifications to <c>notify-send</c>, and honestly reports <see cref="IsSupported"/> as <see langword="true"/>
+/// only when an active X11 <c>_NET_SYSTEM_TRAY_S{n}</c> XEmbed host is present (so Wayland/GNOME apps never
+/// hide into an invisible tray while native D-Bus StatusNotifierItem support is scheduled for V0.7-RC3).
 /// </summary>
 public sealed class LinuxTrayIcon : IMacTrayIconBackend
 {
@@ -34,8 +35,6 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
     private const long DoubleClickMaxDelayMs = 400;
     private const int TrayPollIntervalMs = 50;
     private const int SupportProbeCacheMs = 2000;
-    private const int DbusProbeTimeoutMs = 350;
-    private const int StdoutDrainGraceMs = 200;
 
     [DllImport(LibC, EntryPoint = "poll", SetLastError = true)]
     private static unsafe extern int PollNative(X11Native.PollFd* fds, UIntPtr nfds, int timeout);
@@ -46,8 +45,6 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
     private static readonly object s_probeSync = new();
     private static bool s_notifySendProbed;
     private static string? s_notifySendPath;
-    private static string? s_dbusSendPath;
-    private static string? s_gdbusPath;
     private static long s_supportCacheTimestampTicks;
     private static bool s_supportCacheValue;
     private static bool s_supportCacheInitialized;
@@ -75,16 +72,16 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
     }
 
     /// <summary>
-    /// Dynamically detects whether a real Linux graphical system tray host
-    /// (X11 <c>_NET_SYSTEM_TRAY_S{n}</c> manager or D-Bus <c>org.kde.StatusNotifierWatcher</c>)
-    /// is running in the current session. Always returns <see langword="false"/> in headless
-    /// or non-Linux environments so apps never hide their main window to a non-existent tray.
+    /// Dynamically detects whether an active X11 <c>_NET_SYSTEM_TRAY_S{n}</c> XEmbed system tray
+    /// selection owner is running in the current session. Returns <see langword="false"/> on pure
+    /// Wayland, GNOME without XEmbed tray support, headless, or non-Linux environments so apps
+    /// never hide their main window into an invisible tray (native D-Bus SNI is scheduled for V0.7-RC3).
     /// </summary>
     public bool IsSupported
     {
         get
         {
-            if (_disposed || !PlatformInfo.IsLinux || !HasLinuxDesktopSession())
+            if (_disposed || !PlatformInfo.IsLinux || !HasX11Display())
                 return false;
 
             if (_isDocked)
@@ -324,7 +321,7 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
 
         try
         {
-            X11Native.XInitThreads();
+            LinuxPlatformHost.EnsureXInitThreads();
             display = X11Native.XOpenDisplay(null);
             if (display == IntPtr.Zero)
                 return;
@@ -1114,7 +1111,7 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
     }
 
     // -------------------------------------------------------------------------
-    // Dynamic Runtime Detection: _NET_SYSTEM_TRAY_S{n} + D-Bus StatusNotifierWatcher
+    // Dynamic Runtime Detection: X11 _NET_SYSTEM_TRAY_S{n} XEmbed Selection
     // -------------------------------------------------------------------------
 
     private static bool ProbeSystemTrayAvailability()
@@ -1130,7 +1127,10 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
             }
         }
 
-        bool supported = HasActiveX11SystemTrayManager() || HasStatusNotifierWatcherDbusService();
+        // Return true ONLY when an X11 _NET_SYSTEM_TRAY_S{n} XEmbed manager actually exists.
+        // Do NOT treat D-Bus org.kde.StatusNotifierWatcher as supported until native D-Bus SNI
+        // registration is implemented in V0.7-RC3, otherwise Wayland/GNOME apps hide into an invisible tray.
+        bool supported = HasActiveX11SystemTrayManager();
 
         lock (s_probeSync)
         {
@@ -1149,7 +1149,7 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
         IntPtr display = IntPtr.Zero;
         try
         {
-            X11Native.XInitThreads();
+            LinuxPlatformHost.EnsureXInitThreads();
             display = X11Native.XOpenDisplay(null);
             if (display == IntPtr.Zero)
                 return false;
@@ -1171,147 +1171,6 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
             {
                 try { X11Native.XCloseDisplay(display); } catch { }
             }
-        }
-    }
-
-    private static bool HasStatusNotifierWatcherDbusService()
-    {
-        if (!PlatformInfo.IsLinux || !HasLinuxDesktopSession())
-            return false;
-
-        EnsureToolsProbed();
-
-        if (!string.IsNullOrEmpty(s_gdbusPath))
-        {
-            string? output = TryRunShortCommand(
-                s_gdbusPath!,
-                new[]
-                {
-                    "call",
-                    "--session",
-                    "--dest", "org.freedesktop.DBus",
-                    "--object-path", "/org/freedesktop/DBus",
-                    "--method", "org.freedesktop.DBus.NameHasOwner",
-                    "org.kde.StatusNotifierWatcher"
-                },
-                DbusProbeTimeoutMs);
-
-            if (!string.IsNullOrEmpty(output) &&
-                output!.IndexOf("true", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return true;
-            }
-        }
-
-        if (!string.IsNullOrEmpty(s_dbusSendPath))
-        {
-            string? output = TryRunShortCommand(
-                s_dbusSendPath!,
-                new[]
-                {
-                    "--session",
-                    "--print-reply",
-                    "--dest=org.freedesktop.DBus",
-                    "/org/freedesktop/DBus",
-                    "org.freedesktop.DBus.NameHasOwner",
-                    "string:org.kde.StatusNotifierWatcher"
-                },
-                DbusProbeTimeoutMs);
-
-            if (!string.IsNullOrEmpty(output) &&
-                output!.IndexOf("boolean true", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static string? TryRunShortCommand(string executablePath, IReadOnlyList<string> args, int timeoutMs)
-    {
-        try
-        {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = executablePath,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8
-            };
-
-#if NET5_0_OR_GREATER
-            for (int i = 0; i < args.Count; i++)
-                startInfo.ArgumentList.Add(args[i]);
-#else
-            var joined = new StringBuilder();
-            for (int i = 0; i < args.Count; i++)
-            {
-                if (i > 0) joined.Append(' ');
-                joined.Append(LinuxFileDialogProvider.EscapeProcessArgument(args[i]));
-            }
-            startInfo.Arguments = joined.ToString();
-#endif
-
-            using Process? proc = Process.Start(startInfo);
-            if (proc == null)
-                return null;
-
-            var stdoutLock = new object();
-            var stdoutBuilder = new StringBuilder();
-            int completedDisposed = 0;
-            using var stdoutCompleted = new ManualResetEventSlim(false);
-
-            try
-            {
-                proc.OutputDataReceived += (_, e) =>
-                {
-                    if (e.Data == null)
-                    {
-                        if (Volatile.Read(ref completedDisposed) == 0)
-                        {
-                            try { stdoutCompleted.Set(); } catch (ObjectDisposedException) { }
-                        }
-                        return;
-                    }
-
-                    lock (stdoutLock)
-                    {
-                        if (stdoutBuilder.Length > 0)
-                            stdoutBuilder.Append('\n');
-                        stdoutBuilder.Append(e.Data);
-                    }
-                };
-                proc.ErrorDataReceived += (_, _) => { };
-
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-
-                if (!proc.WaitForExit(timeoutMs))
-                {
-                    try { proc.Kill(); } catch { }
-                    try { proc.CancelOutputRead(); } catch { }
-                    try { proc.CancelErrorRead(); } catch { }
-                    return null;
-                }
-
-                stdoutCompleted.Wait(StdoutDrainGraceMs);
-                if (proc.ExitCode != 0)
-                    return null;
-
-                lock (stdoutLock)
-                    return stdoutBuilder.ToString();
-            }
-            finally
-            {
-                Volatile.Write(ref completedDisposed, 1);
-            }
-        }
-        catch
-        {
-            return null;
         }
     }
 
@@ -1364,8 +1223,6 @@ public sealed class LinuxTrayIcon : IMacTrayIconBackend
 
             s_notifySendProbed = true;
             s_notifySendPath = LinuxFileDialogProvider.FindExecutableInPath("notify-send");
-            s_dbusSendPath = LinuxFileDialogProvider.FindExecutableInPath("dbus-send");
-            s_gdbusPath = LinuxFileDialogProvider.FindExecutableInPath("gdbus");
         }
     }
 

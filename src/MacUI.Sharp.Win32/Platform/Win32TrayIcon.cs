@@ -26,11 +26,17 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
     private const uint ImageIcon = 1;
     private const uint LrLoadFromFile = 0x00000010;
     private const uint LrDefaultSize = 0x00000040;
+    private const string SharedWindowClassName = "MacUISharp_TrayMessageWindow";
+    private const int ErrorClassAlreadyExists = 1410;
 
     private static int s_nextIconId = 1;
+    private static readonly object SharedClassLock = new();
+    private static readonly Win32Native.WndProcDelegate SharedWndProc = SharedTrayWndProc;
+    private static IntPtr s_sharedClassInstance;
+    private static bool s_sharedClassRegistered;
 
-    // Keeps WndProc delegates pinned for every live native tray HWND until DestroyWindow succeeds
-    // or WM_NCDESTROY arrives, eliminating CallbackOnCollectedDelegate crashes across all threads.
+    // Keeps per-HWND instance WndProc delegates pinned and routable from SharedTrayWndProc
+    // until DestroyWindow succeeds or WM_NCDESTROY arrives.
     private static readonly ConcurrentDictionary<IntPtr, Win32Native.WndProcDelegate> LiveWndProcs = new();
 
     [DllImport(Win32Native.Kernel32)]
@@ -55,9 +61,6 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
     private readonly int _creatorThreadId;
     private readonly List<MacTrayMenuItem> _menuItems = new();
 
-    private Win32Native.WndProcDelegate? _wndProcDelegate;
-    private IntPtr _hInstance;
-    private string? _className;
     private IntPtr _messageHwnd;
     private volatile uint _windowThreadId;
     private uint _wmTaskbarCreated;
@@ -175,16 +178,22 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
         DispatchToOwnerThread(() =>
         {
-            if (_disposed || !_iconAdded || _messageHwnd == IntPtr.Zero)
-                return;
-
+            IntPtr hwnd;
+            IntPtr iconHandle;
             string currentTip;
             lock (_sync)
+            {
+                if (_disposed || !_iconAdded || _messageHwnd == IntPtr.Zero)
+                    return;
+
+                hwnd = _messageHwnd;
+                iconHandle = _iconHandle;
                 currentTip = _tooltip;
+            }
 
             try
             {
-                Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(Win32Native.NIF_TIP);
+                Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(hwnd, iconHandle, Win32Native.NIF_TIP);
                 nid.szTip = Truncate(currentTip, MaxTipLength);
                 Win32Native.Shell_NotifyIconW(Win32Native.NIM_MODIFY, ref nid);
             }
@@ -246,12 +255,20 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
         DispatchToOwnerThread(() =>
         {
-            if (_disposed || !_iconAdded || _messageHwnd == IntPtr.Zero)
-                return;
+            IntPtr hwnd;
+            IntPtr iconHandle;
+            lock (_sync)
+            {
+                if (_disposed || !_iconAdded || _messageHwnd == IntPtr.Zero)
+                    return;
+
+                hwnd = _messageHwnd;
+                iconHandle = _iconHandle;
+            }
 
             try
             {
-                Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(Win32Native.NIF_INFO);
+                Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(hwnd, iconHandle, Win32Native.NIF_INFO);
                 nid.szInfoTitle = Truncate(safeTitle, MaxInfoTitleLength);
                 nid.szInfo = Truncate(safeMessage, MaxInfoLength);
                 nid.dwInfoFlags = Win32Native.NIIF_INFO;
@@ -293,9 +310,9 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
         }
         else
         {
-            // Marshal HWND destruction and class unregistration onto the creator/UI thread.
-            // If no message loop is running anymore, fall back to best-effort cleanup that
-            // NEVER releases _wndProcDelegate unless DestroyWindow(hwnd) actually returns true.
+            // Marshal HWND destruction onto the creator/UI thread. If no message loop dispatch
+            // occurred, fall back to off-thread icon removal plus posting WM_CLOSE to the HWND
+            // so the owning UI thread destroys it and removes its LiveWndProcs entry on WM_NCDESTROY.
             if (!TryDispatchCrossThread(DisposeNativeResourcesOnOwnerThread))
                 DisposeNativeResourcesFallbackOffThread();
         }
@@ -329,9 +346,30 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
         TryDispatchCrossThread(action);
     }
 
+    private IntPtr GetMessageHwnd()
+    {
+        lock (_sync)
+            return _messageHwnd;
+    }
+
+    private void ClearDestroyedWindowState(IntPtr hwnd)
+    {
+        lock (_sync)
+        {
+            if (_messageHwnd == hwnd)
+            {
+                _messageHwnd = IntPtr.Zero;
+                _windowThreadId = 0u;
+                _iconAdded = false;
+            }
+        }
+
+        LiveWndProcs.TryRemove(hwnd, out _);
+    }
+
     private bool TryDispatchCrossThread(Action action)
     {
-        IntPtr hwnd = _messageHwnd;
+        IntPtr hwnd = GetMessageHwnd();
         if (hwnd == IntPtr.Zero && Win32PlatformHost.ActiveUiManagedThreadId == 0 && !MacDispatcher.IsBound)
             return false;
 
@@ -359,9 +397,13 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
             uint winThreadId = _windowThreadId;
             if (winThreadId != 0u && GetCurrentThreadId() != winThreadId)
             {
-                IntPtr hwnd = _messageHwnd;
+                IntPtr hwnd = GetMessageHwnd();
                 if (hwnd != IntPtr.Zero)
-                    Win32Native.PostMessageW(hwnd, WmTrayInvoke, IntPtr.Zero, IntPtr.Zero);
+                {
+                    uint wakeMsg = _disposed ? Win32Native.WM_CLOSE : WmTrayInvoke;
+                    Win32Native.PostMessageW(hwnd, wakeMsg, IntPtr.Zero, IntPtr.Zero);
+                }
+
                 return;
             }
         }
@@ -388,17 +430,50 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
             EnsureIconHandleOnOwnerThread();
 
+            IntPtr hwnd;
+            IntPtr iconHandle;
             string currentTip;
+            bool alreadyAdded;
             lock (_sync)
+            {
+                if (_disposed || _messageHwnd == IntPtr.Zero)
+                    return;
+
+                hwnd = _messageHwnd;
+                iconHandle = _iconHandle;
                 currentTip = _tooltip;
+                alreadyAdded = _iconAdded;
+            }
 
             Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(
+                hwnd,
+                iconHandle,
                 Win32Native.NIF_MESSAGE | Win32Native.NIF_ICON | Win32Native.NIF_TIP);
             nid.szTip = Truncate(currentTip, MaxTipLength);
 
-            uint message = _iconAdded ? Win32Native.NIM_MODIFY : Win32Native.NIM_ADD;
+            uint message = alreadyAdded ? Win32Native.NIM_MODIFY : Win32Native.NIM_ADD;
             if (Win32Native.Shell_NotifyIconW(message, ref nid))
-                _iconAdded = true;
+            {
+                bool shouldRollbackDelete = false;
+                lock (_sync)
+                {
+                    if (_disposed || _messageHwnd != hwnd)
+                    {
+                        _iconAdded = false;
+                        shouldRollbackDelete = true;
+                    }
+                    else
+                    {
+                        _iconAdded = true;
+                    }
+                }
+
+                if (shouldRollbackDelete)
+                {
+                    Win32Native.NOTIFYICONDATAW deleteNid = CreateNotifyIconData(hwnd, IntPtr.Zero, 0);
+                    Win32Native.Shell_NotifyIconW(Win32Native.NIM_DELETE, ref deleteNid);
+                }
+            }
         }
         catch
         {
@@ -408,63 +483,53 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
     private void HideOnOwnerThread()
     {
-        if (!_iconAdded || _messageHwnd == IntPtr.Zero)
+        RemoveNotifyIconIfAdded();
+    }
+
+    private void RemoveNotifyIconIfAdded()
+    {
+        IntPtr hwnd;
+        bool wasAdded;
+        lock (_sync)
         {
+            hwnd = _messageHwnd;
+            wasAdded = _iconAdded;
             _iconAdded = false;
-            return;
         }
+
+        if (!wasAdded || hwnd == IntPtr.Zero)
+            return;
 
         try
         {
-            Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(0);
+            Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(hwnd, IntPtr.Zero, 0);
             Win32Native.Shell_NotifyIconW(Win32Native.NIM_DELETE, ref nid);
         }
         catch
         {
             // Ignore shell teardown errors.
         }
-        finally
-        {
-            _iconAdded = false;
-        }
     }
 
     private void DisposeNativeResourcesOnOwnerThread()
     {
-        HideOnOwnerThread();
+        RemoveNotifyIconIfAdded();
 
         try
         {
-            if (_messageHwnd != IntPtr.Zero)
+            IntPtr hwnd = GetMessageHwnd();
+            if (hwnd != IntPtr.Zero)
             {
-                IntPtr hwnd = _messageHwnd;
-                if (Win32Native.DestroyWindow(hwnd))
+                if (Win32Native.DestroyWindow(hwnd) || !Win32Native.IsWindow(hwnd))
                 {
-                    _messageHwnd = IntPtr.Zero;
-                    _windowThreadId = 0u;
-                    LiveWndProcs.TryRemove(hwnd, out _);
-
-                    if (_className != null && _hInstance != IntPtr.Zero)
-                    {
-                        if (Win32Native.UnregisterClassW(_className, _hInstance))
-                            _className = null;
-                    }
-
-                    // Release delegate reference ONLY after DestroyWindow succeeded.
-                    _wndProcDelegate = null;
+                    ClearDestroyedWindowState(hwnd);
                 }
-                // If DestroyWindow returned false, keep _wndProcDelegate & LiveWndProcs intact
-                // and do not unregister the class to prevent CallbackOnCollectedDelegate crashes.
-            }
-            else
-            {
-                if (_className != null && _hInstance != IntPtr.Zero)
+                else
                 {
-                    if (Win32Native.UnregisterClassW(_className, _hInstance))
-                        _className = null;
+                    // DestroyWindow failed (e.g. thread affinity mismatch); ask the owning thread
+                    // to destroy the HWND via WM_CLOSE so WM_NCDESTROY removes LiveWndProcs cleanly.
+                    Win32Native.PostMessageW(hwnd, Win32Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                 }
-
-                _wndProcDelegate = null;
             }
         }
         catch
@@ -472,36 +537,39 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
             // Ignore window teardown errors during shutdown.
         }
 
-        DestroyOwnedIconOnOwnerThread();
+        DestroyOwnedIcon();
     }
 
     private void DisposeNativeResourcesFallbackOffThread()
     {
-        // Off-thread teardown when no UI loop is running:
-        // Shell_NotifyIconW(NIM_DELETE) is safe to attempt, but Win32 DestroyWindow will fail
-        // across threads. Never clear _wndProcDelegate or unregister the class unless DestroyWindow
-        // actually returns true.
-        HideOnOwnerThread();
+        // Off-thread teardown when cross-thread dispatch did not run:
+        // 1. Guarded Shell_NotifyIconW(NIM_DELETE) is safe to invoke off-thread.
+        // 2. Win32 DestroyWindow fails across threads, so post WM_CLOSE to _messageHwnd
+        //    so the owning UI thread destroys the message window and removes its LiveWndProcs
+        //    entry on WM_NCDESTROY instead of permanently leaking both.
+        RemoveNotifyIconIfAdded();
 
-        if (_messageHwnd == IntPtr.Zero)
+        IntPtr hwnd = GetMessageHwnd();
+        if (hwnd != IntPtr.Zero)
         {
             try
             {
-                if (_className != null && _hInstance != IntPtr.Zero)
+                if (!Win32Native.IsWindow(hwnd))
                 {
-                    if (Win32Native.UnregisterClassW(_className, _hInstance))
-                        _className = null;
+                    ClearDestroyedWindowState(hwnd);
                 }
-
-                _wndProcDelegate = null;
+                else
+                {
+                    Win32Native.PostMessageW(hwnd, Win32Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                }
             }
             catch
             {
-                // Ignore class cleanup failures during shutdown.
+                // Ignore window teardown errors during shutdown.
             }
         }
 
-        DestroyOwnedIconOnOwnerThread();
+        DestroyOwnedIcon();
     }
 
     private void ApplyCurrentIconOnOwnerThread()
@@ -515,12 +583,38 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
     private void EnsureIconHandleOnOwnerThread()
     {
-        if (_iconHandle != IntPtr.Zero)
-            return;
+        lock (_sync)
+        {
+            if (_disposed || _iconHandle != IntPtr.Zero)
+                return;
+        }
 
         IntPtr handle = ResolveDesiredIconHandle(out bool ownsHandle);
-        _iconHandle = handle;
-        _ownsIconHandle = ownsHandle;
+        bool discardNew = false;
+        lock (_sync)
+        {
+            if (_disposed || _iconHandle != IntPtr.Zero)
+            {
+                discardNew = true;
+            }
+            else
+            {
+                _iconHandle = handle;
+                _ownsIconHandle = ownsHandle;
+            }
+        }
+
+        if (discardNew && ownsHandle && handle != IntPtr.Zero)
+        {
+            try
+            {
+                Win32Native.DestroyIcon(handle);
+            }
+            catch
+            {
+                // Ignore icon teardown errors.
+            }
+        }
     }
 
     private IntPtr ResolveDesiredIconHandle(out bool ownsHandle)
@@ -594,17 +688,51 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
     private void ReplaceIconHandleOnOwnerThread(IntPtr newHandle, bool ownsNewHandle)
     {
-        IntPtr oldHandle = _iconHandle;
-        bool oldOwns = _ownsIconHandle;
+        IntPtr oldHandle = IntPtr.Zero;
+        bool oldOwns = false;
+        IntPtr hwnd = IntPtr.Zero;
+        bool iconAdded = false;
+        bool discardNew = false;
 
-        _iconHandle = newHandle;
-        _ownsIconHandle = ownsNewHandle;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                discardNew = true;
+            }
+            else
+            {
+                oldHandle = _iconHandle;
+                oldOwns = _ownsIconHandle;
+                _iconHandle = newHandle;
+                _ownsIconHandle = ownsNewHandle;
+                hwnd = _messageHwnd;
+                iconAdded = _iconAdded;
+            }
+        }
 
-        if (_iconAdded && _messageHwnd != IntPtr.Zero && _iconHandle != IntPtr.Zero)
+        if (discardNew)
+        {
+            if (ownsNewHandle && newHandle != IntPtr.Zero)
+            {
+                try
+                {
+                    Win32Native.DestroyIcon(newHandle);
+                }
+                catch
+                {
+                    // Ignore icon teardown errors.
+                }
+            }
+
+            return;
+        }
+
+        if (iconAdded && hwnd != IntPtr.Zero && newHandle != IntPtr.Zero)
         {
             try
             {
-                Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(Win32Native.NIF_ICON);
+                Win32Native.NOTIFYICONDATAW nid = CreateNotifyIconData(hwnd, newHandle, Win32Native.NIF_ICON);
                 Win32Native.Shell_NotifyIconW(Win32Native.NIM_MODIFY, ref nid);
             }
             catch
@@ -626,12 +754,17 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
         }
     }
 
-    private void DestroyOwnedIconOnOwnerThread()
+    private void DestroyOwnedIcon()
     {
-        IntPtr handle = _iconHandle;
-        bool owns = _ownsIconHandle;
-        _iconHandle = IntPtr.Zero;
-        _ownsIconHandle = false;
+        IntPtr handle;
+        bool owns;
+        lock (_sync)
+        {
+            handle = _iconHandle;
+            owns = _ownsIconHandle;
+            _iconHandle = IntPtr.Zero;
+            _ownsIconHandle = false;
+        }
 
         if (owns && handle != IntPtr.Zero)
         {
@@ -819,38 +952,62 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
             _menuItems.Add(menuItems[i]);
     }
 
+    private static bool EnsureSharedWindowClassRegistered(out IntPtr hInstance)
+    {
+        hInstance = Win32Native.GetModuleHandleW(null);
+        lock (SharedClassLock)
+        {
+            if (s_sharedClassRegistered && s_sharedClassInstance == hInstance)
+                return true;
+
+            var wndClass = new Win32Native.WNDCLASSEXW
+            {
+                cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate<Win32Native.WndProcDelegate>(SharedWndProc),
+                hInstance = hInstance,
+                lpszClassName = SharedWindowClassName
+            };
+
+            ushort atom = Win32Native.RegisterClassExW(ref wndClass);
+            if (atom == 0 && Marshal.GetLastWin32Error() != ErrorClassAlreadyExists)
+                return false;
+
+            s_sharedClassInstance = hInstance;
+            s_sharedClassRegistered = true;
+            return true;
+        }
+    }
+
+    private static IntPtr SharedTrayWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (LiveWndProcs.TryGetValue(hWnd, out Win32Native.WndProcDelegate? instanceWndProc))
+            return instanceWndProc(hWnd, msg, wParam, lParam);
+
+        return Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
     private bool EnsureMessageWindow()
     {
-        if (_messageHwnd != IntPtr.Zero)
-            return true;
+        lock (_sync)
+        {
+            if (_disposed)
+                return false;
+
+            if (_messageHwnd != IntPtr.Zero)
+                return true;
+        }
 
         if (_wmTaskbarCreated == 0)
             _wmTaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
 
-        _hInstance = Win32Native.GetModuleHandleW(null);
-        _className = $"MacUISharpTray_{Guid.NewGuid():N}";
-        _wndProcDelegate = TrayWndProc;
-
-        var wndClass = new Win32Native.WNDCLASSEXW
-        {
-            cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate<Win32Native.WndProcDelegate>(_wndProcDelegate),
-            hInstance = _hInstance,
-            lpszClassName = _className
-        };
-
-        if (Win32Native.RegisterClassExW(ref wndClass) == 0)
-        {
-            _className = null;
-            _wndProcDelegate = null;
+        if (!EnsureSharedWindowClassRegistered(out IntPtr hInstance))
             return false;
-        }
 
         // Create a hidden top-level WS_POPUP window (0x0, never shown, NOT HWND_MESSAGE)
         // so Windows delivers broadcast messages like "TaskbarCreated" when explorer.exe restarts.
-        _messageHwnd = Win32Native.CreateWindowExW(
+        IntPtr hwnd = Win32Native.CreateWindowExW(
             Win32Native.WS_EX_TOOLWINDOW | Win32Native.WS_EX_NOACTIVATE,
-            _className,
+            SharedWindowClassName,
             string.Empty,
             Win32Native.WS_POPUP,
             0,
@@ -859,32 +1016,49 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
             0,
             IntPtr.Zero,
             IntPtr.Zero,
-            _hInstance,
+            hInstance,
             IntPtr.Zero);
 
-        if (_messageHwnd == IntPtr.Zero)
+        if (hwnd == IntPtr.Zero)
+            return false;
+
+        uint threadId = GetCurrentThreadId();
+        Win32Native.WndProcDelegate instanceProc = TrayWndProc;
+        bool disposedDuringCreate = false;
+
+        lock (_sync)
         {
-            Win32Native.UnregisterClassW(_className, _hInstance);
-            _className = null;
-            _wndProcDelegate = null;
+            if (_disposed || _messageHwnd != IntPtr.Zero)
+            {
+                disposedDuringCreate = true;
+            }
+            else
+            {
+                LiveWndProcs[hwnd] = instanceProc;
+                _messageHwnd = hwnd;
+                _windowThreadId = threadId;
+            }
+        }
+
+        if (disposedDuringCreate)
+        {
+            Win32Native.DestroyWindow(hwnd);
             return false;
         }
 
-        _windowThreadId = GetCurrentThreadId();
-        LiveWndProcs[_messageHwnd] = _wndProcDelegate;
         return true;
     }
 
-    private Win32Native.NOTIFYICONDATAW CreateNotifyIconData(uint flags)
+    private Win32Native.NOTIFYICONDATAW CreateNotifyIconData(IntPtr hwnd, IntPtr iconHandle, uint flags)
     {
         return new Win32Native.NOTIFYICONDATAW
         {
             cbSize = (uint)Marshal.SizeOf<Win32Native.NOTIFYICONDATAW>(),
-            hWnd = _messageHwnd,
+            hWnd = hwnd,
             uID = _iconId,
             uFlags = flags,
             uCallbackMessage = Win32Native.WM_MACUI_TRAY,
-            hIcon = _iconHandle,
+            hIcon = iconHandle,
             szTip = string.Empty,
             szInfo = string.Empty,
             szInfoTitle = string.Empty
@@ -899,14 +1073,33 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
             return IntPtr.Zero;
         }
 
+        if (msg == Win32Native.WM_CLOSE)
+        {
+            if (_disposed)
+            {
+                RemoveNotifyIconIfAdded();
+                DestroyOwnedIcon();
+                if (!Win32Native.DestroyWindow(hWnd) && !Win32Native.IsWindow(hWnd))
+                    ClearDestroyedWindowState(hWnd);
+                return IntPtr.Zero;
+            }
+        }
+
         if (_wmTaskbarCreated != 0 && msg == _wmTaskbarCreated)
         {
-            if (!_disposed && _isVisible)
+            bool shouldReAdd = false;
+            lock (_sync)
             {
-                // explorer.exe restarted and recreated the notification area; force NIM_ADD.
-                _iconAdded = false;
-                AddOrUpdateNotifyIconOnOwnerThread();
+                if (!_disposed && _isVisible)
+                {
+                    // explorer.exe restarted and recreated the notification area; force NIM_ADD.
+                    _iconAdded = false;
+                    shouldReAdd = true;
+                }
             }
+
+            if (shouldReAdd)
+                AddOrUpdateNotifyIconOnOwnerThread();
 
             return IntPtr.Zero;
         }
@@ -934,13 +1127,7 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
         if (msg == WmNcDestroy)
         {
             IntPtr result = Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
-            if (_messageHwnd == hWnd)
-            {
-                _messageHwnd = IntPtr.Zero;
-                _windowThreadId = 0u;
-            }
-
-            LiveWndProcs.TryRemove(hWnd, out _);
+            ClearDestroyedWindowState(hWnd);
             return result;
         }
 
@@ -949,7 +1136,8 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
     private void ShowNativeContextMenu()
     {
-        if (_disposed || _messageHwnd == IntPtr.Zero)
+        IntPtr hwnd = GetMessageHwnd();
+        if (_disposed || hwnd == IntPtr.Zero)
             return;
 
         MacTrayMenuItem[] snapshot;
@@ -988,16 +1176,16 @@ public sealed class Win32TrayIcon : IMacTrayIconBackend
 
             if (Win32Native.GetCursorPos(out Win32Native.POINT pt))
             {
-                Win32Native.SetForegroundWindow(_messageHwnd);
+                Win32Native.SetForegroundWindow(hwnd);
                 selectedCommand = Win32Native.TrackPopupMenuEx(
                     hMenu,
                     Win32Native.TPM_LEFTALIGN | Win32Native.TPM_BOTTOMALIGN |
                     Win32Native.TPM_RIGHTBUTTON | Win32Native.TPM_RETURNCMD | Win32Native.TPM_NONOTIFY,
                     pt.X,
                     pt.Y,
-                    _messageHwnd,
+                    hwnd,
                     IntPtr.Zero);
-                Win32Native.PostMessageW(_messageHwnd, 0, IntPtr.Zero, IntPtr.Zero);
+                Win32Native.PostMessageW(hwnd, 0, IntPtr.Zero, IntPtr.Zero);
             }
         }
         finally

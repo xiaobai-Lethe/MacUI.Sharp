@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 #endif
 using System.Reflection;
+using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
@@ -611,15 +612,51 @@ public sealed class MacAppBuilder
     /// Builds and wires a complete <see cref="MacWindowRoot"/> with an auto-mounted <see cref="MacFeedbackHost"/>
     /// (enabling <see cref="MacMessage"/>, <see cref="MacNotification"/>, <see cref="MacModal"/>, and
     /// <see cref="MacDrawerHost"/> immediately) without opening a native OS window. Ideal for headless rendering and testing.
+    /// Avoids clobbering an active native window's <see cref="MacUIContext"/> and automatically clears the headless
+    /// context registration when the root or feedback host is detached.
     /// </summary>
-    public MacWindowRoot BuildRoot()
+    public MacWindowRoot BuildRoot() => BuildRoot(registerGlobalContext: MacUIContext.Window == null);
+
+    /// <summary>
+    /// Builds and wires a complete <see cref="MacWindowRoot"/> with an auto-mounted <see cref="MacFeedbackHost"/>
+    /// without opening a native OS window, allowing callers to control whether this headless root registers into
+    /// global <see cref="MacUIContext"/>.
+    /// </summary>
+    public MacWindowRoot BuildRoot(bool registerGlobalContext)
     {
-        return BuildRootInternal(
+        MacWindowRoot root = BuildRootInternal(
             platformWindow: null,
             host: null,
-            configBinding: out _,
+            applyGlobals: true,
+            registerUiContext: registerGlobalContext,
+            useScopedUiContext: false,
+            configBinding: out IDisposable configBinding,
             uiContextBinding: out _,
+            feedbackHost: out MacFeedbackHost feedbackHost);
+
+        AttachHeadlessCleanup(root, feedbackHost, configBinding, registerGlobalContext);
+        return root;
+    }
+
+    /// <summary>
+    /// Builds and wires a complete <see cref="MacWindowRoot"/> with an auto-mounted <see cref="MacFeedbackHost"/>
+    /// without opening a native OS window and returns a deterministic <paramref name="binding"/> that detaches
+    /// <see cref="MacConfig"/> and restores or clears <see cref="MacUIContext"/> when disposed.
+    /// </summary>
+    public MacWindowRoot BuildRoot(out IDisposable binding)
+    {
+        MacWindowRoot root = BuildRootInternal(
+            platformWindow: null,
+            host: null,
+            applyGlobals: true,
+            registerUiContext: true,
+            useScopedUiContext: true,
+            configBinding: out IDisposable configBinding,
+            uiContextBinding: out IDisposable? uiContextBinding,
             feedbackHost: out _);
+
+        binding = new CompositeDisposable(uiContextBinding, configBinding);
+        return root;
     }
 
     /// <summary>
@@ -648,6 +685,7 @@ public sealed class MacAppBuilder
 
         IPlatformWindow? window = null;
         MacWindowRoot? root = null;
+        MacManagedWindow? mainManaged = null;
         IDisposable? configBinding = null;
         IDisposable? uiContextBinding = null;
 
@@ -707,12 +745,14 @@ public sealed class MacAppBuilder
             root = BuildRootInternal(
                 window,
                 host,
-                out configBinding,
-                out uiContextBinding,
-                out MacFeedbackHost feedbackHost);
-            root.AttachPlatformWindow(window);
+                applyGlobals: false,
+                registerUiContext: true,
+                useScopedUiContext: true,
+                configBinding: out configBinding,
+                uiContextBinding: out uiContextBinding,
+                feedbackHost: out MacFeedbackHost feedbackHost);
 
-            MacWindowManager.RegisterExistingWindow(
+            mainManaged = MacWindowManager.RegisterExistingWindow(
                 root,
                 window,
                 feedbackHost: feedbackHost,
@@ -729,6 +769,7 @@ public sealed class MacAppBuilder
         finally
         {
             MacWindowManager.CloseAll();
+            mainManaged?.Dispose();
             MacWindowManager.UnbindHost();
             root?.DetachPlatformWindow();
             MacDispatcher.CancelAll();
@@ -783,11 +824,15 @@ public sealed class MacAppBuilder
     private MacWindowRoot BuildRootInternal(
         IPlatformWindow? platformWindow,
         IPlatformHost? host,
+        bool applyGlobals,
+        bool registerUiContext,
+        bool useScopedUiContext,
         out IDisposable configBinding,
-        out IDisposable uiContextBinding,
+        out IDisposable? uiContextBinding,
         out MacFeedbackHost feedbackHost)
     {
-        ApplyConfiguredGlobals();
+        if (applyGlobals)
+            ApplyConfiguredGlobals();
 
         var root = new MacWindowRoot(MacConfig.Theme);
         root.TitleBar.Title = _title;
@@ -824,26 +869,118 @@ public sealed class MacAppBuilder
 
         feedbackHost = new MacFeedbackHost();
 
-        configBinding = MacConfig.AttachWindow(root, platformWindow);
-        uiContextBinding = MacUIContext.Register(
-            root,
-            toastManager: feedbackHost.ToastManager,
-            notificationCenter: feedbackHost.NotificationCenter,
-            drawer: feedbackHost.Drawer,
-            window: platformWindow,
-            host: host);
+        IDisposable? localConfigBinding = null;
+        IDisposable? localUiContextBinding = null;
+        bool registeredUnscopedContext = false;
 
-        if (_sidebarFactory != null)
-            root.Sidebar = _sidebarFactory(root);
+        try
+        {
+            // Attach platform window BEFORE invoking user sidebar/content factories so initial
+            // construction immediately sees AttachedWindow, MacScreen.FromWindow, and ActiveBackendLabel.
+            if (platformWindow != null)
+                root.AttachPlatformWindow(platformWindow);
 
-        MacElement? userContent = _contentFactory != null
-            ? _contentFactory(root)
-            : _staticContent;
+            localConfigBinding = MacConfig.AttachWindow(root, platformWindow);
+            if (registerUiContext)
+            {
+                if (useScopedUiContext)
+                {
+                    localUiContextBinding = MacUIContext.Register(
+                        root,
+                        toastManager: feedbackHost.ToastManager,
+                        notificationCenter: feedbackHost.NotificationCenter,
+                        drawer: feedbackHost.Drawer,
+                        window: platformWindow,
+                        host: host);
+                }
+                else
+                {
+                    MacUIContext.SwitchActive(
+                        root,
+                        toastManager: feedbackHost.ToastManager,
+                        notificationCenter: feedbackHost.NotificationCenter,
+                        drawer: feedbackHost.Drawer,
+                        window: platformWindow,
+                        host: host);
+                    registeredUnscopedContext = true;
+                }
+            }
 
-        feedbackHost.Content = userContent;
-        root.Content = feedbackHost;
+            if (_sidebarFactory != null)
+                root.Sidebar = _sidebarFactory(root);
 
+            MacElement? userContent = _contentFactory != null
+                ? _contentFactory(root)
+                : _staticContent;
+
+            feedbackHost.Content = userContent;
+            root.Content = feedbackHost;
+        }
+        catch
+        {
+            if (platformWindow != null)
+                root.DetachPlatformWindow();
+
+            if (localUiContextBinding != null)
+                localUiContextBinding.Dispose();
+            else if (registeredUnscopedContext)
+                MacUIContext.ClearIfRoot(root);
+
+            localConfigBinding?.Dispose();
+            throw;
+        }
+
+        configBinding = localConfigBinding;
+        uiContextBinding = localUiContextBinding;
         return root;
+    }
+
+    private static void AttachHeadlessCleanup(
+        MacWindowRoot root,
+        MacFeedbackHost feedbackHost,
+        IDisposable configBinding,
+        bool registeredUiContext)
+    {
+        var weakRoot = new WeakReference<MacWindowRoot>(root);
+        int cleanedUp = 0;
+        Action? cleanup = null;
+
+        cleanup = () =>
+        {
+            if (Interlocked.Exchange(ref cleanedUp, 1) != 0)
+                return;
+
+            feedbackHost.DetachedFromVisualTree -= cleanup;
+            if (weakRoot.TryGetTarget(out MacWindowRoot? liveRoot))
+            {
+                liveRoot.DetachedFromVisualTree -= cleanup;
+                if (registeredUiContext)
+                    MacUIContext.ClearIfRoot(liveRoot);
+            }
+
+            configBinding.Dispose();
+        };
+
+        feedbackHost.DetachedFromVisualTree += cleanup;
+        root.DetachedFromVisualTree += cleanup;
+    }
+
+    private sealed class CompositeDisposable : IDisposable
+    {
+        private IDisposable? _first;
+        private IDisposable? _second;
+
+        public CompositeDisposable(IDisposable? first, IDisposable? second)
+        {
+            _first = first;
+            _second = second;
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref _first, null)?.Dispose();
+            Interlocked.Exchange(ref _second, null)?.Dispose();
+        }
     }
 
     private readonly struct HotkeyRegistrationSpec

@@ -24,8 +24,10 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private const int F_SETFL = 4;
     private const int FD_CLOEXEC = 1;
     private const int O_NONBLOCK = 0x0800;
-    private const short POLLHUP = 0x0010;
+    private const short POLLOUT = 0x0004;
     private const short POLLERR = 0x0008;
+    private const short POLLHUP = 0x0010;
+    private const short POLLNVAL = 0x0020;
     private const int EINTR = 4;
 
 #pragma warning disable CS0649 // Populated from native Xlib XErrorEvent pointer
@@ -68,6 +70,11 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
     // Static GC-pinned delegate so Xlib's global XErrorHandler pointer is never collected.
     private static readonly X11ErrorHandlerDelegate s_x11ErrorHandler = OnX11ProtocolError;
+    private static readonly object s_xInitThreadsLock = new();
+    private static readonly object s_knownHandlesLock = new();
+    private static readonly Dictionary<IntPtr, int> s_knownX11WindowHandles = new();
+    private static readonly Dictionary<IntPtr, int> s_knownWaylandWindowHandles = new();
+    private static volatile bool s_xInitThreadsInitialized;
     private static int s_lastX11ErrorCode;
     private static int s_lastX11RequestCode;
     private static int s_lastX11MinorCode;
@@ -84,6 +91,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private readonly Dictionary<IntPtr, X11Window> _windows = new();
     private readonly List<X11Window> _pendingDisposeX11Windows = new();
     private readonly List<WaylandWindow> _waylandWindows = new();
+    private readonly Dictionary<WaylandWindow, IntPtr> _waylandWindowHandles = new();
     private readonly List<WaylandWindow> _pendingDisposeWaylandWindows = new();
     private IntPtr _display;
     private IntPtr _wakeAtom;
@@ -118,6 +126,95 @@ public sealed class LinuxPlatformHost : IPlatformHost
     }
 
     internal static LinuxPlatformHost? ActiveHost => s_activeHost;
+
+    internal bool IsWaylandActive
+    {
+        get
+        {
+            lock (_windowsLock)
+            {
+                return _waylandWindows.Count > 0 && _windows.Count == 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Calls <see cref="X11Native.XInitThreads"/> exactly once per process before any X11 display
+    /// connection opens, ensuring Xlib thread safety regardless of whether the first display connection
+    /// is opened by <see cref="LinuxPlatformHost"/>, <see cref="X11ScreenProvider"/>, or <see cref="LinuxTrayIcon"/>.
+    /// </summary>
+    internal static void EnsureXInitThreads()
+    {
+        if (!PlatformInfo.IsLinux || s_xInitThreadsInitialized)
+            return;
+
+        lock (s_xInitThreadsLock)
+        {
+            if (s_xInitThreadsInitialized)
+                return;
+
+            try
+            {
+                X11Native.XInitThreads();
+            }
+            catch
+            {
+                // Ignore if libX11 is unavailable on headless/non-X11 hosts.
+            }
+
+            s_xInitThreadsInitialized = true;
+        }
+    }
+
+    internal static bool IsKnownX11WindowHandle(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
+            return false;
+
+        lock (s_knownHandlesLock)
+        {
+            return s_knownX11WindowHandles.TryGetValue(handle, out int count) && count > 0;
+        }
+    }
+
+    internal static bool IsKnownWaylandWindowHandle(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
+            return false;
+
+        lock (s_knownHandlesLock)
+        {
+            return s_knownWaylandWindowHandles.TryGetValue(handle, out int count) && count > 0;
+        }
+    }
+
+    private static void RegisterKnownWindowHandle(Dictionary<IntPtr, int> registry, IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
+            return;
+
+        lock (s_knownHandlesLock)
+        {
+            registry[handle] = registry.TryGetValue(handle, out int count) ? count + 1 : 1;
+        }
+    }
+
+    private static void UnregisterKnownWindowHandle(Dictionary<IntPtr, int> registry, IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
+            return;
+
+        lock (s_knownHandlesLock)
+        {
+            if (!registry.TryGetValue(handle, out int count))
+                return;
+
+            if (count <= 1)
+                registry.Remove(handle);
+            else
+                registry[handle] = count - 1;
+        }
+    }
 
     /// <summary>Gets the most recent non-fatal X11 protocol error code captured by the installed XErrorHandler.</summary>
     public static int LastX11ErrorCode => Volatile.Read(ref s_lastX11ErrorCode);
@@ -285,6 +382,9 @@ public sealed class LinuxPlatformHost : IPlatformHost
                 lock (_windowsLock)
                 {
                     _waylandWindows.Add(waylandWindow);
+                    IntPtr wlHandle = waylandWindow.NativeHandle;
+                    _waylandWindowHandles[waylandWindow] = wlHandle;
+                    RegisterKnownWindowHandle(s_knownWaylandWindowHandles, wlHandle);
                 }
 
                 waylandWindow.Closed += () => OnTrackedWaylandWindowClosed(waylandWindow);
@@ -331,6 +431,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
         lock (_windowsLock)
         {
             _windows[windowHandle] = window;
+            RegisterKnownWindowHandle(s_knownX11WindowHandles, windowHandle);
         }
 
         window.Closed += () => OnTrackedX11WindowClosed(windowHandle, window);
@@ -413,6 +514,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
             }
 
             x11ToDispose = x11Set.ToArray();
+            foreach (IntPtr handle in _windows.Keys)
+                UnregisterKnownWindowHandle(s_knownX11WindowHandles, handle);
             _windows.Clear();
             _pendingDisposeX11Windows.Clear();
 
@@ -432,6 +535,9 @@ public sealed class LinuxPlatformHost : IPlatformHost
             }
 
             waylandToDispose = waylandSet.ToArray();
+            foreach (IntPtr wlHandle in _waylandWindowHandles.Values)
+                UnregisterKnownWindowHandle(s_knownWaylandWindowHandles, wlHandle);
+            _waylandWindowHandles.Clear();
             _waylandWindows.Clear();
             _pendingDisposeWaylandWindows.Clear();
         }
@@ -544,6 +650,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
                 if (_exitRequested || x11Main.IsClosed)
                     break;
+
+                X11OsPopupWindow.RenderDirtyPopups();
 
                 MacPerformanceMode perfMode = _performanceMode;
                 MacFrameRateLimitMode fpsMode = _frameRateMode;
@@ -714,7 +822,11 @@ public sealed class LinuxPlatformHost : IPlatformHost
         {
             while (!_exitRequested && !waylandMain.IsClosed)
             {
-                DispatchPendingWaylandEvents(activeDisplay);
+                if (!DispatchPendingWaylandEvents(activeDisplay))
+                {
+                    _exitRequested = true;
+                    break;
+                }
 
                 if (_exitRequested || waylandMain.IsClosed)
                     break;
@@ -923,7 +1035,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
         if (_display != IntPtr.Zero)
             return;
 
-        X11Native.XInitThreads();
+        EnsureXInitThreads();
         InstallX11ErrorHandler();
         IntPtr display = X11Native.XOpenDisplay(null);
         if (display == IntPtr.Zero)
@@ -1071,7 +1183,10 @@ public sealed class LinuxPlatformHost : IPlatformHost
         lock (_windowsLock)
         {
             if (_windows.TryGetValue(windowHandle, out X11Window? existing) && ReferenceEquals(existing, window))
+            {
                 _windows.Remove(windowHandle);
+                UnregisterKnownWindowHandle(s_knownX11WindowHandles, windowHandle);
+            }
 
             if (!_pendingDisposeX11Windows.Contains(window))
                 _pendingDisposeX11Windows.Add(window);
@@ -1082,7 +1197,11 @@ public sealed class LinuxPlatformHost : IPlatformHost
     {
         lock (_windowsLock)
         {
-            _waylandWindows.Remove(window);
+            if (_waylandWindows.Remove(window) && _waylandWindowHandles.TryGetValue(window, out IntPtr wlHandle))
+            {
+                _waylandWindowHandles.Remove(window);
+                UnregisterKnownWindowHandle(s_knownWaylandWindowHandles, wlHandle);
+            }
 
             if (!_pendingDisposeWaylandWindows.Contains(window))
                 _pendingDisposeWaylandWindows.Add(window);
@@ -1112,7 +1231,10 @@ public sealed class LinuxPlatformHost : IPlatformHost
                 if (closedKeys != null)
                 {
                     for (int i = 0; i < closedKeys.Count; i++)
-                        _windows.Remove(closedKeys[i]);
+                    {
+                        if (_windows.Remove(closedKeys[i]))
+                            UnregisterKnownWindowHandle(s_knownX11WindowHandles, closedKeys[i]);
+                    }
                 }
             }
 
@@ -1161,6 +1283,11 @@ public sealed class LinuxPlatformHost : IPlatformHost
                 if (w.IsClosed)
                 {
                     _waylandWindows.RemoveAt(i);
+                    if (_waylandWindowHandles.TryGetValue(w, out IntPtr wlHandle))
+                    {
+                        _waylandWindowHandles.Remove(w);
+                        UnregisterKnownWindowHandle(s_knownWaylandWindowHandles, wlHandle);
+                    }
                     if (!_pendingDisposeWaylandWindows.Contains(w))
                         _pendingDisposeWaylandWindows.Add(w);
                 }
@@ -1364,6 +1491,8 @@ public sealed class LinuxPlatformHost : IPlatformHost
             if (shouldRender)
                 window.RenderNow();
         }
+
+        X11OsPopupWindow.RenderDirtyPopups();
     }
 
     private void PurgeIdleX11Windows(List<X11Window> snapshot)
@@ -1377,20 +1506,28 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
     }
 
-    private static void DispatchPendingWaylandEvents(IntPtr activeDisplay)
+    private bool DispatchPendingWaylandEvents(IntPtr activeDisplay)
     {
-        if (activeDisplay != IntPtr.Zero)
+        if (activeDisplay == IntPtr.Zero)
+            return true;
+
+        // Always perform a non-blocking (timeoutMs = 0) prepare_read / poll / read_events /
+        // dispatch_pending cycle so Wayland input, configure, close, and frame callbacks are
+        // never starved even under Unlimited FPS (where WaitForWaylandEventsOrSleep is skipped).
+        TryPollWaylandDisplay(
+            activeDisplay,
+            timeoutMs: 0,
+            includeWakePipe: false,
+            dispatchAfterRead: true,
+            out bool disconnected);
+
+        if (disconnected)
         {
-            try
-            {
-                WaylandNative.wl_display_dispatch_pending(activeDisplay);
-                WaylandNative.wl_display_flush(activeDisplay);
-            }
-            catch
-            {
-                // Ignore transient Wayland errors.
-            }
+            LogWaylandDisconnect(activeDisplay);
+            return false;
         }
+
+        return true;
     }
 
     private void ApplyActivePolicyToWaylandWindows(WaylandWindow primary, List<WaylandWindow> snapshot)
@@ -1793,20 +1930,376 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
     private void WaitForWaylandEventsOrSleep(IntPtr waylandDisplay, int timeoutMs)
     {
-        if (timeoutMs <= 0)
-            return;
+        int safeTimeoutMs = timeoutMs < 0 ? 0 : timeoutMs;
 
-        bool polled;
-        lock (_wakePipeReadLock)
+        if (waylandDisplay == IntPtr.Zero)
         {
-            int wakeReadFd = _disposed ? -1 : _wakeReadFd;
-            polled = WaylandNative.TryWaitForDisplayEvent(waylandDisplay, wakeReadFd, timeoutMs, out bool wakeSignaled);
-            if (wakeSignaled && wakeReadFd >= 0)
-                DrainWakePipe(wakeReadFd);
+            if (safeTimeoutMs > 0)
+                WaitForWakeOrDisplayEvent(-1, safeTimeoutMs);
+            return;
         }
 
-        if (!polled)
-            WaitOnWakeEvent(timeoutMs);
+        bool polled = TryPollWaylandDisplay(
+            waylandDisplay,
+            safeTimeoutMs,
+            includeWakePipe: safeTimeoutMs > 0,
+            dispatchAfterRead: safeTimeoutMs == 0,
+            out bool disconnected);
+
+        if (disconnected)
+        {
+            LogWaylandDisconnect(waylandDisplay);
+            _exitRequested = true;
+            return;
+        }
+
+        if (!polled && safeTimeoutMs > 0)
+            WaitOnWakeEvent(safeTimeoutMs);
+    }
+
+    private bool TryPollWaylandDisplay(
+        IntPtr waylandDisplay,
+        int timeoutMs,
+        bool includeWakePipe,
+        bool dispatchAfterRead,
+        out bool disconnected)
+    {
+        disconnected = false;
+        if (!PlatformInfo.IsLinux || waylandDisplay == IntPtr.Zero)
+            return false;
+
+        int safeTimeoutMs = timeoutMs < 0 ? 0 : timeoutMs;
+
+        if (HasWaylandDisplayError(waylandDisplay))
+        {
+            disconnected = true;
+            return true;
+        }
+
+        if (s_pollUnavailable)
+        {
+            if (!TryDispatchAndFlushWaylandFallback(waylandDisplay))
+                disconnected = true;
+            return false;
+        }
+
+        bool preparedRead = false;
+        bool prepareReadSupported = true;
+        try
+        {
+            if (safeTimeoutMs == 0)
+            {
+                // Drain already-queued events before taking a Wayland read lock for non-blocking poll(0).
+                while (WaylandNative.wl_display_prepare_read(waylandDisplay) != 0)
+                {
+                    if (WaylandNative.wl_display_dispatch_pending(waylandDisplay) < 0 ||
+                        HasWaylandDisplayError(waylandDisplay))
+                    {
+                        disconnected = true;
+                        return true;
+                    }
+                }
+
+                preparedRead = true;
+            }
+            else
+            {
+                // During timed waits, if Wayland already has queued events ready to dispatch,
+                // return immediately without sleeping so the loop processes and renders them right away.
+                if (WaylandNative.wl_display_prepare_read(waylandDisplay) == 0)
+                {
+                    preparedRead = true;
+                }
+                else
+                {
+                    if (HasWaylandDisplayError(waylandDisplay))
+                        disconnected = true;
+                    return true;
+                }
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Older libwayland without wl_display_prepare_read; fall through to raw fd poll + dispatch.
+            prepareReadSupported = false;
+        }
+        catch
+        {
+            if (HasWaylandDisplayError(waylandDisplay))
+            {
+                disconnected = true;
+                return true;
+            }
+            return false;
+        }
+
+        try
+        {
+            bool needPollOut = false;
+            int flushResult = WaylandNative.wl_display_flush(waylandDisplay);
+            if (flushResult < 0)
+            {
+                if (HasWaylandDisplayError(waylandDisplay))
+                {
+                    disconnected = true;
+                    return true;
+                }
+
+                // Socket send buffer temporarily full (EAGAIN); wake on POLLOUT during timed waits.
+                needPollOut = safeTimeoutMs > 0;
+            }
+
+            int displayFd = WaylandNative.wl_display_get_fd(waylandDisplay);
+            if (displayFd < 0)
+            {
+                if (HasWaylandDisplayError(waylandDisplay))
+                {
+                    disconnected = true;
+                    return true;
+                }
+                return false;
+            }
+
+            int pollResult;
+            int pollErrNo;
+            short displayRevents;
+
+            if (includeWakePipe)
+            {
+                lock (_wakePipeReadLock)
+                {
+                    int wakeReadFd = _disposed ? -1 : _wakeReadFd;
+                    pollResult = PollWaylandAndOptionalWakeFd(
+                        displayFd,
+                        wakeReadFd,
+                        needPollOut,
+                        safeTimeoutMs,
+                        out displayRevents,
+                        out pollErrNo,
+                        out bool wakeSignaled);
+                    if (wakeSignaled && wakeReadFd >= 0)
+                        DrainWakePipe(wakeReadFd);
+                }
+            }
+            else
+            {
+                pollResult = PollWaylandAndOptionalWakeFd(
+                    displayFd,
+                    wakeReadFd: -1,
+                    needPollOut,
+                    safeTimeoutMs,
+                    out displayRevents,
+                    out pollErrNo,
+                    out _);
+            }
+
+            bool hasInput = pollResult > 0 && (displayRevents & X11Native.POLLIN) != 0;
+            bool hasHangup = pollResult > 0 && (displayRevents & POLLHUP) != 0;
+            bool hasError = pollResult > 0 && (displayRevents & (POLLERR | POLLNVAL)) != 0;
+            bool hasWritable = pollResult > 0 && (displayRevents & POLLOUT) != 0;
+
+            if (preparedRead)
+            {
+                preparedRead = false;
+                if (hasInput)
+                {
+                    int readResult = WaylandNative.wl_display_read_events(waylandDisplay);
+                    if (readResult < 0 || HasWaylandDisplayError(waylandDisplay))
+                    {
+                        disconnected = true;
+                        return true;
+                    }
+                }
+                else
+                {
+                    WaylandNative.wl_display_cancel_read(waylandDisplay);
+                }
+            }
+
+            if ((hasHangup && !hasInput) || hasError)
+            {
+                disconnected = true;
+                return true;
+            }
+
+            if (pollResult < 0 && pollErrNo != EINTR && HasWaylandDisplayError(waylandDisplay))
+            {
+                disconnected = true;
+                return true;
+            }
+
+            if (hasWritable)
+            {
+                if (WaylandNative.wl_display_flush(waylandDisplay) < 0 && HasWaylandDisplayError(waylandDisplay))
+                {
+                    disconnected = true;
+                    return true;
+                }
+            }
+
+            if (dispatchAfterRead || !prepareReadSupported)
+            {
+                if (WaylandNative.wl_display_dispatch_pending(waylandDisplay) < 0 ||
+                    HasWaylandDisplayError(waylandDisplay))
+                {
+                    disconnected = true;
+                    return true;
+                }
+
+                if (WaylandNative.wl_display_flush(waylandDisplay) < 0 && HasWaylandDisplayError(waylandDisplay))
+                {
+                    disconnected = true;
+                    return true;
+                }
+            }
+
+            if (hasHangup && HasWaylandDisplayError(waylandDisplay))
+            {
+                disconnected = true;
+                return true;
+            }
+
+            return true;
+        }
+        catch (DllNotFoundException)
+        {
+            s_pollUnavailable = true;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_pollUnavailable = true;
+            return false;
+        }
+        catch
+        {
+            if (HasWaylandDisplayError(waylandDisplay))
+            {
+                disconnected = true;
+                return true;
+            }
+            return false;
+        }
+        finally
+        {
+            if (preparedRead)
+            {
+                try { WaylandNative.wl_display_cancel_read(waylandDisplay); } catch { }
+            }
+        }
+    }
+
+    private static unsafe int PollWaylandAndOptionalWakeFd(
+        int displayFd,
+        int wakeReadFd,
+        bool includePollOut,
+        int timeoutMs,
+        out short displayRevents,
+        out int pollErrNo,
+        out bool wakeSignaled)
+    {
+        displayRevents = 0;
+        pollErrNo = 0;
+        wakeSignaled = false;
+
+        X11Native.PollFd* fds = stackalloc X11Native.PollFd[2];
+        int count = 0;
+        int displayIdx = -1;
+        int wakeIdx = -1;
+
+        if (displayFd >= 0)
+        {
+            displayIdx = count;
+            fds[count].fd = displayFd;
+            fds[count].events = includePollOut ? (short)(X11Native.POLLIN | POLLOUT) : X11Native.POLLIN;
+            fds[count].revents = 0;
+            count++;
+        }
+
+        if (wakeReadFd >= 0)
+        {
+            wakeIdx = count;
+            fds[count].fd = wakeReadFd;
+            fds[count].events = X11Native.POLLIN;
+            fds[count].revents = 0;
+            count++;
+        }
+
+        if (count == 0)
+            return 0;
+
+        int result = PollNative(fds, new UIntPtr((uint)count), timeoutMs);
+        if (result < 0)
+        {
+            pollErrNo = Marshal.GetLastWin32Error();
+            return result;
+        }
+
+        if (result > 0)
+        {
+            if (displayIdx >= 0)
+                displayRevents = fds[displayIdx].revents;
+
+            if (wakeIdx >= 0 && (fds[wakeIdx].revents & (X11Native.POLLIN | POLLHUP | POLLERR)) != 0)
+                wakeSignaled = true;
+        }
+
+        return result;
+    }
+
+    private static bool HasWaylandDisplayError(IntPtr waylandDisplay)
+    {
+        if (waylandDisplay == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            return WaylandNative.wl_display_get_error(waylandDisplay) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryDispatchAndFlushWaylandFallback(IntPtr waylandDisplay)
+    {
+        try
+        {
+            if (WaylandNative.wl_display_dispatch_pending(waylandDisplay) < 0 ||
+                HasWaylandDisplayError(waylandDisplay))
+            {
+                return false;
+            }
+
+            if (WaylandNative.wl_display_flush(waylandDisplay) < 0 &&
+                HasWaylandDisplayError(waylandDisplay))
+            {
+                return false;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return !HasWaylandDisplayError(waylandDisplay);
+        }
+    }
+
+    private static void LogWaylandDisconnect(IntPtr waylandDisplay)
+    {
+        int err = 0;
+        try
+        {
+            if (waylandDisplay != IntPtr.Zero)
+                err = WaylandNative.wl_display_get_error(waylandDisplay);
+        }
+        catch
+        {
+        }
+
+        Trace.TraceWarning(
+            $"[MacUI.Sharp.Linux] Wayland compositor disconnected (wl_display_get_error={err}); exiting Wayland event loop cleanly.");
     }
 }
 

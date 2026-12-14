@@ -11,6 +11,12 @@ namespace MacUI.Sharp.Skia;
 public static class SkiaSnapshotExporter
 {
     /// <summary>
+    /// Maximum rendered snapshot dimension (in physical pixels) permitted along either axis
+    /// to prevent integer overflow or runaway offscreen surface allocation.
+    /// </summary>
+    public const int MaxSnapshotDimensionPx = 16384;
+
+    /// <summary>
     /// Renders the drawing callback onto an offscreen software surface scaled by <paramref name="dpiScale"/>
     /// and encodes the result as lossless PNG bytes.
     /// </summary>
@@ -37,9 +43,26 @@ public static class SkiaSnapshotExporter
             ? dpiScale
             : 1f;
 
-        int pixelWidth = Math.Max(1, (int)Math.Ceiling(logicalSize.Width * effectiveScale));
-        int pixelHeight = Math.Max(1, (int)Math.Ceiling(logicalSize.Height * effectiveScale));
+        double scaledWidth = Math.Ceiling((double)logicalSize.Width * effectiveScale);
+        double scaledHeight = Math.Ceiling((double)logicalSize.Height * effectiveScale);
+        if (double.IsNaN(scaledWidth) ||
+            double.IsInfinity(scaledWidth) ||
+            double.IsNaN(scaledHeight) ||
+            double.IsInfinity(scaledHeight) ||
+            scaledWidth <= 0d ||
+            scaledHeight <= 0d ||
+            scaledWidth > MaxSnapshotDimensionPx ||
+            scaledHeight > MaxSnapshotDimensionPx)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(logicalSize),
+                $"Scaled snapshot pixel dimensions ({scaledWidth}x{scaledHeight}) must be between 1 and {MaxSnapshotDimensionPx} pixels on each axis.");
+        }
 
+        int pixelWidth = (int)scaledWidth;
+        int pixelHeight = (int)scaledHeight;
+
+        using var _ = SkiaFontCache.SuppressLcdSubpixel();
         using SkiaSurfaceHost host = SkiaSurfaceHost.CreateSoftware(pixelWidth, pixelHeight);
         using SkiaMacCanvas canvas = host.CreateCanvas();
 

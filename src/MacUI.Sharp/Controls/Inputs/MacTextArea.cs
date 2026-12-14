@@ -72,8 +72,8 @@ public class MacTextArea : MacElement, IMacValidatable
                 return;
 
             _text = next;
-            _imeCompositionText = string.Empty;
-            _imeCursorIndex = 0;
+            _undoStack.Clear();
+            ClearImeCompositionState();
             _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
             _selection = MacTextSelection.CaretAt(_caretIndex);
             _preferredCaretX = null;
@@ -103,9 +103,18 @@ public class MacTextArea : MacElement, IMacValidatable
         {
             if (_isReadOnly == value) return;
             _isReadOnly = value;
+            if (_isReadOnly)
+                ClearImeCompositionState();
             InvalidateVisual();
         }
     }
+
+    /// <summary>
+    /// When <see langword="true"/> (default), pressing <c>Tab</c> inserts indentation spaces and consumes
+    /// the key event; when <see langword="false"/>, pressing <c>Tab</c> leaves <see cref="MacKeyEventArgs.Handled"/>
+    /// as <see langword="false"/> so keyboard focus moves to the next focusable control.
+    /// </summary>
+    public bool AcceptsTab { get; set; } = true;
 
     public bool ShowLineNumbers
     {
@@ -286,8 +295,17 @@ public class MacTextArea : MacElement, IMacValidatable
 
     public bool Undo()
     {
-        if (!IsEnabled || _isReadOnly || !_undoStack.TryUndo(_text, out string previous))
+        if (!IsEnabled || _isReadOnly)
             return false;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (!_undoStack.TryUndo(_text, out string previous))
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return false;
+        }
 
         ApplyHistorySnapshot(previous);
         return true;
@@ -295,8 +313,17 @@ public class MacTextArea : MacElement, IMacValidatable
 
     public bool Redo()
     {
-        if (!IsEnabled || _isReadOnly || !_undoStack.TryRedo(_text, out string next))
+        if (!IsEnabled || _isReadOnly)
             return false;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (!_undoStack.TryRedo(_text, out string next))
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return false;
+        }
 
         ApplyHistorySnapshot(next);
         return true;
@@ -316,12 +343,25 @@ public class MacTextArea : MacElement, IMacValidatable
 
     public void Cut()
     {
-        if (!IsEnabled || _isReadOnly || _selection.IsEmpty)
+        if (!IsEnabled || _isReadOnly)
             return;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
+        if (_selection.IsEmpty)
+        {
+            if (hadComposition)
+                InvalidateVisual();
+            return;
+        }
 
         string selected = SelectedText;
         if (selected.Length == 0)
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         ResolveClipboard().SetText(selected);
         CommitInteractiveEdit(_selection.ReplaceSelection(_text, string.Empty, out int newCaret), newCaret);
@@ -332,13 +372,23 @@ public class MacTextArea : MacElement, IMacValidatable
         if (!IsEnabled || _isReadOnly)
             return;
 
+        bool hadComposition = _imeCompositionText.Length > 0;
+        ClearImeCompositionState();
         string? raw = ResolveClipboard().GetText();
         if (string.IsNullOrEmpty(raw))
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         string sanitized = MacInputHelpers.SanitizeMultiLineText(raw);
         if (sanitized.Length == 0)
+        {
+            if (hadComposition)
+                InvalidateVisual();
             return;
+        }
 
         string next = _selection.ReplaceSelection(_text, sanitized, out int newCaret);
         CommitInteractiveEdit(next, newCaret);
@@ -565,8 +615,14 @@ public class MacTextArea : MacElement, IMacValidatable
 
     public override void OnKeyDown(MacKeyEventArgs e)
     {
-        if (!IsEnabled)
+        if (e == null || !IsEnabled)
             return;
+
+        if (_imeCompositionText.Length > 0)
+        {
+            e.Handled = true;
+            return;
+        }
 
         bool primary = MacInputHelpers.HasPrimaryShortcutModifier(e.Modifiers);
         bool shift = MacInputHelpers.HasShiftModifier(e.Modifiers);
@@ -630,7 +686,7 @@ public class MacTextArea : MacElement, IMacValidatable
                 break;
 
             case MacKey.Tab:
-                if (!_isReadOnly)
+                if (AcceptsTab && !_isReadOnly)
                 {
                     string next = _selection.ReplaceSelection(_text, "    ", out int newCaret);
                     CommitInteractiveEdit(next, newCaret);

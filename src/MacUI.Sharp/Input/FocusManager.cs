@@ -45,6 +45,8 @@ public sealed class FocusManager
     }
 
     private readonly Stack<SavedFocusEntry> _savedFocusStack = new();
+    private int _focusRevision;
+    private int _focusEventRevision;
 
     /// <summary>
     /// Currently focused element, or null if no element has keyboard focus.
@@ -100,6 +102,9 @@ public sealed class FocusManager
 
         if (ReferenceEquals(FocusedElement, element))
         {
+            // Bump revision even on same-target/ClearFocus calls so an outer SetFocus in mid-blur
+            // detects an explicit re-entrant ClearFocus() and does not overwrite it.
+            _focusRevision++;
             IsKeyboardFocusActive = keyboardFocus;
             if (element != null && element.IsFocusVisible != focusVisible)
             {
@@ -110,13 +115,42 @@ public sealed class FocusManager
             return true;
         }
 
+        int revision = ++_focusRevision;
+        int eventRevision = _focusEventRevision;
         MacElement? previous = FocusedElement;
+
+        // Clear FocusedElement BEFORE invoking previous.OnFocusChanged(false) so re-entrant
+        // SetFocus/ClearFocus calls never observe stale focus or double-blur 'previous'.
+        FocusedElement = null;
+        IsKeyboardFocusActive = false;
+
         if (previous != null)
         {
             previous.IsFocused = false;
             previous.IsFocusVisible = false;
             previous.OnFocusChanged(false);
             previous.InvalidateVisual();
+
+            // If the blur callback re-entrantly called SetFocus or ClearFocus, let that newer
+            // transition win without overwriting FocusedElement or leaving two controls focused.
+            if (_focusRevision != revision)
+            {
+                if (_focusEventRevision == eventRevision && FocusedElement == null)
+                {
+                    _focusEventRevision++;
+                    FocusChanged?.Invoke(previous, null);
+                }
+
+                return ReferenceEquals(FocusedElement, element);
+            }
+        }
+
+        // Re-validate target in case previous.OnFocusChanged(false) disabled or hid it.
+        if (element != null && !IsEffectivelyFocusable(element))
+        {
+            _focusEventRevision++;
+            FocusChanged?.Invoke(previous, null);
+            return false;
         }
 
         FocusedElement = element;
@@ -127,10 +161,18 @@ public sealed class FocusManager
             element.IsFocused = true;
             element.IsFocusVisible = focusVisible;
             element.OnFocusChanged(true);
+
+            if (_focusRevision != revision)
+                return ReferenceEquals(FocusedElement, element);
+
             element.InvalidateVisual();
             NotifyScrollIntoView(element);
+
+            if (_focusRevision != revision)
+                return ReferenceEquals(FocusedElement, element);
         }
 
+        _focusEventRevision++;
         FocusChanged?.Invoke(previous, element);
         return true;
     }
@@ -171,6 +213,7 @@ public sealed class FocusManager
         if (entry.ElementRef != null &&
             entry.ElementRef.TryGetTarget(out MacElement? saved) &&
             saved != null &&
+            (!root.IsAttachedToVisualTree || saved.IsAttachedToVisualTree) &&
             IsAttachedToRoot(saved, root) &&
             IsEffectivelyFocusable(saved))
         {
@@ -202,7 +245,10 @@ public sealed class FocusManager
         if (focused == null)
             return false;
 
-        if (!focused.IsFocused || !IsAttachedToRoot(focused, root) || !IsEffectivelyFocusable(focused))
+        if (!focused.IsFocused ||
+            (root.IsAttachedToVisualTree && !focused.IsAttachedToVisualTree) ||
+            !IsAttachedToRoot(focused, root) ||
+            !IsEffectivelyFocusable(focused))
         {
             ClearFocus();
             return false;
@@ -231,7 +277,7 @@ public sealed class FocusManager
         int nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % focusables.Count;
         MacElement next = focusables[nextIndex];
         SetFocus(next, fromPointer: false);
-        return next;
+        return FocusedElement;
     }
 
     /// <summary>
@@ -257,7 +303,7 @@ public sealed class FocusManager
 
         MacElement prev = focusables[prevIndex];
         SetFocus(prev, fromPointer: false);
-        return prev;
+        return FocusedElement;
     }
 
     private void NotifyScrollIntoView(MacElement element)
@@ -276,19 +322,15 @@ public sealed class FocusManager
 
     private static List<MacElement> CollectFocusables(MacElement root)
     {
+        if (!root.IsEffectivelyVisible || !root.IsEffectivelyEnabled)
+            return new List<MacElement>();
+
         var entries = new List<FocusableEntry>();
         int treeOrder = 0;
         bool hasCustomTabIndex = false;
+        bool requireVisualTreeAttachment = root.IsAttachedToVisualTree;
 
-        foreach (MacElement element in root.WalkVisualTree())
-        {
-            if (IsEffectivelyFocusable(element) && element.IsTabStop)
-            {
-                if (element.TabIndex != 0)
-                    hasCustomTabIndex = true;
-                entries.Add(new FocusableEntry(element, element.TabIndex, treeOrder++));
-            }
-        }
+        CollectFocusablesCore(root, requireVisualTreeAttachment, entries, ref treeOrder, ref hasCustomTabIndex);
 
         if (hasCustomTabIndex && entries.Count > 1)
         {
@@ -308,8 +350,40 @@ public sealed class FocusManager
         return result;
     }
 
+    private static void CollectFocusablesCore(
+        MacElement node,
+        bool requireVisualTreeAttachment,
+        List<FocusableEntry> entries,
+        ref int treeOrder,
+        ref bool hasCustomTabIndex)
+    {
+        // Prune hidden, disabled, or detached subtrees immediately.
+        if (!node.IsVisible || !node.IsEnabled)
+            return;
+
+        if (requireVisualTreeAttachment && !node.IsAttachedToVisualTree)
+            return;
+
+        if (node.IsFocusable && node.IsTabStop && IsEffectivelyFocusable(node))
+        {
+            if (node.TabIndex != 0)
+                hasCustomTabIndex = true;
+            entries.Add(new FocusableEntry(node, node.TabIndex, treeOrder++));
+        }
+
+        IReadOnlyList<MacElement> children = node.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            MacElement child = children[i];
+            if (!ReferenceEquals(child.Parent, node))
+                continue;
+
+            CollectFocusablesCore(child, requireVisualTreeAttachment, entries, ref treeOrder, ref hasCustomTabIndex);
+        }
+    }
+
     private static bool IsEffectivelyFocusable(MacElement element) =>
-        element.IsFocusable && element.IsEffectivelyEnabled;
+        element.IsFocusable && element.IsEffectivelyVisible && element.IsEffectivelyEnabled;
 
     private static bool IsAttachedToRoot(MacElement element, MacElement root)
     {

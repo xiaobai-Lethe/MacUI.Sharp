@@ -559,7 +559,8 @@ public sealed class RetainedLayoutAndScrollTests
         // Click near right end of horizontal track jumps offset rightward
         bar.OnPointerPressed(new MacPointerEventArgs(new MacPoint(180f, 5f), MacPointerButton.Left));
         Assert.True(bar.IsDragging);
-        Assert.True(bar.HasActiveAnimation);
+        // Stationary drag after visibility snaps to 1f should not spin continuous 120fps frames
+        Assert.False(bar.HasActiveAnimation);
         Assert.True(bar.Offset > 400f);
 
         // Drag far right clamps cleanly to MaxOffset

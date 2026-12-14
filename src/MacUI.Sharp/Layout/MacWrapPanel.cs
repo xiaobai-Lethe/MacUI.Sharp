@@ -188,7 +188,7 @@ public class MacWrapPanel : MacElement
                 if (arrangedLines > 0)
                     crossCursor += _lineSpacing;
 
-                ArrangeLine(lineItems, inner, crossCursor, horizontal);
+                ArrangeLine(lineItems, inner, crossCursor, lineCross, horizontal);
                 crossCursor += lineCross;
                 arrangedLines++;
 
@@ -213,11 +213,11 @@ public class MacWrapPanel : MacElement
             if (arrangedLines > 0)
                 crossCursor += _lineSpacing;
 
-            ArrangeLine(lineItems, inner, crossCursor, horizontal);
+            ArrangeLine(lineItems, inner, crossCursor, lineCross, horizontal);
         }
     }
 
-    private void ArrangeLine(List<MacElement> lineItems, MacRect inner, float crossOffset, bool horizontal)
+    private void ArrangeLine(List<MacElement> lineItems, MacRect inner, float crossOffset, float lineCross, bool horizontal)
     {
         float primaryCursor = horizontal ? inner.X : inner.Y;
 
@@ -227,19 +227,18 @@ public class MacWrapPanel : MacElement
             if (i > 0)
                 primaryCursor += _itemSpacing;
 
-            float w = child.DesiredSize.Width;
-            float h = child.DesiredSize.Height;
-
             if (horizontal)
             {
+                float w = child.DesiredSize.Width;
                 float arrangedW = lineItems.Count == 1 ? Math.Min(w, inner.Width) : w;
-                child.Arrange(new MacRect(primaryCursor, crossOffset, arrangedW, h));
+                child.Arrange(new MacRect(primaryCursor, crossOffset, arrangedW, lineCross));
                 primaryCursor += arrangedW;
             }
             else
             {
+                float h = child.DesiredSize.Height;
                 float arrangedH = lineItems.Count == 1 ? Math.Min(h, inner.Height) : h;
-                child.Arrange(new MacRect(crossOffset, primaryCursor, w, arrangedH));
+                child.Arrange(new MacRect(crossOffset, primaryCursor, lineCross, arrangedH));
                 primaryCursor += arrangedH;
             }
         }

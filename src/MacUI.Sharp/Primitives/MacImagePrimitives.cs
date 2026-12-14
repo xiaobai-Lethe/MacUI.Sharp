@@ -1,4 +1,5 @@
 using System.IO;
+using System.Threading;
 using MacUI.Sharp.Abstractions;
 
 namespace MacUI.Sharp.Primitives;
@@ -20,6 +21,21 @@ public enum MacImageStretch
 /// </summary>
 public sealed class MacImageSource
 {
+    private sealed class AnimatedProbeCache
+    {
+        public AnimatedProbeCache(IMacAnimatedImageDecoder decoder, MacAnimatedImageData? data)
+        {
+            Decoder = decoder;
+            Data = data;
+        }
+
+        public IMacAnimatedImageDecoder Decoder { get; }
+        public MacAnimatedImageData? Data { get; }
+    }
+
+    private readonly object _animatedProbeLock = new();
+    private AnimatedProbeCache? _animatedProbeCache;
+
     private MacImageSource(
         byte[]? encodedBytes,
         byte[]? bgraPixels,
@@ -68,6 +84,8 @@ public sealed class MacImageSource
 
     /// <summary>
     /// Attempts to decode multi-frame animation data (GIF / animated WebP) from this source's encoded bytes.
+    /// Results (including negative static-image results) are cached per registered <see cref="AnimatedDecoder"/>
+    /// instance so static images are probed at most once.
     /// </summary>
     public bool TryGetAnimatedData(out MacAnimatedImageData? animatedData)
     {
@@ -78,17 +96,40 @@ public sealed class MacImageSource
         }
 
         IMacAnimatedImageDecoder? decoder = AnimatedDecoder;
-        if (decoder != null && EncodedBytes != null && EncodedBytes.Length > 0 &&
-            decoder.TryDecode(EncodedBytes, out MacAnimatedImageData? decoded) &&
-            decoded != null &&
-            decoded.FrameCount > 1)
+        if (decoder == null || EncodedBytes == null || EncodedBytes.Length == 0)
         {
-            animatedData = decoded;
-            return true;
+            animatedData = null;
+            return false;
         }
 
-        animatedData = null;
-        return false;
+        AnimatedProbeCache? cached = Volatile.Read(ref _animatedProbeCache);
+        if (cached != null && ReferenceEquals(cached.Decoder, decoder))
+        {
+            animatedData = cached.Data;
+            return animatedData != null;
+        }
+
+        lock (_animatedProbeLock)
+        {
+            cached = _animatedProbeCache;
+            if (cached != null && ReferenceEquals(cached.Decoder, decoder))
+            {
+                animatedData = cached.Data;
+                return animatedData != null;
+            }
+
+            MacAnimatedImageData? valid = null;
+            if (decoder.TryDecode(EncodedBytes, out MacAnimatedImageData? decoded) &&
+                decoded != null &&
+                decoded.FrameCount > 1)
+            {
+                valid = decoded;
+            }
+
+            Volatile.Write(ref _animatedProbeCache, new AnimatedProbeCache(decoder, valid));
+            animatedData = valid;
+            return valid != null;
+        }
     }
 
     public static MacImageSource FromBytes(byte[] encodedBytes, string? sourceName = null)

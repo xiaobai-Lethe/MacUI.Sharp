@@ -11,7 +11,13 @@ namespace MacUI.Sharp.Input;
 public sealed class PointerRouter
 {
     private readonly List<MacElement> _hoveredChain = new();
+    private readonly List<MacElement> _hoverNewChainScratch = new();
+    private readonly List<MacElement> _hoverExitScratch = new();
+    private readonly List<MacElement> _hoverEnterScratch = new();
+    private bool _isUpdatingHover;
+    private int _hoverGeneration;
     private MacElement? _pressedElement;
+    private MacPointerButton _pressedButton = MacPointerButton.None;
     private int _captureGeneration;
 
     /// <summary>
@@ -58,6 +64,7 @@ public sealed class PointerRouter
     private void CancelCaptureInternal(bool cancelDrag)
     {
         _captureGeneration++;
+        _hoverGeneration++;
 
         MacElement? captured = CapturedElement;
         MacElement? pressed = _pressedElement;
@@ -65,6 +72,7 @@ public sealed class PointerRouter
         // Clear fields BEFORE invoking callbacks so re-entrant calls observe clean state.
         CapturedElement = null;
         _pressedElement = null;
+        _pressedButton = MacPointerButton.None;
 
         if (cancelDrag)
             DragDropManager?.CancelDrag();
@@ -87,10 +95,14 @@ public sealed class PointerRouter
 
         if (_hoveredChain.Count > 0 || HoveredElement != null)
         {
+            MacElement[] toExit = _hoveredChain.ToArray();
+            _hoveredChain.Clear();
+            HoveredElement = null;
+
             var exitArgs = new MacPointerEventArgs(new MacPoint(-1f, -1f));
-            for (int i = 0; i < _hoveredChain.Count; i++)
+            for (int i = 0; i < toExit.Length; i++)
             {
-                MacElement elem = _hoveredChain[i];
+                MacElement elem = toExit[i];
                 if (elem.IsHovered)
                 {
                     elem.IsHovered = false;
@@ -98,12 +110,29 @@ public sealed class PointerRouter
                     elem.InvalidateVisual();
                 }
             }
-
-            _hoveredChain.Clear();
-            HoveredElement = null;
         }
 
         SetCursor(MacCursorType.Arrow);
+    }
+
+    private void ReleaseActiveCapture()
+    {
+        MacElement? previousCaptured = CapturedElement;
+        if (previousCaptured == null)
+            return;
+
+        bool wasPressed = ReferenceEquals(_pressedElement, previousCaptured);
+        CapturedElement = null;
+        if (wasPressed)
+        {
+            _pressedElement = null;
+            _pressedButton = MacPointerButton.None;
+        }
+
+        if (previousCaptured.IsPressed)
+            previousCaptured.IsPressed = false;
+        previousCaptured.OnPointerCaptureLost();
+        previousCaptured.InvalidateVisual();
     }
 
     /// <summary>
@@ -146,11 +175,19 @@ public sealed class PointerRouter
             CancelCapture();
         }
 
-        MacElement? hit = CapturedElement ?? root.HitTest(args.Position);
-        UpdateHoverChain(hit, args);
-
         if (CapturedElement != null)
         {
+            // While captured, reflect hover accurately based on whether the pointer is inside
+            // CapturedElement's bounds rather than forcing IsHovered = true when dragged outside.
+            MacElement? hoverTarget = IsPointInsideCapturedElement(CapturedElement, args.Position)
+                ? CapturedElement
+                : null;
+            UpdateHoverChain(hoverTarget, args);
+
+            // Re-check CapturedElement in case OnPointerExited/OnPointerEntered cancelled capture.
+            if (CapturedElement == null)
+                return;
+
             CapturedElement.OnPointerMoved(args);
             if (CapturedElement != null &&
                 (!IsAttachedToRoot(CapturedElement, root) || !IsEffectivelyEnabled(CapturedElement)))
@@ -162,9 +199,13 @@ public sealed class PointerRouter
                 return;
             }
 
-            UpdateCursor(CapturedElement);
+            if (CapturedElement != null)
+                UpdateCursor(CapturedElement);
             return;
         }
+
+        MacElement? hit = root.HitTest(args.Position);
+        UpdateHoverChain(hit, args);
 
         MacElement? current = hit;
         while (current != null && !args.Handled)
@@ -206,6 +247,14 @@ public sealed class PointerRouter
             CancelCapture();
         }
 
+        // If any prior element still holds pointer capture (for example, a right-click arriving
+        // mid-drag or a new press after a missed OS release), invoke OnPointerCaptureLost cleanly
+        // before clearing capture so dragging controls never remain stuck.
+        if (CapturedElement != null)
+        {
+            ReleaseActiveCapture();
+        }
+
         MacElement? hit = root.HitTest(args.Position);
         UpdateHoverChain(hit, args);
 
@@ -215,16 +264,30 @@ public sealed class PointerRouter
             focusManager.SetFocus(focusTarget, fromPointer: true);
         }
 
+        if (hit != null && !IsAttachedToRoot(hit, root))
+        {
+            hit = root.HitTest(args.Position);
+        }
+
         if (hit == null)
         {
-            if (_pressedElement != null)
+            if (CapturedElement != null)
             {
-                _pressedElement.IsPressed = false;
-                _pressedElement.InvalidateVisual();
-                _pressedElement = null;
+                ReleaseActiveCapture();
             }
 
-            CapturedElement = null;
+            if (_pressedElement != null)
+            {
+                if (_pressedElement.IsPressed)
+                {
+                    _pressedElement.IsPressed = false;
+                    _pressedElement.InvalidateVisual();
+                }
+
+                _pressedElement = null;
+                _pressedButton = MacPointerButton.None;
+            }
+
             UpdateCursor(null);
             return;
         }
@@ -236,18 +299,21 @@ public sealed class PointerRouter
         {
             if (IsEffectivelyEnabled(current))
             {
+                // Avoid calling InvalidateVisual() on non-handling containers (such as MacWindowRoot
+                // or MacStackPanel) so unhandled clicks never mark the entire window full-dirty.
+                bool previousPressed = current.IsPressed;
                 current.IsPressed = true;
-                current.InvalidateVisual();
                 current.OnPointerPressed(args);
 
                 if (args.Handled)
                 {
                     handler = current;
+                    if (!previousPressed && current.IsPressed)
+                        current.InvalidateVisual();
                     break;
                 }
 
-                current.IsPressed = false;
-                current.InvalidateVisual();
+                current.IsPressed = previousPressed;
             }
 
             current = current.Parent;
@@ -264,28 +330,34 @@ public sealed class PointerRouter
             return;
         }
 
-        if (handler == null && IsEffectivelyEnabled(hit))
-        {
-            handler = hit;
-            handler.IsPressed = true;
-            handler.InvalidateVisual();
-        }
-
         if (_pressedElement != null && !ReferenceEquals(_pressedElement, handler))
         {
-            _pressedElement.IsPressed = false;
-            _pressedElement.InvalidateVisual();
+            if (_pressedElement.IsPressed)
+            {
+                _pressedElement.IsPressed = false;
+                _pressedElement.InvalidateVisual();
+            }
         }
 
         if (handler != null && (!IsAttachedToRoot(handler, root) || !IsEffectivelyEnabled(handler)))
         {
-            handler.IsPressed = false;
-            handler.InvalidateVisual();
+            if (handler.IsPressed)
+            {
+                handler.IsPressed = false;
+                handler.InvalidateVisual();
+            }
             handler = null;
         }
 
+        MacElement? nextCaptured = args.Button == MacPointerButton.Left ? handler : null;
+        if (CapturedElement != null && !ReferenceEquals(CapturedElement, nextCaptured))
+        {
+            ReleaseActiveCapture();
+        }
+
         _pressedElement = handler;
-        CapturedElement = args.Button == MacPointerButton.Left ? handler : null;
+        _pressedButton = handler != null ? args.Button : MacPointerButton.None;
+        CapturedElement = nextCaptured;
         UpdateCursor(handler ?? hit);
     }
 
@@ -331,19 +403,47 @@ public sealed class PointerRouter
             return;
         }
 
+        // Ignore mismatched button releases (e.g., releasing Right while Left holds drag capture)
+        // so active press/capture state is not disrupted and unrelated elements never get orphan releases.
+        if (_pressedElement != null &&
+            _pressedButton != MacPointerButton.None &&
+            args.Button != MacPointerButton.None &&
+            args.Button != _pressedButton)
+        {
+            if (CapturedElement == null)
+            {
+                MacElement? unchangedHit = root.HitTest(args.Position);
+                UpdateHoverChain(unchangedHit, args);
+                UpdateCursor(unchangedHit);
+            }
+            return;
+        }
+
         MacElement? captured = CapturedElement;
         MacElement? pressed = _pressedElement;
 
         CapturedElement = null;
         _pressedElement = null;
+        _pressedButton = MacPointerButton.None;
 
-        if (pressed != null)
+        if (pressed != null && pressed.IsPressed)
         {
             pressed.IsPressed = false;
             pressed.InvalidateVisual();
         }
 
-        MacElement? target = captured ?? root.HitTest(args.Position);
+        // Route release to the captured element (left-button press/drag) or the element that handled
+        // the non-left press if still attached and enabled, avoiding orphan releases on unrelated elements.
+        MacElement? target = null;
+        if (captured != null)
+        {
+            target = captured;
+        }
+        else if (pressed != null && IsAttachedToRoot(pressed, root) && IsEffectivelyEnabled(pressed))
+        {
+            target = pressed;
+        }
+
         MacElement? current = target;
         while (current != null && !args.Handled)
         {
@@ -365,17 +465,26 @@ public sealed class PointerRouter
         if (CapturedElement != null || (DragDropManager?.IsDragging == true))
             return;
 
-        var exitArgs = new MacPointerEventArgs(new MacPoint(-1f, -1f));
-        for (int i = 0; i < _hoveredChain.Count; i++)
+        if (_hoveredChain.Count > 0 || HoveredElement != null)
         {
-            MacElement elem = _hoveredChain[i];
-            elem.IsHovered = false;
-            elem.OnPointerExited(exitArgs);
-            elem.InvalidateVisual();
+            _hoverGeneration++;
+            MacElement[] toExit = _hoveredChain.ToArray();
+            _hoveredChain.Clear();
+            HoveredElement = null;
+
+            var exitArgs = new MacPointerEventArgs(new MacPoint(-1f, -1f));
+            for (int i = 0; i < toExit.Length; i++)
+            {
+                MacElement elem = toExit[i];
+                if (elem.IsHovered)
+                {
+                    elem.IsHovered = false;
+                    elem.OnPointerExited(exitArgs);
+                    elem.InvalidateVisual();
+                }
+            }
         }
 
-        _hoveredChain.Clear();
-        HoveredElement = null;
         SetCursor(MacCursorType.Arrow);
     }
 
@@ -400,40 +509,116 @@ public sealed class PointerRouter
 
     private void UpdateHoverChain(MacElement? hit, MacPointerEventArgs args)
     {
-        var newChain = new List<MacElement>();
-        MacElement? current = hit;
-        while (current != null)
-        {
-            if (IsEffectivelyEnabled(current))
-                newChain.Add(current);
-            current = current.Parent;
-        }
+        int generation = ++_hoverGeneration;
+        int captureGeneration = _captureGeneration;
 
-        for (int i = 0; i < _hoveredChain.Count; i++)
+        bool useSharedScratch = !_isUpdatingHover;
+        List<MacElement> newChain = useSharedScratch ? _hoverNewChainScratch : new List<MacElement>();
+        List<MacElement> toExit = useSharedScratch ? _hoverExitScratch : new List<MacElement>();
+        List<MacElement> toEnter = useSharedScratch ? _hoverEnterScratch : new List<MacElement>();
+
+        if (useSharedScratch)
+            _isUpdatingHover = true;
+
+        try
         {
-            MacElement oldElem = _hoveredChain[i];
-            if (!newChain.Contains(oldElem))
+            newChain.Clear();
+            toExit.Clear();
+            toEnter.Clear();
+
+            MacElement? current = hit;
+            while (current != null)
             {
-                oldElem.IsHovered = false;
-                oldElem.OnPointerExited(args);
-                oldElem.InvalidateVisual();
+                if (IsEffectivelyEnabled(current))
+                    newChain.Add(current);
+                current = current.Parent;
+            }
+
+            for (int i = 0; i < _hoveredChain.Count; i++)
+            {
+                MacElement oldElem = _hoveredChain[i];
+                if (!newChain.Contains(oldElem))
+                    toExit.Add(oldElem);
+            }
+
+            for (int i = 0; i < newChain.Count; i++)
+            {
+                MacElement newElem = newChain[i];
+                if (!_hoveredChain.Contains(newElem))
+                    toEnter.Add(newElem);
+            }
+
+            // Fast path: hover membership unchanged (avoids unnecessary callbacks & list churn).
+            if (toExit.Count == 0 && toEnter.Count == 0)
+            {
+                if (_hoveredChain.Count != newChain.Count ||
+                    (newChain.Count > 0 && !ReferenceEquals(_hoveredChain[0], newChain[0])))
+                {
+                    _hoveredChain.Clear();
+                    _hoveredChain.AddRange(newChain);
+                }
+
+                HoveredElement = _hoveredChain.Count > 0 ? _hoveredChain[0] : null;
+                return;
+            }
+
+            for (int i = 0; i < toExit.Count; i++)
+            {
+                MacElement oldElem = toExit[i];
+                if (oldElem.IsHovered)
+                {
+                    oldElem.IsHovered = false;
+                    oldElem.OnPointerExited(args);
+                    oldElem.InvalidateVisual();
+                }
+
+                // Abort immediately if an exit handler triggered CancelCapture() or re-entrant hover change.
+                if (_hoverGeneration != generation || _captureGeneration != captureGeneration)
+                    return;
+            }
+
+            _hoveredChain.Clear();
+            _hoveredChain.AddRange(newChain);
+            HoveredElement = newChain.Count > 0 ? newChain[0] : null;
+
+            for (int i = 0; i < toEnter.Count; i++)
+            {
+                MacElement newElem = toEnter[i];
+                if (!newElem.IsHovered)
+                {
+                    newElem.IsHovered = true;
+                    newElem.OnPointerEntered(args);
+                    newElem.InvalidateVisual();
+                }
+
+                // Abort immediately if an enter handler triggered CancelCapture() or re-entrant hover change.
+                if (_hoverGeneration != generation || _captureGeneration != captureGeneration)
+                    return;
             }
         }
-
-        for (int i = 0; i < newChain.Count; i++)
+        finally
         {
-            MacElement newElem = newChain[i];
-            if (!_hoveredChain.Contains(newElem))
-            {
-                newElem.IsHovered = true;
-                newElem.OnPointerEntered(args);
-                newElem.InvalidateVisual();
-            }
+            newChain.Clear();
+            toExit.Clear();
+            toEnter.Clear();
+            if (useSharedScratch)
+                _isUpdatingHover = false;
         }
+    }
 
-        _hoveredChain.Clear();
-        _hoveredChain.AddRange(newChain);
-        HoveredElement = newChain.Count > 0 ? newChain[0] : null;
+    private static bool IsPointInsideCapturedElement(MacElement captured, MacPoint point)
+    {
+        if (!captured.IsVisible || captured.Bounds.IsEmpty)
+            return false;
+
+        if (captured.RenderTransform.IsIdentity)
+            return captured.Bounds.Contains(point);
+
+        MacPoint origin = new(
+            captured.Bounds.X + captured.Bounds.Width * captured.RenderTransformOrigin.X,
+            captured.Bounds.Y + captured.Bounds.Height * captured.RenderTransformOrigin.Y);
+        return captured.RenderTransform.TryInverseTransformPoint(point, origin, out MacPoint localPoint) &&
+               captured.Bounds.Contains(localPoint);
     }
 
     private void UpdateCursor(MacElement? target)

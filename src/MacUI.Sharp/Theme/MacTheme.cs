@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using MacUI.Sharp.Design;
 using MacUI.Sharp.Primitives;
 
@@ -10,6 +11,11 @@ namespace MacUI.Sharp.Theme;
 /// </summary>
 public sealed class MacTheme
 {
+    private static readonly ConcurrentDictionary<(MacThemeMode Mode, MacVisualStyle Style, MacAccentColor Accent), MacTheme> s_cache = new();
+
+    private static readonly Func<(MacThemeMode Mode, MacVisualStyle Style, MacAccentColor Accent), MacTheme> s_factory =
+        static key => new MacTheme(key.Mode, key.Style, key.Accent);
+
     public MacThemeMode Mode { get; }
     public MacVisualStyle Style { get; }
     public MacAccentColor Accent { get; }
@@ -93,7 +99,9 @@ public sealed class MacTheme
         AccentDark2 = dark2;
         AccentSelection = OklchColorMath.DeriveSelectionHighlight(AccentColor, isDark);
         FocusRingColor = OklchColorMath.DeriveFocusRing(AccentColor, isDark);
-        AccentForegroundColor = MacColor.White;
+        AccentForegroundColor = accent == MacAccentColor.Yellow || ComputeRelativeLuminance(AccentColor) > 0.55
+            ? MacColor.FromRgb(28, 28, 30)
+            : MacColor.White;
 
         // Labels & Semantic colors
         LabelColor = MacSystemColors.Label.Resolve(isDark);
@@ -292,22 +300,37 @@ public sealed class MacTheme
     public static MacTheme Light(
         MacVisualStyle style = MacVisualStyle.Classic,
         MacAccentColor accent = MacAccentColor.Blue) =>
-        new(MacThemeMode.Light, style, accent);
+        Create(MacThemeMode.Light, style, accent);
 
     public static MacTheme Dark(
         MacVisualStyle style = MacVisualStyle.Classic,
         MacAccentColor accent = MacAccentColor.Blue) =>
-        new(MacThemeMode.Dark, style, accent);
+        Create(MacThemeMode.Dark, style, accent);
 
     public static MacTheme Create(
         MacThemeMode mode,
         MacVisualStyle style = MacVisualStyle.Classic,
         MacAccentColor accent = MacAccentColor.Blue) =>
-        new(mode, style, accent);
+        s_cache.GetOrAdd((mode, style, accent), s_factory);
 
     public MacTheme WithMode(MacThemeMode mode) => Create(mode, Style, Accent);
 
     public MacTheme WithStyle(MacVisualStyle style) => Create(Mode, style, Accent);
 
     public MacTheme WithAccent(MacAccentColor accent) => Create(Mode, Style, accent);
+
+    private static double ComputeRelativeLuminance(MacColor color)
+    {
+        static double Linearize(byte channel)
+        {
+            double srgb = channel / 255.0;
+            return srgb <= 0.04045
+                ? srgb / 12.92
+                : Math.Pow((srgb + 0.055) / 1.055, 2.4);
+        }
+
+        return 0.2126 * Linearize(color.R)
+             + 0.7152 * Linearize(color.G)
+             + 0.0722 * Linearize(color.B);
+    }
 }

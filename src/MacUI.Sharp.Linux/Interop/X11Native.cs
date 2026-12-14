@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
@@ -182,6 +183,7 @@ public static class X11Native
     // KeySyms
     public const ulong XK_BackSpace = 0xFF08;
     public const ulong XK_Tab = 0xFF09;
+    public const ulong XK_ISO_Left_Tab = 0xFE20;
     public const ulong XK_Return = 0xFF0D;
     public const ulong XK_Escape = 0xFF1B;
     public const ulong XK_Delete = 0xFFFF;
@@ -193,7 +195,35 @@ public static class X11Native
     public const ulong XK_Page_Up = 0xFF55;
     public const ulong XK_Page_Down = 0xFF56;
     public const ulong XK_End = 0xFF57;
+    public const ulong XK_KP_Space = 0xFF80;
+    public const ulong XK_KP_Tab = 0xFF89;
     public const ulong XK_KP_Enter = 0xFF8D;
+    public const ulong XK_KP_Home = 0xFF95;
+    public const ulong XK_KP_Left = 0xFF96;
+    public const ulong XK_KP_Up = 0xFF97;
+    public const ulong XK_KP_Right = 0xFF98;
+    public const ulong XK_KP_Down = 0xFF99;
+    public const ulong XK_KP_Page_Up = 0xFF9A;
+    public const ulong XK_KP_Page_Down = 0xFF9B;
+    public const ulong XK_KP_End = 0xFF9C;
+    public const ulong XK_KP_Delete = 0xFF9F;
+    public const ulong XK_KP_Multiply = 0xFFAA;
+    public const ulong XK_KP_Add = 0xFFAB;
+    public const ulong XK_KP_Separator = 0xFFAC;
+    public const ulong XK_KP_Subtract = 0xFFAD;
+    public const ulong XK_KP_Decimal = 0xFFAE;
+    public const ulong XK_KP_Divide = 0xFFAF;
+    public const ulong XK_KP_0 = 0xFFB0;
+    public const ulong XK_KP_1 = 0xFFB1;
+    public const ulong XK_KP_2 = 0xFFB2;
+    public const ulong XK_KP_3 = 0xFFB3;
+    public const ulong XK_KP_4 = 0xFFB4;
+    public const ulong XK_KP_5 = 0xFFB5;
+    public const ulong XK_KP_6 = 0xFFB6;
+    public const ulong XK_KP_7 = 0xFFB7;
+    public const ulong XK_KP_8 = 0xFFB8;
+    public const ulong XK_KP_9 = 0xFFB9;
+    public const ulong XK_KP_Equal = 0xFFBD;
     public const ulong XK_space = 0x0020;
     public const ulong XK_F1 = 0xFFBE;
     public const ulong XK_F2 = 0xFFBF;
@@ -251,6 +281,10 @@ public static class X11Native
 
     // POSIX poll constants
     public const short POLLIN = 0x0001;
+    public const short POLLERR = 0x0008;
+    public const short POLLHUP = 0x0010;
+    public const short POLLNVAL = 0x0020;
+    private const int EINTR = 4;
 
     private static volatile bool s_pollUnavailable;
     private static volatile bool s_xshapeUnavailable;
@@ -1341,6 +1375,19 @@ public static class X11Native
 
     // libXrandr.so.2 (optional XRandR 1.5+ monitor enumeration)
     [DllImport(LibXrandr)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool XRRQueryExtension(
+        IntPtr display,
+        out int eventBaseReturn,
+        out int errorBaseReturn);
+
+    [DllImport(LibXrandr)]
+    public static extern int XRRQueryVersion(
+        IntPtr display,
+        out int majorVersionReturn,
+        out int minorVersionReturn);
+
+    [DllImport(LibXrandr)]
     public static extern IntPtr XRRGetMonitors(
         IntPtr display,
         IntPtr window,
@@ -1395,35 +1442,38 @@ public static class X11Native
             return (MacKey)((int)MacKey.A + (int)(keySym - 'A'));
         if (keySym >= '0' && keySym <= '9')
             return (MacKey)((int)MacKey.D0 + (int)(keySym - '0'));
+        if (keySym >= XK_KP_0 && keySym <= XK_KP_9)
+            return (MacKey)((int)MacKey.D0 + (int)(keySym - XK_KP_0));
         if (keySym >= XK_F1 && keySym <= XK_F12)
             return (MacKey)((int)MacKey.F1 + (int)(keySym - XK_F1));
 
         return keySym switch
         {
             XK_BackSpace => MacKey.Backspace,
-            XK_Tab => MacKey.Tab,
+            XK_Tab or XK_ISO_Left_Tab or XK_KP_Tab => MacKey.Tab,
             XK_Return or XK_KP_Enter => MacKey.Enter,
             XK_Escape => MacKey.Escape,
-            XK_space => MacKey.Space,
-            XK_Left => MacKey.Left,
-            XK_Up => MacKey.Up,
-            XK_Right => MacKey.Right,
-            XK_Down => MacKey.Down,
-            XK_Delete => MacKey.Delete,
-            XK_Home => MacKey.Home,
-            XK_End => MacKey.End,
-            XK_Page_Up => MacKey.PageUp,
-            XK_Page_Down => MacKey.PageDown,
-            XK_minus or XK_underscore => MacKey.Minus,
-            XK_equal or XK_plus => MacKey.Equal,
+            XK_space or XK_KP_Space => MacKey.Space,
+            XK_Left or XK_KP_Left => MacKey.Left,
+            XK_Up or XK_KP_Up => MacKey.Up,
+            XK_Right or XK_KP_Right => MacKey.Right,
+            XK_Down or XK_KP_Down => MacKey.Down,
+            XK_Delete or XK_KP_Delete => MacKey.Delete,
+            XK_Home or XK_KP_Home => MacKey.Home,
+            XK_End or XK_KP_End => MacKey.End,
+            XK_Page_Up or XK_KP_Page_Up => MacKey.PageUp,
+            XK_Page_Down or XK_KP_Page_Down => MacKey.PageDown,
+            XK_minus or XK_underscore or XK_KP_Subtract => MacKey.Minus,
+            XK_equal or XK_plus or XK_KP_Add or XK_KP_Equal => MacKey.Equal,
+            XK_KP_Multiply => MacKey.D8,
             XK_bracketleft or XK_braceleft => MacKey.LeftBracket,
             XK_bracketright or XK_braceright => MacKey.RightBracket,
             XK_backslash or XK_bar => MacKey.Backslash,
             XK_semicolon or XK_colon => MacKey.Semicolon,
             XK_apostrophe or XK_quotedbl => MacKey.Quote,
-            XK_comma or XK_less => MacKey.Comma,
-            XK_period or XK_greater => MacKey.Period,
-            XK_slash or XK_question => MacKey.Slash,
+            XK_comma or XK_less or XK_KP_Separator => MacKey.Comma,
+            XK_period or XK_greater or XK_KP_Decimal => MacKey.Period,
+            XK_slash or XK_question or XK_KP_Divide => MacKey.Slash,
             XK_grave or XK_asciitilde => MacKey.Grave,
             _ => MacKey.Unknown
         };
@@ -1431,11 +1481,13 @@ public static class X11Native
 
     /// <summary>
     /// Waits up to <paramref name="timeoutMs"/> milliseconds for the X11 display socket to become readable
-    /// via <c>poll(2)</c>. Returns <see langword="false"/> if <c>poll</c> is unavailable so callers can fall back to <c>Thread.Sleep</c>.
+    /// via <c>poll(2)</c>, retrying cleanly on <c>EINTR</c> with the remaining timeout. Returns
+    /// <see langword="false"/> on <c>POLLHUP</c>/<c>POLLERR</c>/<c>POLLNVAL</c>, socket errors, or when
+    /// <c>poll</c> is unavailable so callers fall back to sleeping instead of spinning at 100% CPU.
     /// </summary>
     public static bool TryWaitForDisplayEvent(IntPtr display, int timeoutMs)
     {
-        if (s_pollUnavailable || display == IntPtr.Zero || timeoutMs <= 0)
+        if (s_pollUnavailable || !PlatformInfo.IsLinux || display == IntPtr.Zero || timeoutMs <= 0)
             return false;
 
         try
@@ -1444,18 +1496,56 @@ public static class X11Native
             if (fd < 0)
                 return false;
 
-            var pfd = new PollFd
+            long startTicks = Stopwatch.GetTimestamp();
+            double ticksPerMs = Stopwatch.Frequency / 1000.0;
+            int remainingMs = timeoutMs;
+
+            while (remainingMs > 0)
             {
-                fd = fd,
-                events = POLLIN,
-                revents = 0
-            };
-            poll(ref pfd, new UIntPtr(1u), timeoutMs);
+                var pfd = new PollFd
+                {
+                    fd = fd,
+                    events = POLLIN,
+                    revents = 0
+                };
+
+                int result = poll(ref pfd, new UIntPtr(1u), remainingMs);
+                if (result == 0)
+                    return true;
+
+                if (result > 0)
+                {
+                    if ((pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+                        return false;
+
+                    return true;
+                }
+
+                int errno = Marshal.GetLastWin32Error();
+                if (errno != EINTR)
+                    return false;
+
+                if (ticksPerMs <= 0.0)
+                    return true;
+
+                double elapsedMs = (Stopwatch.GetTimestamp() - startTicks) / ticksPerMs;
+                remainingMs = timeoutMs - (int)elapsedMs;
+            }
+
             return true;
+        }
+        catch (DllNotFoundException)
+        {
+            s_pollUnavailable = true;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_pollUnavailable = true;
+            return false;
         }
         catch
         {
-            s_pollUnavailable = true;
             return false;
         }
     }
@@ -1792,6 +1882,61 @@ public static class X11Native
             : TryRestoreFullInputShape(display, window);
 
     /// <summary>
+    /// Queries the negotiated XRandR extension version on <paramref name="display"/> via
+    /// <c>XRRQueryExtension</c> and <c>XRRQueryVersion</c>.
+    /// Safely returns <see langword="false"/> when <c>libXrandr.so.2</c> or the XRandR extension is unavailable.
+    /// </summary>
+    public static bool TryQueryRandRVersion(IntPtr display, out int majorVersion, out int minorVersion)
+    {
+        majorVersion = 0;
+        minorVersion = 0;
+
+        if (!PlatformInfo.IsLinux || s_xrandrMonitorsUnavailable || display == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            if (!XRRQueryExtension(display, out _, out _))
+                return false;
+
+            if (XRRQueryVersion(display, out majorVersion, out minorVersion) == 0)
+            {
+                majorVersion = 0;
+                minorVersion = 0;
+                return false;
+            }
+
+            return true;
+        }
+        catch (DllNotFoundException)
+        {
+            s_xrandrMonitorsUnavailable = true;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            s_xrandrMonitorsUnavailable = true;
+            return false;
+        }
+        catch
+        {
+            majorVersion = 0;
+            minorVersion = 0;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the X server advertises XRandR 1.5 or newer (required before
+    /// calling <c>XRRGetMonitors</c> so older RandR 1.2–1.4 / Xvfb / VNC servers never fail with <c>BadRequest</c>).
+    /// </summary>
+    public static bool SupportsRandRMonitors(IntPtr display)
+    {
+        return TryQueryRandRVersion(display, out int major, out int minor) &&
+               (major > 1 || (major == 1 && minor >= 5));
+    }
+
+    /// <summary>
     /// Enumerates active per-monitor geometry bounds via XRandR 1.5 (<c>XRRGetMonitors</c>).
     /// Safely returns <see langword="false"/> when <c>libXrandr.so.2</c> or XRandR 1.5 is unavailable.
     /// </summary>
@@ -1820,6 +1965,9 @@ public static class X11Native
         primaryIndex = -1;
 
         if (!PlatformInfo.IsLinux || s_xrandrMonitorsUnavailable || display == IntPtr.Zero || rootWindow == IntPtr.Zero)
+            return false;
+
+        if (!SupportsRandRMonitors(display))
             return false;
 
         IntPtr ptr = IntPtr.Zero;

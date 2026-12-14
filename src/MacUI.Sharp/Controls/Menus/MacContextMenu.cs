@@ -1,4 +1,5 @@
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
@@ -19,16 +20,20 @@ public class MacContextMenu : MacElement
     private const float SeparatorRowHeight = 9f;
     private const float DefaultMinMenuWidth = 172f;
     private const float DefaultMaxMenuWidth = 360f;
+    private const float ScrollIndicatorHeight = 14f;
 
     private readonly List<MacMenuItem> _items = new();
     private int _hoveredIndex = -1;
     private int _pressedIndex = -1;
     private int _openSubmenuIndex = -1;
+    private float _scrollOffsetY;
 
     private MacContextMenu? _parentMenu;
     private MacContextMenu? _openSubmenu;
     private MacPopupLayer? _hostLayer;
     private MacPopupEntry? _activeEntry;
+    private MacWindowRoot? _savedFocusRoot;
+    private bool _hasSavedFocus;
     private bool _isOpen;
     private bool _deferClosedEvent;
     private bool _pendingClosedEvent;
@@ -113,6 +118,11 @@ public class MacContextMenu : MacElement
     public bool IsOpen => _isOpen;
 
     /// <summary>
+    /// Current vertical scroll offset in DIP when the menu exceeds available viewport height.
+    /// </summary>
+    public float ScrollOffsetY => _scrollOffsetY;
+
+    /// <summary>
     /// Appends an existing <see cref="MacMenuItem"/> to this menu.
     /// </summary>
     public MacMenuItem AddItem(MacMenuItem item)
@@ -177,6 +187,7 @@ public class MacContextMenu : MacElement
         _hostLayer = layer;
         _isOpen = true;
         _pressedIndex = -1;
+        _scrollOffsetY = 0f;
 
         _activeEntry = layer.Open(
             this,
@@ -187,7 +198,19 @@ public class MacContextMenu : MacElement
             closeOnEscape: true,
             onClosed: HandleEntryClosed);
 
-        MacWindowRoot.FindFor(layer)?.FocusManager.SetFocus(this);
+        MacWindowRoot? windowRoot = MacWindowRoot.FindFor(layer);
+        if (windowRoot != null)
+        {
+            if (_parentMenu == null)
+            {
+                windowRoot.FocusManager.SaveFocus();
+                _hasSavedFocus = true;
+                _savedFocusRoot = windowRoot;
+            }
+
+            windowRoot.FocusManager.SetFocus(this);
+        }
+
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -319,11 +342,16 @@ public class MacContextMenu : MacElement
             return;
 
         MacPopupLayer? previousLayer = _hostLayer;
+        MacWindowRoot? savedFocusRoot = _savedFocusRoot;
+        bool hadSavedFocus = _hasSavedFocus;
         _isOpen = false;
         _activeEntry = null;
         _hostLayer = null;
+        _savedFocusRoot = null;
+        _hasSavedFocus = false;
         _hoveredIndex = -1;
         _pressedIndex = -1;
+        _scrollOffsetY = 0f;
 
         if (_parentMenu != null && ReferenceEquals(_parentMenu._openSubmenu, this))
         {
@@ -335,6 +363,11 @@ public class MacContextMenu : MacElement
             {
                 MacWindowRoot.FindFor(previousLayer)?.FocusManager.SetFocus(_parentMenu);
             }
+        }
+        else if (hadSavedFocus && savedFocusRoot != null)
+        {
+            if (!savedFocusRoot.FocusManager.RestoreSavedFocus(savedFocusRoot))
+                savedFocusRoot.FocusManager.ValidateFocus(savedFocusRoot);
         }
 
         InvalidateVisual();
@@ -405,6 +438,7 @@ public class MacContextMenu : MacElement
             if (IsSelectable(_items[i]))
             {
                 HoveredIndex = i;
+                EnsureItemVisible(i);
                 return;
             }
         }
@@ -433,6 +467,7 @@ public class MacContextMenu : MacElement
             if (IsSelectable(_items[candidate]))
             {
                 HoveredIndex = candidate;
+                EnsureItemVisible(candidate);
                 if (_openSubmenuIndex >= 0 && _openSubmenuIndex != candidate)
                     CloseSubmenu();
                 return;
@@ -444,15 +479,110 @@ public class MacContextMenu : MacElement
 
     private float GetRowHeight(MacTheme theme) => theme.IsLiquidGlass ? GlassRowHeight : ClassicRowHeight;
 
+    private float ComputeTotalContentHeight(MacTheme theme)
+    {
+        float rowH = GetRowHeight(theme);
+        float contentH = 0f;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            contentH += _items[i].IsSeparator ? SeparatorRowHeight : rowH;
+        }
+        return contentH;
+    }
+
+    private float GetViewportContentHeight()
+    {
+        if (Bounds.IsEmpty)
+            return 0f;
+        return Math.Max(0f, Bounds.Height - Padding.Vertical);
+    }
+
+    private float GetMaxScrollOffsetY(MacTheme theme)
+    {
+        float viewportH = GetViewportContentHeight();
+        if (viewportH <= 0f)
+            return 0f;
+        return Math.Max(0f, ComputeTotalContentHeight(theme) - viewportH);
+    }
+
+    private void ClampScrollOffset(MacTheme theme)
+    {
+        float maxScroll = GetMaxScrollOffsetY(theme);
+        _scrollOffsetY = MathHelper.Clamp(_scrollOffsetY, 0f, maxScroll);
+    }
+
+    private void EnsureItemVisible(int index)
+    {
+        if (Bounds.IsEmpty || index < 0 || index >= _items.Count)
+            return;
+
+        float viewportH = GetViewportContentHeight();
+        if (viewportH <= 0f)
+            return;
+
+        MacTheme theme = EffectiveTheme;
+        float rowH = GetRowHeight(theme);
+        float itemTop = 0f;
+        float itemHeight = 0f;
+        float totalContentH = 0f;
+
+        for (int i = 0; i < _items.Count; i++)
+        {
+            float h = _items[i].IsSeparator ? SeparatorRowHeight : rowH;
+            if (i == index)
+            {
+                itemTop = totalContentH;
+                itemHeight = h;
+            }
+            totalContentH += h;
+        }
+
+        float maxScroll = Math.Max(0f, totalContentH - viewportH);
+        if (maxScroll <= 0.5f)
+        {
+            if (_scrollOffsetY != 0f)
+            {
+                _scrollOffsetY = 0f;
+                InvalidateVisual();
+            }
+            return;
+        }
+
+        float itemBottom = itemTop + itemHeight;
+        float indicatorGuard = Math.Min(ScrollIndicatorHeight, viewportH * 0.25f);
+        float topGuard = itemTop > 0.5f ? indicatorGuard : 0f;
+        float bottomGuard = itemBottom < totalContentH - 0.5f ? indicatorGuard : 0f;
+
+        float nextOffset = MathHelper.Clamp(_scrollOffsetY, 0f, maxScroll);
+        if (itemTop < nextOffset + topGuard)
+        {
+            nextOffset = itemTop <= topGuard ? 0f : itemTop - topGuard;
+        }
+        else if (itemBottom > nextOffset + viewportH - bottomGuard)
+        {
+            nextOffset = itemBottom >= totalContentH - bottomGuard
+                ? maxScroll
+                : itemBottom - viewportH + bottomGuard;
+        }
+
+        nextOffset = MathHelper.Clamp(nextOffset, 0f, maxScroll);
+        if (!MathHelper.Approximately(_scrollOffsetY, nextOffset))
+        {
+            _scrollOffsetY = nextOffset;
+            InvalidateVisual();
+        }
+    }
+
     private MacRect GetItemRect(int index)
     {
         if (Bounds.IsEmpty || index < 0 || index >= _items.Count)
             return MacRect.Empty;
 
         MacTheme theme = EffectiveTheme;
+        ClampScrollOffset(theme);
         float rowH = GetRowHeight(theme);
         MacRect inner = Bounds.Deflate(Padding);
-        float y = inner.Top;
+        float y = inner.Top - _scrollOffsetY;
 
         for (int i = 0; i < _items.Count; i++)
         {
@@ -475,8 +605,9 @@ public class MacContextMenu : MacElement
             return -1;
 
         MacTheme theme = EffectiveTheme;
+        ClampScrollOffset(theme);
         float rowH = GetRowHeight(theme);
-        float y = inner.Top;
+        float y = inner.Top - _scrollOffsetY;
 
         for (int i = 0; i < _items.Count; i++)
         {
@@ -575,24 +706,61 @@ public class MacContextMenu : MacElement
 
     public override void OnPointerReleased(MacPointerEventArgs e)
     {
-        if (e == null || !IsEnabled)
+        if (e == null || !IsEnabled || e.Button != MacPointerButton.Left)
             return;
 
         int pressed = _pressedIndex;
         _pressedIndex = -1;
 
         int idx = HitTestItem(e.Position);
-        if (idx >= 0 && IsSelectable(_items[idx]) && !_items[idx].HasSubItems)
+        if (pressed >= 0 && pressed == idx && idx < _items.Count && IsSelectable(_items[idx]) && !_items[idx].HasSubItems)
         {
-            if (pressed < 0 || pressed == idx)
-            {
-                e.Handled = true;
-                InvokeLeafItem(_items[idx]);
-                return;
-            }
+            e.Handled = true;
+            InvokeLeafItem(_items[idx]);
+            return;
         }
 
         InvalidateVisual();
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_pressedIndex != -1)
+        {
+            _pressedIndex = -1;
+            InvalidateVisual();
+        }
+    }
+
+    public override void OnScrollWheel(MacScrollEventArgs e)
+    {
+        if (e == null || !IsEnabled)
+            return;
+
+        MacTheme theme = EffectiveTheme;
+        float maxScroll = GetMaxScrollOffsetY(theme);
+        if (maxScroll <= 0.5f || Math.Abs(e.DeltaY) < 0.001f)
+            return;
+
+        float step = GetRowHeight(theme) * 1.5f;
+        float next = MathHelper.Clamp(_scrollOffsetY - e.DeltaY * step, 0f, maxScroll);
+        if (!MathHelper.Approximately(_scrollOffsetY, next))
+        {
+            _scrollOffsetY = next;
+            if (_openSubmenu != null)
+                CloseSubmenu();
+
+            int hit = HitTestItem(e.Position);
+            if (hit >= 0 && IsSelectable(_items[hit]))
+            {
+                _hoveredIndex = hit;
+            }
+
+            InvalidateVisual();
+        }
+
+        e.Handled = true;
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
@@ -630,6 +798,7 @@ public class MacContextMenu : MacElement
                     if (IsSelectable(_items[i]))
                     {
                         HoveredIndex = i;
+                        EnsureItemVisible(i);
                         break;
                     }
                 }
@@ -743,7 +912,20 @@ public class MacContextMenu : MacElement
         if (maxW > 0f && desiredW > maxW)
             desiredW = maxW;
 
-        return new MacSize(desiredW, Math.Max(rowH + Padding.Vertical, totalH));
+        float desiredH = Math.Max(rowH + Padding.Vertical, totalH);
+        if (!float.IsInfinity(availableSize.Height) && !float.IsNaN(availableSize.Height) && availableSize.Height > 0f)
+        {
+            float minSensibleH = Math.Min(availableSize.Height, rowH + Padding.Vertical);
+            desiredH = MathHelper.Clamp(desiredH, minSensibleH, availableSize.Height);
+        }
+
+        return new MacSize(desiredW, desiredH);
+    }
+
+    protected override void ArrangeOverride(MacRect bounds)
+    {
+        base.ArrangeOverride(bounds);
+        ClampScrollOffset(EffectiveTheme);
     }
 
     protected override void OnRender(IMacCanvas canvas)
@@ -795,186 +977,259 @@ public class MacContextMenu : MacElement
                 roundCap: true);
         }
 
-        // 6. Menu items & separators
+        // 6. Menu items & separators (with vertical scroll clipping and overflow indicators)
         InspectColumns(out bool anyChecked, out bool anyIcon, out _, out bool anySubmenu);
 
         MacRect inner = Bounds.Deflate(Padding);
         float rowH = GetRowHeight(theme);
         float pillRadius = theme.IsLiquidGlass ? 8f : 5f;
         MacCornerRadius pillCorner = new(pillRadius);
-        float y = inner.Top;
 
-        for (int i = 0; i < _items.Count; i++)
+        float maxScroll = GetMaxScrollOffsetY(theme);
+        _scrollOffsetY = MathHelper.Clamp(_scrollOffsetY, 0f, maxScroll);
+        bool isScrollable = maxScroll > 0.5f;
+        bool canScrollUp = isScrollable && _scrollOffsetY > 0.5f;
+        bool canScrollDown = isScrollable && _scrollOffsetY < maxScroll - 0.5f;
+
+        if (isScrollable)
         {
-            MacMenuItem item = _items[i];
+            canvas.Save();
+            canvas.ClipRect(inner);
+        }
 
-            if (item.IsSeparator)
+        try
+        {
+            float y = inner.Top - _scrollOffsetY;
+
+            for (int i = 0; i < _items.Count; i++)
             {
-                float sepY = y + SeparatorRowHeight * 0.5f;
-                canvas.DrawLine(
-                    new MacPoint(inner.Left + 9f, sepY),
-                    new MacPoint(inner.Right - 9f, sepY),
-                    ApplyElementOpacity(theme.SeparatorColor),
-                    1f,
-                    roundCap: false);
-                y += SeparatorRowHeight;
-                continue;
-            }
+                MacMenuItem item = _items[i];
 
-            MacRect rowRect = new(inner.Left, y, inner.Width, rowH);
-            y += rowH;
-
-            if (rowRect.Top > Bounds.Bottom)
-                break;
-
-            bool selectable = IsSelectable(item);
-            bool highlighted = selectable && (i == _hoveredIndex || i == _openSubmenuIndex);
-            bool pressed = selectable && i == _pressedIndex;
-
-            if (highlighted)
-            {
-                MacColor topFill;
-                MacColor bottomFill;
-                if (item.IsDestructive)
+                if (item.IsSeparator)
                 {
-                    MacColor red = theme.DestructiveColor;
-                    topFill = pressed ? red.Darken(12) : red.Lighten(6);
-                    bottomFill = pressed ? red.Darken(18) : red;
+                    float sepBottom = y + SeparatorRowHeight;
+                    if (sepBottom >= inner.Top && y <= inner.Bottom)
+                    {
+                        float sepY = y + SeparatorRowHeight * 0.5f;
+                        canvas.DrawLine(
+                            new MacPoint(inner.Left + 9f, sepY),
+                            new MacPoint(inner.Right - 9f, sepY),
+                            ApplyElementOpacity(theme.SeparatorColor),
+                            1f,
+                            roundCap: false);
+                    }
+                    y = sepBottom;
+                    continue;
+                }
+
+                MacRect rowRect = new(inner.Left, y, inner.Width, rowH);
+                y += rowH;
+
+                if (rowRect.Bottom < inner.Top)
+                    continue;
+                if (rowRect.Top > inner.Bottom)
+                    break;
+
+                bool selectable = IsSelectable(item);
+                bool highlighted = selectable && (i == _hoveredIndex || i == _openSubmenuIndex);
+                bool pressed = selectable && i == _pressedIndex;
+
+                if (highlighted)
+                {
+                    MacColor topFill;
+                    MacColor bottomFill;
+                    if (item.IsDestructive)
+                    {
+                        MacColor red = theme.DestructiveColor;
+                        topFill = pressed ? red.Darken(12) : red.Lighten(6);
+                        bottomFill = pressed ? red.Darken(18) : red;
+                    }
+                    else
+                    {
+                        topFill = pressed ? theme.AccentDark : theme.AccentLight;
+                        bottomFill = pressed ? theme.AccentDark2 : theme.AccentColor;
+                    }
+
+                    canvas.DrawRoundRect(
+                        rowRect,
+                        pillCorner,
+                        MacLinearGradientBrush.Vertical(ApplyElementOpacity(topFill), ApplyElementOpacity(bottomFill)),
+                        squircle: true);
+                }
+
+                MacColor primaryFg;
+                MacColor secondaryFg;
+                if (!selectable)
+                {
+                    primaryFg = theme.TertiaryLabelColor;
+                    secondaryFg = theme.QuaternaryLabelColor;
+                }
+                else if (highlighted)
+                {
+                    primaryFg = theme.AccentForegroundColor;
+                    secondaryFg = MacColor.FromRgba(255, 255, 255, 0.84);
+                }
+                else if (item.IsDestructive)
+                {
+                    primaryFg = theme.DestructiveColor;
+                    secondaryFg = theme.DestructiveColor.MultiplyOpacity(0.76);
                 }
                 else
                 {
-                    topFill = pressed ? theme.AccentDark : theme.AccentLight;
-                    bottomFill = pressed ? theme.AccentDark2 : theme.AccentColor;
+                    primaryFg = theme.LabelColor;
+                    secondaryFg = theme.SecondaryLabelColor;
                 }
 
-                canvas.DrawRoundRect(
-                    rowRect,
-                    pillCorner,
-                    MacLinearGradientBrush.Vertical(ApplyElementOpacity(topFill), ApplyElementOpacity(bottomFill)),
-                    squircle: true);
-            }
+                MacColor effPrimary = ApplyElementOpacity(primaryFg);
+                MacColor effSecondary = ApplyElementOpacity(secondaryFg);
 
-            MacColor primaryFg;
-            MacColor secondaryFg;
-            if (!selectable)
-            {
-                primaryFg = theme.TertiaryLabelColor;
-                secondaryFg = theme.QuaternaryLabelColor;
-            }
-            else if (highlighted)
-            {
-                primaryFg = theme.AccentForegroundColor;
-                secondaryFg = MacColor.FromRgba(255, 255, 255, 0.84);
-            }
-            else if (item.IsDestructive)
-            {
-                primaryFg = theme.DestructiveColor;
-                secondaryFg = theme.DestructiveColor.MultiplyOpacity(0.76);
-            }
-            else
-            {
-                primaryFg = theme.LabelColor;
-                secondaryFg = theme.SecondaryLabelColor;
-            }
+                float cursorX = rowRect.Left + 9f;
 
-            MacColor effPrimary = ApplyElementOpacity(primaryFg);
-            MacColor effSecondary = ApplyElementOpacity(secondaryFg);
-
-            float cursorX = rowRect.Left + 9f;
-
-            // Checkmark column
-            if (anyChecked)
-            {
-                if (item.IsChecked)
+                // Checkmark column
+                if (anyChecked)
                 {
-                    const float checkSize = 11.5f;
-                    MacRect checkRect = new(
-                        cursorX,
-                        rowRect.Top + (rowRect.Height - checkSize) * 0.5f,
-                        checkSize,
-                        checkSize);
-                    MacGlyphPaths.DrawGlyph(canvas, MacIconGlyph.Check, checkRect, effPrimary, 1.85f);
+                    if (item.IsChecked)
+                    {
+                        const float checkSize = 11.5f;
+                        MacRect checkRect = new(
+                            cursorX,
+                            rowRect.Top + (rowRect.Height - checkSize) * 0.5f,
+                            checkSize,
+                            checkSize);
+                        MacGlyphPaths.DrawGlyph(canvas, MacIconGlyph.Check, checkRect, effPrimary, 1.85f);
+                    }
+                    cursorX += 16f;
                 }
-                cursorX += 16f;
-            }
 
-            // Icon column
-            if (anyIcon)
-            {
-                if (item.Icon != MacIconGlyph.None)
+                // Icon column
+                if (anyIcon)
                 {
-                    const float iconSize = 14f;
-                    MacRect iconRect = new(
-                        cursorX,
-                        rowRect.Top + (rowRect.Height - iconSize) * 0.5f,
-                        iconSize,
-                        iconSize);
-                    MacGlyphPaths.DrawGlyph(canvas, item.Icon, iconRect, effPrimary, 1.55f);
+                    if (item.Icon != MacIconGlyph.None)
+                    {
+                        const float iconSize = 14f;
+                        MacRect iconRect = new(
+                            cursorX,
+                            rowRect.Top + (rowRect.Height - iconSize) * 0.5f,
+                            iconSize,
+                            iconSize);
+                        MacGlyphPaths.DrawGlyph(canvas, item.Icon, iconRect, effPrimary, 1.55f);
+                    }
+                    cursorX += 21f;
                 }
-                cursorX += 21f;
-            }
 
-            float rightEdge = rowRect.Right - 9f;
+                float rightEdge = rowRect.Right - 9f;
 
-            // Submenu chevron column
-            if (anySubmenu)
-            {
-                if (item.HasSubItems)
+                // Submenu chevron column
+                if (anySubmenu)
                 {
-                    const float chevSize = 11f;
-                    MacRect chevRect = new(
-                        rightEdge - chevSize,
-                        rowRect.Top + (rowRect.Height - chevSize) * 0.5f,
-                        chevSize,
-                        chevSize);
-                    MacGlyphPaths.DrawGlyph(canvas, MacIconGlyph.ChevronRight, chevRect, highlighted ? effPrimary : effSecondary, 1.65f);
+                    if (item.HasSubItems)
+                    {
+                        const float chevSize = 11f;
+                        MacRect chevRect = new(
+                            rightEdge - chevSize,
+                            rowRect.Top + (rowRect.Height - chevSize) * 0.5f,
+                            chevSize,
+                            chevSize);
+                        MacGlyphPaths.DrawGlyph(canvas, MacIconGlyph.ChevronRight, chevRect, highlighted ? effPrimary : effSecondary, 1.65f);
+                    }
+                    rightEdge -= 16f;
                 }
-                rightEdge -= 16f;
-            }
 
-            // Trailing keyboard shortcut text
-            if (!string.IsNullOrWhiteSpace(item.ShortcutText))
-            {
-                MacTextStyle keyStyle = theme.Typography.GetStyle(
-                    MacTypographyRole.Callout,
-                    effSecondary,
-                    MacTextAlignment.End) with
+                // Trailing keyboard shortcut text
+                if (!string.IsNullOrWhiteSpace(item.ShortcutText))
                 {
-                    FontSize = 12f,
-                    Weight = MacFontWeight.Regular,
-                    VerticalAlignment = MacVerticalAlignment.Center,
-                    Trimming = MacTextTrimming.None
-                };
+                    MacTextStyle keyStyle = theme.Typography.GetStyle(
+                        MacTypographyRole.Callout,
+                        effSecondary,
+                        MacTextAlignment.End) with
+                    {
+                        FontSize = 12f,
+                        Weight = MacFontWeight.Regular,
+                        VerticalAlignment = MacVerticalAlignment.Center,
+                        Trimming = MacTextTrimming.None
+                    };
 
-                float keyW = Math.Min(
-                    Math.Max(0f, rightEdge - cursorX - 24f),
-                    MacTextMetrics.MeasureSingleLineWidth(item.ShortcutText!, keyStyle) + 4f);
+                    float keyW = Math.Min(
+                        Math.Max(0f, rightEdge - cursorX - 24f),
+                        MacTextMetrics.MeasureSingleLineWidth(item.ShortcutText!, keyStyle) + 4f);
 
-                if (keyW > 2f)
+                    if (keyW > 2f)
+                    {
+                        MacRect keyRect = new(rightEdge - keyW, rowRect.Top, keyW, rowRect.Height);
+                        canvas.DrawText(item.ShortcutText!, keyRect, keyStyle);
+                        rightEdge = keyRect.Left - 14f;
+                    }
+                }
+
+                // Primary title text
+                float titleAvailW = Math.Max(0f, rightEdge - cursorX);
+                if (titleAvailW > 1f && !string.IsNullOrEmpty(item.Title))
                 {
-                    MacRect keyRect = new(rightEdge - keyW, rowRect.Top, keyW, rowRect.Height);
-                    canvas.DrawText(item.ShortcutText!, keyRect, keyStyle);
-                    rightEdge = keyRect.Left - 14f;
+                    MacTextStyle titleStyle = theme.Typography.GetStyle(
+                        MacTypographyRole.Body,
+                        effPrimary,
+                        MacTextAlignment.Start) with
+                    {
+                        FontSize = 13f,
+                        Weight = highlighted ? MacFontWeight.Medium : MacFontWeight.Regular,
+                        VerticalAlignment = MacVerticalAlignment.Center,
+                        Trimming = MacTextTrimming.CharacterEllipsis
+                    };
+
+                    canvas.DrawText(item.Title, new MacRect(cursorX, rowRect.Top, titleAvailW, rowRect.Height), titleStyle);
                 }
             }
 
-            // Primary title text
-            float titleAvailW = Math.Max(0f, rightEdge - cursorX);
-            if (titleAvailW > 1f && !string.IsNullOrEmpty(item.Title))
-            {
-                MacTextStyle titleStyle = theme.Typography.GetStyle(
-                    MacTypographyRole.Body,
-                    effPrimary,
-                    MacTextAlignment.Start) with
-                {
-                    FontSize = 13f,
-                    Weight = highlighted ? MacFontWeight.Medium : MacFontWeight.Regular,
-                    VerticalAlignment = MacVerticalAlignment.Center,
-                    Trimming = MacTextTrimming.CharacterEllipsis
-                };
+            if (canScrollUp)
+                DrawScrollOverflowIndicator(canvas, inner, theme, glass, isTop: true);
 
-                canvas.DrawText(item.Title, new MacRect(cursorX, rowRect.Top, titleAvailW, rowRect.Height), titleStyle);
-            }
+            if (canScrollDown)
+                DrawScrollOverflowIndicator(canvas, inner, theme, glass, isTop: false);
         }
+        finally
+        {
+            if (isScrollable)
+                canvas.Restore();
+        }
+    }
+
+    private void DrawScrollOverflowIndicator(
+        IMacCanvas canvas,
+        MacRect inner,
+        MacTheme theme,
+        MacBackdropBlurStyle glass,
+        bool isTop)
+    {
+        float bandH = Math.Min(ScrollIndicatorHeight, inner.Height * 0.35f);
+        if (bandH < 6f)
+            return;
+
+        MacRect bandRect = isTop
+            ? new MacRect(inner.Left, inner.Top, inner.Width, bandH)
+            : new MacRect(inner.Left, inner.Bottom - bandH, inner.Width, bandH);
+
+        byte edgeAlpha = (byte)Math.Min(245, Math.Max((int)glass.TintColor.A, theme.IsDark ? 215 : 225));
+        MacColor solidEdge = ApplyElementOpacity(glass.TintColor.WithAlpha(edgeAlpha));
+        MacColor clearEdge = solidEdge.WithAlpha(0);
+        MacLinearGradientBrush fadeBrush = isTop
+            ? MacLinearGradientBrush.Vertical(solidEdge, clearEdge)
+            : MacLinearGradientBrush.Vertical(clearEdge, solidEdge);
+
+        canvas.DrawRect(bandRect, fadeBrush);
+
+        float chevSize = Math.Min(10f, bandH - 2f);
+        MacRect chevRect = new(
+            bandRect.CenterX - chevSize * 0.5f,
+            bandRect.CenterY - chevSize * 0.5f,
+            chevSize,
+            chevSize);
+
+        MacColor chevColor = ApplyElementOpacity(theme.SecondaryLabelColor);
+        MacGlyphPaths.DrawGlyph(
+            canvas,
+            isTop ? MacIconGlyph.ChevronUp : MacIconGlyph.ChevronDown,
+            chevRect,
+            chevColor,
+            1.6f);
     }
 }

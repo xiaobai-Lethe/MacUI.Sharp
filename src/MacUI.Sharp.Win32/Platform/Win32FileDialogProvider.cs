@@ -27,6 +27,8 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
     private const uint FosPathMustExist = 0x00000800;
     private const uint SigdnFileSysPath = 0x80058000;
     private const uint MwmoInputAvailable = 0x0004;
+    private const uint WaitFailed = 0xFFFFFFFF;
+    private const uint FallbackPumpTimeoutMs = 15;
 
     private static readonly Guid ClsidFileOpenDialog = new("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7");
     private static readonly Guid IidFileOpenDialog = new("d57c7288-d4ad-4768-be02-9d969532d960");
@@ -77,6 +79,14 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
     private static extern uint MsgWaitForMultipleObjectsEx(
         uint nCount,
         ref IntPtr pHandles,
+        uint dwMilliseconds,
+        uint dwWakeMask,
+        uint dwFlags);
+
+    [DllImport(Win32Native.User32, EntryPoint = "MsgWaitForMultipleObjectsEx", SetLastError = true)]
+    private static extern uint MsgWaitForMultipleObjectsExNoHandles(
+        uint nCount,
+        IntPtr pHandles,
         uint dwMilliseconds,
         uint dwWakeMask,
         uint dwFlags);
@@ -434,6 +444,7 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
         bool sawQuitMessage = false;
         int quitExitCode = 0;
 
+        using var doneSignal = new ManualResetEventSlim(false);
         try
         {
             var staThread = new Thread(() =>
@@ -448,6 +459,15 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
                 }
                 finally
                 {
+                    try
+                    {
+                        doneSignal.Set();
+                    }
+                    catch
+                    {
+                        // Ignore managed completion signal errors during shutdown.
+                    }
+
                     if (doneEvent != IntPtr.Zero)
                     {
                         try
@@ -475,6 +495,7 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
 
             staThread.Start();
 
+            bool completedViaKernelEvent = false;
             if (doneEvent != IntPtr.Zero)
             {
                 // Pump Win32 messages via MsgWaitForMultipleObjectsEx (with MWMO_INPUTAVAILABLE)
@@ -490,28 +511,49 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
                         MwmoInputAvailable);
 
                     if (waitResult == Win32Native.WAIT_OBJECT_0)
+                    {
+                        completedViaKernelEvent = true;
                         break;
+                    }
 
                     if (waitResult == Win32Native.WAIT_OBJECT_0 + 1)
                     {
-                        while (Win32Native.PeekMessageW(out Win32Native.MSG msg, IntPtr.Zero, 0, 0, Win32Native.PM_REMOVE))
-                        {
-                            if (msg.message == Win32Native.WM_QUIT)
-                            {
-                                sawQuitMessage = true;
-                                quitExitCode = unchecked((int)msg.wParam.ToInt64());
-                                continue;
-                            }
-
-                            Win32Native.TranslateMessage(ref msg);
-                            Win32Native.DispatchMessageW(ref msg);
-                        }
-
+                        PumpPendingMessages(ref sawQuitMessage, ref quitExitCode);
                         continue;
                     }
 
-                    // WAIT_FAILED or unexpected wait status: fall back to joining the STA thread.
+                    // WAIT_FAILED or unexpected wait status: fall through to bounded-timeout pump
+                    // instead of blocking directly on staThread.Join() while validOwner needs pumping.
                     break;
+                }
+            }
+
+            if (!completedViaKernelEvent)
+            {
+                // Fallback when CreateEventW returned IntPtr.Zero (or kernel-handle wait failed):
+                // keep pumping Win32 messages with a short timeout until ManualResetEventSlim signals
+                // completion so IFileOpenDialog::Show(validOwner) can never deadlock against staThread.Join().
+                while (!doneSignal.IsSet)
+                {
+                    PumpPendingMessages(ref sawQuitMessage, ref quitExitCode);
+                    if (doneSignal.IsSet)
+                        break;
+
+                    uint waitResult = MsgWaitForMultipleObjectsExNoHandles(
+                        0,
+                        IntPtr.Zero,
+                        FallbackPumpTimeoutMs,
+                        Win32Native.QS_ALLINPUT,
+                        MwmoInputAvailable);
+
+                    if (waitResult == Win32Native.WAIT_OBJECT_0)
+                    {
+                        PumpPendingMessages(ref sawQuitMessage, ref quitExitCode);
+                    }
+                    else if (waitResult == WaitFailed)
+                    {
+                        doneSignal.Wait((int)FallbackPumpTimeoutMs);
+                    }
                 }
             }
 
@@ -556,6 +598,22 @@ public sealed class Win32FileDialogProvider : IMacFileDialogProvider
                     // Ignore quit repost errors.
                 }
             }
+        }
+    }
+
+    private static void PumpPendingMessages(ref bool sawQuitMessage, ref int quitExitCode)
+    {
+        while (Win32Native.PeekMessageW(out Win32Native.MSG msg, IntPtr.Zero, 0, 0, Win32Native.PM_REMOVE))
+        {
+            if (msg.message == Win32Native.WM_QUIT)
+            {
+                sawQuitMessage = true;
+                quitExitCode = unchecked((int)msg.wParam.ToInt64());
+                continue;
+            }
+
+            Win32Native.TranslateMessage(ref msg);
+            Win32Native.DispatchMessageW(ref msg);
         }
     }
 

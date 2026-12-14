@@ -20,9 +20,19 @@
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="SkiaSharp.HarfBuzz" />
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
     <PackageReference Include="HarfBuzzSharp.NativeAssets.Win32" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != 'net48'">
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
     <PackageReference Include="HarfBuzzSharp.NativeAssets.Linux" />
   </ItemGroup>
+
+  <ItemGroup>
+    <None Include="buildTransitive/net48/MacUI.Sharp.Skia.props" Pack="true" PackagePath="build/net48/MacUI.Sharp.Skia.props" />
+    <None Include="buildTransitive/net48/MacUI.Sharp.Skia.props" Pack="true" PackagePath="buildTransitive/net48/MacUI.Sharp.Skia.props" />
+  </ItemGroup>
+
+  <Import Project="buildTransitive/net48/MacUI.Sharp.Skia.props" Condition="'$(TargetFramework)' == 'net48' AND Exists('buildTransitive/net48/MacUI.Sharp.Skia.props')" />
 
 </Project>

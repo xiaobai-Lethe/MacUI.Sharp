@@ -260,20 +260,41 @@ public sealed class SquirclePathCache : IDisposable
         }
 
         QuantizeKey(width, height, radius, smoothing, out SquircleCacheKey key, out QuantizedGeometry geom);
-        CacheEntry entry = AcquireOrCreateEntry(key, geom);
 
-        try
+        // Clone the cached path under _sync (O(1) copy-on-write SkPathRef share in Skia) and invoke
+        // the caller delegate outside _sync so callbacks can never deadlock the cache lock or race
+        // on Skia's internal per-SKPath lazy state.
+        SKPath? snapshot = null;
+        lock (_sync)
         {
-            // Monitor lock is re-entrant on the same thread and protects Skia's internal
-            // lazy path metadata against concurrent reads from multiple threads.
-            lock (_sync)
+            ThrowIfDisposedLocked();
+            if (_entries.TryGetValue(key, out LinkedListNode<CacheEntry>? existingNode))
             {
-                action(entry.Path);
+                PromoteToMostRecentLocked(existingNode);
+                Interlocked.Increment(ref _cacheHits);
+                snapshot = new SKPath(existingNode.Value.Path);
             }
         }
-        finally
+
+        if (snapshot is null)
         {
-            ReleaseLease(entry);
+            CacheEntry entry = BuildAndInsertEntry(key, geom, acquireLease: true);
+            try
+            {
+                lock (_sync)
+                {
+                    snapshot = new SKPath(entry.Path);
+                }
+            }
+            finally
+            {
+                ReleaseLease(entry);
+            }
+        }
+
+        using (snapshot)
+        {
+            action(snapshot);
         }
     }
 
@@ -424,8 +445,16 @@ public sealed class SquirclePathCache : IDisposable
         float smoothing = SquirclePathBuilder.DefaultSmoothing)
     {
         var copy = new SKPath();
-        CopyTranslatedTo(rect, radius, copy, smoothing);
-        return copy;
+        try
+        {
+            CopyTranslatedTo(rect, radius, copy, smoothing);
+            return copy;
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -509,23 +538,6 @@ public sealed class SquirclePathCache : IDisposable
         DisposePaths(toDispose);
     }
 
-    private CacheEntry AcquireOrCreateEntry(SquircleCacheKey key, QuantizedGeometry geom)
-    {
-        lock (_sync)
-        {
-            ThrowIfDisposedLocked();
-            if (_entries.TryGetValue(key, out LinkedListNode<CacheEntry>? existingNode))
-            {
-                PromoteToMostRecentLocked(existingNode);
-                existingNode.Value.ActiveLeases++;
-                Interlocked.Increment(ref _cacheHits);
-                return existingNode.Value;
-            }
-        }
-
-        return BuildAndInsertEntry(key, geom, acquireLease: true);
-    }
-
     private CacheEntry BuildAndInsertEntry(SquircleCacheKey key, QuantizedGeometry geom, bool acquireLease)
     {
         Interlocked.Increment(ref _cacheMisses);
@@ -535,6 +547,7 @@ public sealed class SquirclePathCache : IDisposable
             SKRect.Create(0f, 0f, geom.Width, geom.Height),
             new MacCornerRadius(geom.TopLeft, geom.TopRight, geom.BottomRight, geom.BottomLeft),
             geom.Smoothing);
+        _ = builtPath.Bounds;
 
         List<SKPath>? evictedPaths = null;
         SKPath? duplicateToDispose = null;
@@ -2869,19 +2882,40 @@ public sealed class SkiaFontCache : IDisposable
     /// Temporarily suppresses LCD RGB subpixel text edging on the current thread so transparent
     /// offscreen snapshots render crisp grayscale glyphs with zero ClearType rainbow fringing.
     /// </summary>
-    public static LcdSuppressionScope SuppressLcdSubpixel() => new();
+    public static LcdSuppressionScope SuppressLcdSubpixel() => new LcdSuppressionScope();
 
-    public readonly struct LcdSuppressionScope : IDisposable
+    /// <summary>
+    /// Scoped guard that restores the previous thread-local LCD subpixel suppression state when disposed.
+    /// </summary>
+    public struct LcdSuppressionScope : IDisposable
     {
+        private bool _active;
+
+        /// <summary>
+        /// Enters a new LCD subpixel suppression scope on the current thread.
+        /// </summary>
         public LcdSuppressionScope()
         {
+            _active = true;
             _suppressLcdDepth++;
         }
 
+        /// <summary>
+        /// Exits this LCD subpixel suppression scope once; subsequent calls or disposal of a
+        /// default-initialized instance are safe no-ops.
+        /// </summary>
         public void Dispose()
         {
+            if (!_active)
+            {
+                return;
+            }
+
+            _active = false;
             if (_suppressLcdDepth > 0)
+            {
                 _suppressLcdDepth--;
+            }
         }
     }
 

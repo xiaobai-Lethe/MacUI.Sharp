@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Skia;
 using SkiaSharp;
@@ -62,8 +63,10 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
     private bool? _appliedVsyncEnabled;
     private int _pendingIdlePurge;
     private SkiaMacCanvas? _activeCanvas;
-    private bool _needsSurfaceReset;
-    private bool _disposed;
+    private volatile bool _needsSurfaceReset;
+    private int _disposeRequested;
+    private int _teardownCompleted;
+    private volatile bool _disposed;
 
     private X11GlxEglPresenter(
         RenderBackendType backendType,
@@ -483,7 +486,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
 
     public IMacCanvas? BeginFrame(int pixelWidth, int pixelHeight, float dpiScale)
     {
-        if (_disposed || NeedsSurfaceReset)
+        if (_disposed || NeedsSurfaceReset || Environment.CurrentManagedThreadId != _ownerThreadId)
             return null;
 
         int safeW = Math.Max(1, pixelWidth);
@@ -532,7 +535,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
 
     public void EndFrame()
     {
-        if (_disposed)
+        if (_disposed || Environment.CurrentManagedThreadId != _ownerThreadId)
             return;
 
         if (_activeCanvas != null)
@@ -670,35 +673,108 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
 
     public void Dispose()
     {
-        if (_disposed)
+        bool firstDispose = Interlocked.Exchange(ref _disposeRequested, 1) == 0;
+        if (firstDispose)
+            _disposed = true;
+
+        if (Environment.CurrentManagedThreadId == _ownerThreadId)
+        {
+            FinalizeDisposeOnOwnerThread();
+            return;
+        }
+
+        if (!firstDispose)
             return;
 
-        _disposed = true;
+        // Never call MakeCurrent / DestroyContext / DestroySurface from off _ownerThreadId.
+        if (TryPostToUiThread(FinalizeDisposeOnOwnerThread))
+            return;
+
+        _needsSurfaceReset = true;
+        if (Interlocked.Exchange(ref _teardownCompleted, 1) == 0)
+        {
+            _activeCanvas = null;
+            try { _surfaceHost.AbandonGpuContext(); } catch { }
+            try { _surfaceHost.Dispose(); } catch { }
+            try { _glInterface.Dispose(); } catch { }
+        }
+    }
+
+    private void FinalizeDisposeOnOwnerThread()
+    {
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+            return;
+
+        if (Interlocked.Exchange(ref _teardownCompleted, 1) != 0)
+            return;
+
         _activeCanvas = null;
 
         bool isCurrent = !_needsSurfaceReset && MakeCurrent();
         if (!isCurrent)
-            _surfaceHost.AbandonGpuContext();
+        {
+            try { _surfaceHost.AbandonGpuContext(); } catch { }
+        }
 
-        _surfaceHost.Dispose();
-        _glInterface.Dispose();
+        try { _surfaceHost.Dispose(); } catch { }
+        try { _glInterface.Dispose(); } catch { }
 
         if (_backendType == RenderBackendType.Egl)
         {
             if (isCurrent)
-                X11Native.eglMakeCurrent(_eglDisplay, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            {
+                try { X11Native.eglMakeCurrent(_eglDisplay, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); } catch { }
+            }
             if (_eglContext != IntPtr.Zero)
-                X11Native.eglDestroyContext(_eglDisplay, _eglContext);
+            {
+                try { X11Native.eglDestroyContext(_eglDisplay, _eglContext); } catch { }
+            }
             if (_eglSurface != IntPtr.Zero)
-                X11Native.eglDestroySurface(_eglDisplay, _eglSurface);
+            {
+                try { X11Native.eglDestroySurface(_eglDisplay, _eglSurface); } catch { }
+            }
             ReleaseEglDisplay(_x11Display);
         }
         else if (_glxContext != IntPtr.Zero)
         {
             if (isCurrent)
-                X11Native.glXMakeCurrent(_x11Display, IntPtr.Zero, IntPtr.Zero);
-            X11Native.glXDestroyContext(_x11Display, _glxContext);
+            {
+                try { X11Native.glXMakeCurrent(_x11Display, IntPtr.Zero, IntPtr.Zero); } catch { }
+            }
+            try { X11Native.glXDestroyContext(_x11Display, _glxContext); } catch { }
         }
+    }
+
+    private static bool TryPostToUiThread(Action action)
+    {
+        if (MacDispatcher.IsBound)
+        {
+            try
+            {
+                MacDispatcher.Post(action);
+                return true;
+            }
+            catch
+            {
+                // Fall through to active Linux host.
+            }
+        }
+
+        LinuxPlatformHost? activeHost = LinuxPlatformHost.ActiveHost;
+        if (activeHost != null)
+        {
+            try
+            {
+                activeHost.PostToUiThread(action);
+                return true;
+            }
+            catch
+            {
+                // No active host queue available.
+            }
+        }
+
+        return false;
     }
 
     private void CheckEglContextLoss(bool treatUnknownErrorAsLost = false)
@@ -785,6 +861,9 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
 
     private bool MakeCurrent()
     {
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+            return false;
+
         return _backendType == RenderBackendType.Egl
             ? X11Native.eglMakeCurrent(_eglDisplay, _eglSurface, _eglSurface, _eglContext) != 0
             : X11Native.glXMakeCurrent(_x11Display, _x11Window, _glxContext);
@@ -902,7 +981,7 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
         out IntPtr selectedConfig)
     {
         selectedConfig = IntPtr.Zero;
-        IntPtr[] configs = new IntPtr[64];
+        IntPtr[] configs = new IntPtr[256];
         if (X11Native.eglChooseConfig(eglDisplay, attribs, configs, configs.Length, out int numConfig) == 0 ||
             numConfig <= 0)
         {
@@ -924,6 +1003,9 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapa
                     return true;
                 }
             }
+
+            // Do not fall back to a mismatched visual (causes EGL_BAD_MATCH or black alpha on 32-bit ARGB windows).
+            return false;
         }
 
         selectedConfig = configs[0];

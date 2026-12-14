@@ -463,8 +463,8 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         if (!string.IsNullOrWhiteSpace(options.Title))
             args.Add("--title=" + SanitizeArgValue(options.Title!));
 
-        if (options.OwnerHandle != IntPtr.Zero)
-            args.Add("--attach=" + FormatOwnerHandle(options.OwnerHandle));
+        // Do NOT pass --attach=<XID> to Zenity: Zenity 4.0+ (Ubuntu 24.04 / Fedora 40+)
+        // removed --attach and exits immediately with an unknown-option error if supplied.
 
         if (options.AllowMultiple)
         {
@@ -512,8 +512,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         if (!string.IsNullOrWhiteSpace(options.Title))
             args.Add("--title=" + SanitizeArgValue(options.Title!));
 
-        if (options.OwnerHandle != IntPtr.Zero)
-            args.Add("--attach=" + FormatOwnerHandle(options.OwnerHandle));
+        // Do NOT pass --attach=<XID> to Zenity (removed in Zenity 4.0+).
 
         string? saveTarget = BuildInitialSavePath(options.InitialDirectory, options.SuggestedFileName, options.DefaultExtension);
         if (!string.IsNullOrEmpty(saveTarget))
@@ -540,8 +539,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         if (!string.IsNullOrWhiteSpace(options.Title))
             args.Add("--title=" + SanitizeArgValue(options.Title!));
 
-        if (options.OwnerHandle != IntPtr.Zero)
-            args.Add("--attach=" + FormatOwnerHandle(options.OwnerHandle));
+        // Do NOT pass --attach=<XID> to Zenity (removed in Zenity 4.0+).
 
         string? initialDir = NormalizeDirectoryForZenity(options.InitialDirectory);
         if (!string.IsNullOrEmpty(initialDir))
@@ -565,7 +563,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             args.Add(SanitizeArgValue(options.Title!));
         }
 
-        if (options.OwnerHandle != IntPtr.Zero)
+        if (options.OwnerHandle != IntPtr.Zero && !LinuxPlatformHost.IsKnownWaylandWindowHandle(options.OwnerHandle))
         {
             args.Add("--attach");
             args.Add(FormatOwnerHandle(options.OwnerHandle));
@@ -606,7 +604,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             args.Add(SanitizeArgValue(options.Title!));
         }
 
-        if (options.OwnerHandle != IntPtr.Zero)
+        if (options.OwnerHandle != IntPtr.Zero && !LinuxPlatformHost.IsKnownWaylandWindowHandle(options.OwnerHandle))
         {
             args.Add("--attach");
             args.Add(FormatOwnerHandle(options.OwnerHandle));
@@ -639,7 +637,7 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
             args.Add(SanitizeArgValue(options.Title!));
         }
 
-        if (options.OwnerHandle != IntPtr.Zero)
+        if (options.OwnerHandle != IntPtr.Zero && !LinuxPlatformHost.IsKnownWaylandWindowHandle(options.OwnerHandle))
         {
             args.Add("--attach");
             args.Add(FormatOwnerHandle(options.OwnerHandle));
@@ -1052,20 +1050,59 @@ public sealed class LinuxFileDialogProvider : IMacFileDialogProvider
         return pathEnd > pathStart ? text.Substring(pathStart, pathEnd - pathStart) : null;
     }
 
-    private static string FormatXdgPortalParentWindow(IntPtr ownerHandle)
+    internal static string FormatXdgPortalParentWindow(IntPtr ownerHandle)
     {
         if (ownerHandle == IntPtr.Zero)
             return string.Empty;
 
-        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY")))
+        bool isKnownWayland = LinuxPlatformHost.IsKnownWaylandWindowHandle(ownerHandle);
+        bool isKnownX11 = !isKnownWayland && LinuxPlatformHost.IsKnownX11WindowHandle(ownerHandle);
+        bool activeHostIsWayland = LinuxPlatformHost.ActiveHost?.IsWaylandActive == true;
+
+        return FormatXdgPortalParentWindow(
+            ownerHandle,
+            isKnownX11Window: isKnownX11,
+            isKnownWaylandWindow: isKnownWayland || (!isKnownX11 && activeHostIsWayland),
+            displayEnv: Environment.GetEnvironmentVariable("DISPLAY"),
+            waylandDisplayEnv: Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"),
+            xdgSessionTypeEnv: Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"));
+    }
+
+    internal static string FormatXdgPortalParentWindow(
+        IntPtr ownerHandle,
+        bool isKnownX11Window,
+        bool isKnownWaylandWindow,
+        string? displayEnv,
+        string? waylandDisplayEnv,
+        string? xdgSessionTypeEnv)
+    {
+        if (ownerHandle == IntPtr.Zero || isKnownWaylandWindow)
+            return string.Empty;
+
+        if (string.IsNullOrWhiteSpace(displayEnv))
+            return string.Empty;
+
+        // X11 Window XIDs are strictly 32-bit unsigned CARD32 values; a 64-bit native pointer
+        // (such as a Wayland wl_surface*) can never be a genuine X11 Window XID.
+        ulong rawHandle = IntPtr.Size == 4
+            ? unchecked((uint)ownerHandle.ToInt32())
+            : unchecked((ulong)ownerHandle.ToInt64());
+        if (rawHandle == 0UL || rawHandle > uint.MaxValue)
+            return string.Empty;
+
+        // Never format an unverified handle as "x11:<hex>" when running inside a Wayland session
+        // (even if DISPLAY is set for XWayland), because a Wayland wl_surface* would be rejected
+        // or misparented. Native Wayland parenting requires xdg_foreign_v2 ("wayland:<handle>") in V0.7.
+        if (!isKnownX11Window)
         {
-            string hex = IntPtr.Size == 4
-                ? unchecked((uint)ownerHandle.ToInt32()).ToString("x", CultureInfo.InvariantCulture)
-                : unchecked((ulong)ownerHandle.ToInt64()).ToString("x", CultureInfo.InvariantCulture);
-            return "x11:" + hex;
+            bool isWaylandSession =
+                !string.IsNullOrWhiteSpace(waylandDisplayEnv) ||
+                string.Equals(xdgSessionTypeEnv?.Trim(), "wayland", StringComparison.OrdinalIgnoreCase);
+            if (isWaylandSession)
+                return string.Empty;
         }
 
-        return string.Empty;
+        return "x11:" + ((uint)rawHandle).ToString("x", CultureInfo.InvariantCulture);
     }
 
     private static string EscapeGVariantSingleQuoted(string value)

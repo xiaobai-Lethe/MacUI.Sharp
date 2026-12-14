@@ -342,18 +342,34 @@ internal static class Win32OleDragDrop
         }
     }
 
+    private const int MaxCfHtmlHeaderScanBytes = 1024;
+
     internal static string ExtractCfHtmlFragment(byte[] utf8Bytes, int length)
     {
-        string full = Encoding.UTF8.GetString(utf8Bytes, 0, length);
-        if (TryParseCfHtmlOffset(full, "StartFragment:", out int startFrag) &&
-            TryParseCfHtmlOffset(full, "EndFragment:", out int endFrag) &&
-            startFrag >= 0 &&
-            endFrag > startFrag &&
-            endFrag <= length)
+        if (utf8Bytes == null || utf8Bytes.Length == 0 || length <= 0)
+            return string.Empty;
+
+        int safeLength = Math.Min(utf8Bytes.Length, length);
+        int headerScanLimit = Math.Min(safeLength, MaxCfHtmlHeaderScanBytes);
+        int firstTagIndex = Array.IndexOf(utf8Bytes, (byte)'<', 0, headerScanLimit);
+        int headerByteLen = firstTagIndex >= 0 ? firstTagIndex : headerScanLimit;
+
+        if (headerByteLen > 0)
         {
-            return Encoding.UTF8.GetString(utf8Bytes, startFrag, endFrag - startFrag);
+            string headerRegion = Encoding.UTF8.GetString(utf8Bytes, 0, headerByteLen);
+            if (TryParseCfHtmlOffset(headerRegion, "StartFragment:", out int startFrag) &&
+                TryParseCfHtmlOffset(headerRegion, "EndFragment:", out int endFrag) &&
+                startFrag >= 0 &&
+                endFrag >= startFrag &&
+                endFrag <= safeLength)
+            {
+                return endFrag == startFrag
+                    ? string.Empty
+                    : Encoding.UTF8.GetString(utf8Bytes, startFrag, endFrag - startFrag);
+            }
         }
 
+        string full = Encoding.UTF8.GetString(utf8Bytes, 0, safeLength);
         const string startMarker = "<!--StartFragment-->";
         const string endMarker = "<!--EndFragment-->";
         int startIdx = full.IndexOf(startMarker, StringComparison.OrdinalIgnoreCase);
@@ -361,36 +377,84 @@ internal static class Win32OleDragDrop
         {
             int contentStart = startIdx + startMarker.Length;
             int endIdx = full.IndexOf(endMarker, contentStart, StringComparison.OrdinalIgnoreCase);
-            if (endIdx > contentStart)
+            if (endIdx >= contentStart)
                 return full.Substring(contentStart, endIdx - contentStart);
         }
 
         return full;
     }
 
-    private static bool TryParseCfHtmlOffset(string header, string key, out int offset)
+    private static bool TryParseCfHtmlOffset(string headerRegion, string key, out int offset)
     {
         offset = -1;
-        int idx = header.IndexOf(key, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0)
+        if (string.IsNullOrEmpty(headerRegion))
             return false;
 
-        int pos = idx + key.Length;
-        while (pos < header.Length && (header[pos] == ' ' || header[pos] == '\t'))
-            pos++;
+        int lineStart = 0;
+        int headerLen = headerRegion.Length;
+        while (lineStart < headerLen)
+        {
+            int lineEnd = headerRegion.IndexOf('\n', lineStart);
+            if (lineEnd < 0)
+                lineEnd = headerLen;
 
-        int start = pos;
-        while (pos < header.Length && header[pos] >= '0' && header[pos] <= '9')
-            pos++;
+            int segStart = lineStart;
+            int segEnd = lineEnd;
+            lineStart = lineEnd + 1;
 
-        if (pos <= start)
-            return false;
+            while (segStart < segEnd &&
+                   (headerRegion[segStart] == ' ' ||
+                    headerRegion[segStart] == '\t' ||
+                    headerRegion[segStart] == '\r' ||
+                    headerRegion[segStart] == '\uFEFF'))
+            {
+                segStart++;
+            }
 
-        return int.TryParse(
-            header.Substring(start, pos - start),
-            NumberStyles.Integer,
-            CultureInfo.InvariantCulture,
-            out offset);
+            while (segEnd > segStart &&
+                   (headerRegion[segEnd - 1] == ' ' ||
+                    headerRegion[segEnd - 1] == '\t' ||
+                    headerRegion[segEnd - 1] == '\r'))
+            {
+                segEnd--;
+            }
+
+            int segLen = segEnd - segStart;
+            if (segLen <= 0)
+                continue;
+
+            // Stop immediately upon encountering HTML markup.
+            if (headerRegion[segStart] == '<')
+                break;
+
+            if (segLen >= key.Length &&
+                string.Compare(headerRegion, segStart, key, 0, key.Length, StringComparison.OrdinalIgnoreCase) == 0)
+            {
+                int pos = segStart + key.Length;
+                while (pos < segEnd && (headerRegion[pos] == ' ' || headerRegion[pos] == '\t'))
+                    pos++;
+
+                int numStart = pos;
+                while (pos < segEnd && headerRegion[pos] >= '0' && headerRegion[pos] <= '9')
+                    pos++;
+
+                if (pos > numStart &&
+                    int.TryParse(
+                        headerRegion.Substring(numStart, pos - numStart),
+                        NumberStyles.Integer,
+                        CultureInfo.InvariantCulture,
+                        out int parsed) &&
+                    parsed >= 0)
+                {
+                    offset = parsed;
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+        return false;
     }
 
     internal static byte[] BuildCfHtmlPayload(string htmlFragment)
@@ -992,30 +1056,61 @@ internal sealed class Win32OleDropTarget : Win32ManualComObject, IDisposable
 /// </summary>
 internal sealed class Win32OleDropSource : Win32ManualComObject
 {
+    private const uint OleMouseButtonsMask =
+        Win32Native.MK_LBUTTON | Win32Native.MK_RBUTTON | Win32Native.MK_MBUTTON;
+
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int QueryContinueDragDelegate(IntPtr self, int fEscapePressed, uint grfKeyState);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GiveFeedbackDelegate(IntPtr self, uint dwEffect);
 
-    internal Win32OleDropSource()
+    private uint _initialDragButton;
+
+    internal Win32OleDropSource(uint initialDragButton = 0u)
         : base(Win32OleDragDrop.IidDropSource)
     {
+        _initialDragButton = initialDragButton & OleMouseButtonsMask;
         InitializeVtable(
             BindSlot<QueryContinueDragDelegate>(QueryContinueDragImpl),
             BindSlot<GiveFeedbackDelegate>(GiveFeedbackImpl));
     }
 
-    private int QueryContinueDragImpl(IntPtr self, int fEscapePressed, uint grfKeyState)
+    internal int QueryContinueDrag(int fEscapePressed, uint grfKeyState)
     {
         if (fEscapePressed != 0)
             return Win32Native.DRAGDROP_S_CANCEL;
 
-        if ((grfKeyState & (Win32Native.MK_LBUTTON | Win32Native.MK_RBUTTON)) == 0)
+        uint pressedButtons = grfKeyState & OleMouseButtonsMask;
+
+        // Pressing multiple mouse buttons simultaneously (e.g. right-click during a left-button drag)
+        // cancels the OLE drag operation per IDropSource::QueryContinueDrag specification.
+        if ((pressedButtons & (pressedButtons - 1u)) != 0u)
+            return Win32Native.DRAGDROP_S_CANCEL;
+
+        if (_initialDragButton == 0u)
+        {
+            if (pressedButtons == 0u)
+                return Win32Native.DRAGDROP_S_DROP;
+
+            // Latch whichever single button initiated the drag (left, right, or middle) so
+            // middle/right drags continue cleanly instead of dropping on tick 1.
+            _initialDragButton = pressedButtons;
+            return Win32Native.S_OK;
+        }
+
+        // Any unexpected mouse button pressed during the drag cancels per OLE specification.
+        if ((pressedButtons & ~_initialDragButton) != 0u)
+            return Win32Native.DRAGDROP_S_CANCEL;
+
+        if ((pressedButtons & _initialDragButton) == 0u)
             return Win32Native.DRAGDROP_S_DROP;
 
         return Win32Native.S_OK;
     }
+
+    private int QueryContinueDragImpl(IntPtr self, int fEscapePressed, uint grfKeyState) =>
+        QueryContinueDrag(fEscapePressed, grfKeyState);
 
     private int GiveFeedbackImpl(IntPtr self, uint dwEffect) =>
         Win32Native.DRAGDROP_S_USEDEFAULTCURSORS;

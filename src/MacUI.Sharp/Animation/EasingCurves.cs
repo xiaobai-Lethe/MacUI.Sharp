@@ -87,11 +87,14 @@ public static class EasingCurves
             case MacEasingType.AntdResilience:
             {
                 // y = -10/6 * x * (x - 1.6) => 10x^2 - 16x + 6y = 0
-                double discriminant = 256.0 - 240.0 * v;
-                if (discriminant < 0.0)
+                // Rising branch reaches its apex at x = 0.8 (y = 16/15 ≈ 1.0667).
+                if (v <= 0.0)
                     return 0.0;
+                double discriminant = 256.0 - 240.0 * v;
+                if (discriminant <= 0.0)
+                    return 0.8;
                 double root = (16.0 - Math.Sqrt(discriminant)) / 20.0;
-                return MathHelper.Clamp(root, 0.0, 1.0);
+                return MathHelper.Clamp(root, 0.0, 0.8);
             }
 
             default:

@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <!--
+    MacUI.Sharp targets Windows (Win32) and Linux (X11/Wayland) only — never macOS.
+    On .NET Framework 4.8 (Windows-only), SkiaSharp and HarfBuzzSharp transitively pull in
+    SkiaSharp.NativeAssets.macOS and HarfBuzzSharp.NativeAssets.macOS, copying ~17 MB of
+    unusable macOS .dylib binaries into every net48 build and publish output.
+    Exclude those macOS .dylib assets by default on net48 unless explicitly re-enabled.
+  -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48' OR '$(TargetFrameworkIdentifier)' == '.NETFramework'">
+    <ShouldIncludeNativeSkiaSharpMacOS Condition="'$(ShouldIncludeNativeSkiaSharpMacOS)' == ''">false</ShouldIncludeNativeSkiaSharpMacOS>
+    <ShouldIncludeNativeHarfBuzzSharpMacOS Condition="'$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == ''">false</ShouldIncludeNativeHarfBuzzSharpMacOS>
+  </PropertyGroup>
+
+  <Target Name="_MacUISkiaExcludeMacOsDylibsBeforeAssignTargetPathsOnNet48"
+          BeforeTargets="AssignTargetPaths"
+          Condition="('$(TargetFramework)' == 'net48' OR '$(TargetFrameworkIdentifier)' == '.NETFramework') AND ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' OR '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false')">
+
+    <ItemGroup Condition="'@(None)' != ''">
+      <_MacUISkiaDylibNone Include="@(None)"
+                           Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(None.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(None.Filename)%(None.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(None.Filename)%(None.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <None Remove="@(_MacUISkiaDylibNone)" Condition="'@(_MacUISkiaDylibNone)' != ''" />
+      <_MacUISkiaDylibNone Remove="@(_MacUISkiaDylibNone)" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(Content)' != ''">
+      <_MacUISkiaDylibContent Include="@(Content)"
+                              Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(Content.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(Content.Filename)%(Content.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(Content.Filename)%(Content.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <Content Remove="@(_MacUISkiaDylibContent)" Condition="'@(_MacUISkiaDylibContent)' != ''" />
+      <_MacUISkiaDylibContent Remove="@(_MacUISkiaDylibContent)" />
+    </ItemGroup>
+
+  </Target>
+
+  <Target Name="_MacUISkiaExcludeMacOsDylibsOnNet48"
+          AfterTargets="AssignTargetPaths"
+          BeforeTargets="GetCopyToOutputDirectoryItems;_GetCopyToOutputDirectoryItemsFromThisProject;GetCopyToPublishDirectoryItems"
+          Condition="('$(TargetFramework)' == 'net48' OR '$(TargetFrameworkIdentifier)' == '.NETFramework') AND ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' OR '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false')">
+
+    <ItemGroup Condition="'@(None)' != ''">
+      <_MacUISkiaPostDylibNone Include="@(None)"
+                               Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(None.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(None.Filename)%(None.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(None.Filename)%(None.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <None Remove="@(_MacUISkiaPostDylibNone)" Condition="'@(_MacUISkiaPostDylibNone)' != ''" />
+      <_MacUISkiaPostDylibNone Remove="@(_MacUISkiaPostDylibNone)" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(Content)' != ''">
+      <_MacUISkiaPostDylibContent Include="@(Content)"
+                                  Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(Content.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(Content.Filename)%(Content.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(Content.Filename)%(Content.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <Content Remove="@(_MacUISkiaPostDylibContent)" Condition="'@(_MacUISkiaPostDylibContent)' != ''" />
+      <_MacUISkiaPostDylibContent Remove="@(_MacUISkiaPostDylibContent)" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(_NoneWithTargetPath)' != ''">
+      <_MacUISkiaDylibNoneTarget Include="@(_NoneWithTargetPath)"
+                                 Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(_NoneWithTargetPath.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(_NoneWithTargetPath.Filename)%(_NoneWithTargetPath.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(_NoneWithTargetPath.Filename)%(_NoneWithTargetPath.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <_NoneWithTargetPath Remove="@(_MacUISkiaDylibNoneTarget)" Condition="'@(_MacUISkiaDylibNoneTarget)' != ''" />
+      <_MacUISkiaDylibNoneTarget Remove="@(_MacUISkiaDylibNoneTarget)" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(ContentWithTargetPath)' != ''">
+      <_MacUISkiaDylibContentTarget Include="@(ContentWithTargetPath)"
+                                    Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(ContentWithTargetPath.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(ContentWithTargetPath.Filename)%(ContentWithTargetPath.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(ContentWithTargetPath.Filename)%(ContentWithTargetPath.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <ContentWithTargetPath Remove="@(_MacUISkiaDylibContentTarget)" Condition="'@(_MacUISkiaDylibContentTarget)' != ''" />
+      <_MacUISkiaDylibContentTarget Remove="@(_MacUISkiaDylibContentTarget)" />
+    </ItemGroup>
+
+  </Target>
+
+  <Target Name="_MacUISkiaExcludeMacOsDylibsCopyLocalOnNet48"
+          AfterTargets="ResolveAssemblyReferences"
+          BeforeTargets="_CopyFilesMarkedCopyLocal"
+          Condition="('$(TargetFramework)' == 'net48' OR '$(TargetFrameworkIdentifier)' == '.NETFramework') AND ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' OR '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false')">
+
+    <ItemGroup Condition="'@(ReferenceCopyLocalPaths)' != ''">
+      <_MacUISkiaDylibRefCopyLocal Include="@(ReferenceCopyLocalPaths)"
+                                   Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(ReferenceCopyLocalPaths.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <ReferenceCopyLocalPaths Remove="@(_MacUISkiaDylibRefCopyLocal)" Condition="'@(_MacUISkiaDylibRefCopyLocal)' != ''" />
+      <_MacUISkiaDylibRefCopyLocal Remove="@(_MacUISkiaDylibRefCopyLocal)" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(NativeCopyLocalItems)' != ''">
+      <_MacUISkiaDylibNativeCopyLocal Include="@(NativeCopyLocalItems)"
+                                      Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(NativeCopyLocalItems.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <NativeCopyLocalItems Remove="@(_MacUISkiaDylibNativeCopyLocal)" Condition="'@(_MacUISkiaDylibNativeCopyLocal)' != ''" />
+      <_MacUISkiaDylibNativeCopyLocal Remove="@(_MacUISkiaDylibNativeCopyLocal)" />
+    </ItemGroup>
+
+  </Target>
+
+  <Target Name="_MacUISkiaExcludeMacOsDylibsPublishOnNet48"
+          AfterTargets="ComputeResolvedFilesToPublishList"
+          BeforeTargets="ComputeFilesToPublish"
+          Condition="('$(TargetFramework)' == 'net48' OR '$(TargetFrameworkIdentifier)' == '.NETFramework') AND ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' OR '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false')">
+
+    <ItemGroup Condition="'@(ResolvedFileToPublish)' != ''">
+      <_MacUISkiaDylibPublish Include="@(ResolvedFileToPublish)"
+                              Condition="('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(ResolvedFileToPublish.Extension)' == '.dylib') OR ('$(ShouldIncludeNativeSkiaSharpMacOS)' == 'false' AND '%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'libSkiaSharp.dylib') OR ('$(ShouldIncludeNativeHarfBuzzSharpMacOS)' == 'false' AND '%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'libHarfBuzzSharp.dylib')" />
+      <ResolvedFileToPublish Remove="@(_MacUISkiaDylibPublish)" Condition="'@(_MacUISkiaDylibPublish)' != ''" />
+      <_MacUISkiaDylibPublish Remove="@(_MacUISkiaDylibPublish)" />
+    </ItemGroup>
+
+  </Target>
+
+</Project>

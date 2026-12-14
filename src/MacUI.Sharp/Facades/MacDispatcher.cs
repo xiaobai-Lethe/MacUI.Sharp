@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using MacUI.Sharp.Abstractions;
@@ -15,13 +16,18 @@ namespace MacUI.Sharp.Facades;
 /// </summary>
 public static class MacDispatcher
 {
+    private const int ThrottleEvictionThreshold = 64;
+
     private static readonly object Sync = new();
     private static readonly Dictionary<string, DebounceEntry> Debouncers = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, long> ThrottleTimestamps = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, ThrottleEntry> ThrottleTimestamps = new(StringComparer.Ordinal);
+    private static readonly HashSet<PendingDispatch> PendingDispatches = new();
 
     private static IPlatformHost? _host;
     private static int? _uiThreadId;
     private static MacUiSynchronizationContext? _activeSyncContext;
+    private static long _nextThrottleEvictTicks;
+    private static int _throttleEvictNextCount = ThrottleEvictionThreshold + 1;
 
     /// <summary>
     /// Raised when an unhandled exception escapes an internal background timer callback
@@ -83,6 +89,8 @@ public static class MacDispatcher
 
     /// <summary>
     /// Binds this dispatcher to a desktop <see cref="IPlatformHost"/> so posted callbacks run on the native UI thread.
+    /// Captures the calling thread ID as <see cref="UiThreadId"/> when unset so <see cref="CheckAccess"/> works
+    /// even for custom hosts that do not call <see cref="InstallSynchronizationContext"/>.
     /// </summary>
     public static void Bind(IPlatformHost host)
     {
@@ -90,7 +98,11 @@ public static class MacDispatcher
             throw new ArgumentNullException(nameof(host));
 
         lock (Sync)
+        {
             _host = host;
+            if (!_uiThreadId.HasValue)
+                _uiThreadId = Environment.CurrentManagedThreadId;
+        }
     }
 
     /// <summary>
@@ -127,21 +139,26 @@ public static class MacDispatcher
     }
 
     /// <summary>
-    /// Unbinds the active <see cref="IPlatformHost"/>, returning the dispatcher to inline headless execution
-    /// and cancelling any pending synchronous UI wait on the active <see cref="MacUiSynchronizationContext"/>.
+    /// Unbinds the active <see cref="IPlatformHost"/>, returning the dispatcher to inline headless execution,
+    /// cancelling any pending synchronous UI wait on the active <see cref="MacUiSynchronizationContext"/>,
+    /// and cancelling any pending <see cref="InvokeAsync(Action)"/> / <see cref="InvokeTaskAsync(Func{Task})"/>
+    /// completions so awaiting callers receive <see cref="OperationCanceledException"/> instead of hanging.
     /// </summary>
     public static void Unbind()
     {
         MacUiSynchronizationContext? activeToCancel;
+        List<PendingDispatch>? pendingToCancel;
         lock (Sync)
         {
             activeToCancel = _activeSyncContext;
             _activeSyncContext = null;
             _host = null;
             _uiThreadId = null;
+            pendingToCancel = TakePendingDispatchesLocked(hostFilter: null);
         }
 
         activeToCancel?.Shutdown();
+        CancelPendingDispatches(pendingToCancel);
     }
 
     /// <summary>
@@ -161,7 +178,8 @@ public static class MacDispatcher
 
     /// <summary>
     /// Marshals <paramref name="action"/> onto the UI thread and returns a <see cref="Task"/> that completes
-    /// when execution finishes or faults with any exception thrown by <paramref name="action"/>.
+    /// when execution finishes, faults with any exception thrown by <paramref name="action"/>, or cancels with
+    /// <see cref="OperationCanceledException"/> if the bound host shuts down before execution completes.
     /// </summary>
     public static Task InvokeAsync(Action action)
     {
@@ -169,7 +187,8 @@ public static class MacDispatcher
             throw new ArgumentNullException(nameof(action));
 
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Post(() =>
+        IPlatformHost? host = TryRegisterPendingDispatch(() => tcs.TrySetCanceled(), out PendingDispatch? pending);
+        if (host == null)
         {
             try
             {
@@ -180,14 +199,39 @@ public static class MacDispatcher
             {
                 tcs.TrySetException(ex);
             }
-        });
+
+            return tcs.Task;
+        }
+
+        PendingDispatch dispatch = pending!;
+        PostPending(
+            dispatch,
+            host,
+            () =>
+            {
+                if (!dispatch.TryBeginExecute())
+                    return;
+
+                UnregisterPendingDispatch(dispatch);
+                try
+                {
+                    action();
+                    tcs.TrySetResult(null);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            },
+            ex => tcs.TrySetException(ex));
 
         return tcs.Task;
     }
 
     /// <summary>
     /// Marshals <paramref name="func"/> onto the UI thread and returns a <see cref="Task{TResult}"/>
-    /// yielding its return value.
+    /// yielding its return value, or cancels with <see cref="OperationCanceledException"/> if the bound host
+    /// shuts down before execution completes.
     /// </summary>
     public static Task<T> InvokeAsync<T>(Func<T> func)
     {
@@ -195,7 +239,8 @@ public static class MacDispatcher
             throw new ArgumentNullException(nameof(func));
 
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Post(() =>
+        IPlatformHost? host = TryRegisterPendingDispatch(() => tcs.TrySetCanceled(), out PendingDispatch? pending);
+        if (host == null)
         {
             try
             {
@@ -206,13 +251,38 @@ public static class MacDispatcher
             {
                 tcs.TrySetException(ex);
             }
-        });
+
+            return tcs.Task;
+        }
+
+        PendingDispatch dispatch = pending!;
+        PostPending(
+            dispatch,
+            host,
+            () =>
+            {
+                if (!dispatch.TryBeginExecute())
+                    return;
+
+                UnregisterPendingDispatch(dispatch);
+                try
+                {
+                    T result = func();
+                    tcs.TrySetResult(result);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            },
+            ex => tcs.TrySetException(ex));
 
         return tcs.Task;
     }
 
     /// <summary>
-    /// Marshals an asynchronous <paramref name="asyncAction"/> onto the UI thread and awaits its completion.
+    /// Marshals an asynchronous <paramref name="asyncAction"/> onto the UI thread and awaits its completion,
+    /// cancelling with <see cref="OperationCanceledException"/> if the bound host shuts down before completion.
     /// </summary>
     public static Task InvokeTaskAsync(Func<Task> asyncAction)
     {
@@ -220,28 +290,47 @@ public static class MacDispatcher
             throw new ArgumentNullException(nameof(asyncAction));
 
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Post(async () =>
-        {
-            try
+        IPlatformHost? host = TryRegisterPendingDispatch(() => tcs.TrySetCanceled(), out PendingDispatch? pending);
+        if (host == null)
+            return RunTaskInlineAsync(asyncAction);
+
+        PendingDispatch dispatch = pending!;
+        PostPending(
+            dispatch,
+            host,
+            async () =>
             {
-                await asyncAction().ConfigureAwait(false);
-                tcs.TrySetResult(null);
-            }
-            catch (OperationCanceledException oce)
-            {
-                tcs.TrySetCanceled(oce.CancellationToken);
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        });
+                if (!dispatch.TryBeginExecute())
+                    return;
+
+                try
+                {
+                    Task inner = asyncAction();
+                    if (inner != null)
+                        await inner.ConfigureAwait(false);
+                    tcs.TrySetResult(null);
+                }
+                catch (OperationCanceledException oce)
+                {
+                    tcs.TrySetCanceled(oce.CancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+                finally
+                {
+                    UnregisterPendingDispatch(dispatch);
+                }
+            },
+            ex => tcs.TrySetException(ex));
 
         return tcs.Task;
     }
 
     /// <summary>
-    /// Marshals an asynchronous <paramref name="asyncFunc"/> onto the UI thread and returns its result.
+    /// Marshals an asynchronous <paramref name="asyncFunc"/> onto the UI thread and returns its result,
+    /// cancelling with <see cref="OperationCanceledException"/> if the bound host shuts down before completion.
     /// </summary>
     public static Task<T> InvokeTaskAsync<T>(Func<Task<T>> asyncFunc)
     {
@@ -249,24 +338,136 @@ public static class MacDispatcher
             throw new ArgumentNullException(nameof(asyncFunc));
 
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Post(async () =>
-        {
-            try
+        IPlatformHost? host = TryRegisterPendingDispatch(() => tcs.TrySetCanceled(), out PendingDispatch? pending);
+        if (host == null)
+            return RunTaskInlineAsync(asyncFunc);
+
+        PendingDispatch dispatch = pending!;
+        PostPending(
+            dispatch,
+            host,
+            async () =>
             {
-                T result = await asyncFunc().ConfigureAwait(false);
-                tcs.TrySetResult(result);
-            }
-            catch (OperationCanceledException oce)
-            {
-                tcs.TrySetCanceled(oce.CancellationToken);
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        });
+                if (!dispatch.TryBeginExecute())
+                    return;
+
+                try
+                {
+                    Task<T> inner = asyncFunc();
+                    T result = inner != null ? await inner.ConfigureAwait(false) : default!;
+                    tcs.TrySetResult(result);
+                }
+                catch (OperationCanceledException oce)
+                {
+                    tcs.TrySetCanceled(oce.CancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+                finally
+                {
+                    UnregisterPendingDispatch(dispatch);
+                }
+            },
+            ex => tcs.TrySetException(ex));
 
         return tcs.Task;
+    }
+
+    private static async Task RunTaskInlineAsync(Func<Task> asyncAction)
+    {
+        Task inner = asyncAction();
+        if (inner != null)
+            await inner.ConfigureAwait(false);
+    }
+
+    private static async Task<T> RunTaskInlineAsync<T>(Func<Task<T>> asyncFunc)
+    {
+        Task<T> inner = asyncFunc();
+        return inner != null ? await inner.ConfigureAwait(false) : default!;
+    }
+
+    private static IPlatformHost? TryRegisterPendingDispatch(Action cancel, out PendingDispatch? pending)
+    {
+        lock (Sync)
+        {
+            IPlatformHost? host = _host;
+            if (host == null)
+            {
+                pending = null;
+                return null;
+            }
+
+            pending = new PendingDispatch(host, cancel);
+            PendingDispatches.Add(pending);
+            return host;
+        }
+    }
+
+    private static void UnregisterPendingDispatch(PendingDispatch pending)
+    {
+        lock (Sync)
+            PendingDispatches.Remove(pending);
+    }
+
+    private static void PostPending(PendingDispatch pending, IPlatformHost host, Action callback, Action<Exception> fault)
+    {
+        try
+        {
+            host.PostToUiThread(callback);
+        }
+        catch (ObjectDisposedException)
+        {
+            UnregisterPendingDispatch(pending);
+            pending.Cancel();
+        }
+        catch (Exception ex)
+        {
+            UnregisterPendingDispatch(pending);
+            if (pending.TryBeginExecute())
+                fault(ex);
+        }
+    }
+
+    private static List<PendingDispatch>? TakePendingDispatchesLocked(IPlatformHost? hostFilter)
+    {
+        if (PendingDispatches.Count == 0)
+            return null;
+
+        List<PendingDispatch>? toCancel = null;
+        if (hostFilter == null)
+        {
+            toCancel = new List<PendingDispatch>(PendingDispatches);
+            PendingDispatches.Clear();
+            return toCancel;
+        }
+
+        foreach (PendingDispatch entry in PendingDispatches)
+        {
+            if (ReferenceEquals(entry.Host, hostFilter))
+            {
+                toCancel ??= new List<PendingDispatch>();
+                toCancel.Add(entry);
+            }
+        }
+
+        if (toCancel != null)
+        {
+            for (int i = 0; i < toCancel.Count; i++)
+                PendingDispatches.Remove(toCancel[i]);
+        }
+
+        return toCancel;
+    }
+
+    private static void CancelPendingDispatches(List<PendingDispatch>? pending)
+    {
+        if (pending == null)
+            return;
+
+        for (int i = 0; i < pending.Count; i++)
+            pending[i].Cancel();
     }
 
     /// <summary>
@@ -466,23 +667,36 @@ public static class MacDispatcher
         bool shouldRun;
         lock (Sync)
         {
-            if (effectiveInterval == 0 || !ThrottleTimestamps.TryGetValue(key, out long lastTicks))
+            if (effectiveInterval == 0 || !ThrottleTimestamps.TryGetValue(key, out ThrottleEntry existing))
             {
-                ThrottleTimestamps[key] = nowTicks;
+                long expiresAt = ComputeExpiryTicks(nowTicks, effectiveInterval);
+                ThrottleTimestamps[key] = new ThrottleEntry(nowTicks, expiresAt);
+                UpdateEarliestThrottleExpiryLocked(expiresAt);
                 shouldRun = true;
             }
             else
             {
-                double elapsedMs = (nowTicks - lastTicks) * 1000.0 / Stopwatch.Frequency;
+                double elapsedMs = (nowTicks - existing.LastTicks) * 1000.0 / Stopwatch.Frequency;
                 if (elapsedMs >= effectiveInterval)
                 {
-                    ThrottleTimestamps[key] = nowTicks;
+                    long expiresAt = ComputeExpiryTicks(nowTicks, effectiveInterval);
+                    ThrottleTimestamps[key] = new ThrottleEntry(nowTicks, expiresAt);
+                    UpdateEarliestThrottleExpiryLocked(expiresAt);
                     shouldRun = true;
                 }
                 else
                 {
+                    long candidateExpiry = ComputeExpiryTicks(existing.LastTicks, effectiveInterval);
+                    if (candidateExpiry > existing.ExpiresAtTicks)
+                        ThrottleTimestamps[key] = new ThrottleEntry(existing.LastTicks, candidateExpiry);
                     shouldRun = false;
                 }
+            }
+
+            if (ThrottleTimestamps.Count > ThrottleEvictionThreshold &&
+                (nowTicks >= _nextThrottleEvictTicks || ThrottleTimestamps.Count >= _throttleEvictNextCount))
+            {
+                EvictExpiredThrottlesLocked(nowTicks);
             }
         }
 
@@ -490,6 +704,65 @@ public static class MacDispatcher
             Post(action);
 
         return shouldRun;
+    }
+
+    private static long ComputeExpiryTicks(long baseTicks, int intervalMs)
+    {
+        if (intervalMs <= 0)
+            return baseTicks;
+
+        double ticksDouble = intervalMs * (Stopwatch.Frequency / 1000.0);
+        double maxAllowed = (double)long.MaxValue - baseTicks;
+        if (double.IsNaN(ticksDouble) || ticksDouble >= maxAllowed)
+            return long.MaxValue;
+
+        long deltaTicks = (long)Math.Ceiling(ticksDouble);
+        if (deltaTicks < 1)
+            deltaTicks = 1;
+
+        return baseTicks + deltaTicks;
+    }
+
+    private static void UpdateEarliestThrottleExpiryLocked(long expiresAtTicks)
+    {
+        if (_nextThrottleEvictTicks != 0 && expiresAtTicks < _nextThrottleEvictTicks)
+            _nextThrottleEvictTicks = expiresAtTicks;
+    }
+
+    private static void EvictExpiredThrottlesLocked(long nowTicks)
+    {
+        List<string>? expired = null;
+        long earliestRemaining = long.MaxValue;
+
+        foreach (KeyValuePair<string, ThrottleEntry> kvp in ThrottleTimestamps)
+        {
+            if (kvp.Value.ExpiresAtTicks <= nowTicks)
+            {
+                expired ??= new List<string>();
+                expired.Add(kvp.Key);
+            }
+            else if (kvp.Value.ExpiresAtTicks < earliestRemaining)
+            {
+                earliestRemaining = kvp.Value.ExpiresAtTicks;
+            }
+        }
+
+        if (expired != null)
+        {
+            for (int i = 0; i < expired.Count; i++)
+                ThrottleTimestamps.Remove(expired[i]);
+        }
+
+        if (ThrottleTimestamps.Count <= ThrottleEvictionThreshold)
+        {
+            _nextThrottleEvictTicks = 0;
+            _throttleEvictNextCount = ThrottleEvictionThreshold + 1;
+        }
+        else
+        {
+            _nextThrottleEvictTicks = earliestRemaining == long.MaxValue ? nowTicks : earliestRemaining;
+            _throttleEvictNextCount = ThrottleTimestamps.Count + ThrottleEvictionThreshold;
+        }
     }
 
     /// <summary>
@@ -536,6 +809,8 @@ public static class MacDispatcher
 
             Debouncers.Clear();
             ThrottleTimestamps.Clear();
+            _nextThrottleEvictTicks = 0;
+            _throttleEvictNextCount = ThrottleEvictionThreshold + 1;
         }
 
         for (int i = 0; i < entries.Length; i++)
@@ -601,6 +876,40 @@ public static class MacDispatcher
         }
     }
 
+    private readonly struct ThrottleEntry
+    {
+        public ThrottleEntry(long lastTicks, long expiresAtTicks)
+        {
+            LastTicks = lastTicks;
+            ExpiresAtTicks = expiresAtTicks;
+        }
+
+        public long LastTicks { get; }
+        public long ExpiresAtTicks { get; }
+    }
+
+    private sealed class PendingDispatch
+    {
+        private readonly Action _cancel;
+        private int _state;
+
+        public PendingDispatch(IPlatformHost host, Action cancel)
+        {
+            Host = host;
+            _cancel = cancel;
+        }
+
+        public IPlatformHost Host { get; }
+
+        public bool TryBeginExecute() => Interlocked.CompareExchange(ref _state, 1, 0) == 0;
+
+        public void Cancel()
+        {
+            if (Interlocked.Exchange(ref _state, 2) != 2)
+                _cancel();
+        }
+    }
+
     private sealed class DebounceEntry
     {
         private Timer? _timer;
@@ -661,6 +970,7 @@ public static class MacDispatcher
 
             _installedUiContext.Shutdown();
             SynchronizationContext.SetSynchronizationContext(_previousContext);
+            List<PendingDispatch>? pendingToCancel;
             lock (Sync)
             {
                 if (ReferenceEquals(_activeSyncContext, _installedUiContext))
@@ -671,7 +981,11 @@ public static class MacDispatcher
                     _host = _previousHost;
                     _uiThreadId = _previousThreadId;
                 }
+
+                pendingToCancel = TakePendingDispatchesLocked(hostFilter: _installedHost);
             }
+
+            CancelPendingDispatches(pendingToCancel);
         }
     }
 }
@@ -808,7 +1122,7 @@ public sealed class MacUiSynchronizationContext : SynchronizationContext
         done.Wait(ct);
 
         if (captured != null)
-            throw new InvalidOperationException("An exception occurred while executing a synchronous UI Send callback.", captured);
+            ExceptionDispatchInfo.Capture(captured).Throw();
 
         if (!executed && ct.IsCancellationRequested)
             throw new OperationCanceledException(ct);

@@ -450,6 +450,13 @@ public class MacTransitionContentControl : MacElement
     }
 
     /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        DisposeTransitionSnapshots();
+        base.OnDetachedFromVisualTree();
+    }
+
+    /// <inheritdoc />
     protected override void OnChildRemoved(MacElement child)
     {
         if (ReferenceEquals(_outgoing, child))

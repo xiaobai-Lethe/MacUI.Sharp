@@ -121,7 +121,7 @@ public class MacGrid : MacElement
                 rowSizes[r] = rowDefs[r].Value;
         }
 
-        // Pass 1: Measure children in Pixel/Auto tracks to determine Auto sizes
+        // Pass 1: Measure children to determine Auto and unconstrained Star column widths
         for (int i = 0; i < Children.Count; i++)
         {
             MacElement child = Children[i];
@@ -134,32 +134,52 @@ public class MacGrid : MacElement
             float availW = hasStarCol ? inner.Width : ComputeFixedOrAutoConstraint(colDefs, colSizes, cell.Column, cell.ColumnSpan, ColumnSpacing);
             float availH = hasStarRow ? inner.Height : ComputeFixedOrAutoConstraint(rowDefs, rowSizes, cell.Row, cell.RowSpan, RowSpacing);
 
-            MacSize measured = child.Measure(new MacSize(availW, availH));
-
-            if (cell.ColumnSpan == 1 && colDefs[cell.Column].IsAuto)
-                colSizes[cell.Column] = Math.Max(colSizes[cell.Column], measured.Width);
-            if (cell.RowSpan == 1 && rowDefs[cell.Row].IsAuto)
-                rowSizes[cell.Row] = Math.Max(rowSizes[cell.Row], measured.Height);
+            child.Measure(new MacSize(availW, availH));
         }
 
-        // Distribute Star columns & rows
-        DistributeStarTracks(colDefs, colSizes, inner.Width, ColumnSpacing, true, rowCount, colCount);
-        DistributeStarTracks(rowDefs, rowSizes, inner.Height, RowSpacing, false, rowCount, colCount);
+        // Resolve Auto columns (single-span and multi-span non-Star) and distribute Star columns
+        ApplyAutoTrackSizing(colDefs, colSizes, ColumnSpacing, isColumn: true, rowCount, colCount);
+        DistributeStarTracks(colDefs, colSizes, inner.Width, ColumnSpacing, isColumn: true, rowCount, colCount);
 
-        // Pass 2: Re-measure children with resolved track dimensions so wrapping/Auto rows adjust accurately
+        // Pass 2: Re-measure Auto-row children (and unconstrained Star-row children) at resolved column widths
+        // so wrapping content settles before Auto row sizing and Star row distribution
+        bool unconstrainedHeight = float.IsInfinity(inner.Height) || float.IsNaN(inner.Height);
         for (int i = 0; i < Children.Count; i++)
         {
             MacElement child = Children[i];
             if (!child.IsVisible) continue;
 
             CellPlacement cell = GetClampedPlacement(child, rowCount, colCount);
-            float cellW = SumSpan(colSizes, cell.Column, cell.ColumnSpan, ColumnSpacing);
-            bool isAutoRow = cell.RowSpan == 1 && rowDefs[cell.Row].IsAuto;
-            float cellH = isAutoRow ? float.PositiveInfinity : SumSpan(rowSizes, cell.Row, cell.RowSpan, RowSpacing);
+            bool hasStarRow = SpansUnitType(rowDefs, cell.Row, cell.RowSpan, MacGridUnitType.Star);
+            bool hasAutoRow = SpansUnitType(rowDefs, cell.Row, cell.RowSpan, MacGridUnitType.Auto);
 
-            MacSize measured = child.Measure(new MacSize(cellW, cellH));
-            if (isAutoRow)
-                rowSizes[cell.Row] = Math.Max(rowSizes[cell.Row], measured.Height);
+            if ((!hasStarRow && hasAutoRow) || (hasStarRow && unconstrainedHeight))
+            {
+                float cellW = SumSpan(colSizes, cell.Column, cell.ColumnSpan, ColumnSpacing);
+                child.Measure(new MacSize(cellW, float.PositiveInfinity));
+            }
+        }
+
+        // Resolve Auto rows (single-span and multi-span non-Star) and distribute Star rows with final Auto heights
+        ApplyAutoTrackSizing(rowDefs, rowSizes, RowSpacing, isColumn: false, rowCount, colCount);
+        DistributeStarTracks(rowDefs, rowSizes, inner.Height, RowSpacing, isColumn: false, rowCount, colCount);
+
+        // Pass 3: Re-measure Pixel-only and Star-spanning row children with final track dimensions
+        for (int i = 0; i < Children.Count; i++)
+        {
+            MacElement child = Children[i];
+            if (!child.IsVisible) continue;
+
+            CellPlacement cell = GetClampedPlacement(child, rowCount, colCount);
+            bool hasStarRow = SpansUnitType(rowDefs, cell.Row, cell.RowSpan, MacGridUnitType.Star);
+            bool hasAutoRow = SpansUnitType(rowDefs, cell.Row, cell.RowSpan, MacGridUnitType.Auto);
+
+            if (!hasStarRow && hasAutoRow)
+                continue;
+
+            float cellW = SumSpan(colSizes, cell.Column, cell.ColumnSpan, ColumnSpacing);
+            float cellH = SumSpan(rowSizes, cell.Row, cell.RowSpan, RowSpacing);
+            child.Measure(new MacSize(cellW, cellH));
         }
 
         float totalW = SumAll(colSizes, ColumnSpacing) + Padding.Horizontal;
@@ -184,20 +204,11 @@ public class MacGrid : MacElement
         for (int r = 0; r < rowCount; r++)
             if (rowDefs[r].IsPixel) rowSizes[r] = rowDefs[r].Value;
 
-        for (int i = 0; i < Children.Count; i++)
-        {
-            MacElement child = Children[i];
-            if (!child.IsVisible) continue;
+        ApplyAutoTrackSizing(colDefs, colSizes, ColumnSpacing, isColumn: true, rowCount, colCount);
+        ApplyAutoTrackSizing(rowDefs, rowSizes, RowSpacing, isColumn: false, rowCount, colCount);
 
-            CellPlacement cell = GetClampedPlacement(child, rowCount, colCount);
-            if (cell.ColumnSpan == 1 && colDefs[cell.Column].IsAuto)
-                colSizes[cell.Column] = Math.Max(colSizes[cell.Column], child.DesiredSize.Width);
-            if (cell.RowSpan == 1 && rowDefs[cell.Row].IsAuto)
-                rowSizes[cell.Row] = Math.Max(rowSizes[cell.Row], child.DesiredSize.Height);
-        }
-
-        DistributeStarTracks(colDefs, colSizes, inner.Width, ColumnSpacing, true, rowCount, colCount);
-        DistributeStarTracks(rowDefs, rowSizes, inner.Height, RowSpacing, false, rowCount, colCount);
+        DistributeStarTracks(colDefs, colSizes, inner.Width, ColumnSpacing, isColumn: true, rowCount, colCount);
+        DistributeStarTracks(rowDefs, rowSizes, inner.Height, RowSpacing, isColumn: false, rowCount, colCount);
 
         // Compute prefix offsets
         float[] colOffsets = BuildOffsets(colSizes, inner.X, ColumnSpacing);
@@ -215,6 +226,91 @@ public class MacGrid : MacElement
             float h = SumSpan(rowSizes, cell.Row, cell.RowSpan, RowSpacing);
 
             child.Arrange(new MacRect(x, y, w, h));
+        }
+    }
+
+    private void ApplyAutoTrackSizing(
+        MacGridLength[] defs,
+        float[] sizes,
+        float spacing,
+        bool isColumn,
+        int rowCount,
+        int colCount)
+    {
+        int maxSpan = 1;
+
+        // First apply single-span Auto contributions so multi-span excess calculations are minimal and exact
+        for (int i = 0; i < Children.Count; i++)
+        {
+            MacElement child = Children[i];
+            if (!child.IsVisible) continue;
+
+            CellPlacement cell = GetClampedPlacement(child, rowCount, colCount);
+            int idx = isColumn ? cell.Column : cell.Row;
+            int span = isColumn ? cell.ColumnSpan : cell.RowSpan;
+
+            if (span == 1)
+            {
+                if (defs[idx].IsAuto)
+                {
+                    float desired = isColumn ? child.DesiredSize.Width : child.DesiredSize.Height;
+                    if (desired > sizes[idx])
+                        sizes[idx] = desired;
+                }
+            }
+            else if (span > maxSpan)
+            {
+                maxSpan = span;
+            }
+        }
+
+        if (maxSpan <= 1)
+            return;
+
+        // Distribute excess desired size across spanned Auto tracks (when no Star track is spanned) in ascending span order
+        for (int targetSpan = 2; targetSpan <= maxSpan; targetSpan++)
+        {
+            for (int i = 0; i < Children.Count; i++)
+            {
+                MacElement child = Children[i];
+                if (!child.IsVisible) continue;
+
+                CellPlacement cell = GetClampedPlacement(child, rowCount, colCount);
+                int idx = isColumn ? cell.Column : cell.Row;
+                int span = isColumn ? cell.ColumnSpan : cell.RowSpan;
+                if (span != targetSpan)
+                    continue;
+
+                int autoCount = 0;
+                bool hasStar = false;
+                for (int t = idx; t < idx + span; t++)
+                {
+                    if (defs[t].IsStar)
+                    {
+                        hasStar = true;
+                        break;
+                    }
+
+                    if (defs[t].IsAuto)
+                        autoCount++;
+                }
+
+                if (hasStar || autoCount == 0)
+                    continue;
+
+                float desired = isColumn ? child.DesiredSize.Width : child.DesiredSize.Height;
+                float currentSpanSize = SumSpan(sizes, idx, span, spacing);
+                float excess = desired - currentSpanSize;
+                if (excess > 0f)
+                {
+                    float share = excess / autoCount;
+                    for (int t = idx; t < idx + span; t++)
+                    {
+                        if (defs[t].IsAuto)
+                            sizes[t] += share;
+                    }
+                }
+            }
         }
     }
 
@@ -241,7 +337,7 @@ public class MacGrid : MacElement
         if (totalStars <= 0f)
             return;
 
-        if (!float.IsInfinity(availableLength))
+        if (!float.IsInfinity(availableLength) && !float.IsNaN(availableLength))
         {
             float remaining = Math.Max(0f, availableLength - usedFixed);
             for (int i = 0; i < defs.Length; i++)
@@ -252,7 +348,7 @@ public class MacGrid : MacElement
             return;
         }
 
-        // Unconstrained measure: derive unit star size from children's desired sizes
+        // Unconstrained measure: derive unit star size from single-span and multi-span children covering Star tracks
         float maxPerStarUnit = 0f;
         for (int i = 0; i < Children.Count; i++)
         {
@@ -262,13 +358,25 @@ public class MacGrid : MacElement
             CellPlacement cell = GetClampedPlacement(child, rowCount, colCount);
             int idx = isColumn ? cell.Column : cell.Row;
             int span = isColumn ? cell.ColumnSpan : cell.RowSpan;
-            if (span == 1 && defs[idx].IsStar)
+
+            float spannedStars = 0f;
+            float spannedNonStar = Math.Max(0, span - 1) * spacing;
+            for (int t = idx; t < idx + span; t++)
             {
-                float desired = isColumn ? child.DesiredSize.Width : child.DesiredSize.Height;
-                float unit = desired / defs[idx].Value;
-                if (unit > maxPerStarUnit)
-                    maxPerStarUnit = unit;
+                if (defs[t].IsStar)
+                    spannedStars += defs[t].Value;
+                else
+                    spannedNonStar += sizes[t];
             }
+
+            if (spannedStars <= 0f)
+                continue;
+
+            float desired = isColumn ? child.DesiredSize.Width : child.DesiredSize.Height;
+            float neededForStars = Math.Max(0f, desired - spannedNonStar);
+            float unit = neededForStars / spannedStars;
+            if (unit > maxPerStarUnit)
+                maxPerStarUnit = unit;
         }
 
         for (int i = 0; i < defs.Length; i++)

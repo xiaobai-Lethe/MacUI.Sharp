@@ -280,6 +280,56 @@ public sealed class MacPopupLayer : MacElement
         bool isModal = false,
         bool useNativeTopLevelWindow = false)
     {
+        return OpenCore(
+            content,
+            anchor,
+            placement,
+            offset,
+            ViewportMargin,
+            lightDismiss,
+            closeOnEscape,
+            onClosed,
+            isModal,
+            useNativeTopLevelWindow);
+    }
+
+    /// <summary>
+    /// Opens a popup displaying <paramref name="content"/> configured via <paramref name="options"/>.
+    /// </summary>
+    public MacPopupEntry Open(MacElement content, MacRect anchor, MacPopupOptions options)
+    {
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+
+        float effectiveViewportMargin = options.ViewportMargin.HasValue
+            ? Math.Max(0f, options.ViewportMargin.Value)
+            : ViewportMargin;
+
+        return OpenCore(
+            content,
+            anchor,
+            options.Placement,
+            options.Offset,
+            effectiveViewportMargin,
+            options.LightDismiss,
+            options.CloseOnEscape,
+            options.OnClosed,
+            options.IsModal,
+            options.UseNativeTopLevelWindow);
+    }
+
+    private MacPopupEntry OpenCore(
+        MacElement content,
+        MacRect anchor,
+        MacPopupPlacement placement,
+        float offset,
+        float viewportMargin,
+        bool lightDismiss,
+        bool closeOnEscape,
+        Action? onClosed,
+        bool isModal,
+        bool useNativeTopLevelWindow)
+    {
         if (content == null)
             throw new ArgumentNullException(nameof(content));
 
@@ -298,7 +348,7 @@ public sealed class MacPopupLayer : MacElement
             isModal,
             useNativeTopLevelWindow)
         {
-            ViewportMargin = ViewportMargin,
+            ViewportMargin = viewportMargin,
             IsOpen = true,
             IsEntering = shouldAnimate,
             EnterElapsed = shouldAnimate ? 0.0 : PopupEnterDurationSeconds
@@ -315,35 +365,6 @@ public sealed class MacPopupLayer : MacElement
         InvalidateMeasure();
         InvalidateVisual();
         PopupOpened?.Invoke(entry);
-        return entry;
-    }
-
-    /// <summary>
-    /// Opens a popup displaying <paramref name="content"/> configured via <paramref name="options"/>.
-    /// </summary>
-    public MacPopupEntry Open(MacElement content, MacRect anchor, MacPopupOptions options)
-    {
-        if (options == null)
-            throw new ArgumentNullException(nameof(options));
-
-        MacPopupEntry entry = Open(
-            content,
-            anchor,
-            options.Placement,
-            options.Offset,
-            options.LightDismiss,
-            options.CloseOnEscape,
-            options.OnClosed,
-            options.IsModal,
-            options.UseNativeTopLevelWindow);
-
-        if (options.ViewportMargin.HasValue)
-        {
-            entry.ViewportMargin = Math.Max(0f, options.ViewportMargin.Value);
-            if (!Bounds.IsEmpty)
-                LayoutEntry(entry, Bounds);
-        }
-
         return entry;
     }
 
@@ -414,9 +435,15 @@ public sealed class MacPopupLayer : MacElement
     /// </summary>
     public void CloseAll()
     {
-        while (_entries.Count > 0)
+        if (_entries.Count == 0)
+            return;
+
+        // Snapshot current entries so re-entrant OnClosed/PopupClosed callbacks opening
+        // new popups cannot trigger an infinite close loop.
+        MacPopupEntry[] snapshot = _entries.ToArray();
+        for (int i = snapshot.Length - 1; i >= 0; i--)
         {
-            Close(_entries[_entries.Count - 1]);
+            Close(snapshot[i]);
         }
     }
 
@@ -504,7 +531,7 @@ public sealed class MacPopupLayer : MacElement
             {
                 e.Handled = true;
             }
-            else if (_entries.Count > 0 && _entries[_entries.Count - 1].IsModal)
+            else if (HasModalEntryAbove(-1))
             {
                 // Non-light-dismiss modal popups absorb clicks outside their bounds without letting them leak through.
                 e.Handled = true;
@@ -523,11 +550,21 @@ public sealed class MacPopupLayer : MacElement
 
         if (e.Key == MacKey.Escape)
         {
-            MacPopupEntry top = _entries[_entries.Count - 1];
-            if (top.CloseOnEscape)
+            // Scan from top to bottom so passive non-Escape overlays (e.g. tooltips)
+            // never block Escape dismissal of an open menu/dropdown beneath them,
+            // stopping only at a modal barrier.
+            for (int i = _entries.Count - 1; i >= 0; i--)
             {
-                Close(top);
-                e.Handled = true;
+                MacPopupEntry entry = _entries[i];
+                if (entry.CloseOnEscape)
+                {
+                    Close(entry);
+                    e.Handled = true;
+                    return;
+                }
+
+                if (entry.IsModal && entry.Content.IsVisible)
+                    break;
             }
         }
     }
@@ -558,12 +595,19 @@ public sealed class MacPopupLayer : MacElement
                 return this;
         }
 
-        // Only capture outside clicks when the topmost entry itself supports light-dismiss (or is modal).
-        // When a non-light-dismiss, non-modal popup sits on top, outside clicks pass cleanly through
-        // rather than being swallowed without dismissing.
-        MacPopupEntry top = _entries[_entries.Count - 1];
-        if (top.LightDismiss || top.IsModal)
-            return this;
+        // Scan from top to bottom to determine outside-click interception.
+        // Passive non-hit-testable or hidden overlays (such as MacTooltip) do not block light-dismiss
+        // of popups beneath them; interactive pinned popups (visible, hit-test-visible, non-light-dismiss,
+        // non-modal) let outside clicks pass through; modal popups trap clicks.
+        for (int i = _entries.Count - 1; i >= 0; i--)
+        {
+            MacPopupEntry entry = _entries[i];
+            if ((entry.IsModal && entry.Content.IsVisible) || entry.LightDismiss)
+                return this;
+
+            if (IsInteractiveNonDismissBarrier(entry))
+                return null;
+        }
 
         return null;
     }
@@ -641,12 +685,10 @@ public sealed class MacPopupLayer : MacElement
             if (!content.IsVisible)
                 continue;
 
-            // Entries hosted inside a visible OS top-level floating window render on their own OS surface.
+            // Entries hosted inside a visible OS top-level floating window render on their own OS surface
+            // driven by their own invalidation and UpdateBounds lifecycle — never invalidate from owner render.
             if (entry.IsHostedInOsPopup)
-            {
-                entry.OsPopupWindow!.Invalidate();
                 continue;
-            }
 
             if (!entry.IsEntering || MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
             {
@@ -679,17 +721,27 @@ public sealed class MacPopupLayer : MacElement
     /// <inheritdoc />
     protected override void OnChildRemoved(MacElement child)
     {
+        List<MacPopupEntry>? removed = null;
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
             if (ReferenceEquals(_entries[i].Content, child))
             {
-                MacPopupEntry removed = _entries[i];
+                MacPopupEntry entry = _entries[i];
                 _entries.RemoveAt(i);
-                DetachOsPopupWindow(removed);
-                removed.IsOpen = false;
-                removed.IsEntering = false;
-                removed.OnClosed?.Invoke();
-                PopupClosed?.Invoke(removed);
+                DetachOsPopupWindow(entry);
+                entry.IsOpen = false;
+                entry.IsEntering = false;
+                removed ??= new List<MacPopupEntry>(1);
+                removed.Add(entry);
+            }
+        }
+
+        if (removed != null)
+        {
+            for (int i = 0; i < removed.Count; i++)
+            {
+                removed[i].OnClosed?.Invoke();
+                PopupClosed?.Invoke(removed[i]);
             }
         }
     }
@@ -935,17 +987,55 @@ public sealed class MacPopupLayer : MacElement
         return -1;
     }
 
+    private bool HasModalEntryAbove(int floorIndex)
+    {
+        for (int i = _entries.Count - 1; i > floorIndex; i--)
+        {
+            MacPopupEntry entry = _entries[i];
+            if (entry.IsModal && entry.Content.IsVisible)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsInteractiveNonDismissBarrier(MacPopupEntry entry) =>
+        entry.Content.IsVisible && entry.Content.IsHitTestVisible;
+
     private bool DismissLightDismissEntriesAbove(int floorIndex)
     {
-        bool dismissedAny = false;
-        while (_entries.Count - 1 > floorIndex)
-        {
-            MacPopupEntry top = _entries[_entries.Count - 1];
-            if (!top.LightDismiss)
-                break;
+        if (_entries.Count - 1 <= floorIndex)
+            return false;
 
-            Close(top);
-            dismissedAny = true;
+        // Snapshot light-dismiss targets from top down before closing so re-entrant
+        // OnClosed/PopupClosed callbacks opening new entries cannot loop infinitely,
+        // while passive non-hit-testable overlays (e.g. tooltips) do not block dismissal
+        // of light-dismiss popups underneath them.
+        List<MacPopupEntry>? toClose = null;
+        for (int i = _entries.Count - 1; i > floorIndex; i--)
+        {
+            MacPopupEntry entry = _entries[i];
+            if (entry.LightDismiss)
+            {
+                toClose ??= new List<MacPopupEntry>();
+                toClose.Add(entry);
+                if (entry.IsModal && entry.Content.IsVisible)
+                    break;
+                continue;
+            }
+
+            if ((entry.IsModal && entry.Content.IsVisible) || IsInteractiveNonDismissBarrier(entry))
+                break;
+        }
+
+        if (toClose == null || toClose.Count == 0)
+            return false;
+
+        bool dismissedAny = false;
+        for (int i = 0; i < toClose.Count; i++)
+        {
+            if (Close(toClose[i]))
+                dismissedAny = true;
         }
 
         return dismissedAny;

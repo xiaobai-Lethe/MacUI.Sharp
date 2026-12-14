@@ -87,8 +87,12 @@ public static class WaylandNative
     private const int PROT_WRITE = 2;
     private const int MAP_SHARED = 1;
     private const int MAP_PRIVATE = 2;
+    private const int EINTR = 4;
+    private static readonly IntPtr MapFailed = new(-1);
 
     private static volatile bool s_pollUnavailable;
+    private static volatile bool s_ftruncate64Unavailable;
+    private static volatile bool s_mmap64Unavailable;
     private static long s_shmCounter;
     private static readonly object s_interfacesLock = new();
     private static WaylandProtocolInterfaces? s_interfaces;
@@ -154,8 +158,14 @@ public static class WaylandNative
     [DllImport(LibC, EntryPoint = "ftruncate", SetLastError = true)]
     private static extern int FtruncateNative(int fd, IntPtr length);
 
+    [DllImport(LibC, EntryPoint = "ftruncate64", SetLastError = true)]
+    private static extern int Ftruncate64Native(int fd, long length);
+
     [DllImport(LibC, EntryPoint = "mmap", SetLastError = true)]
     private static extern IntPtr MmapNative(IntPtr addr, UIntPtr length, int prot, int flags, int fd, IntPtr offset);
+
+    [DllImport(LibC, EntryPoint = "mmap64", SetLastError = true)]
+    private static extern IntPtr Mmap64Native(IntPtr addr, UIntPtr length, int prot, int flags, int fd, long offset);
 
     [DllImport(LibC, EntryPoint = "munmap", SetLastError = true)]
     private static extern int MunmapNative(IntPtr addr, UIntPtr length);
@@ -1013,21 +1023,21 @@ public static class WaylandNative
 
         try
         {
-            if (FtruncateNative(createdFd, new IntPtr(byteLength)) != 0)
+            if (!TryFtruncate(createdFd, byteLength))
             {
                 CloseFd(createdFd);
                 return false;
             }
 
-            IntPtr ptr = MmapNative(
+            IntPtr ptr = InvokeMmap(
                 IntPtr.Zero,
                 new UIntPtr((uint)byteLength),
                 PROT_READ | PROT_WRITE,
                 MAP_SHARED,
                 createdFd,
-                IntPtr.Zero);
+                0L);
 
-            if (ptr == IntPtr.Zero || ptr == new IntPtr(-1))
+            if (ptr == IntPtr.Zero || ptr == MapFailed)
             {
                 CloseFd(createdFd);
                 return false;
@@ -1046,7 +1056,7 @@ public static class WaylandNative
 
     internal static void ReleaseShmBufferMemory(int fd, IntPtr mappedPtr, int byteLength)
     {
-        if (mappedPtr != IntPtr.Zero && mappedPtr != new IntPtr(-1) && byteLength > 0)
+        if (mappedPtr != IntPtr.Zero && mappedPtr != MapFailed && byteLength > 0)
         {
             try { MunmapNative(mappedPtr, new UIntPtr((uint)byteLength)); } catch { }
         }
@@ -1063,15 +1073,15 @@ public static class WaylandNative
 
         try
         {
-            IntPtr ptr = MmapNative(
+            IntPtr ptr = InvokeMmap(
                 IntPtr.Zero,
                 new UIntPtr(byteLength),
                 PROT_READ,
                 MAP_PRIVATE,
                 fd,
-                IntPtr.Zero);
+                0L);
 
-            if (ptr == IntPtr.Zero || ptr == new IntPtr(-1))
+            if (ptr == IntPtr.Zero || ptr == MapFailed)
                 return false;
 
             mappedPtr = ptr;
@@ -1085,10 +1095,80 @@ public static class WaylandNative
 
     internal static void UnmapMemory(IntPtr mappedPtr, uint byteLength)
     {
-        if (mappedPtr != IntPtr.Zero && mappedPtr != new IntPtr(-1) && byteLength > 0u)
+        if (mappedPtr != IntPtr.Zero && mappedPtr != MapFailed && byteLength > 0u)
         {
             try { MunmapNative(mappedPtr, new UIntPtr(byteLength)); } catch { }
         }
+    }
+
+    private static bool TryFtruncate(int fd, long length)
+    {
+        if (fd < 0 || length < 0L)
+            return false;
+
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            int result;
+            if (IntPtr.Size == 4 && !s_ftruncate64Unavailable)
+            {
+                try
+                {
+                    result = Ftruncate64Native(fd, length);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    s_ftruncate64Unavailable = true;
+                    if (length > int.MaxValue)
+                        return false;
+
+                    result = FtruncateNative(fd, new IntPtr((int)length));
+                }
+            }
+            else if (IntPtr.Size == 4)
+            {
+                if (length > int.MaxValue)
+                    return false;
+
+                result = FtruncateNative(fd, new IntPtr((int)length));
+            }
+            else
+            {
+                result = FtruncateNative(fd, new IntPtr(length));
+            }
+
+            if (result == 0)
+                return true;
+
+            if (Marshal.GetLastWin32Error() != EINTR)
+                return false;
+        }
+
+        return false;
+    }
+
+    private static IntPtr InvokeMmap(IntPtr addr, UIntPtr length, int prot, int flags, int fd, long offset)
+    {
+        if (IntPtr.Size == 4 && !s_mmap64Unavailable)
+        {
+            try
+            {
+                return Mmap64Native(addr, length, prot, flags, fd, offset);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                s_mmap64Unavailable = true;
+            }
+        }
+
+        if (IntPtr.Size == 4)
+        {
+            if (offset < int.MinValue || offset > int.MaxValue)
+                return MapFailed;
+
+            return MmapNative(addr, length, prot, flags, fd, new IntPtr((int)offset));
+        }
+
+        return MmapNative(addr, length, prot, flags, fd, new IntPtr(offset));
     }
 
     internal static void CloseFd(int fd)

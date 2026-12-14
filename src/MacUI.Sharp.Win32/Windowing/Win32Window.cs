@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -81,8 +82,18 @@ public sealed class Win32Window :
     private const int ScMaximize = 0xF030;
     private const int CoENotInitialized = unchecked((int)0x800401F0);
     private const int MaxConsecutiveGpuContextLosses = 3;
+    private const string SharedWindowClassName = "MacUISharpWin32Window";
     private static readonly Guid ClsidTaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
     private static readonly Guid IidTaskbarList3 = new("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF");
+
+    private static readonly object s_classLock = new();
+    private static readonly ConcurrentDictionary<IntPtr, Win32Window> s_liveWindows = new();
+    private static readonly Win32Native.WndProcDelegate s_sharedWndProc = SharedWndProc;
+    private static bool s_classRegistered;
+    private static IntPtr s_registeredHInstance;
+
+    [ThreadStatic]
+    private static Win32Window? s_creatingWindow;
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate uint ComReleaseDelegate(IntPtr self);
@@ -98,9 +109,10 @@ public sealed class Win32Window :
 
     private readonly MacWindowOptions _windowOptions;
     private readonly MacPlatformOptions _platformOptions;
-    private readonly string _className;
     private readonly IntPtr _hInstance;
     private readonly int _uiThreadId;
+    private readonly object _pinSync = new();
+    private readonly object _activePopupsLock = new();
     private readonly Win32Native.WndProcDelegate _wndProcDelegate;
     private readonly Stopwatch _clickWatch = Stopwatch.StartNew();
     private readonly object _taskbarProgressSync = new();
@@ -112,7 +124,13 @@ public sealed class Win32Window :
     private bool _isRecoveringPresenter;
     private int _consecutiveContextLossCount;
 
+    private GCHandle _wndProcPin;
+    private bool _wndProcPinAllocated;
     private IntPtr _hwnd;
+    private IntPtr _nativeHwndForTeardown;
+    private volatile bool _wmDestroySeen;
+    private int _wndProcDepth;
+    private int _disposedFlag;
     private int _pixelWidth;
     private int _pixelHeight;
     private float _dpiScale = 1f;
@@ -132,12 +150,13 @@ public sealed class Win32Window :
     private int _targetFps;
     private bool _isShown;
     private bool _isClosed;
-    private bool _disposed;
+    private volatile bool _disposed;
     private bool _inSizeMove;
     private bool _inDpiChanged;
     private bool _wmSizeDispatchedInDpiChanged;
     private bool _ownerDisabledByModal;
     private char _pendingHighSurrogate;
+    private bool _imeCompositionActive;
     private int _pressedButtonMask;
     private bool _hasPointerCapture;
     private bool _releasingCaptureInternally;
@@ -210,11 +229,10 @@ public sealed class Win32Window :
         _meshColumns = MathHelper.Clamp(transitions.MeshColumns > 0 ? transitions.MeshColumns : 24, 4, 128);
         _meshRows = MathHelper.Clamp(transitions.MeshRows > 0 ? transitions.MeshRows : 32, 4, 128);
         _hInstance = Win32Native.GetModuleHandleW(null);
-        _className = $"MacUISharpWin32_{Guid.NewGuid():N}";
         _wndProcDelegate = WndProc;
         _currentCursorHandle = Win32Native.LoadCursorW(IntPtr.Zero, new IntPtr(Win32Native.IDC_ARROW));
 
-        RegisterWindowClass();
+        EnsureWindowClassRegistered(_hInstance);
 
         _topMost = _windowOptions.TopMost;
         _showInTaskbar = _windowOptions.ShowInTaskbar;
@@ -291,26 +309,50 @@ public sealed class Win32Window :
         if (_topMost)
             exStyle |= Win32Native.WS_EX_TOPMOST;
 
-        _hwnd = Win32Native.CreateWindowExW(
-            exStyle,
-            _className,
-            _title,
-            style,
-            x,
-            y,
-            initialW,
-            initialH,
-            ownerHandle,
-            IntPtr.Zero,
-            _hInstance,
-            IntPtr.Zero);
+        _wndProcPin = GCHandle.Alloc(_wndProcDelegate);
+        _wndProcPinAllocated = true;
 
-        if (_hwnd == IntPtr.Zero)
+        Win32Window? prevCreating = s_creatingWindow;
+        s_creatingWindow = this;
+        IntPtr createdHwnd;
+        try
+        {
+            createdHwnd = Win32Native.CreateWindowExW(
+                exStyle,
+                SharedWindowClassName,
+                _title,
+                style,
+                x,
+                y,
+                initialW,
+                initialH,
+                ownerHandle,
+                IntPtr.Zero,
+                _hInstance,
+                IntPtr.Zero);
+        }
+        finally
+        {
+            s_creatingWindow = prevCreating;
+        }
+
+        if (createdHwnd == IntPtr.Zero)
         {
             int err = Marshal.GetLastWin32Error();
-            Win32Native.UnregisterClassW(_className, _hInstance);
+            if (_hwnd != IntPtr.Zero)
+            {
+                s_liveWindows.TryRemove(_hwnd, out _);
+                _hwnd = IntPtr.Zero;
+            }
+            _nativeHwndForTeardown = IntPtr.Zero;
+            _wmDestroySeen = true;
+            FinalizePinTeardown();
             throw new Win32Exception(err, $"CreateWindowExW failed (Win32 error {err}).");
         }
+
+        _hwnd = createdHwnd;
+        _nativeHwndForTeardown = createdHwnd;
+        s_liveWindows[_hwnd] = this;
 
         Clipboard = new Win32Clipboard(_hwnd);
         NativeChildHost = new Win32NativeChildHost(_hwnd);
@@ -427,7 +469,11 @@ public sealed class Win32Window :
 
     public float DpiScale => _dpiScale;
 
-    public bool SupportsPerPixelTransparency => _backdrop != MacWindowBackdropType.None;
+    public bool SupportsPerPixelTransparency =>
+        !_disposed &&
+        !_presenterDisposed &&
+        _backdrop != MacWindowBackdropType.None &&
+        _presenter is Win32AngleEglPresenter { IsDirectCompositionActive: true };
 
     public MacWindowState WindowState => _windowState;
 
@@ -658,7 +704,11 @@ public sealed class Win32Window :
             () => _dpiScale,
             () => _performanceMode,
             dipBoundsRelativeToOwner,
-            onDisposed: p => _activePopups.Remove(p));
+            onDisposed: p =>
+            {
+                lock (_activePopupsLock)
+                    _activePopups.Remove(p);
+            });
 
         if (popup.NativeHandle == IntPtr.Zero)
         {
@@ -666,7 +716,8 @@ public sealed class Win32Window :
             return null;
         }
 
-        _activePopups.Add(popup);
+        lock (_activePopupsLock)
+            _activePopups.Add(popup);
         return popup;
     }
 
@@ -748,6 +799,8 @@ public sealed class Win32Window :
 
         _isShown = false;
         DismissActivePopups();
+        if (_windowOptions.IsModal)
+            RestoreModalOwner();
         Win32Native.ShowWindow(_hwnd, Win32Native.SW_HIDE);
     }
 
@@ -1109,6 +1162,12 @@ public sealed class Win32Window :
                 {
                     Win32Native.ImmReleaseContext(_hwnd, hImc);
                 }
+            }
+
+            if (_imeCompositionActive)
+            {
+                _imeCompositionActive = false;
+                ImeComposition?.Invoke(new MacImeCompositionEventArgs(string.Empty, 0, isActive: false, isCommitted: false));
             }
 
             long desiredFlags = isInline
@@ -1974,28 +2033,122 @@ public sealed class Win32Window :
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
             return;
 
         _disposed = true;
-        DisposeActivePopups();
-        RevokeOleDropTarget();
-        RestoreModalOwner();
-        ReplaceMinimizedSnapshot(null);
-        DisconnectUiaProvider();
-        ReleaseTaskbarList3();
-        DisposePresenterSafely();
-        _systemThemeProvider.Dispose();
+        bool onUiThread = Environment.CurrentManagedThreadId == _uiThreadId;
 
-        if (_hwnd != IntPtr.Zero)
+        if (onUiThread)
         {
-            IntPtr hwnd = _hwnd;
-            _hwnd = IntPtr.Zero;
-            Win32Native.DestroyWindow(hwnd);
-        }
+            DisposeActivePopups();
+            RevokeOleDropTarget();
+            RestoreModalOwner();
+            ReplaceMinimizedSnapshot(null);
+            DisconnectUiaProvider();
+            ReleaseTaskbarList3();
+            DisposePresenterSafely();
+            _systemThemeProvider.Dispose();
 
-        DestroyOwnedIcons();
-        Win32Native.UnregisterClassW(_className, _hInstance);
+            IntPtr hwndToDestroy = _hwnd;
+            if (hwndToDestroy != IntPtr.Zero)
+            {
+                try
+                {
+                    if (_wmDestroySeen || !Win32Native.IsWindow(hwndToDestroy))
+                    {
+                        _wmDestroySeen = true;
+                        _hwnd = IntPtr.Zero;
+                        _nativeHwndForTeardown = IntPtr.Zero;
+                        s_liveWindows.TryRemove(hwndToDestroy, out _);
+                    }
+                    else if (Win32Native.DestroyWindow(hwndToDestroy))
+                    {
+                        _wmDestroySeen = true;
+                        _hwnd = IntPtr.Zero;
+                        _nativeHwndForTeardown = IntPtr.Zero;
+                        s_liveWindows.TryRemove(hwndToDestroy, out _);
+                    }
+                    else
+                    {
+                        // Keep _hwnd intact and _wndProcPin alive; post WM_CLOSE so teardown runs on the owning thread.
+                        Win32Native.PostMessageW(hwndToDestroy, Win32Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+                catch
+                {
+                    // Keep WndProc delegate pinned if DestroyWindow failed unexpectedly.
+                }
+            }
+            else if (_nativeHwndForTeardown == IntPtr.Zero)
+            {
+                _wmDestroySeen = true;
+            }
+
+            DestroyOwnedIcons();
+
+            if (_wmDestroySeen && Volatile.Read(ref _wndProcDepth) == 0)
+                FinalizePinTeardown();
+        }
+        else
+        {
+            // Off-thread Dispose(): never call DestroyWindow across threads and never free _wndProcPin
+            // while the native HWND is still alive. Post WM_CLOSE so full UI-thread teardown executes
+            // safely inside WM_CLOSE -> WM_DESTROY -> WM_NCDESTROY.
+            _systemThemeProvider.Dispose();
+
+            IntPtr hwndToDestroy = _hwnd;
+            if (hwndToDestroy != IntPtr.Zero)
+            {
+                try
+                {
+                    if (_wmDestroySeen || !Win32Native.IsWindow(hwndToDestroy))
+                    {
+                        _wmDestroySeen = true;
+                        _hwnd = IntPtr.Zero;
+                        _nativeHwndForTeardown = IntPtr.Zero;
+                        s_liveWindows.TryRemove(hwndToDestroy, out _);
+                        RestoreModalOwner();
+                        ReplaceMinimizedSnapshot(null);
+                        DestroyOwnedIcons();
+                    }
+                    else
+                    {
+                        Win32Native.PostMessageW(hwndToDestroy, Win32Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+                catch
+                {
+                    // Keep WndProc delegate pinned if teardown check failed.
+                }
+            }
+            else if (_nativeHwndForTeardown == IntPtr.Zero)
+            {
+                _wmDestroySeen = true;
+                RestoreModalOwner();
+                ReplaceMinimizedSnapshot(null);
+                DestroyOwnedIcons();
+            }
+
+            if (_wmDestroySeen && Volatile.Read(ref _wndProcDepth) == 0)
+                FinalizePinTeardown();
+        }
+    }
+
+    private void FinalizePinTeardown()
+    {
+        if (!_wmDestroySeen)
+            return;
+
+        lock (_pinSync)
+        {
+            if (_wndProcPinAllocated)
+            {
+                _wndProcPinAllocated = false;
+                if (_wndProcPin.IsAllocated)
+                    _wndProcPin.Free();
+            }
+        }
     }
 
     private void RestoreModalOwner()
@@ -2011,25 +2164,55 @@ public sealed class Win32Window :
         }
     }
 
-    private void RegisterWindowClass()
+    private static void EnsureWindowClassRegistered(IntPtr hInstance)
     {
-        var wndClass = new Win32Native.WNDCLASSEXW
+        lock (s_classLock)
         {
-            cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
-            style = Win32Native.CS_HREDRAW | Win32Native.CS_VREDRAW | Win32Native.CS_DBLCLKS | Win32Native.CS_OWNDC,
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate),
-            hInstance = _hInstance,
-            hCursor = _currentCursorHandle,
-            hbrBackground = IntPtr.Zero,
-            lpszClassName = _className
-        };
+            if (s_classRegistered && s_registeredHInstance == hInstance)
+                return;
 
-        ushort atom = Win32Native.RegisterClassExW(ref wndClass);
-        if (atom == 0)
-        {
-            int err = Marshal.GetLastWin32Error();
-            throw new Win32Exception(err, $"RegisterClassExW failed (Win32 error {err}).");
+            var wndClass = new Win32Native.WNDCLASSEXW
+            {
+                cbSize = (uint)Marshal.SizeOf<Win32Native.WNDCLASSEXW>(),
+                style = Win32Native.CS_HREDRAW | Win32Native.CS_VREDRAW | Win32Native.CS_DBLCLKS | Win32Native.CS_OWNDC,
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate<Win32Native.WndProcDelegate>(s_sharedWndProc),
+                hInstance = hInstance,
+                hCursor = Win32Native.LoadCursorW(IntPtr.Zero, new IntPtr(Win32Native.IDC_ARROW)),
+                hbrBackground = IntPtr.Zero,
+                lpszClassName = SharedWindowClassName
+            };
+
+            ushort atom = Win32Native.RegisterClassExW(ref wndClass);
+            if (atom == 0)
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (err != Win32Native.ERROR_CLASS_ALREADY_EXISTS)
+                    throw new Win32Exception(err, $"RegisterClassExW failed (Win32 error {err}).");
+            }
+
+            s_classRegistered = true;
+            s_registeredHInstance = hInstance;
         }
+    }
+
+    private static IntPtr SharedWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (!s_liveWindows.TryGetValue(hWnd, out Win32Window? window))
+        {
+            Win32Window? creating = s_creatingWindow;
+            if (creating != null && (creating._hwnd == IntPtr.Zero || creating._hwnd == hWnd))
+            {
+                creating._hwnd = hWnd;
+                creating._nativeHwndForTeardown = hWnd;
+                s_liveWindows[hWnd] = creating;
+                window = creating;
+            }
+        }
+
+        if (window != null)
+            return window.WndProc(hWnd, msg, wParam, lParam);
+
+        return Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
     }
 
     private void UpdateClientMetrics()
@@ -2045,6 +2228,21 @@ public sealed class Win32Window :
     }
 
     private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        Interlocked.Increment(ref _wndProcDepth);
+        try
+        {
+            return WndProcCore(hWnd, msg, wParam, lParam);
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _wndProcDepth) == 0 && (_disposed || _wmDestroySeen))
+                FinalizePinTeardown();
+            GC.KeepAlive(_wndProcDelegate);
+        }
+    }
+
+    private IntPtr WndProcCore(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
         switch (msg)
         {
@@ -2202,8 +2400,8 @@ public sealed class Win32Window :
                     return IntPtr.Zero;
                 }
 
-                int newW = Math.Max(1, Win32Native.LowWord(lParam) & 0xFFFF);
-                int newH = Math.Max(1, Win32Native.HighWord(lParam) & 0xFFFF);
+                int newW = Math.Max(1, Win32Native.LowWord(lParam));
+                int newH = Math.Max(1, Win32Native.HighWord(lParam));
                 if (newW > 0 && newH > 0)
                 {
                     if (_inDpiChanged)
@@ -2230,7 +2428,7 @@ public sealed class Win32Window :
                 if (!_platformOptions.EnablePerMonitorDpi)
                     return IntPtr.Zero;
 
-                int newDpi = Win32Native.LowWord(wParam) & 0xFFFF;
+                int newDpi = Win32Native.LowWord(wParam);
                 if (newDpi >= 72 && newDpi <= 960)
                 {
                     _dpiScale = newDpi / 96f;
@@ -2273,7 +2471,7 @@ public sealed class Win32Window :
 
             case Win32Native.WM_ACTIVATE:
             {
-                bool active = (Win32Native.LowWord(wParam) & 0xFFFF) != 0;
+                bool active = Win32Native.LowWord(wParam) != 0;
                 if (!active && (lParam == IntPtr.Zero || !IsOwnedPopupHandle(lParam)))
                     DismissActivePopups();
 
@@ -2288,7 +2486,7 @@ public sealed class Win32Window :
 
             case Win32Native.WM_SETCURSOR:
             {
-                int hitTest = Win32Native.LowWord(lParam) & 0xFFFF;
+                int hitTest = Win32Native.LowWord(lParam);
                 if (hitTest == Win32Native.HTCLIENT && _currentCursorHandle != IntPtr.Zero)
                 {
                     Win32Native.SetCursor(_currentCursorHandle);
@@ -2317,6 +2515,12 @@ public sealed class Win32Window :
             {
                 if (msg == Win32Native.WM_CAPTURECHANGED && lParam == hWnd)
                     break;
+
+                if (msg == Win32Native.WM_KILLFOCUS)
+                {
+                    _pendingHighSurrogate = '\0';
+                    CancelActiveImeCompositionOnFocusLoss(hWnd);
+                }
 
                 bool hadActivePointerState = !_releasingCaptureInternally &&
                                              (_pressedButtonMask != 0 || _hasPointerCapture);
@@ -2433,6 +2637,9 @@ public sealed class Win32Window :
 
             case Win32Native.WM_IME_SETCONTEXT:
             {
+                if (wParam == IntPtr.Zero)
+                    return Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
+
                 bool isInline = SupportsInlineImeCompositionProvider?.Invoke() == true;
                 _lastAppliedInlineImeMode = isInline;
                 IntPtr nextLParam = lParam;
@@ -2456,6 +2663,7 @@ public sealed class Win32Window :
 
             case Win32Native.WM_IME_STARTCOMPOSITION:
             {
+                _imeCompositionActive = true;
                 ApplyWin32ImePosition(force: true);
                 ImeComposition?.Invoke(new MacImeCompositionEventArgs(string.Empty, 0, isActive: true, isCommitted: false));
                 if (SupportsInlineImeCompositionProvider?.Invoke() == true)
@@ -2491,6 +2699,7 @@ public sealed class Win32Window :
 
             case Win32Native.WM_IME_ENDCOMPOSITION:
             {
+                _imeCompositionActive = false;
                 ImeComposition?.Invoke(new MacImeCompositionEventArgs(string.Empty, 0, isActive: false, isCommitted: false));
                 if (SupportsInlineImeCompositionProvider?.Invoke() == true)
                     return IntPtr.Zero;
@@ -2536,10 +2745,13 @@ public sealed class Win32Window :
 
             case Win32Native.WM_CLOSE:
             {
-                var closingArgs = new MacWindowClosingEventArgs(MacWindowCloseReason.User);
-                Closing?.Invoke(closingArgs);
-                if (closingArgs.Cancel)
-                    return IntPtr.Zero;
+                if (!_disposed)
+                {
+                    var closingArgs = new MacWindowClosingEventArgs(MacWindowCloseReason.User);
+                    Closing?.Invoke(closingArgs);
+                    if (closingArgs.Cancel)
+                        return IntPtr.Zero;
+                }
 
                 RestoreModalOwner();
                 Win32Native.DestroyWindow(hWnd);
@@ -2556,6 +2768,7 @@ public sealed class Win32Window :
                 DisposePresenterSafely();
                 ReleaseTaskbarList3();
                 ReplaceMinimizedSnapshot(null);
+                DestroyOwnedIcons();
                 if (!_isClosed)
                 {
                     _isClosed = true;
@@ -2563,6 +2776,14 @@ public sealed class Win32Window :
                     Closed?.Invoke();
                 }
                 return IntPtr.Zero;
+
+            case Win32Native.WM_NCDESTROY:
+                _wmDestroySeen = true;
+                _hwnd = IntPtr.Zero;
+                _nativeHwndForTeardown = IntPtr.Zero;
+                s_liveWindows.TryRemove(hWnd, out _);
+                DestroyOwnedIcons();
+                return Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
         }
 
         return Win32Native.DefWindowProcW(hWnd, msg, wParam, lParam);
@@ -2938,7 +3159,7 @@ public sealed class Win32Window :
                 var compForm = new Win32Native.COMPOSITIONFORM
                 {
                     dwStyle = Win32Native.CFS_POINT,
-                    ptCurrentPos = new Win32Native.POINT { X = phys.Left, Y = phys.Bottom },
+                    ptCurrentPos = new Win32Native.POINT { X = phys.Left, Y = phys.Top },
                     rcArea = phys
                 };
                 Win32Native.ImmSetCompositionWindow(hImc, ref compForm);
@@ -2974,11 +3195,48 @@ public sealed class Win32Window :
         }
     }
 
+    private void CancelActiveImeCompositionOnFocusLoss(IntPtr hWnd)
+    {
+        if (!_imeCompositionActive)
+            return;
+
+        try
+        {
+            IntPtr hImc = Win32Native.ImmGetContext(hWnd);
+            if (hImc != IntPtr.Zero)
+            {
+                try
+                {
+                    Win32Native.ImmNotifyIME(
+                        hImc,
+                        Win32Native.NI_COMPOSITIONSTR,
+                        Win32Native.CPS_CANCEL,
+                        0);
+                }
+                finally
+                {
+                    Win32Native.ImmReleaseContext(hWnd, hImc);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore when IME / imm32 is disabled or unavailable.
+        }
+
+        if (_imeCompositionActive)
+        {
+            _imeCompositionActive = false;
+            ImeComposition?.Invoke(new MacImeCompositionEventArgs(string.Empty, 0, isActive: false, isCommitted: false));
+        }
+    }
+
     private bool HandleImeComposition(IntPtr hWnd, IntPtr lParam)
     {
         long flags = lParam.ToInt64();
         if (flags == 0)
         {
+            _imeCompositionActive = false;
             ImeComposition?.Invoke(new MacImeCompositionEventArgs(string.Empty, 0, isActive: false, isCommitted: false));
             return true;
         }
@@ -2998,6 +3256,8 @@ public sealed class Win32Window :
                 {
                     string resultText = ReadImeCompositionString(hImc, Win32Native.GCS_RESULTSTR);
                     handledResult = true;
+                    if ((flags & Win32Native.GCS_COMPSTR) == 0)
+                        _imeCompositionActive = false;
                     if (!string.IsNullOrEmpty(resultText))
                     {
                         var committedArgs = new MacImeCompositionEventArgs(
@@ -3023,6 +3283,7 @@ public sealed class Win32Window :
                     }
 
                     handledComp = true;
+                    _imeCompositionActive = compText.Length > 0;
                     ImeComposition?.Invoke(new MacImeCompositionEventArgs(
                         compText,
                         cursorPos,
@@ -3855,10 +4116,13 @@ public sealed class Win32Window :
 
     private bool IsOwnedPopupHandle(IntPtr candidateHwnd)
     {
-        for (int i = 0; i < _activePopups.Count; i++)
+        lock (_activePopupsLock)
         {
-            if (_activePopups[i].NativeHandle == candidateHwnd)
-                return true;
+            for (int i = 0; i < _activePopups.Count; i++)
+            {
+                if (_activePopups[i].NativeHandle == candidateHwnd)
+                    return true;
+            }
         }
 
         return false;
@@ -3866,21 +4130,29 @@ public sealed class Win32Window :
 
     private void DismissActivePopups()
     {
-        if (_activePopups.Count == 0)
-            return;
+        Win32OsPopupWindow[] snapshot;
+        lock (_activePopupsLock)
+        {
+            if (_activePopups.Count == 0)
+                return;
+            snapshot = _activePopups.ToArray();
+        }
 
-        Win32OsPopupWindow[] snapshot = _activePopups.ToArray();
         for (int i = 0; i < snapshot.Length; i++)
             snapshot[i].RequestDismissFromOwner();
     }
 
     private void DisposeActivePopups()
     {
-        if (_activePopups.Count == 0)
-            return;
+        Win32OsPopupWindow[] snapshot;
+        lock (_activePopupsLock)
+        {
+            if (_activePopups.Count == 0)
+                return;
+            snapshot = _activePopups.ToArray();
+            _activePopups.Clear();
+        }
 
-        Win32OsPopupWindow[] snapshot = _activePopups.ToArray();
-        _activePopups.Clear();
         for (int i = 0; i < snapshot.Length; i++)
         {
             try

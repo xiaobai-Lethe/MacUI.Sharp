@@ -33,6 +33,8 @@ public sealed class MacFormField : MacElement, IMacValidatable
     private MacValidationResult _validationState = MacValidationResult.Success;
     private MacValidationResult? _lastSyncedBorderValidation;
     private bool _syncingInputValidation;
+    private Action? _unhookInputNotifications;
+    private bool _isInputHooked;
 
     private MacRect _labelRect = MacRect.Empty;
     private MacRect _footerRect = MacRect.Empty;
@@ -247,12 +249,15 @@ public sealed class MacFormField : MacElement, IMacValidatable
     /// </summary>
     public void ClearValidation()
     {
-        if (_input is IMacValidatable validatable && !_syncingInputValidation)
+        if (!_syncingInputValidation)
         {
             _syncingInputValidation = true;
             try
             {
-                validatable.ValidationState = MacValidationResult.Success;
+                if (_input is IMacValidatable validatable)
+                    validatable.ValidationState = MacValidationResult.Success;
+
+                ClearBuiltInControlValidation(_input);
             }
             finally
             {
@@ -260,9 +265,20 @@ public sealed class MacFormField : MacElement, IMacValidatable
             }
         }
 
-        ClearBuiltInControlValidation(_input);
         _lastSyncedBorderValidation = null;
         ApplyValidationState(MacValidationResult.Success, syncBorderToInput: false);
+    }
+
+    protected override void OnAttachedToVisualTree()
+    {
+        base.OnAttachedToVisualTree();
+        HookInputNotifications(_input);
+    }
+
+    protected override void OnDetachedFromVisualTree()
+    {
+        UnhookInputNotifications();
+        base.OnDetachedFromVisualTree();
     }
 
     /// <inheritdoc />
@@ -454,6 +470,23 @@ public sealed class MacFormField : MacElement, IMacValidatable
 
         if (_input is IMacValidatable validatable)
         {
+            if (_lastSyncedBorderValidation != null &&
+                (ReferenceEquals(validatable.ValidationState, _lastSyncedBorderValidation) ||
+                 Equals(validatable.ValidationState, _lastSyncedBorderValidation)))
+            {
+                _syncingInputValidation = true;
+                try
+                {
+                    validatable.ValidationState = MacValidationResult.Success;
+                }
+                finally
+                {
+                    _syncingInputValidation = false;
+                }
+
+                _lastSyncedBorderValidation = null;
+            }
+
             MacValidationResult inputResult = validatable.Validate() ?? MacValidationResult.Success;
             worst = SelectMoreSevere(worst, inputResult);
             if (!worst.IsValid)
@@ -490,7 +523,7 @@ public sealed class MacFormField : MacElement, IMacValidatable
 
     private void SyncBorderValidationToControl(MacElement input, MacValidationResult state)
     {
-        if (input is IMacValidatable)
+        if (_syncingInputValidation)
             return;
 
         // If the input already displays an external validation caption (not placed by MacFormField), leave it intact.
@@ -504,18 +537,34 @@ public sealed class MacFormField : MacElement, IMacValidatable
 
         MacValidationResult borderOnly = state.IsValid
             ? MacValidationResult.Success
-            : new MacValidationResult(false, state.Severity, Message: null);
+            : (_lastSyncedBorderValidation != null &&
+               !_lastSyncedBorderValidation.IsValid &&
+               _lastSyncedBorderValidation.Severity == state.Severity &&
+               _lastSyncedBorderValidation.Message == null
+                ? _lastSyncedBorderValidation
+                : new MacValidationResult(false, state.Severity, Message: null));
 
-        _lastSyncedBorderValidation = borderOnly;
+        _lastSyncedBorderValidation = state.IsValid ? null : borderOnly;
 
-        if (input is MacTextField tf)
-            tf.Validation = borderOnly;
-        else if (input is MacTextArea ta)
-            ta.Validation = borderOnly;
-        else if (input is MacNumericUpDown num)
-            num.Validation = borderOnly;
-        else if (input is MacOtpInput otp)
-            otp.Validation = borderOnly;
+        if (input is IMacValidatable validatable)
+        {
+            if (state.IsValid &&
+                validatable.ValidationState.IsValid &&
+                validatable.ValidationState.Severity == MacValidationSeverity.None)
+            {
+                return;
+            }
+
+            _syncingInputValidation = true;
+            try
+            {
+                validatable.ValidationState = borderOnly;
+            }
+            finally
+            {
+                _syncingInputValidation = false;
+            }
+        }
     }
 
     private bool TryReadExternalControlValidation(MacElement input, out MacValidationResult? result)
@@ -526,14 +575,18 @@ public sealed class MacFormField : MacElement, IMacValidatable
             MacTextArea ta => ta.Validation,
             MacNumericUpDown num => num.Validation,
             MacOtpInput otp => otp.Validation,
+            IMacValidatable validatable => validatable.ValidationState,
             _ => null
         };
 
         if (result == null)
             return false;
 
-        if (_lastSyncedBorderValidation != null && ReferenceEquals(result, _lastSyncedBorderValidation))
+        if (_lastSyncedBorderValidation != null &&
+            (ReferenceEquals(result, _lastSyncedBorderValidation) || Equals(result, _lastSyncedBorderValidation)))
+        {
             return false;
+        }
 
         return true;
     }
@@ -571,40 +624,211 @@ public sealed class MacFormField : MacElement, IMacValidatable
 
     private void HookInputNotifications(MacElement input)
     {
+        if (_isInputHooked)
+            return;
+
+        Action? unhook = null;
+
         if (input is MacTextField tf)
-            tf.TextChanged += _ => NotifyInputChanged();
+        {
+            Action<string> handler = _ => NotifyInputChanged();
+            tf.TextChanged += handler;
+            unhook += () => tf.TextChanged -= handler;
+        }
         else if (input is MacTextArea ta)
-            ta.TextChanged += _ => NotifyInputChanged();
+        {
+            Action<string> handler = _ => NotifyInputChanged();
+            ta.TextChanged += handler;
+            unhook += () => ta.TextChanged -= handler;
+        }
+        else if (input is MacCodeEditor ce)
+        {
+            Action<string> handler = _ => NotifyInputChanged();
+            ce.TextChanged += handler;
+            unhook += () => ce.TextChanged -= handler;
+        }
         else if (input is MacNumericUpDown num)
-            num.ValueChanged += _ => NotifyInputChanged();
+        {
+            Action<double> handler = _ => NotifyInputChanged();
+            num.ValueChanged += handler;
+            unhook += () => num.ValueChanged -= handler;
+        }
         else if (input is MacOtpInput otp)
-            otp.CodeChanged += _ => NotifyInputChanged();
+        {
+            Action<string> handler = _ => NotifyInputChanged();
+            otp.CodeChanged += handler;
+            unhook += () => otp.CodeChanged -= handler;
+        }
         else if (input is MacCheckBox cb)
-            cb.CheckedChanged += _ => NotifyInputChanged();
+        {
+            Action<bool> handler = _ => NotifyInputChanged();
+            cb.CheckedChanged += handler;
+            unhook += () => cb.CheckedChanged -= handler;
+        }
         else if (input is MacSwitch sw)
-            sw.Toggled += _ => NotifyInputChanged();
+        {
+            Action<bool> handler = _ => NotifyInputChanged();
+            sw.Toggled += handler;
+            unhook += () => sw.Toggled -= handler;
+        }
         else if (input is MacRadioButton rb)
-            rb.SelectedChanged += _ => NotifyInputChanged();
+        {
+            Action<bool> handler = _ => NotifyInputChanged();
+            rb.SelectedChanged += handler;
+            unhook += () => rb.SelectedChanged -= handler;
+        }
         else if (input is MacSlider sl)
-            sl.ValueChanged += _ => NotifyInputChanged();
+        {
+            Action<double> handler = _ => NotifyInputChanged();
+            sl.ValueChanged += handler;
+            unhook += () => sl.ValueChanged -= handler;
+        }
+        else if (input is MacRangeSlider rs)
+        {
+            Action<double, double> handler = (_, _) => NotifyInputChanged();
+            rs.RangeChanged += handler;
+            unhook += () => rs.RangeChanged -= handler;
+        }
+        else if (input is MacRatingIndicator ri)
+        {
+            Action<double> handler = _ => NotifyInputChanged();
+            ri.ValueChanged += handler;
+            unhook += () => ri.ValueChanged -= handler;
+        }
         else if (input is MacSegmentedControl sc)
-            sc.SelectedIndexChanged += _ => NotifyInputChanged();
+        {
+            Action<int> handler = _ => NotifyInputChanged();
+            sc.SelectedIndexChanged += handler;
+            unhook += () => sc.SelectedIndexChanged -= handler;
+        }
         else if (input is MacPopUpButton pop)
-            pop.SelectionChanged += _ => NotifyInputChanged();
+        {
+            Action<MacSelectOption?> handler = _ => NotifyInputChanged();
+            pop.SelectionChanged += handler;
+            unhook += () => pop.SelectionChanged -= handler;
+        }
         else if (input is MacEditableComboBox ecb)
         {
-            ecb.TextChanged += _ => NotifyInputChanged();
-            ecb.SelectionChanged += _ => NotifyInputChanged();
+            Action<string> textHandler = _ => NotifyInputChanged();
+            Action<MacSelectOption?> selectionHandler = _ => NotifyInputChanged();
+            ecb.TextChanged += textHandler;
+            ecb.SelectionChanged += selectionHandler;
+            unhook += () =>
+            {
+                ecb.TextChanged -= textHandler;
+                ecb.SelectionChanged -= selectionHandler;
+            };
+        }
+        else if (input is MacAutoCompleteBox acb)
+        {
+            Action<string> textHandler = _ => NotifyInputChanged();
+            Action<string> itemHandler = _ => NotifyInputChanged();
+            acb.TextChanged += textHandler;
+            acb.ItemSelected += itemHandler;
+            unhook += () =>
+            {
+                acb.TextChanged -= textHandler;
+                acb.ItemSelected -= itemHandler;
+            };
+        }
+        else if (input is MacMultiSelect ms)
+        {
+            Action<IReadOnlyList<string>> handler = _ => NotifyInputChanged();
+            ms.SelectionChanged += handler;
+            unhook += () => ms.SelectionChanged -= handler;
+        }
+        else if (input is MacTagInput ti)
+        {
+            Action<IReadOnlyList<string>> tagsHandler = _ => NotifyInputChanged();
+            Action<string> inputHandler = _ => NotifyInputChanged();
+            ti.TagsChanged += tagsHandler;
+            ti.InputTextChanged += inputHandler;
+            unhook += () =>
+            {
+                ti.TagsChanged -= tagsHandler;
+                ti.InputTextChanged -= inputHandler;
+            };
+        }
+        else if (input is MacCascader cas)
+        {
+            Action<IReadOnlyList<MacCascaderNode>> handler = _ => NotifyInputChanged();
+            cas.SelectionChanged += handler;
+            unhook += () => cas.SelectionChanged -= handler;
+        }
+        else if (input is MacTreeSelect ts)
+        {
+            Action<MacTreeNode?> handler = _ => NotifyInputChanged();
+            ts.SelectionChanged += handler;
+            unhook += () => ts.SelectionChanged -= handler;
+        }
+        else if (input is MacCheckBoxList cbl)
+        {
+            Action<IReadOnlyList<string>> handler = _ => NotifyInputChanged();
+            cbl.CheckedChanged += handler;
+            unhook += () => cbl.CheckedChanged -= handler;
         }
         else if (input is MacDatePicker dp)
-            dp.SelectedDateChanged += _ => NotifyInputChanged();
+        {
+            Action<DateTime> handler = _ => NotifyInputChanged();
+            dp.SelectedDateChanged += handler;
+            unhook += () => dp.SelectedDateChanged -= handler;
+        }
+        else if (input is MacDateRangePicker drp)
+        {
+            Action<DateTime?, DateTime?> handler = (_, _) => NotifyInputChanged();
+            drp.RangeChanged += handler;
+            unhook += () => drp.RangeChanged -= handler;
+        }
+        else if (input is MacTimePicker tp)
+        {
+            Action<TimeSpan> handler = _ => NotifyInputChanged();
+            tp.SelectedTimeChanged += handler;
+            unhook += () => tp.SelectedTimeChanged -= handler;
+        }
         else if (input is MacColorWell cw)
-            cw.ColorChanged += _ => NotifyInputChanged();
+        {
+            Action<MacColor> handler = _ => NotifyInputChanged();
+            cw.ColorChanged += handler;
+            unhook += () => cw.ColorChanged -= handler;
+        }
         else if (input is MacToggleButton tb)
-            tb.CheckedChanged += _ => NotifyInputChanged();
+        {
+            Action<bool> handler = _ => NotifyInputChanged();
+            tb.CheckedChanged += handler;
+            unhook += () => tb.CheckedChanged -= handler;
+        }
+        else if (input is MacFileUploadDragger fud)
+        {
+            Action<IReadOnlyList<string>> handler = _ => NotifyInputChanged();
+            fud.FilesChanged += handler;
+            unhook += () => fud.FilesChanged -= handler;
+        }
+        else if (input is MacTransfer tr)
+        {
+            Action<IReadOnlyList<MacSelectOption>, IReadOnlyList<MacSelectOption>> handler = (_, _) => NotifyInputChanged();
+            tr.Transferred += handler;
+            unhook += () => tr.Transferred -= handler;
+        }
 
         if (input is IMacValidatable validatable)
+        {
             validatable.ValidationStateChanged += OnWrappedValidatableChanged;
+            unhook += () => validatable.ValidationStateChanged -= OnWrappedValidatableChanged;
+        }
+
+        _unhookInputNotifications = unhook;
+        _isInputHooked = true;
+    }
+
+    private void UnhookInputNotifications()
+    {
+        if (!_isInputHooked)
+            return;
+
+        _isInputHooked = false;
+        Action? unhook = _unhookInputNotifications;
+        _unhookInputNotifications = null;
+        unhook?.Invoke();
     }
 
     private void OnWrappedValidatableChanged(MacValidationResult result)
@@ -612,6 +836,7 @@ public sealed class MacFormField : MacElement, IMacValidatable
         if (_syncingInputValidation)
             return;
 
+        _lastSyncedBorderValidation = null;
         ApplyValidationState(result ?? MacValidationResult.Success, syncBorderToInput: false);
     }
 
@@ -719,13 +944,27 @@ public sealed class MacFormField : MacElement, IMacValidatable
         {
             MacTextField tf => string.IsNullOrWhiteSpace(tf.Text),
             MacTextArea ta => string.IsNullOrWhiteSpace(ta.Text),
+            MacCodeEditor ce => string.IsNullOrWhiteSpace(ce.Text),
+            MacAutoCompleteBox acb => string.IsNullOrWhiteSpace(acb.Text),
             MacEditableComboBox ecb => string.IsNullOrWhiteSpace(ecb.Text) && ecb.SelectedIndex < 0,
             MacOtpInput otp => !otp.IsComplete,
             MacPopUpButton pop => pop.SelectedIndex < 0,
             MacSegmentedControl sc => sc.SelectedIndex < 0,
+            MacMultiSelect ms => ms.SelectedValues.Count == 0,
+            MacTagInput ti => ti.Tags.Count == 0,
+            MacCascader cas => cas.SelectedPath.Count == 0,
+            MacTreeSelect ts => ts.SelectedNode == null,
+            MacCheckBoxList cbl => cbl.CheckedValues.Count == 0,
+            MacDateRangePicker drp => !drp.StartDate.HasValue || !drp.EndDate.HasValue,
+            MacFileUploadDragger fud => fud.Files.Count == 0,
+            MacTransfer tr => tr.TargetItems.Count == 0,
+            MacRatingIndicator ri => ri.Value <= 0d,
             MacCheckBox cb => !cb.IsChecked,
             MacSwitch sw => !sw.IsOn,
             MacRadioButton rb => !rb.IsSelected,
+            MacToggleButton tb => !tb.IsChecked,
+            MacTimePicker => false,
+            MacRangeSlider => false,
             _ => false
         };
 
@@ -759,6 +998,8 @@ public sealed class MacForm : MacElement
     private bool _validateOnChange;
     private bool _disableSubmitWhenInvalid = true;
     private bool _suppressFieldNotifications;
+    private bool _isSubmittingAsync;
+    private CancellationTokenSource? _submitCts;
     private MacElement? _submitButton;
     private Action? _detachSubmitButton;
 
@@ -886,8 +1127,10 @@ public sealed class MacForm : MacElement
 
     /// <summary>
     /// Optional submit trigger button bound to this form. When set to a <see cref="MacPushButton"/> or
-    /// <see cref="MacIconButton"/>, clicking it automatically invokes <see cref="TrySubmit"/>, and its
-    /// <see cref="MacElement.IsEnabled"/> tracks <see cref="IsValid"/> when <see cref="DisableSubmitWhenInvalid"/> is enabled.
+    /// <see cref="MacIconButton"/>, clicking it automatically invokes <see cref="TrySubmitAsync"/> when any
+    /// field defines an <see cref="MacFormField.AsyncValidator"/> (or <see cref="TrySubmit"/> for purely
+    /// synchronous forms), and its <see cref="MacElement.IsEnabled"/> tracks <see cref="IsValid"/> when
+    /// <see cref="DisableSubmitWhenInvalid"/> is enabled.
     /// </summary>
     public MacElement? SubmitButton
     {
@@ -1145,6 +1388,31 @@ public sealed class MacForm : MacElement
     /// <inheritdoc />
     public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
 
+    protected override void OnAttachedToVisualTree()
+    {
+        base.OnAttachedToVisualTree();
+        for (int i = 0; i < _fields.Count; i++)
+        {
+            AttachFieldHandlers(_fields[i]);
+        }
+
+        if (_submitButton != null && _detachSubmitButton == null)
+        {
+            AttachSubmitButtonHandler(_submitButton);
+        }
+
+        SyncSubmitButtonState();
+    }
+
+    protected override void OnDetachedFromVisualTree()
+    {
+        CancelPendingAsyncSubmit();
+        DetachAllFieldHandlers();
+        _detachSubmitButton?.Invoke();
+        _detachSubmitButton = null;
+        base.OnDetachedFromVisualTree();
+    }
+
     protected override void OnChildRemoved(MacElement child)
     {
         base.OnChildRemoved(child);
@@ -1261,10 +1529,26 @@ public sealed class MacForm : MacElement
         return removed;
     }
 
+    private void DetachAllFieldHandlers()
+    {
+        if (_fieldHandlers.Count == 0)
+            return;
+
+        foreach (KeyValuePair<MacFormField, FieldHandlers> pair in _fieldHandlers)
+        {
+            pair.Key.ValidationStateChanged -= pair.Value.OnValidationChanged;
+            pair.Key.InputChanged -= pair.Value.OnInputChanged;
+        }
+
+        _fieldHandlers.Clear();
+    }
+
     private void BindSubmitButtonCore(MacElement? submitButton)
     {
         if (ReferenceEquals(_submitButton, submitButton))
         {
+            if (_submitButton != null && _detachSubmitButton == null)
+                AttachSubmitButtonHandler(_submitButton);
             SyncSubmitButtonState();
             return;
         }
@@ -1273,27 +1557,99 @@ public sealed class MacForm : MacElement
         _detachSubmitButton = null;
         _submitButton = submitButton;
 
+        if (submitButton != null)
+            AttachSubmitButtonHandler(submitButton);
+
+        SyncSubmitButtonState();
+    }
+
+    private void AttachSubmitButtonHandler(MacElement submitButton)
+    {
         if (submitButton is MacPushButton pushButton)
         {
-            Action onClicked = () => TrySubmit();
+            Action onClicked = OnSubmitButtonClicked;
             pushButton.Clicked += onClicked;
             _detachSubmitButton = () => pushButton.Clicked -= onClicked;
         }
         else if (submitButton is MacIconButton iconButton)
         {
-            Action onClicked = () => TrySubmit();
+            Action onClicked = OnSubmitButtonClicked;
             iconButton.Clicked += onClicked;
             _detachSubmitButton = () => iconButton.Clicked -= onClicked;
         }
+    }
 
+    private bool HasAsyncValidators()
+    {
+        for (int i = 0; i < _fields.Count; i++)
+        {
+            if (_fields[i].AsyncValidator != null)
+                return true;
+        }
+
+        return false;
+    }
+
+    private void OnSubmitButtonClicked()
+    {
+        if (!HasAsyncValidators())
+        {
+            TrySubmit();
+            return;
+        }
+
+        _ = SubmitFromButtonAsync();
+    }
+
+    private async Task SubmitFromButtonAsync()
+    {
+        if (_isSubmittingAsync)
+            return;
+
+        _isSubmittingAsync = true;
+        var cts = new CancellationTokenSource();
+        _submitCts = cts;
         SyncSubmitButtonState();
+        try
+        {
+            await TrySubmitAsync(cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Form detached or submission canceled cleanly.
+        }
+        finally
+        {
+            if (ReferenceEquals(_submitCts, cts))
+                _submitCts = null;
+            cts.Dispose();
+            _isSubmittingAsync = false;
+            SyncSubmitButtonState();
+        }
+    }
+
+    private void CancelPendingAsyncSubmit()
+    {
+        CancellationTokenSource? cts = _submitCts;
+        if (cts == null)
+            return;
+
+        try
+        {
+            if (!cts.IsCancellationRequested)
+                cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Submission completed concurrently.
+        }
     }
 
     private void SyncSubmitButtonState()
     {
         if (_submitButton != null && _disableSubmitWhenInvalid)
         {
-            _submitButton.IsEnabled = IsValid;
+            _submitButton.IsEnabled = !_isSubmittingAsync && IsValid;
         }
     }
 
