@@ -2,6 +2,7 @@ using System.Diagnostics;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 using SkiaSharp;
 
@@ -13,6 +14,16 @@ namespace MacUI.Sharp.Skia;
 /// </summary>
 public static class SkiaResourceCaches
 {
+    private const float MinDpiInvalidationDelta = 0.05f - 1e-6f;
+
+    private static int _dpiListenerRegistered;
+    private static long _dpiInvalidationCount;
+
+    static SkiaResourceCaches()
+    {
+        EnsureDpiListenerRegistered();
+    }
+
     /// <summary>
     /// Gets the process-wide bounded LRU cache of origin-normalized Apple continuous-curvature
     /// (Squircle) <see cref="SKPath"/> geometries.
@@ -27,7 +38,7 @@ public static class SkiaResourceCaches
 
     /// <summary>
     /// Gets the process-wide bounded LRU cache of pre-rendered AntdUI-style outer drop shadow
-    /// <see cref="SKImage"/> bitmaps for single-quad shadow rendering.
+    /// <see cref="SKImage"/> bitmaps (both exact-size and 9-slice) for single-quad shadow rendering.
     /// </summary>
     public static SkiaShadowBitmapCache SharedShadowBitmapCache => SkiaShadowBitmapCache.Shared;
 
@@ -36,6 +47,53 @@ public static class SkiaResourceCaches
     /// their precomputed <see cref="SKFontMetrics"/>.
     /// </summary>
     public static SkiaFontCache SharedFontCache => SkiaFontCache.Shared;
+
+    /// <summary>
+    /// Gets the process-wide bounded LRU cache of linear and radial gradient <see cref="SKShader"/>
+    /// instances keyed by quantized bounds, geometry, and gradient stops.
+    /// </summary>
+    public static SkiaGradientShaderCache SharedGradientShaderCache => SkiaGradientShaderCache.Shared;
+
+    /// <summary>
+    /// Gets the cumulative number of dynamic DPI cache invalidations executed by <see cref="OnDpiScaleChanged"/>.
+    /// </summary>
+    public static long DpiInvalidationCount => Interlocked.Read(ref _dpiInvalidationCount);
+
+    /// <summary>
+    /// Idempotently subscribes <see cref="OnDpiScaleChanged"/> to <see cref="MacConfig.DpiScaleChanged"/>
+    /// so DPI-sensitive Skia caches automatically invalidate when a window changes display scaling.
+    /// </summary>
+    public static void EnsureDpiListenerRegistered()
+    {
+        if (Interlocked.Exchange(ref _dpiListenerRegistered, 1) == 0)
+        {
+            MacConfig.DpiScaleChanged += OnDpiScaleChanged;
+        }
+    }
+
+    /// <summary>
+    /// Invalidates DPI-sensitive shared Skia caches in response to a display DPI scale change without
+    /// disturbing actively leased native resources.
+    /// </summary>
+    /// <param name="oldDpiScale">Previous display DPI scale factor (must be finite and positive).</param>
+    /// <param name="newDpiScale">New display DPI scale factor (must be finite and positive).</param>
+    public static void OnDpiScaleChanged(float oldDpiScale, float newDpiScale)
+    {
+        if (float.IsNaN(oldDpiScale) || float.IsInfinity(oldDpiScale) || oldDpiScale <= 0f ||
+            float.IsNaN(newDpiScale) || float.IsInfinity(newDpiScale) || newDpiScale <= 0f ||
+            Math.Abs(oldDpiScale - newDpiScale) < MinDpiInvalidationDelta)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _dpiInvalidationCount);
+
+        SkiaShadowBitmapCache.Shared.Clear();
+        SkiaFontCache.Shared.Clear();
+        SkiaBlurFilterCache.Shared.TrimRetired();
+        SkiaGradientShaderCache.Shared.Clear();
+        SkiaTextMeasurer.Shared.ClearCaches();
+    }
 
     /// <summary>
     /// Gets the process-wide cached Perlin fractal noise <see cref="SKShader"/> used for
@@ -48,7 +106,8 @@ public static class SkiaResourceCaches
 
     /// <summary>
     /// Drains and disposes deferred-retirement native resources whose unleased grace period has elapsed
-    /// across process-wide caches (<see cref="SkiaBlurFilterCache.Shared"/> and <see cref="SkiaImageCache.Shared"/>).
+    /// across process-wide caches (<see cref="SkiaBlurFilterCache.Shared"/>, <see cref="SkiaImageCache.Shared"/>,
+    /// and <see cref="SkiaGradientShaderCache.Shared"/>).
     /// Safe to invoke periodically at frame boundaries (for example from <see cref="SkiaSurfaceHost.Flush"/>):
     /// uses a lock-free fast path when queues are empty and never disturbs active leases or unexpired burst retirements.
     /// </summary>
@@ -56,23 +115,26 @@ public static class SkiaResourceCaches
     {
         SkiaBlurFilterCache.TrimExpiredRetirements();
         SkiaImageCache.TrimExpiredRetirements();
+        SkiaGradientShaderCache.TrimExpiredRetirements();
     }
 
     /// <summary>
     /// Immediately drains all pending deferred-retirement queues across process-wide caches
-    /// (<see cref="SkiaBlurFilterCache.Shared"/> and <see cref="SkiaImageCache.Shared"/>) without evicting
-    /// active cached entries or disturbing active leases. Safe to call when idle or under memory pressure.
+    /// (<see cref="SkiaBlurFilterCache.Shared"/>, <see cref="SkiaImageCache.Shared"/>, and
+    /// <see cref="SkiaGradientShaderCache.Shared"/>) without evicting active cached entries or disturbing
+    /// active leases. Safe to call when idle or under memory pressure.
     /// </summary>
     public static void TrimAll()
     {
         SkiaBlurFilterCache.Shared.TrimRetired();
         SkiaImageCache.Shared.TrimRetired();
+        SkiaGradientShaderCache.Shared.TrimRetired();
     }
 
     /// <summary>
     /// Evicts cached entries and pending deferred retirements across all evictable process-wide Skia resource caches
     /// (<see cref="SharedSquircleCache"/>, <see cref="SharedBlurFilterCache"/>, <see cref="SharedShadowBitmapCache"/>,
-    /// <see cref="SharedFontCache"/>, and <see cref="SkiaImageCache.Shared"/>).
+    /// <see cref="SharedFontCache"/>, <see cref="SharedGradientShaderCache"/>, and <see cref="SkiaImageCache.Shared"/>).
     /// Actively leased native resources remain valid and undisposed until their leases are returned.
     /// </summary>
     public static void ClearAll()
@@ -82,6 +144,7 @@ public static class SkiaResourceCaches
         SkiaShadowBitmapCache.Shared.Clear();
         SkiaFontCache.Shared.Clear();
         SkiaImageCache.Shared.Clear();
+        SkiaGradientShaderCache.Shared.Clear();
     }
 }
 
@@ -2038,6 +2101,8 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     public const float MaxCacheableBlurRadius = 64f;
 
     private const float MaxCacheableSpreadDip = 128f;
+    private const float MaxNineSliceCornerDip = 512f;
+    private const int NineSliceCenterSliceDip = 4;
     private const int MaxTextureDimensionPx = 2048;
     private const long MaxSingleTexturePixels = 2048L * 1024L;
     private const int MinRasterScaleQuarter = 4;
@@ -2050,12 +2115,17 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     private readonly object _sync = new();
     private readonly Dictionary<ShadowCacheKey, LinkedListNode<ShadowEntry>> _entries = new();
     private readonly LinkedList<ShadowEntry> _lruList = new();
+    private readonly Dictionary<NineSliceShadowKey, LinkedListNode<ShadowEntry>> _nineSliceEntries = new();
+    private readonly LinkedList<ShadowEntry> _nineSliceLru = new();
     private readonly int _maxEntries;
     private readonly long _maxCacheBytes;
     private readonly bool _isSharedInstance;
     private long _totalBytes;
+    private long _nineSliceBytes;
     private long _cacheHits;
     private long _cacheMisses;
+    private long _nineSliceHits;
+    private long _nineSliceMisses;
     private bool _disposed;
 
     /// <summary>
@@ -2097,17 +2167,17 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     }
 
     /// <summary>
-    /// Gets the maximum number of shadow bitmaps retained before LRU eviction occurs.
+    /// Gets the maximum number of shadow bitmaps retained per cache table before LRU eviction occurs.
     /// </summary>
     public int MaxEntries => _maxEntries;
 
     /// <summary>
-    /// Gets the maximum total pixel byte budget retained across cached shadow bitmaps.
+    /// Gets the maximum total pixel byte budget retained per shadow bitmap table.
     /// </summary>
     public long MaxCacheBytes => _maxCacheBytes;
 
     /// <summary>
-    /// Gets the number of shadow bitmaps currently stored in the cache.
+    /// Gets the total number of shadow bitmaps (exact-size and 9-slice) currently stored in the cache.
     /// </summary>
     public int EntryCount
     {
@@ -2115,7 +2185,21 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         {
             lock (_sync)
             {
-                return _entries.Count;
+                return _entries.Count + _nineSliceEntries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of 9-slice shadow bitmaps currently stored in the cache.
+    /// </summary>
+    public int NineSliceEntryCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _nineSliceEntries.Count;
             }
         }
     }
@@ -2129,20 +2213,30 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         {
             lock (_sync)
             {
-                return _totalBytes;
+                return _totalBytes + _nineSliceBytes;
             }
         }
     }
 
     /// <summary>
-    /// Gets the cumulative number of shadow bitmap cache hits.
+    /// Gets the cumulative number of shadow bitmap cache hits (including 9-slice hits).
     /// </summary>
     public long CacheHits => Interlocked.Read(ref _cacheHits);
 
     /// <summary>
-    /// Gets the cumulative number of shadow bitmap cache misses.
+    /// Gets the cumulative number of shadow bitmap cache misses (including 9-slice misses).
     /// </summary>
     public long CacheMisses => Interlocked.Read(ref _cacheMisses);
+
+    /// <summary>
+    /// Gets the cumulative number of 9-slice shadow bitmap cache hits.
+    /// </summary>
+    public long NineSliceHitCount => Interlocked.Read(ref _nineSliceHits);
+
+    /// <summary>
+    /// Gets the cumulative number of 9-slice shadow bitmap cache misses.
+    /// </summary>
+    public long NineSliceMissCount => Interlocked.Read(ref _nineSliceMisses);
 
     /// <summary>
     /// Retrieves or renders a cached outer shadow <see cref="SKImage"/> at 1.0x scale for the given geometry and
@@ -2206,6 +2300,147 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         return scaleQuarter * RasterScaleQuantizationStep;
     }
 
+    /// <summary>
+    /// Acquires a reference-counted lease for a size-independent 9-slice outer drop shadow <see cref="SKImage"/>
+    /// quantized by corner radii (0.5 DIP), blur/spread (0.5 DIP), HiDPI scale (0.25x), squircle flag, and color
+    /// (ignoring target card width and height so arbitrary cards sharing a style reuse one compact patch).
+    /// Callers MUST dispose <paramref name="lease"/> when finished drawing and MUST NOT dispose
+    /// <see cref="ShadowBitmapLease.Image"/> directly.
+    /// </summary>
+    /// <param name="radius">Per-corner radii in DIPs.</param>
+    /// <param name="shadow">Outer box-shadow style (inset, zero-blur, transparent, or oversized shadows return <see langword="false"/>).</param>
+    /// <param name="squircle">Whether corners use Apple continuous-curvature squircle geometry.</param>
+    /// <param name="dpiScale">Target HiDPI rasterization scale factor (quantized to 0.25x steps within <c>[1.0, 3.0]</c>).</param>
+    /// <param name="lease">When this method returns <see langword="true"/>, receives the active <see cref="ShadowBitmapLease"/>.</param>
+    /// <param name="centerSlice">When this method returns <see langword="true"/>, receives the pixel-space stretchable center slice for <see cref="SKCanvas"/> 9-patch drawing.</param>
+    /// <param name="ninePatchInset">When this method returns <see langword="true"/>, receives the symmetric logical outer blur inset (in DIPs) by which to inflate the destination rectangle before shifting by <c>(shadow.OffsetX, shadow.OffsetY)</c>.</param>
+    /// <returns><see langword="true"/> if a 9-slice shadow patch was acquired; otherwise <see langword="false"/>.</returns>
+    public bool TryAcquireNineSliceShadow(
+        MacCornerRadius radius,
+        MacBoxShadow shadow,
+        bool squircle,
+        float dpiScale,
+        out ShadowBitmapLease lease,
+        out SKRectI centerSlice,
+        out SKRect ninePatchInset)
+    {
+        if (!TryBuildNineSliceKey(
+                radius,
+                shadow,
+                squircle,
+                dpiScale,
+                out NineSliceShadowKey key,
+                out ShadowRenderSpec spec,
+                out SKRectI computedCenterSlice,
+                out SKRect computedInset))
+        {
+            lease = default;
+            centerSlice = default;
+            ninePatchInset = default;
+            return false;
+        }
+
+        lock (_sync)
+        {
+            ThrowIfDisposedLocked();
+            if (_nineSliceEntries.TryGetValue(key, out LinkedListNode<ShadowEntry>? existingNode))
+            {
+                PromoteToMostRecentLocked(_nineSliceLru, existingNode);
+                existingNode.Value.ActiveLeases++;
+                Interlocked.Increment(ref _nineSliceHits);
+                Interlocked.Increment(ref _cacheHits);
+                lease = new ShadowBitmapLease(this, existingNode.Value);
+                centerSlice = existingNode.Value.CenterSlice;
+                ninePatchInset = existingNode.Value.NinePatchInset;
+                return true;
+            }
+        }
+
+        Interlocked.Increment(ref _nineSliceMisses);
+        Interlocked.Increment(ref _cacheMisses);
+
+        // Render compact 9-slice shadow patch on a CPU raster surface outside the cache lock.
+        SKImage? rendered = RenderShadowBitmap(spec);
+        if (rendered is null)
+        {
+            lease = default;
+            centerSlice = default;
+            ninePatchInset = default;
+            return false;
+        }
+
+        long byteSize = (long)rendered.Width * rendered.Height * 4L;
+        SKRect sourceRect = SKRect.Create(0f, 0f, rendered.Width, rendered.Height);
+
+        List<SKImage>? evictedImages = null;
+        SKImage? duplicateToDispose = null;
+        ShadowEntry? resultEntry = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                duplicateToDispose = rendered;
+            }
+            else if (_nineSliceEntries.TryGetValue(key, out LinkedListNode<ShadowEntry>? racedNode))
+            {
+                duplicateToDispose = rendered;
+                PromoteToMostRecentLocked(_nineSliceLru, racedNode);
+                racedNode.Value.ActiveLeases++;
+                resultEntry = racedNode.Value;
+            }
+            else
+            {
+                var entry = new ShadowEntry(
+                    key,
+                    rendered,
+                    spec.PaddingDip,
+                    spec.RasterScale,
+                    sourceRect,
+                    byteSize,
+                    computedCenterSlice,
+                    computedInset)
+                {
+                    ActiveLeases = 1
+                };
+                var node = new LinkedListNode<ShadowEntry>(entry);
+                _nineSliceLru.AddFirst(node);
+                _nineSliceEntries[key] = node;
+                _nineSliceBytes += byteSize;
+                resultEntry = entry;
+
+                while ((_nineSliceEntries.Count > _maxEntries || (_nineSliceBytes > _maxCacheBytes && _nineSliceEntries.Count > 1)) &&
+                       _nineSliceLru.Last is not null)
+                {
+                    LinkedListNode<ShadowEntry> victim = SelectEvictionVictimLocked(_nineSliceLru, node);
+                    _nineSliceLru.Remove(victim);
+                    _nineSliceEntries.Remove(victim.Value.NineSliceKey);
+                    _nineSliceBytes = Math.Max(0L, _nineSliceBytes - victim.Value.ByteSize);
+
+                    SKImage? toDispose = MarkEntryEvictedLocked(victim.Value);
+                    if (toDispose is not null)
+                    {
+                        evictedImages ??= new List<SKImage>();
+                        evictedImages.Add(toDispose);
+                    }
+                }
+            }
+        }
+
+        duplicateToDispose?.Dispose();
+        DisposeImages(evictedImages);
+
+        if (resultEntry is null)
+        {
+            throw new ObjectDisposedException(nameof(SkiaShadowBitmapCache));
+        }
+
+        lease = new ShadowBitmapLease(this, resultEntry);
+        centerSlice = resultEntry.CenterSlice;
+        ninePatchInset = resultEntry.NinePatchInset;
+        return true;
+    }
+
     internal ShadowBitmapLease TryAcquireShadowBitmap(
         SKRect rect,
         MacCornerRadius radius,
@@ -2223,7 +2458,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             ThrowIfDisposedLocked();
             if (_entries.TryGetValue(key, out LinkedListNode<ShadowEntry>? existingNode))
             {
-                PromoteToMostRecentLocked(existingNode);
+                PromoteToMostRecentLocked(_lruList, existingNode);
                 existingNode.Value.ActiveLeases++;
                 Interlocked.Increment(ref _cacheHits);
                 return new ShadowBitmapLease(this, existingNode.Value);
@@ -2259,7 +2494,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             else if (_entries.TryGetValue(key, out LinkedListNode<ShadowEntry>? racedNode))
             {
                 duplicateToDispose = rendered;
-                PromoteToMostRecentLocked(racedNode);
+                PromoteToMostRecentLocked(_lruList, racedNode);
                 racedNode.Value.ActiveLeases++;
                 resultEntry = racedNode.Value;
             }
@@ -2278,12 +2513,12 @@ public sealed class SkiaShadowBitmapCache : IDisposable
                 while ((_entries.Count > _maxEntries || (_totalBytes > _maxCacheBytes && _entries.Count > 1)) &&
                        _lruList.Last is not null)
                 {
-                    LinkedListNode<ShadowEntry> oldest = _lruList.Last;
-                    _lruList.RemoveLast();
-                    _entries.Remove(oldest.Value.Key);
-                    _totalBytes = Math.Max(0L, _totalBytes - oldest.Value.ByteSize);
+                    LinkedListNode<ShadowEntry> victim = SelectEvictionVictimLocked(_lruList, node);
+                    _lruList.Remove(victim);
+                    _entries.Remove(victim.Value.Key);
+                    _totalBytes = Math.Max(0L, _totalBytes - victim.Value.ByteSize);
 
-                    SKImage? toDispose = MarkEntryEvictedLocked(oldest.Value);
+                    SKImage? toDispose = MarkEntryEvictedLocked(victim.Value);
                     if (toDispose is not null)
                     {
                         evictedImages ??= new List<SKImage>();
@@ -2305,7 +2540,8 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     }
 
     /// <summary>
-    /// Evicts and releases all cached shadow bitmaps currently stored in the cache.
+    /// Evicts and releases all cached shadow bitmaps (both exact-size and 9-slice) currently stored in the cache.
+    /// Actively leased bitmaps remain valid until their leases are disposed.
     /// </summary>
     public void Clear()
     {
@@ -2313,13 +2549,22 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
         lock (_sync)
         {
-            if (_disposed || _entries.Count == 0)
+            if (_disposed || (_entries.Count == 0 && _nineSliceEntries.Count == 0))
             {
                 return;
             }
 
-            toDispose = new List<SKImage>(_entries.Count);
+            toDispose = new List<SKImage>(_entries.Count + _nineSliceEntries.Count);
             foreach (ShadowEntry entry in _lruList)
+            {
+                SKImage? img = MarkEntryEvictedLocked(entry);
+                if (img is not null)
+                {
+                    toDispose.Add(img);
+                }
+            }
+
+            foreach (ShadowEntry entry in _nineSliceLru)
             {
                 SKImage? img = MarkEntryEvictedLocked(entry);
                 if (img is not null)
@@ -2330,19 +2575,25 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
             _entries.Clear();
             _lruList.Clear();
+            _nineSliceEntries.Clear();
+            _nineSliceLru.Clear();
             _totalBytes = 0L;
+            _nineSliceBytes = 0L;
         }
 
         DisposeImages(toDispose);
     }
 
     /// <summary>
-    /// Resets <see cref="CacheHits"/> and <see cref="CacheMisses"/> counters to zero.
+    /// Resets <see cref="CacheHits"/>, <see cref="CacheMisses"/>, <see cref="NineSliceHitCount"/>,
+    /// and <see cref="NineSliceMissCount"/> counters to zero.
     /// </summary>
     public void ResetStatistics()
     {
         Interlocked.Exchange(ref _cacheHits, 0);
         Interlocked.Exchange(ref _cacheMisses, 0);
+        Interlocked.Exchange(ref _nineSliceHits, 0);
+        Interlocked.Exchange(ref _nineSliceMisses, 0);
     }
 
     /// <summary>
@@ -2366,10 +2617,20 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             }
 
             _disposed = true;
-            if (_lruList.Count > 0)
+            int totalEntries = _lruList.Count + _nineSliceLru.Count;
+            if (totalEntries > 0)
             {
-                toDispose = new List<SKImage>(_lruList.Count);
+                toDispose = new List<SKImage>(totalEntries);
                 foreach (ShadowEntry entry in _lruList)
+                {
+                    SKImage? img = MarkEntryEvictedLocked(entry);
+                    if (img is not null)
+                    {
+                        toDispose.Add(img);
+                    }
+                }
+
+                foreach (ShadowEntry entry in _nineSliceLru)
                 {
                     SKImage? img = MarkEntryEvictedLocked(entry);
                     if (img is not null)
@@ -2381,7 +2642,10 @@ public sealed class SkiaShadowBitmapCache : IDisposable
 
             _entries.Clear();
             _lruList.Clear();
+            _nineSliceEntries.Clear();
+            _nineSliceLru.Clear();
             _totalBytes = 0L;
+            _nineSliceBytes = 0L;
         }
 
         DisposeImages(toDispose);
@@ -2626,18 +2890,186 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         return surface.Snapshot();
     }
 
+    private static bool TryBuildNineSliceKey(
+        MacCornerRadius radius,
+        MacBoxShadow shadow,
+        bool squircle,
+        float dpiScale,
+        out NineSliceShadowKey key,
+        out ShadowRenderSpec spec,
+        out SKRectI centerSlice,
+        out SKRect ninePatchInset)
+    {
+        key = default;
+        spec = default;
+        centerSlice = default;
+        ninePatchInset = default;
+
+        if (shadow.IsInset || shadow.Color.A == 0)
+        {
+            return false;
+        }
+
+        float blurRadius = shadow.BlurRadius;
+        if (blurRadius <= 0.01f ||
+            float.IsNaN(blurRadius) ||
+            float.IsInfinity(blurRadius) ||
+            blurRadius > MaxCacheableBlurRadius)
+        {
+            return false;
+        }
+
+        float spread = shadow.Spread;
+        if (float.IsNaN(spread) || float.IsInfinity(spread) || Math.Abs(spread) > MaxCacheableSpreadDip)
+        {
+            return false;
+        }
+
+        if (!TrySanitizeNineSliceCorner(radius.TopLeft, out float tl) ||
+            !TrySanitizeNineSliceCorner(radius.TopRight, out float tr) ||
+            !TrySanitizeNineSliceCorner(radius.BottomRight, out float br) ||
+            !TrySanitizeNineSliceCorner(radius.BottomLeft, out float bl))
+        {
+            return false;
+        }
+
+        int tlQ = QuantizeHalfPx(tl);
+        int trQ = QuantizeHalfPx(tr);
+        int brQ = QuantizeHalfPx(br);
+        int blQ = QuantizeHalfPx(bl);
+        float qTl = tlQ * HalfPxStep;
+        float qTr = trQ * HalfPxStep;
+        float qBr = brQ * HalfPxStep;
+        float qBl = blQ * HalfPxStep;
+        float maxCorner = Math.Max(Math.Max(qTl, qTr), Math.Max(qBr, qBl));
+
+        int blurHalfPx = Math.Max(1, (int)Math.Round(blurRadius * HalfPxScale, MidpointRounding.AwayFromZero));
+        float qBlur = blurHalfPx * HalfPxStep;
+        float qSigma = MathHelper.Clamp(qBlur * 0.5f, 0.25f, MaxCacheableBlurRadius * 0.5f);
+
+        int spreadHalfPx = (int)Math.Round(spread * HalfPxScale, MidpointRounding.AwayFromZero);
+        float qSpread = spreadHalfPx * HalfPxStep;
+
+        int padDip = (int)Math.Ceiling((qSigma * 3f) + Math.Max(0f, qSpread) + 2f);
+        int minTileLogical = (int)Math.Ceiling((maxCorner * 2f) + (Math.Abs(qSpread) * 2f) + 8f);
+        int minHalfWithoutCenter = Math.Max(2, (int)Math.Ceiling((minTileLogical - NineSliceCenterSliceDip) * 0.5f));
+
+        // Round centerLeftDip up to a multiple of 4 DIP so multiplying by any 0.25x DPI scale
+        // produces exact integer pixel coordinates for both the center slice and total texture side.
+        int centerLeftDip = (padDip + minHalfWithoutCenter + 3) & ~3;
+        int tileLogical = ((centerLeftDip - padDip) * 2) + NineSliceCenterSliceDip;
+        int logicalSideDip = (centerLeftDip * 2) + NineSliceCenterSliceDip;
+        float shapeSide = tileLogical + (qSpread * 2f);
+        if (shapeSide <= GeometryEpsilon || logicalSideDip <= 0 || logicalSideDip > MaxTextureDimensionPx)
+        {
+            return false;
+        }
+
+        float qRasterScale = QuantizeRasterScale(dpiScale, out int scaleQuarter);
+        int texSidePx = (logicalSideDip * scaleQuarter) / 4;
+
+        while (scaleQuarter > MinRasterScaleQuarter &&
+               (texSidePx > MaxTextureDimensionPx ||
+                ((long)texSidePx * texSidePx) > MaxSingleTexturePixels))
+        {
+            scaleQuarter--;
+            qRasterScale = scaleQuarter * RasterScaleQuantizationStep;
+            texSidePx = (logicalSideDip * scaleQuarter) / 4;
+        }
+
+        if (texSidePx <= 0 ||
+            texSidePx > MaxTextureDimensionPx ||
+            ((long)texSidePx * texSidePx) > MaxSingleTexturePixels)
+        {
+            return false;
+        }
+
+        int centerLeftPx = (centerLeftDip * scaleQuarter) / 4;
+        int centerWidthPx = scaleQuarter; // 4 DIP * (scaleQuarter / 4) pixels
+        int centerRightPx = centerLeftPx + centerWidthPx;
+        if (centerLeftPx <= 0 || centerRightPx >= texSidePx || centerWidthPx <= 0)
+        {
+            return false;
+        }
+
+        uint argb = ((uint)shadow.Color.A << 24) |
+                    ((uint)shadow.Color.R << 16) |
+                    ((uint)shadow.Color.G << 8) |
+                    shadow.Color.B;
+
+        key = new NineSliceShadowKey(
+            tlQ,
+            trQ,
+            brQ,
+            blQ,
+            blurHalfPx,
+            spreadHalfPx,
+            argb,
+            squircle,
+            scaleQuarter);
+
+        spec = new ShadowRenderSpec(
+            texSidePx,
+            texSidePx,
+            padDip,
+            logicalSideDip,
+            logicalSideDip,
+            qRasterScale,
+            shapeSide,
+            shapeSide,
+            new MacCornerRadius(qTl, qTr, qBr, qBl),
+            qSigma,
+            qSpread,
+            new SKColor(shadow.Color.R, shadow.Color.G, shadow.Color.B, shadow.Color.A),
+            squircle);
+
+        centerSlice = new SKRectI(centerLeftPx, centerLeftPx, centerRightPx, centerRightPx);
+        ninePatchInset = new SKRect(padDip, padDip, padDip, padDip);
+        return true;
+    }
+
+    private static bool TrySanitizeNineSliceCorner(float value, out float sanitized)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value) || value > MaxNineSliceCornerDip)
+        {
+            sanitized = 0f;
+            return false;
+        }
+
+        sanitized = value <= 0f ? 0f : value;
+        return true;
+    }
+
     private static int QuantizeHalfPx(float value) =>
         value <= GeometryEpsilon
             ? 0
             : Math.Max(0, (int)Math.Round(value * HalfPxScale, MidpointRounding.AwayFromZero));
 
-    private void PromoteToMostRecentLocked(LinkedListNode<ShadowEntry> node)
+    private static void PromoteToMostRecentLocked(LinkedList<ShadowEntry> lruList, LinkedListNode<ShadowEntry> node)
     {
-        if (!ReferenceEquals(_lruList.First, node))
+        if (!ReferenceEquals(lruList.First, node))
         {
-            _lruList.Remove(node);
-            _lruList.AddFirst(node);
+            lruList.Remove(node);
+            lruList.AddFirst(node);
         }
+    }
+
+    private static LinkedListNode<ShadowEntry> SelectEvictionVictimLocked(
+        LinkedList<ShadowEntry> lruList,
+        LinkedListNode<ShadowEntry> pinnedNode)
+    {
+        LinkedListNode<ShadowEntry>? candidate = lruList.Last;
+        while (candidate is not null && !ReferenceEquals(candidate, pinnedNode))
+        {
+            if (candidate.Value.ActiveLeases == 0)
+            {
+                return candidate;
+            }
+
+            candidate = candidate.Previous;
+        }
+
+        return lruList.Last!;
     }
 
     private static SKImage? MarkEntryEvictedLocked(ShadowEntry entry)
@@ -2673,23 +3105,37 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         }
     }
 
-    internal readonly struct ShadowBitmapLease : IDisposable
+    /// <summary>
+    /// Zero-allocation reference-counted lease guarding a cached shadow <see cref="SKImage"/>
+    /// against concurrent LRU eviction or dynamic DPI cache invalidation.
+    /// </summary>
+    public readonly struct ShadowBitmapLease : IDisposable
     {
         private readonly SkiaShadowBitmapCache? _owner;
         private readonly ShadowEntry? _entry;
 
-        public ShadowBitmapLease(SkiaShadowBitmapCache owner, ShadowEntry entry)
+        internal ShadowBitmapLease(SkiaShadowBitmapCache owner, ShadowEntry entry)
         {
             _owner = owner;
             _entry = entry;
         }
 
+        /// <summary>Gets a value indicating whether this lease holds a valid cached shadow bitmap.</summary>
         public bool IsValid => _entry is not null;
+
+        /// <summary>Gets the borrowed read-only shadow <see cref="SKImage"/>. Callers MUST NOT dispose it.</summary>
         public SKImage? Image => _entry?.Image;
+
+        /// <summary>Gets the uniform logical outer blur padding (in DIPs) baked around the shadow shape.</summary>
         public float PaddingDip => _entry?.PaddingDip ?? 0f;
+
+        /// <summary>Gets the quantized HiDPI rasterization scale factor used to render <see cref="Image"/>.</summary>
         public float RasterScale => _entry?.RasterScale ?? 1f;
+
+        /// <summary>Gets the pixel-space source rectangle within <see cref="Image"/>.</summary>
         public SKRect SourceRect => _entry is not null ? _entry.SourceRect : SKRect.Empty;
 
+        /// <summary>Releases the active lease back to the owning <see cref="SkiaShadowBitmapCache"/>.</summary>
         public void Dispose()
         {
             if (_owner is not null && _entry is not null)
@@ -2822,6 +3268,72 @@ public sealed class SkiaShadowBitmapCache : IDisposable
         }
     }
 
+    internal readonly struct NineSliceShadowKey : IEquatable<NineSliceShadowKey>
+    {
+        public NineSliceShadowKey(
+            int tlQ,
+            int trQ,
+            int brQ,
+            int blQ,
+            int blurHalfPx,
+            int spreadHalfPx,
+            uint argbColor,
+            bool squircle,
+            int rasterScaleQuarter)
+        {
+            TlQ = tlQ;
+            TrQ = trQ;
+            BrQ = brQ;
+            BlQ = blQ;
+            BlurHalfPx = blurHalfPx;
+            SpreadHalfPx = spreadHalfPx;
+            ArgbColor = argbColor;
+            Squircle = squircle;
+            RasterScaleQuarter = rasterScaleQuarter;
+        }
+
+        public int TlQ { get; }
+        public int TrQ { get; }
+        public int BrQ { get; }
+        public int BlQ { get; }
+        public int BlurHalfPx { get; }
+        public int SpreadHalfPx { get; }
+        public uint ArgbColor { get; }
+        public bool Squircle { get; }
+        public int RasterScaleQuarter { get; }
+
+        public bool Equals(NineSliceShadowKey other) =>
+            TlQ == other.TlQ &&
+            TrQ == other.TrQ &&
+            BrQ == other.BrQ &&
+            BlQ == other.BlQ &&
+            BlurHalfPx == other.BlurHalfPx &&
+            SpreadHalfPx == other.SpreadHalfPx &&
+            ArgbColor == other.ArgbColor &&
+            Squircle == other.Squircle &&
+            RasterScaleQuarter == other.RasterScaleQuarter;
+
+        public override bool Equals(object? obj) => obj is NineSliceShadowKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + TlQ;
+                hash = (hash * 31) + TrQ;
+                hash = (hash * 31) + BrQ;
+                hash = (hash * 31) + BlQ;
+                hash = (hash * 31) + BlurHalfPx;
+                hash = (hash * 31) + SpreadHalfPx;
+                hash = (hash * 31) + (int)ArgbColor;
+                hash = (hash * 31) + (Squircle ? 1 : 0);
+                hash = (hash * 31) + RasterScaleQuarter;
+                return hash;
+            }
+        }
+    }
+
     internal sealed class ShadowEntry
     {
         public ShadowEntry(
@@ -2840,12 +3352,35 @@ public sealed class SkiaShadowBitmapCache : IDisposable
             ByteSize = byteSize;
         }
 
+        public ShadowEntry(
+            NineSliceShadowKey nineSliceKey,
+            SKImage image,
+            float paddingDip,
+            float rasterScale,
+            SKRect sourceRect,
+            long byteSize,
+            SKRectI centerSlice,
+            SKRect ninePatchInset)
+        {
+            NineSliceKey = nineSliceKey;
+            Image = image;
+            PaddingDip = paddingDip;
+            RasterScale = rasterScale;
+            SourceRect = sourceRect;
+            ByteSize = byteSize;
+            CenterSlice = centerSlice;
+            NinePatchInset = ninePatchInset;
+        }
+
         public ShadowCacheKey Key { get; }
+        public NineSliceShadowKey NineSliceKey { get; }
         public SKImage Image { get; }
         public float PaddingDip { get; }
         public float RasterScale { get; }
         public SKRect SourceRect { get; }
         public long ByteSize { get; }
+        public SKRectI CenterSlice { get; }
+        public SKRect NinePatchInset { get; }
         public int ActiveLeases { get; set; }
         public bool Evicted { get; set; }
         public bool Disposed { get; set; }
@@ -3443,6 +3978,1090 @@ public sealed class SkiaFontCache : IDisposable
         public SKTypeface Typeface { get; }
         public SKFont Font { get; }
         public SKFontMetrics Metrics { get; }
+        public int ActiveLeases { get; set; }
+        public bool Evicted { get; set; }
+        public bool Disposed { get; set; }
+    }
+}
+
+/// <summary>
+/// Zero-allocation reference-counted lease guarding a cached linear or radial gradient <see cref="SKShader"/>
+/// against concurrent LRU eviction or dynamic DPI cache invalidation.
+/// </summary>
+public readonly struct GradientShaderLease : IDisposable
+{
+    private readonly SkiaGradientShaderCache? _owner;
+    private readonly SkiaGradientShaderCache.ShaderEntry? _entry;
+
+    internal GradientShaderLease(SkiaGradientShaderCache owner, SkiaGradientShaderCache.ShaderEntry entry)
+    {
+        _owner = owner;
+        _entry = entry;
+    }
+
+    /// <summary>Gets a value indicating whether this lease holds a valid cached <see cref="SKShader"/>.</summary>
+    public bool IsValid => _entry is not null;
+
+    /// <summary>Gets the borrowed read-only gradient <see cref="SKShader"/>. Callers MUST NOT dispose it.</summary>
+    public SKShader? Shader => _entry?.Shader;
+
+    /// <summary>Releases the active lease back to the owning <see cref="SkiaGradientShaderCache"/>.</summary>
+    public void Dispose()
+    {
+        if (_owner is not null && _entry is not null)
+        {
+            _owner.ReleaseLease(_entry);
+        }
+    }
+}
+
+/// <summary>
+/// Thread-safe, bounded LRU cache of linear and radial gradient <see cref="SKShader"/> instances
+/// keyed by quantized bounds (0.5 DIP), normalized gradient geometry (0.001 step), and value-equatable
+/// canonical gradient stops. Active leases are reference-counted and unleased LRU evictions use a
+/// deferred-retirement grace queue matching <see cref="SkiaBlurFilterCache"/>.
+/// </summary>
+public sealed class SkiaGradientShaderCache : IDisposable
+{
+    /// <summary>
+    /// Default maximum number of cached gradient <see cref="SKShader"/> instances retained before LRU eviction.
+    /// </summary>
+    public const int DefaultMaxEntries = 256;
+
+    private const long DeferredRetirementGraceMs = 2000;
+    private const int HitDrainCheckInterval = 64;
+    private static readonly long DeferredRetirementGraceTicks =
+        Math.Max(1L, (Stopwatch.Frequency * DeferredRetirementGraceMs) / 1000L);
+
+    private const byte GradientKindLinear = 0;
+    private const byte GradientKindRadial = 1;
+
+    private const float BoundsQuantizationScale = 2f;
+    private const float BoundsQuantizationStep = 0.5f;
+    private const float MaxQuantizableBoundCoord = 500_000_000f;
+
+    private const float PointQuantizationScale = 1000f;
+    private const float PointQuantizationStep = 0.001f;
+    private const float MaxQuantizablePointCoord = 1_000_000f;
+
+    private const float StopOffsetQuantizationScale = 10000f;
+    private const int StopOffsetQuantizationScaleInt = 10000;
+    private const float StopOffsetQuantizationStep = 0.0001f;
+    private const float GeometryEpsilon = 0.001f;
+
+    private readonly object _sync = new();
+    private readonly Dictionary<GradientCacheKey, LinkedListNode<ShaderEntry>> _entries = new();
+    private readonly LinkedList<ShaderEntry> _lruList = new();
+    private readonly Queue<RetiredShader> _retiredShaders = new();
+    private readonly int _maxEntries;
+    private readonly bool _isSharedInstance;
+    private int _retiredCount;
+    private int _hitsSinceLastDrain;
+    private long _hitCount;
+    private long _missCount;
+    private bool _disposed;
+
+    /// <summary>
+    /// Gets the process-wide shared <see cref="SkiaGradientShaderCache"/> instance.
+    /// </summary>
+    public static SkiaGradientShaderCache Shared { get; } = new(DefaultMaxEntries, isSharedInstance: true);
+
+    /// <summary>
+    /// Initializes a new isolated <see cref="SkiaGradientShaderCache"/> with the specified capacity bound.
+    /// </summary>
+    public SkiaGradientShaderCache(int maxEntries = DefaultMaxEntries)
+        : this(maxEntries, isSharedInstance: false)
+    {
+    }
+
+    private SkiaGradientShaderCache(int maxEntries, bool isSharedInstance)
+    {
+        if (maxEntries <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxEntries), "Maximum cache entries must be at least 1.");
+        }
+
+        _maxEntries = maxEntries;
+        _isSharedInstance = isSharedInstance;
+    }
+
+    /// <summary>
+    /// Gets the maximum number of cached gradient shaders retained before LRU eviction occurs.
+    /// </summary>
+    public int MaxEntries => _maxEntries;
+
+    /// <summary>
+    /// Gets the number of gradient shaders currently stored in the cache.
+    /// </summary>
+    public int Count
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _entries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the cumulative number of gradient shader cache hits.
+    /// </summary>
+    public long HitCount => Interlocked.Read(ref _hitCount);
+
+    /// <summary>
+    /// Gets the cumulative number of gradient shader cache misses.
+    /// </summary>
+    public long MissCount => Interlocked.Read(ref _missCount);
+
+    /// <summary>
+    /// Gets the number of evicted unleased gradient shaders currently awaiting deferred disposal.
+    /// </summary>
+    public int DeferredRetirementCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _retiredShaders.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Acquires a lease-protected cached linear gradient <see cref="SKShader"/> for the specified
+    /// <paramref name="bounds"/> and <paramref name="brush"/>. Returns <see langword="false"/> if the
+    /// brush is invalid, has fewer than 2 stops, or produces a degenerate zero-length gradient.
+    /// </summary>
+    public bool TryAcquireLinear(MacRect bounds, MacLinearGradientBrush brush, out GradientShaderLease lease)
+    {
+        if (brush is null ||
+            !TryBuildLinearKey(bounds, brush, out GradientCacheKey key))
+        {
+            lease = default;
+            return false;
+        }
+
+        ShaderEntry? entry = AcquireOrCreateEntry(key);
+        if (entry is null)
+        {
+            lease = default;
+            return false;
+        }
+
+        lease = new GradientShaderLease(this, entry);
+        return true;
+    }
+
+    /// <summary>
+    /// Acquires a lease-protected cached radial gradient <see cref="SKShader"/> for the specified
+    /// <paramref name="bounds"/> and <paramref name="brush"/>. Returns <see langword="false"/> if the
+    /// brush is invalid, has fewer than 2 stops, or has non-positive radius or bounds.
+    /// </summary>
+    public bool TryAcquireRadial(MacRect bounds, MacRadialGradientBrush brush, out GradientShaderLease lease)
+    {
+        if (brush is null ||
+            !TryBuildRadialKey(bounds, brush, out GradientCacheKey key))
+        {
+            lease = default;
+            return false;
+        }
+
+        ShaderEntry? entry = AcquireOrCreateEntry(key);
+        if (entry is null)
+        {
+            lease = default;
+            return false;
+        }
+
+        lease = new GradientShaderLease(this, entry);
+        return true;
+    }
+
+    /// <summary>
+    /// Drains and disposes expired deferred-retirement gradient shaders from <see cref="Shared"/>.
+    /// </summary>
+    public static void TrimExpiredRetirements()
+    {
+        Shared.TrimExpired();
+    }
+
+    /// <summary>
+    /// Disposes all evicted unleased gradient shaders in the deferred-retirement queue whose grace
+    /// period has elapsed, without disturbing unexpired burst-evicted shaders or active leases.
+    /// Uses a lock-free fast path when the retirement queue is empty.
+    /// </summary>
+    public int TrimExpired()
+    {
+        if (Volatile.Read(ref _retiredCount) == 0)
+        {
+            return 0;
+        }
+
+        List<SKShader>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || _retiredShaders.Count == 0)
+            {
+                return 0;
+            }
+
+            _hitsSinceLastDrain = 0;
+            DrainExpiredShadersLocked(Stopwatch.GetTimestamp(), ref toDispose);
+        }
+
+        DisposeShaders(toDispose);
+        return toDispose?.Count ?? 0;
+    }
+
+    /// <summary>
+    /// Immediately disposes all evicted unleased gradient shaders currently held in the deferred-retirement
+    /// queue without evicting active cached entries or disturbing active leases.
+    /// </summary>
+    public int TrimRetired()
+    {
+        if (Volatile.Read(ref _retiredCount) == 0)
+        {
+            return 0;
+        }
+
+        List<SKShader>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || _retiredShaders.Count == 0)
+            {
+                return 0;
+            }
+
+            DrainAllRetiredLocked(ref toDispose);
+        }
+
+        DisposeShaders(toDispose);
+        return toDispose?.Count ?? 0;
+    }
+
+    /// <summary>
+    /// Evicts cached gradient shaders and drains deferred retirements.
+    /// Actively leased shaders remain valid until their leases are returned.
+    /// </summary>
+    public void Clear()
+    {
+        List<SKShader>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || (_entries.Count == 0 && _retiredShaders.Count == 0))
+            {
+                return;
+            }
+
+            CollectAllForDisposalLocked(ref toDispose);
+        }
+
+        DisposeShaders(toDispose);
+    }
+
+    /// <summary>
+    /// Resets <see cref="HitCount"/> and <see cref="MissCount"/> counters to zero.
+    /// </summary>
+    public void ResetStatistics()
+    {
+        Interlocked.Exchange(ref _hitCount, 0);
+        Interlocked.Exchange(ref _missCount, 0);
+    }
+
+    /// <summary>
+    /// Releases all cached gradient shaders owned by this cache.
+    /// Calling <see cref="Dispose"/> on <see cref="Shared"/> is a safe no-op.
+    /// </summary>
+    public void Dispose()
+    {
+        if (_isSharedInstance)
+        {
+            return;
+        }
+
+        List<SKShader>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            CollectAllForDisposalLocked(ref toDispose);
+        }
+
+        DisposeShaders(toDispose);
+    }
+
+    private ShaderEntry? AcquireOrCreateEntry(GradientCacheKey key)
+    {
+        List<SKShader>? expiredOnHit = null;
+        ShaderEntry? hitEntry = null;
+
+        lock (_sync)
+        {
+            ThrowIfDisposedLocked();
+            if (_entries.TryGetValue(key, out LinkedListNode<ShaderEntry>? existingNode))
+            {
+                PromoteToMostRecentLocked(existingNode);
+                existingNode.Value.ActiveLeases++;
+
+                if (_retiredShaders.Count > 0 && ++_hitsSinceLastDrain >= HitDrainCheckInterval)
+                {
+                    _hitsSinceLastDrain = 0;
+                    DrainExpiredShadersLocked(Stopwatch.GetTimestamp(), ref expiredOnHit);
+                }
+
+                Interlocked.Increment(ref _hitCount);
+                hitEntry = existingNode.Value;
+            }
+        }
+
+        if (hitEntry is not null)
+        {
+            DisposeShaders(expiredOnHit);
+            return hitEntry;
+        }
+
+        Interlocked.Increment(ref _missCount);
+        SKShader? built = CreateShader(key);
+        if (built is null)
+        {
+            return null;
+        }
+
+        List<SKShader>? evicted = null;
+        SKShader? duplicateToDispose = null;
+        ShaderEntry? resultEntry = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                duplicateToDispose = built;
+            }
+            else if (_entries.TryGetValue(key, out LinkedListNode<ShaderEntry>? racedNode))
+            {
+                duplicateToDispose = built;
+                PromoteToMostRecentLocked(racedNode);
+                racedNode.Value.ActiveLeases++;
+                resultEntry = racedNode.Value;
+            }
+            else
+            {
+                var entry = new ShaderEntry(key, built)
+                {
+                    ActiveLeases = 1
+                };
+                var node = new LinkedListNode<ShaderEntry>(entry);
+                _lruList.AddFirst(node);
+                _entries[key] = node;
+                resultEntry = entry;
+
+                long nowTicks = Stopwatch.GetTimestamp();
+                while (_entries.Count > _maxEntries && _lruList.Last is not null)
+                {
+                    LinkedListNode<ShaderEntry> victim = SelectEvictionVictimLocked(node);
+                    _lruList.Remove(victim);
+                    _entries.Remove(victim.Value.Key);
+                    RetireEntryLocked(victim.Value, nowTicks, allowDefer: true, ref evicted);
+                }
+
+                DrainExpiredShadersLocked(nowTicks, ref evicted);
+            }
+        }
+
+        duplicateToDispose?.Dispose();
+        DisposeShaders(evicted);
+
+        if (resultEntry is null)
+        {
+            throw new ObjectDisposedException(nameof(SkiaGradientShaderCache));
+        }
+
+        return resultEntry;
+    }
+
+    internal void ReleaseLease(ShaderEntry entry)
+    {
+        SKShader? toDispose = null;
+
+        lock (_sync)
+        {
+            if (entry.ActiveLeases > 0)
+            {
+                entry.ActiveLeases--;
+            }
+
+            if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
+            {
+                entry.Disposed = true;
+                toDispose = entry.Shader;
+            }
+        }
+
+        toDispose?.Dispose();
+    }
+
+    private void CollectAllForDisposalLocked(ref List<SKShader>? toDispose)
+    {
+        long nowTicks = Stopwatch.GetTimestamp();
+
+        if (_lruList.Count > 0)
+        {
+            foreach (ShaderEntry entry in _lruList)
+            {
+                RetireEntryLocked(entry, nowTicks, allowDefer: false, ref toDispose);
+            }
+
+            _entries.Clear();
+            _lruList.Clear();
+        }
+
+        DrainAllRetiredLocked(ref toDispose);
+    }
+
+    private void RetireEntryLocked(
+        ShaderEntry entry,
+        long nowTicks,
+        bool allowDefer,
+        ref List<SKShader>? toDispose)
+    {
+        entry.Evicted = true;
+        if (entry.ActiveLeases == 0 && !entry.Disposed)
+        {
+            entry.Disposed = true;
+            if (allowDefer && !_disposed)
+            {
+                EnqueueRetiredShaderLocked(entry.Shader, nowTicks, ref toDispose);
+            }
+            else
+            {
+                toDispose ??= new List<SKShader>();
+                toDispose.Add(entry.Shader);
+            }
+        }
+    }
+
+    private LinkedListNode<ShaderEntry> SelectEvictionVictimLocked(LinkedListNode<ShaderEntry> pinnedNode)
+    {
+        LinkedListNode<ShaderEntry>? candidate = _lruList.Last;
+        while (candidate is not null && !ReferenceEquals(candidate, pinnedNode))
+        {
+            if (candidate.Value.ActiveLeases == 0)
+            {
+                return candidate;
+            }
+
+            candidate = candidate.Previous;
+        }
+
+        return _lruList.Last!;
+    }
+
+    private void PromoteToMostRecentLocked(LinkedListNode<ShaderEntry> node)
+    {
+        if (!ReferenceEquals(_lruList.First, node))
+        {
+            _lruList.Remove(node);
+            _lruList.AddFirst(node);
+        }
+    }
+
+    private void EnqueueRetiredShaderLocked(SKShader shader, long nowTicks, ref List<SKShader>? toDispose)
+    {
+        _retiredShaders.Enqueue(new RetiredShader(shader, nowTicks));
+        DrainExpiredShadersLocked(nowTicks, ref toDispose);
+    }
+
+    private void DrainExpiredShadersLocked(long nowTicks, ref List<SKShader>? toDispose)
+    {
+        while (_retiredShaders.Count > 0 &&
+               (nowTicks - _retiredShaders.Peek().RetiredAtTicks) >= DeferredRetirementGraceTicks)
+        {
+            RetiredShader retired = _retiredShaders.Dequeue();
+            toDispose ??= new List<SKShader>();
+            toDispose.Add(retired.Shader);
+        }
+
+        Volatile.Write(ref _retiredCount, _retiredShaders.Count);
+    }
+
+    private void DrainAllRetiredLocked(ref List<SKShader>? toDispose)
+    {
+        while (_retiredShaders.Count > 0)
+        {
+            RetiredShader retired = _retiredShaders.Dequeue();
+            toDispose ??= new List<SKShader>();
+            toDispose.Add(retired.Shader);
+        }
+
+        _hitsSinceLastDrain = 0;
+        Volatile.Write(ref _retiredCount, 0);
+    }
+
+    private static void DisposeShaders(List<SKShader>? shaders)
+    {
+        if (shaders is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < shaders.Count; i++)
+        {
+            shaders[i].Dispose();
+        }
+    }
+
+    private void ThrowIfDisposedLocked()
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(SkiaGradientShaderCache));
+        }
+    }
+
+    private static bool TryBuildLinearKey(MacRect bounds, MacLinearGradientBrush brush, out GradientCacheKey key)
+    {
+        key = default;
+
+        IReadOnlyList<MacGradientStop>? stops = brush.Stops;
+        if (stops is null || stops.Count < 2)
+        {
+            return false;
+        }
+
+        if (!TryQuantizeBounds(bounds, out int xQ, out int yQ, out int wQ, out int hQ) ||
+            !TryQuantizePointCoord(brush.StartPoint.X, out int sxQ) ||
+            !TryQuantizePointCoord(brush.StartPoint.Y, out int syQ) ||
+            !TryQuantizePointCoord(brush.EndPoint.X, out int exQ) ||
+            !TryQuantizePointCoord(brush.EndPoint.Y, out int eyQ))
+        {
+            return false;
+        }
+
+        float qW = wQ * BoundsQuantizationStep;
+        float qH = hQ * BoundsQuantizationStep;
+        float dx = ((exQ - sxQ) * PointQuantizationStep) * qW;
+        float dy = ((eyQ - syQ) * PointQuantizationStep) * qH;
+        if (Math.Abs(dx) < GeometryEpsilon && Math.Abs(dy) < GeometryEpsilon)
+        {
+            return false;
+        }
+
+        key = CreateKeyWithStops(
+            GradientKindLinear,
+            xQ,
+            yQ,
+            wQ,
+            hQ,
+            sxQ,
+            syQ,
+            exQ,
+            eyQ,
+            stops);
+        return true;
+    }
+
+    private static bool TryBuildRadialKey(MacRect bounds, MacRadialGradientBrush brush, out GradientCacheKey key)
+    {
+        key = default;
+
+        IReadOnlyList<MacGradientStop>? stops = brush.Stops;
+        if (stops is null || stops.Count < 2)
+        {
+            return false;
+        }
+
+        if (float.IsNaN(brush.Radius) ||
+            float.IsInfinity(brush.Radius) ||
+            brush.Radius <= GeometryEpsilon)
+        {
+            return false;
+        }
+
+        if (!TryQuantizeBounds(bounds, out int xQ, out int yQ, out int wQ, out int hQ) ||
+            !TryQuantizePointCoord(brush.Center.X, out int cxQ) ||
+            !TryQuantizePointCoord(brush.Center.Y, out int cyQ) ||
+            !TryQuantizePointCoord(brush.Radius, out int radiusQ))
+        {
+            return false;
+        }
+
+        if (radiusQ <= 0)
+        {
+            radiusQ = 1;
+        }
+
+        key = CreateKeyWithStops(
+            GradientKindRadial,
+            xQ,
+            yQ,
+            wQ,
+            hQ,
+            cxQ,
+            cyQ,
+            radiusQ,
+            p2yQ: 0,
+            stops);
+        return true;
+    }
+
+    private static bool TryQuantizeBounds(
+        MacRect bounds,
+        out int xQ,
+        out int yQ,
+        out int wQ,
+        out int hQ)
+    {
+        xQ = 0;
+        yQ = 0;
+        wQ = 0;
+        hQ = 0;
+
+        float x = bounds.X;
+        float y = bounds.Y;
+        float w = bounds.Width;
+        float h = bounds.Height;
+
+        if (float.IsNaN(x) || float.IsInfinity(x) || Math.Abs(x) > MaxQuantizableBoundCoord ||
+            float.IsNaN(y) || float.IsInfinity(y) || Math.Abs(y) > MaxQuantizableBoundCoord ||
+            float.IsNaN(w) || float.IsInfinity(w) || w <= GeometryEpsilon || w > MaxQuantizableBoundCoord ||
+            float.IsNaN(h) || float.IsInfinity(h) || h <= GeometryEpsilon || h > MaxQuantizableBoundCoord)
+        {
+            return false;
+        }
+
+        xQ = (int)Math.Round(x * BoundsQuantizationScale, MidpointRounding.AwayFromZero);
+        yQ = (int)Math.Round(y * BoundsQuantizationScale, MidpointRounding.AwayFromZero);
+        wQ = Math.Max(1, (int)Math.Round(w * BoundsQuantizationScale, MidpointRounding.AwayFromZero));
+        hQ = Math.Max(1, (int)Math.Round(h * BoundsQuantizationScale, MidpointRounding.AwayFromZero));
+        return true;
+    }
+
+    private static bool TryQuantizePointCoord(float value, out int quantized)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value) || Math.Abs(value) > MaxQuantizablePointCoord)
+        {
+            quantized = 0;
+            return false;
+        }
+
+        quantized = (int)Math.Round(value * PointQuantizationScale, MidpointRounding.AwayFromZero);
+        return true;
+    }
+
+    private static GradientCacheKey CreateKeyWithStops(
+        byte kind,
+        int xQ,
+        int yQ,
+        int wQ,
+        int hQ,
+        int p1xQ,
+        int p1yQ,
+        int p2xQ,
+        int p2yQ,
+        IReadOnlyList<MacGradientStop> stops)
+    {
+        int count = stops.Count;
+        QuantizedStop s0;
+        QuantizedStop s1;
+        QuantizedStop s2 = default;
+        QuantizedStop s3 = default;
+        QuantizedStop[]? extra = null;
+
+        if (count == 2)
+        {
+            s0 = CreateQuantizedStop(stops[0]);
+            s1 = CreateQuantizedStop(stops[1]);
+            if (s1.OffsetQ < s0.OffsetQ)
+            {
+                (s0, s1) = (s1, s0);
+            }
+        }
+        else if (count == 3)
+        {
+            s0 = CreateQuantizedStop(stops[0]);
+            s1 = CreateQuantizedStop(stops[1]);
+            s2 = CreateQuantizedStop(stops[2]);
+
+            if (s1.OffsetQ < s0.OffsetQ)
+            {
+                (s0, s1) = (s1, s0);
+            }
+
+            if (s2.OffsetQ < s1.OffsetQ)
+            {
+                (s1, s2) = (s2, s1);
+                if (s1.OffsetQ < s0.OffsetQ)
+                {
+                    (s0, s1) = (s1, s0);
+                }
+            }
+        }
+        else if (count == 4)
+        {
+            s0 = CreateQuantizedStop(stops[0]);
+            s1 = CreateQuantizedStop(stops[1]);
+            s2 = CreateQuantizedStop(stops[2]);
+            s3 = CreateQuantizedStop(stops[3]);
+
+            if (s1.OffsetQ < s0.OffsetQ)
+            {
+                (s0, s1) = (s1, s0);
+            }
+
+            if (s2.OffsetQ < s1.OffsetQ)
+            {
+                (s1, s2) = (s2, s1);
+                if (s1.OffsetQ < s0.OffsetQ)
+                {
+                    (s0, s1) = (s1, s0);
+                }
+            }
+
+            if (s3.OffsetQ < s2.OffsetQ)
+            {
+                (s2, s3) = (s3, s2);
+                if (s2.OffsetQ < s1.OffsetQ)
+                {
+                    (s1, s2) = (s2, s1);
+                    if (s1.OffsetQ < s0.OffsetQ)
+                    {
+                        (s0, s1) = (s1, s0);
+                    }
+                }
+            }
+        }
+        else
+        {
+            var all = new QuantizedStop[count];
+            bool sorted = true;
+            for (int i = 0; i < count; i++)
+            {
+                all[i] = CreateQuantizedStop(stops[i]);
+                if (i > 0 && all[i].OffsetQ < all[i - 1].OffsetQ)
+                {
+                    sorted = false;
+                }
+            }
+
+            if (!sorted)
+            {
+                // Stable insertion sort preserves exact order for duplicate hard-edge stop offsets.
+                for (int i = 1; i < count; i++)
+                {
+                    QuantizedStop current = all[i];
+                    int j = i - 1;
+                    while (j >= 0 && all[j].OffsetQ > current.OffsetQ)
+                    {
+                        all[j + 1] = all[j];
+                        j--;
+                    }
+
+                    all[j + 1] = current;
+                }
+            }
+
+            s0 = all[0];
+            s1 = all[1];
+            s2 = all[2];
+            s3 = all[3];
+            int extraCount = count - 4;
+            extra = new QuantizedStop[extraCount];
+            Array.Copy(all, 4, extra, 0, extraCount);
+        }
+
+        return new GradientCacheKey(kind, xQ, yQ, wQ, hQ, p1xQ, p1yQ, p2xQ, p2yQ, count, s0, s1, s2, s3, extra);
+    }
+
+    private static QuantizedStop CreateQuantizedStop(MacGradientStop stop)
+    {
+        float rawOffset = stop.Offset;
+        float clamped = float.IsNaN(rawOffset) ? 0f : MathHelper.Clamp(rawOffset, 0f, 1f);
+        int offsetQ = MathHelper.Clamp(
+            (int)Math.Round(clamped * StopOffsetQuantizationScale, MidpointRounding.AwayFromZero),
+            0,
+            StopOffsetQuantizationScaleInt);
+        return new QuantizedStop(offsetQ, stop.Color.ToUInt32());
+    }
+
+    private static SKShader? CreateShader(GradientCacheKey key)
+    {
+        int count = key.StopCount;
+        var colors = new SKColor[count];
+        var positions = new float[count];
+
+        colors[0] = ArgbToSKColor(key.Stop0.Argb);
+        positions[0] = key.Stop0.OffsetQ * StopOffsetQuantizationStep;
+        colors[1] = ArgbToSKColor(key.Stop1.Argb);
+        positions[1] = key.Stop1.OffsetQ * StopOffsetQuantizationStep;
+
+        if (count > 2)
+        {
+            colors[2] = ArgbToSKColor(key.Stop2.Argb);
+            positions[2] = key.Stop2.OffsetQ * StopOffsetQuantizationStep;
+        }
+
+        if (count > 3)
+        {
+            colors[3] = ArgbToSKColor(key.Stop3.Argb);
+            positions[3] = key.Stop3.OffsetQ * StopOffsetQuantizationStep;
+        }
+
+        if (count > 4 && key.ExtraStops is not null)
+        {
+            QuantizedStop[] extra = key.ExtraStops;
+            for (int i = 0; i < extra.Length; i++)
+            {
+                colors[4 + i] = ArgbToSKColor(extra[i].Argb);
+                positions[4 + i] = extra[i].OffsetQ * StopOffsetQuantizationStep;
+            }
+        }
+
+        float qX = key.XQ * BoundsQuantizationStep;
+        float qY = key.YQ * BoundsQuantizationStep;
+        float qW = key.WQ * BoundsQuantizationStep;
+        float qH = key.HQ * BoundsQuantizationStep;
+
+        if (key.Kind == GradientKindLinear)
+        {
+            var start = new SKPoint(
+                qX + ((key.P1XQ * PointQuantizationStep) * qW),
+                qY + ((key.P1YQ * PointQuantizationStep) * qH));
+            var end = new SKPoint(
+                qX + ((key.P2XQ * PointQuantizationStep) * qW),
+                qY + ((key.P2YQ * PointQuantizationStep) * qH));
+
+            return SKShader.CreateLinearGradient(start, end, colors, positions, SKShaderTileMode.Clamp);
+        }
+
+        float centerX = key.P1XQ * PointQuantizationStep;
+        float centerY = key.P1YQ * PointQuantizationStep;
+        float normRadius = key.P2XQ * PointQuantizationStep;
+
+        if (Math.Abs(qW - qH) <= GeometryEpsilon)
+        {
+            var center = new SKPoint(
+                qX + (centerX * qW),
+                qY + (centerY * qH));
+            float pixelRadius = normRadius * qW;
+            return SKShader.CreateRadialGradient(center, pixelRadius, colors, positions, SKShaderTileMode.Clamp);
+        }
+
+        SKMatrix localMatrix = SKMatrix.CreateScaleTranslation(qW, qH, qX, qY);
+        return SKShader.CreateRadialGradient(
+            new SKPoint(centerX, centerY),
+            normRadius,
+            colors,
+            positions,
+            SKShaderTileMode.Clamp,
+            localMatrix);
+    }
+
+    private static SKColor ArgbToSKColor(uint argb) =>
+        new(
+            (byte)((argb >> 16) & 0xFF),
+            (byte)((argb >> 8) & 0xFF),
+            (byte)(argb & 0xFF),
+            (byte)((argb >> 24) & 0xFF));
+
+    internal readonly struct QuantizedStop : IEquatable<QuantizedStop>
+    {
+        public QuantizedStop(int offsetQ, uint argb)
+        {
+            OffsetQ = offsetQ;
+            Argb = argb;
+        }
+
+        public int OffsetQ { get; }
+        public uint Argb { get; }
+
+        public bool Equals(QuantizedStop other) => OffsetQ == other.OffsetQ && Argb == other.Argb;
+
+        public override bool Equals(object? obj) => obj is QuantizedStop other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                return (OffsetQ * 397) ^ (int)Argb;
+            }
+        }
+    }
+
+    internal readonly struct GradientCacheKey : IEquatable<GradientCacheKey>
+    {
+        public GradientCacheKey(
+            byte kind,
+            int xQ,
+            int yQ,
+            int wQ,
+            int hQ,
+            int p1xQ,
+            int p1yQ,
+            int p2xQ,
+            int p2yQ,
+            int stopCount,
+            QuantizedStop stop0,
+            QuantizedStop stop1,
+            QuantizedStop stop2,
+            QuantizedStop stop3,
+            QuantizedStop[]? extraStops)
+        {
+            Kind = kind;
+            XQ = xQ;
+            YQ = yQ;
+            WQ = wQ;
+            HQ = hQ;
+            P1XQ = p1xQ;
+            P1YQ = p1yQ;
+            P2XQ = p2xQ;
+            P2YQ = p2yQ;
+            StopCount = stopCount;
+            Stop0 = stop0;
+            Stop1 = stop1;
+            Stop2 = stop2;
+            Stop3 = stop3;
+            ExtraStops = extraStops;
+
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + kind;
+                hash = (hash * 31) + xQ;
+                hash = (hash * 31) + yQ;
+                hash = (hash * 31) + wQ;
+                hash = (hash * 31) + hQ;
+                hash = (hash * 31) + p1xQ;
+                hash = (hash * 31) + p1yQ;
+                hash = (hash * 31) + p2xQ;
+                hash = (hash * 31) + p2yQ;
+                hash = (hash * 31) + stopCount;
+                hash = (hash * 31) + stop0.GetHashCode();
+                hash = (hash * 31) + stop1.GetHashCode();
+                if (stopCount > 2)
+                {
+                    hash = (hash * 31) + stop2.GetHashCode();
+                }
+
+                if (stopCount > 3)
+                {
+                    hash = (hash * 31) + stop3.GetHashCode();
+                }
+
+                if (extraStops is not null)
+                {
+                    for (int i = 0; i < extraStops.Length; i++)
+                    {
+                        hash = (hash * 31) + extraStops[i].GetHashCode();
+                    }
+                }
+
+                CachedHashCode = hash;
+            }
+        }
+
+        public byte Kind { get; }
+        public int XQ { get; }
+        public int YQ { get; }
+        public int WQ { get; }
+        public int HQ { get; }
+        public int P1XQ { get; }
+        public int P1YQ { get; }
+        public int P2XQ { get; }
+        public int P2YQ { get; }
+        public int StopCount { get; }
+        public QuantizedStop Stop0 { get; }
+        public QuantizedStop Stop1 { get; }
+        public QuantizedStop Stop2 { get; }
+        public QuantizedStop Stop3 { get; }
+        public QuantizedStop[]? ExtraStops { get; }
+        public int CachedHashCode { get; }
+
+        public bool Equals(GradientCacheKey other)
+        {
+            if (CachedHashCode != other.CachedHashCode ||
+                Kind != other.Kind ||
+                XQ != other.XQ ||
+                YQ != other.YQ ||
+                WQ != other.WQ ||
+                HQ != other.HQ ||
+                P1XQ != other.P1XQ ||
+                P1YQ != other.P1YQ ||
+                P2XQ != other.P2XQ ||
+                P2YQ != other.P2YQ ||
+                StopCount != other.StopCount ||
+                !Stop0.Equals(other.Stop0) ||
+                !Stop1.Equals(other.Stop1))
+            {
+                return false;
+            }
+
+            if (StopCount > 2 && !Stop2.Equals(other.Stop2))
+            {
+                return false;
+            }
+
+            if (StopCount > 3 && !Stop3.Equals(other.Stop3))
+            {
+                return false;
+            }
+
+            if (StopCount > 4)
+            {
+                QuantizedStop[]? a = ExtraStops;
+                QuantizedStop[]? b = other.ExtraStops;
+                if (a is null || b is null || a.Length != b.Length)
+                {
+                    return false;
+                }
+
+                for (int i = 0; i < a.Length; i++)
+                {
+                    if (!a[i].Equals(b[i]))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is GradientCacheKey other && Equals(other);
+
+        public override int GetHashCode() => CachedHashCode;
+    }
+
+    private readonly struct RetiredShader
+    {
+        public RetiredShader(SKShader shader, long retiredAtTicks)
+        {
+            Shader = shader;
+            RetiredAtTicks = retiredAtTicks;
+        }
+
+        public SKShader Shader { get; }
+        public long RetiredAtTicks { get; }
+    }
+
+    internal sealed class ShaderEntry
+    {
+        public ShaderEntry(GradientCacheKey key, SKShader shader)
+        {
+            Key = key;
+            Shader = shader;
+        }
+
+        public GradientCacheKey Key { get; }
+        public SKShader Shader { get; }
         public int ActiveLeases { get; set; }
         public bool Evicted { get; set; }
         public bool Disposed { get; set; }

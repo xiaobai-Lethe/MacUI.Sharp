@@ -76,11 +76,15 @@ public sealed class X11Window :
     private const int X11MapNotify = X11Native.MapNotify;
     private const int MaxSnapshotDimension = 16384;
     private const int MaxConsecutiveGpuContextLosses = 2;
+    private const double ResourceManagerProbeIntervalSeconds = 0.5;
 
+    private static readonly char[] s_xftTrimChars = { ' ', '\t', '\r', '\n', '\0' };
     private static readonly object s_dbusSendResolveLock = new();
     private static bool s_dbusSendResolved;
     private static string? s_dbusSendPath;
     private static string? s_unityDesktopId;
+    private static volatile SKPixelGeometry _detectedLinuxPixelGeometry = SKPixelGeometry.RgbHorizontal;
+    private static float s_lastNotifiedDpiScale = 1f;
 
     private readonly IntPtr _display;
     private readonly int _screen;
@@ -129,6 +133,7 @@ public sealed class X11Window :
     private readonly IntPtr _netWmIconGeometryAtom;
     private readonly IntPtr _netWorkareaAtom;
     private readonly IntPtr _kdeBlurBehindRegionAtom;
+    private readonly IntPtr _resourceManagerAtom;
 
     // Xdnd v5 Drag & Drop atoms
     private readonly IntPtr _xdndAwareAtom;
@@ -196,6 +201,8 @@ public sealed class X11Window :
     private int _pixelWidth;
     private int _pixelHeight;
     private float _dpiScale;
+    private float _lastObservedResourceDpiScale;
+    private long _lastResourceManagerProbeTimestamp;
     private MacWindowState _windowState = MacWindowState.Normal;
     private bool _isActive = true;
     private string _title;
@@ -255,7 +262,17 @@ public sealed class X11Window :
 
         _screen = X11Native.XDefaultScreen(_display);
         _rootWindow = X11Native.XRootWindow(_display, _screen);
-        _dpiScale = _platformOptions.EnablePerMonitorDpi ? X11Native.QueryDpiScale(_display) : 1f;
+        _resourceManagerAtom = X11Native.XInternAtom(_display, "RESOURCE_MANAGER", false);
+        string? initialResources = PlatformInfo.IsLinux
+            ? TryReadResourceManagerString(_display, _rootWindow, _resourceManagerAtom)
+            : null;
+        _detectedLinuxPixelGeometry = ParseXftRgbaPixelGeometry(initialResources);
+        if (PlatformInfo.IsLinux)
+            SkiaSurfaceHost.PlatformPixelGeometryDetector ??= DetectLinuxPixelGeometry;
+
+        _lastObservedResourceDpiScale = ResolveDpiScaleFromResources(initialResources);
+        _lastResourceManagerProbeTimestamp = Stopwatch.GetTimestamp();
+        _dpiScale = _platformOptions.EnablePerMonitorDpi ? _lastObservedResourceDpiScale : 1f;
         _detectedDisplayHz = PlatformInfo.IsLinux ? X11Native.QueryDisplayRefreshRate(_display) : 60;
         _performanceMode = _platformOptions.PerformanceMode;
         _frameRateMode = _platformOptions.FrameRateMode;
@@ -473,6 +490,10 @@ public sealed class X11Window :
 
         ApplyPerformanceMode(_performanceMode);
         ApplyFrameRatePolicy(_frameRateMode, _configuredTargetFps);
+
+        float prevNotifiedDpi = Interlocked.Exchange(ref s_lastNotifiedDpiScale, _dpiScale);
+        if (Math.Abs(_dpiScale - prevNotifiedDpi) > 0.01f)
+            MacConfig.NotifyDpiScaleChanged(prevNotifiedDpi, _dpiScale);
     }
 
     public IntPtr NativeHandle => _window;
@@ -2008,6 +2029,8 @@ public sealed class X11Window :
             case X11Native.PropertyNotify:
                 if (_netWmStateAtom != IntPtr.Zero && ev.PropertyEvent.atom == _netWmStateAtom)
                     SyncWindowStateFromNetWmState();
+                else if (_resourceManagerAtom != IntPtr.Zero && ev.PropertyEvent.atom == _resourceManagerAtom)
+                    RefreshXftResources(notifyDpiChanges: true, respectThrottle: false);
                 break;
 
             case X11Native.ConfigureNotify:
@@ -2022,6 +2045,7 @@ public sealed class X11Window :
                     Resized?.Invoke(ClientSize);
                     Invalidate();
                 }
+                RefreshXftResources(notifyDpiChanges: true, respectThrottle: true);
                 SyncOwnedPopupPositions();
                 break;
             }
@@ -2051,6 +2075,7 @@ public sealed class X11Window :
                     try { X11Native.XSetICFocus(_xic); } catch { }
                     ApplyXimSpotLocation();
                 }
+                RefreshXftResources(notifyDpiChanges: true, respectThrottle: false);
                 if (_windowState == MacWindowState.Minimized)
                 {
                     _windowState = MacWindowState.Normal;
@@ -3300,14 +3325,292 @@ public sealed class X11Window :
 
     internal void NotifyDpiScale(float dpiScale)
     {
+        if (float.IsNaN(dpiScale) || float.IsInfinity(dpiScale))
+            return;
+
         if (dpiScale > 0.25f && Math.Abs(_dpiScale - dpiScale) > 0.01f)
         {
+            float oldDpi = _dpiScale;
             _dpiScale = dpiScale;
+            Interlocked.Exchange(ref s_lastNotifiedDpiScale, _dpiScale);
+            MacConfig.NotifyDpiScaleChanged(oldDpi, _dpiScale);
+            if (!_disposed && _window != IntPtr.Zero && _display != IntPtr.Zero && PlatformInfo.IsLinux)
+            {
+                try { ApplySizeHints(); } catch { }
+            }
             UpdateImeSpotCoordinates();
             ApplyXimSpotLocation();
             DpiChanged?.Invoke(_dpiScale);
             Resized?.Invoke(ClientSize);
             Invalidate();
+        }
+    }
+
+    private static SKPixelGeometry DetectLinuxPixelGeometry() => _detectedLinuxPixelGeometry;
+
+    /// <summary>
+    /// Parses the Linux X11 <c>RESOURCE_MANAGER</c> resource string for <c>Xft.rgba</c> and maps it to the
+    /// matching Skia <see cref="SKPixelGeometry"/>. Falls back to <see cref="SKPixelGeometry.RgbHorizontal"/>
+    /// when <c>Xft.rgba</c> is absent or unrecognized.
+    /// </summary>
+    public static SKPixelGeometry ParseXftRgbaPixelGeometry(string? resourceManager)
+    {
+        return TryParseXftRgbaPixelGeometry(resourceManager, out SKPixelGeometry pixelGeometry)
+            ? pixelGeometry
+            : SKPixelGeometry.RgbHorizontal;
+    }
+
+    internal static bool TryParseXftRgbaPixelGeometry(string? resourceManager, out SKPixelGeometry pixelGeometry)
+    {
+        pixelGeometry = SKPixelGeometry.RgbHorizontal;
+        if (string.IsNullOrWhiteSpace(resourceManager))
+            return false;
+
+        bool found = false;
+        string raw = resourceManager!;
+        int start = 0;
+        while (start < raw.Length)
+        {
+            int end = raw.IndexOf('\n', start);
+            if (end < 0)
+                end = raw.Length;
+
+            string line = raw.Substring(start, end - start).Trim(s_xftTrimChars);
+            start = end + 1;
+
+            if (line.Length == 0 || line[0] == '!' || line[0] == '#')
+                continue;
+
+            int colonIdx = line.IndexOf(':');
+            if (colonIdx <= 0)
+                continue;
+
+            string key = line.Substring(0, colonIdx).Trim(s_xftTrimChars);
+            if (!key.Equals("Xft.rgba", StringComparison.OrdinalIgnoreCase) &&
+                !key.Equals("*Xft.rgba", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string value = line.Substring(colonIdx + 1).Trim(s_xftTrimChars);
+            if (TryMapXftRgbaValue(value, out SKPixelGeometry mapped))
+            {
+                pixelGeometry = mapped;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    private static bool TryMapXftRgbaValue(string value, out SKPixelGeometry pixelGeometry)
+    {
+        if (value.Equals("rgb", StringComparison.OrdinalIgnoreCase))
+        {
+            pixelGeometry = SKPixelGeometry.RgbHorizontal;
+            return true;
+        }
+
+        if (value.Equals("bgr", StringComparison.OrdinalIgnoreCase))
+        {
+            pixelGeometry = SKPixelGeometry.BgrHorizontal;
+            return true;
+        }
+
+        if (value.Equals("vrgb", StringComparison.OrdinalIgnoreCase))
+        {
+            pixelGeometry = SKPixelGeometry.RgbVertical;
+            return true;
+        }
+
+        if (value.Equals("vbgr", StringComparison.OrdinalIgnoreCase))
+        {
+            pixelGeometry = SKPixelGeometry.BgrVertical;
+            return true;
+        }
+
+        if (value.Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            pixelGeometry = SKPixelGeometry.Unknown;
+            return true;
+        }
+
+        pixelGeometry = SKPixelGeometry.RgbHorizontal;
+        return false;
+    }
+
+    internal static bool TryParseXftDpiScale(string? resourceManager, out float dpiScale)
+    {
+        dpiScale = 1f;
+        if (string.IsNullOrWhiteSpace(resourceManager))
+            return false;
+
+        bool found = false;
+        string raw = resourceManager!;
+        int start = 0;
+        while (start < raw.Length)
+        {
+            int end = raw.IndexOf('\n', start);
+            if (end < 0)
+                end = raw.Length;
+
+            string line = raw.Substring(start, end - start).Trim(s_xftTrimChars);
+            start = end + 1;
+
+            if (line.Length == 0 || line[0] == '!' || line[0] == '#')
+                continue;
+
+            int colonIdx = line.IndexOf(':');
+            if (colonIdx <= 0)
+                continue;
+
+            string key = line.Substring(0, colonIdx).Trim(s_xftTrimChars);
+            if (!key.Equals("Xft.dpi", StringComparison.OrdinalIgnoreCase) &&
+                !key.Equals("*Xft.dpi", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string value = line.Substring(colonIdx + 1).Trim(s_xftTrimChars);
+            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float dpi) &&
+                dpi >= 72f && dpi <= 480f)
+            {
+                dpiScale = dpi / 96f;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    private static float ResolveDpiScaleFromResources(string? resourceManager)
+    {
+        if (TryReadEnvironmentDpiScale("GDK_SCALE", out float gdkScale))
+            return gdkScale;
+
+        if (TryReadEnvironmentDpiScale("QT_SCALE_FACTOR", out float qtScale))
+            return qtScale;
+
+        if (TryParseXftDpiScale(resourceManager, out float xftScale))
+            return xftScale;
+
+        return 1f;
+    }
+
+    private static bool TryReadEnvironmentDpiScale(string variableName, out float scale)
+    {
+        scale = 1f;
+        string? raw = Environment.GetEnvironmentVariable(variableName);
+        if (!string.IsNullOrWhiteSpace(raw) &&
+            float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed) &&
+            parsed >= 0.5f && parsed <= 4f)
+        {
+            scale = parsed;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string? TryReadResourceManagerString(
+        IntPtr display,
+        IntPtr rootWindow,
+        IntPtr resourceManagerAtom)
+    {
+        if (display == IntPtr.Zero)
+            return null;
+
+        if (rootWindow != IntPtr.Zero && resourceManagerAtom != IntPtr.Zero)
+        {
+            try
+            {
+                int status = X11Native.XGetWindowProperty(
+                    display,
+                    rootWindow,
+                    resourceManagerAtom,
+                    IntPtr.Zero,
+                    new IntPtr(65536),
+                    false,
+                    IntPtr.Zero,
+                    out _,
+                    out int actualFormat,
+                    out IntPtr nitems,
+                    out _,
+                    out IntPtr propData);
+
+                if (status == 0 && propData != IntPtr.Zero)
+                {
+                    try
+                    {
+                        if (actualFormat == 8)
+                        {
+                            long itemCount = nitems.ToInt64();
+                            if (itemCount > 0)
+                            {
+                                int byteLength = (int)Math.Min(1024L * 1024L, itemCount);
+                                byte[] buffer = new byte[byteLength];
+                                Marshal.Copy(propData, buffer, 0, byteLength);
+                                return Encoding.UTF8.GetString(buffer, 0, byteLength);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        X11Native.XFree(propData);
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to Xlib cached XResourceManagerString below.
+            }
+        }
+
+        try
+        {
+            IntPtr resPtr = X11Native.XResourceManagerString(display);
+            if (resPtr != IntPtr.Zero)
+                return Marshal.PtrToStringAnsi(resPtr);
+        }
+        catch
+        {
+            // Ignore resource manager query failure.
+        }
+
+        return null;
+    }
+
+    private void RefreshXftResources(bool notifyDpiChanges, bool respectThrottle)
+    {
+        if (_disposed || _isClosed || !PlatformInfo.IsLinux || _display == IntPtr.Zero)
+            return;
+
+        long nowTicks = Stopwatch.GetTimestamp();
+        if (respectThrottle && _lastResourceManagerProbeTimestamp != 0 && Stopwatch.Frequency > 0)
+        {
+            double elapsedSeconds = (double)(nowTicks - _lastResourceManagerProbeTimestamp) / Stopwatch.Frequency;
+            if (elapsedSeconds < ResourceManagerProbeIntervalSeconds)
+                return;
+        }
+
+        _lastResourceManagerProbeTimestamp = nowTicks;
+
+        string? resourceManager = TryReadResourceManagerString(_display, _rootWindow, _resourceManagerAtom);
+        SKPixelGeometry nextPixelGeometry = ParseXftRgbaPixelGeometry(resourceManager);
+        if (_detectedLinuxPixelGeometry != nextPixelGeometry)
+        {
+            _detectedLinuxPixelGeometry = nextPixelGeometry;
+            Invalidate();
+        }
+
+        if (notifyDpiChanges && _platformOptions.EnablePerMonitorDpi)
+        {
+            float liveDpiScale = ResolveDpiScaleFromResources(resourceManager);
+            if (Math.Abs(liveDpiScale - _lastObservedResourceDpiScale) > 0.01f)
+            {
+                _lastObservedResourceDpiScale = liveDpiScale;
+                NotifyDpiScale(liveDpiScale);
+            }
         }
     }
 

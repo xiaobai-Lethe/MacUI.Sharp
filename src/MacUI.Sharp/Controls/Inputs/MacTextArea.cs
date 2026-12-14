@@ -22,11 +22,62 @@ public class MacTextArea : MacElement, IMacValidatable
     private const float ScrollWheelStep = 36f;
     private const float ScrollBarInsetRight = 2f;
 
+    private readonly struct CachedVisualLine
+    {
+        public readonly int LogicalLineIndex;
+        public readonly int StartIndex;
+        public readonly int Length;
+        public readonly bool IsFirstVisualOfLogical;
+        public readonly float YOffset;
+        public readonly float MeasuredWidth;
+        public readonly float LineHeight;
+
+        public CachedVisualLine(
+            int logicalLineIndex,
+            int startIndex,
+            int length,
+            bool isFirstVisualOfLogical,
+            float yOffset,
+            float measuredWidth,
+            float lineHeight)
+        {
+            LogicalLineIndex = logicalLineIndex;
+            StartIndex = startIndex;
+            Length = length;
+            IsFirstVisualOfLogical = isFirstVisualOfLogical;
+            YOffset = yOffset;
+            MeasuredWidth = measuredWidth;
+            LineHeight = lineHeight;
+        }
+
+        public int EndIndex => StartIndex + Length;
+        public float Bottom => YOffset + LineHeight;
+    }
+
+    private sealed class CachedWrappedLayout
+    {
+        public readonly CachedVisualLine[] Lines;
+        public readonly float LineHeight;
+        public readonly float TotalContentHeight;
+
+        public CachedWrappedLayout(
+            CachedVisualLine[] lines,
+            float lineHeight,
+            float totalContentHeight)
+        {
+            Lines = lines;
+            LineHeight = lineHeight;
+            TotalContentHeight = totalContentHeight;
+        }
+    }
+
     private readonly MacUndoRedoStack<string> _undoStack = new(100);
     private readonly IMacClipboard _fallbackClipboard = new InMemoryClipboard();
     private readonly MacScrollBar _scrollBar;
 
     private string _text = string.Empty;
+    private long _textVersion;
+    private int _cachedLogicalLineCount = 1;
     private string _placeholder = string.Empty;
     private bool _isReadOnly;
     private bool _showLineNumbers;
@@ -45,6 +96,21 @@ public class MacTextArea : MacElement, IMacValidatable
     private bool _caretVisible = true;
     private string _imeCompositionText = string.Empty;
     private int _imeCursorIndex;
+
+    private CachedWrappedLayout? _cachedLayout;
+    private long _cachedLayoutTextVersion = -1;
+    private float _cachedLayoutWidth = float.NaN;
+    private float _cachedFontSize = float.NaN;
+    private string? _cachedFontFamily;
+    private MacFontWeight _cachedFontWeight;
+    private MacFontSlant _cachedFontSlant;
+    private float _cachedLetterSpacing = float.NaN;
+    private string? _cachedOpenTypeFeatures;
+    private MacFlowDirection _cachedFlowDirection;
+    private bool _cachedWordWrap;
+    private IMacTextMeasurer? _cachedMeasurer;
+    private IMacTextShaper? _cachedShaper;
+    private MacTextRenderingMode _cachedRenderingMode;
 
     public event Action<string>? TextChanged;
     public event Action<MacValidationResult>? ValidationStateChanged;
@@ -73,7 +139,7 @@ public class MacTextArea : MacElement, IMacValidatable
             if (string.Equals(_text, next, StringComparison.Ordinal))
                 return;
 
-            _text = next;
+            SetTextBuffer(next);
             _undoStack.Clear();
             ClearImeCompositionState();
             _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
@@ -208,7 +274,13 @@ public class MacTextArea : MacElement, IMacValidatable
         }
     }
 
-    public int LineCount => MacInputHelpers.CountLogicalLines(_text);
+    public int LineCount => _cachedLogicalLineCount;
+
+    /// <summary>
+    /// Diagnostic counter recording how many times the cached wrapped-line layout snapshot
+    /// has been rebuilt due to text, width, typography, wrap mode, or text measurer changes.
+    /// </summary>
+    public long CachedLayoutRebuildCount { get; private set; }
 
     public float ScrollOffsetY
     {
@@ -612,19 +684,23 @@ public class MacTextArea : MacElement, IMacValidatable
         if (textViewport.IsEmpty)
             return null;
 
-        string renderText = BuildCompositionText(out _, out _, out int visualCaretIndex);
-        List<MacTextLineSpan> lines = MacInputHelpers.BuildVisualLines(renderText, textViewport.Width, textStyle, _wordWrap);
-        int activeVisualLine = FindVisualLineForIndex(lines, visualCaretIndex, renderText.Length);
-        MacTextLineSpan span = lines[activeVisualLine];
+        string renderText = BuildCompositionText(out _, out int compLength, out int visualCaretIndex);
+        CachedWrappedLayout layout = compLength > 0
+            ? BuildWrappedLayoutSnapshot(renderText, QuantizeLayoutWidth(textViewport.Width), textStyle, lineHeight, _wordWrap)
+            : GetOrBuildWrappedLayout(theme, textStyle, textViewport.Width);
+
+        int activeVisualLine = FindVisualLineForIndex(layout.Lines, visualCaretIndex, renderText.Length);
+        CachedVisualLine span = layout.Lines[activeVisualLine];
 
         string lineText = span.Length > 0 ? renderText.Substring(span.StartIndex, span.Length) : string.Empty;
         int relCaret = MathHelper.Clamp(visualCaretIndex - span.StartIndex, 0, lineText.Length);
         float caretOffsetX = MacTextMetrics.MeasurePrefixWidth(lineText, relCaret, textStyle);
 
         float caretX = MathHelper.Clamp(textViewport.X + caretOffsetX, textViewport.Left, textViewport.Right);
-        float lineY = textViewport.Y + activeVisualLine * lineHeight - _scrollOffsetY;
-        float caretH = Math.Min(lineHeight - 2f, _fontSize * 1.25f);
-        float caretY = lineY + (lineHeight - caretH) * 0.5f;
+        float lineY = textViewport.Y + span.YOffset - _scrollOffsetY;
+        float spanLineHeight = span.LineHeight;
+        float caretH = Math.Min(spanLineHeight - 2f, _fontSize * 1.25f);
+        float caretY = lineY + (spanLineHeight - caretH) * 0.5f;
         float clampedY = MathHelper.Clamp(caretY, textViewport.Top, Math.Max(textViewport.Top, textViewport.Bottom - caretH));
 
         return new MacRect(caretX, clampedY, 1.5f, Math.Max(1f, caretH));
@@ -855,9 +931,9 @@ public class MacTextArea : MacElement, IMacValidatable
             case MacKey.Home:
             {
                 _preferredCaretX = null;
-                List<MacTextLineSpan> lines = BuildCurrentVisualLines(out _);
-                int lineIdx = FindVisualLineForIndex(lines, _caretIndex);
-                MoveCaretTo(lines[lineIdx].StartIndex, shift);
+                CachedWrappedLayout layout = GetOrBuildWrappedLayout();
+                int lineIdx = FindVisualLineForIndex(layout.Lines, _caretIndex, _text.Length);
+                MoveCaretTo(layout.Lines[lineIdx].StartIndex, shift);
                 e.Handled = true;
                 break;
             }
@@ -865,9 +941,9 @@ public class MacTextArea : MacElement, IMacValidatable
             case MacKey.End:
             {
                 _preferredCaretX = null;
-                List<MacTextLineSpan> lines = BuildCurrentVisualLines(out _);
-                int lineIdx = FindVisualLineForIndex(lines, _caretIndex);
-                MoveCaretTo(lines[lineIdx].EndIndex, shift);
+                CachedWrappedLayout layout = GetOrBuildWrappedLayout();
+                int lineIdx = FindVisualLineForIndex(layout.Lines, _caretIndex, _text.Length);
+                MoveCaretTo(layout.Lines[lineIdx].EndIndex, shift);
                 e.Handled = true;
                 break;
             }
@@ -1025,10 +1101,18 @@ public class MacTextArea : MacElement, IMacValidatable
         bool hasComposition = compLength > 0;
         int compEnd = compStart + compLength;
 
-        List<MacTextLineSpan> lines = hasComposition
-            ? MacInputHelpers.BuildVisualLines(renderText, textViewport.Width, textStyle, _wordWrap)
-            : BuildCurrentVisualLines(out _);
-        SyncScrollMetrics(lines.Count, textViewport.Height, lineHeight);
+        CachedWrappedLayout layout = hasComposition
+            ? BuildWrappedLayoutSnapshot(renderText, QuantizeLayoutWidth(textViewport.Width), textStyle, lineHeight, _wordWrap)
+            : GetOrBuildWrappedLayout(theme, textStyle, textViewport.Width);
+
+        bool wasScrollable = _scrollBar.CanScroll;
+        SyncScrollMetrics(layout.TotalContentHeight, textViewport.Height, layout.LineHeight);
+        if (!hasComposition && _scrollBar.CanScroll != wasScrollable)
+        {
+            textViewport = GetTextViewportRect(editorRect, gutterW);
+            layout = GetOrBuildWrappedLayout(theme, textStyle, textViewport.Width);
+            SyncScrollMetrics(layout.TotalContentHeight, textViewport.Height, layout.LineHeight);
+        }
 
         canvas.Save();
         try
@@ -1062,13 +1146,11 @@ public class MacTextArea : MacElement, IMacValidatable
                     textViewport.Height));
             }
 
-            // Determine visible visual line window
-            int firstVisible = Math.Max(0, (int)Math.Floor(_scrollOffsetY / lineHeight));
-            int visibleBudget = (int)Math.Ceiling(textViewport.Height / lineHeight) + 2;
-            int lastVisible = Math.Min(lines.Count - 1, firstVisible + visibleBudget);
+            // Determine visible visual line window strictly overlapping [ScrollOffsetY, ScrollOffsetY + textViewport.Height]
+            FindVisibleLineRange(layout, _scrollOffsetY, textViewport.Height, out int firstVisible, out int lastVisible);
 
-            int activeVisualLine = FindVisualLineForIndex(lines, visualCaretIndex, renderText.Length);
-            int activeLogicalLine = lines[activeVisualLine].LogicalLineIndex;
+            int activeVisualLine = FindVisualLineForIndex(layout.Lines, visualCaretIndex, renderText.Length);
+            int activeLogicalLine = layout.Lines[activeVisualLine].LogicalLineIndex;
 
             if (renderText.Length == 0)
             {
@@ -1089,17 +1171,15 @@ public class MacTextArea : MacElement, IMacValidatable
                     DrawCaret(canvas, textViewport.X + 0.5f, textViewport.Y, lineHeight, hasError ? errorRed : theme.AccentColor);
                 }
             }
-            else
+            else if (firstVisible <= lastVisible)
             {
                 MacColor selectionFill = ApplyElementOpacity(MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused));
 
                 for (int i = firstVisible; i <= lastVisible; i++)
                 {
-                    MacTextLineSpan span = lines[i];
-                    float y = textViewport.Y + i * lineHeight - _scrollOffsetY;
-
-                    if (y + lineHeight < editorRect.Top - lineHeight || y > editorRect.Bottom + lineHeight)
-                        continue;
+                    CachedVisualLine span = layout.Lines[i];
+                    float y = textViewport.Y + span.YOffset - _scrollOffsetY;
+                    float spanLineHeight = span.LineHeight;
 
                     if (_showLineNumbers && gutterW > 0f && span.IsFirstVisualOfLogical)
                     {
@@ -1108,13 +1188,17 @@ public class MacTextArea : MacElement, IMacValidatable
                             editorRect,
                             gutterW,
                             y,
-                            lineHeight,
+                            spanLineHeight,
                             span.LogicalLineIndex + 1,
                             isActive: IsFocused && span.LogicalLineIndex == activeLogicalLine,
                             theme);
                     }
 
-                    string lineText = span.Length > 0 ? renderText.Substring(span.StartIndex, span.Length) : string.Empty;
+                    string lineText = span.Length > 0
+                        ? (span.StartIndex == 0 && span.Length == renderText.Length
+                            ? renderText
+                            : renderText.Substring(span.StartIndex, span.Length))
+                        : string.Empty;
 
                     // Selection highlight for this visual line (hidden while replacing selection with IME pre-edit)
                     if (!hasComposition && !_selection.IsEmpty)
@@ -1143,7 +1227,7 @@ public class MacTextArea : MacElement, IMacValidatable
                                 textViewport.X + x0,
                                 y + 1f,
                                 Math.Min(selW, Math.Max(0f, textViewport.Right - (textViewport.X + x0))),
-                                Math.Max(4f, lineHeight - 2f));
+                                Math.Max(4f, spanLineHeight - 2f));
 
                             if (!selRect.IsEmpty)
                             {
@@ -1160,10 +1244,10 @@ public class MacTextArea : MacElement, IMacValidatable
                     if (lineText.Length > 0)
                     {
                         float drawW = _wordWrap
-                            ? Math.Max(textViewport.Width, MacInputHelpers.MeasureLineWidth(canvas, lineText, textStyle) + 4f)
-                            : Math.Max(textViewport.Width, MacInputHelpers.MeasureLineWidth(canvas, lineText, textStyle) + 12f);
+                            ? Math.Max(textViewport.Width, span.MeasuredWidth + 4f)
+                            : Math.Max(textViewport.Width, span.MeasuredWidth + 12f);
 
-                        MacRect lineRect = new(textViewport.X, y, drawW, lineHeight);
+                        MacRect lineRect = new(textViewport.X, y, drawW, spanLineHeight);
                         canvas.DrawText(lineText, lineRect, textStyle);
                     }
 
@@ -1178,7 +1262,7 @@ public class MacTextArea : MacElement, IMacValidatable
                             int relEnd = MathHelper.Clamp(lineCompEnd - span.StartIndex, 0, lineText.Length);
                             float u0 = MacInputHelpers.MeasurePrefixWidth(canvas, lineText, relStart, textStyle);
                             float u1 = Math.Max(u0 + 2f, MacInputHelpers.MeasurePrefixWidth(canvas, lineText, relEnd, textStyle));
-                            float underlineY = y + lineHeight - 2.5f;
+                            float underlineY = y + spanLineHeight - 2.5f;
                             MacColor underlineColor = hasError
                                 ? errorRed
                                 : theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
@@ -1197,7 +1281,7 @@ public class MacTextArea : MacElement, IMacValidatable
                     {
                         int relCaret = MathHelper.Clamp(visualCaretIndex - span.StartIndex, 0, lineText.Length);
                         float caretX = textViewport.X + MacInputHelpers.MeasurePrefixWidth(canvas, lineText, relCaret, textStyle);
-                        DrawCaret(canvas, caretX, y, lineHeight, hasError ? errorRed : theme.AccentColor);
+                        DrawCaret(canvas, caretX, y, spanLineHeight, hasError ? errorRed : theme.AccentColor);
                     }
                 }
             }
@@ -1302,51 +1386,280 @@ public class MacTextArea : MacElement, IMacValidatable
         return new MacRect(left, top, Math.Max(0f, right - left), Math.Max(0f, bottom - top));
     }
 
-    private List<MacTextLineSpan> BuildCurrentVisualLines(out float textAreaWidth)
+    private void SetTextBuffer(string next)
     {
-        MacTheme theme = EffectiveTheme;
-        MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
+        _text = next;
+        _textVersion++;
+        _cachedLogicalLineCount = MacInputHelpers.CountLogicalLines(next);
+    }
+
+    private float ResolveTextAreaWidth()
+    {
         MacRect editorRect = GetEditorBoxRect();
         float gutterW = GetGutterWidth();
 
         if (!editorRect.IsEmpty)
-        {
-            textAreaWidth = GetTextViewportRect(editorRect, gutterW).Width;
-        }
-        else
-        {
-            float fallbackW = Width ?? 320f;
-            textAreaWidth = Math.Max(20f, fallbackW - gutterW - HorizontalPadding * 2f);
-        }
+            return GetTextViewportRect(editorRect, gutterW).Width;
 
-        return MacInputHelpers.BuildVisualLines(_text, textAreaWidth, style, _wordWrap);
+        float fallbackW = Width ?? 320f;
+        return Math.Max(20f, fallbackW - gutterW - HorizontalPadding * 2f);
     }
 
-    private int FindVisualLineForIndex(List<MacTextLineSpan> lines, int charIndex) =>
-        FindVisualLineForIndex(lines, charIndex, _text.Length);
-
-    private static int FindVisualLineForIndex(List<MacTextLineSpan> lines, int charIndex, int textLength)
+    private static float QuantizeLayoutWidth(float width)
     {
-        int clamped = MathHelper.Clamp(charIndex, 0, textLength);
-        for (int i = 0; i < lines.Count; i++)
+        if (float.IsNaN(width) || float.IsInfinity(width) || width <= 0f)
+            return 0f;
+
+        return (float)Math.Round(width * 2.0, MidpointRounding.AwayFromZero) * 0.5f;
+    }
+
+    private CachedWrappedLayout GetOrBuildWrappedLayout(
+        MacTheme? theme = null,
+        MacTextStyle? style = null,
+        float? explicitTextAreaWidth = null)
+    {
+        MacTheme resolvedTheme = theme ?? EffectiveTheme;
+        MacTextStyle sourceStyle = style ?? resolvedTheme.Typography.Body;
+        string fontFamily = sourceStyle.FontFamily;
+        float fontSize = style != null ? style.FontSize : _fontSize;
+        MacFontWeight fontWeight = sourceStyle.Weight;
+        MacFontSlant fontSlant = sourceStyle.Slant;
+        float letterSpacing = sourceStyle.LetterSpacing;
+        string? openTypeFeatures = sourceStyle.OpenTypeFeatures;
+        MacFlowDirection flowDirection = style != null ? style.FlowDirection : _flowDirection;
+
+        float rawWidth = explicitTextAreaWidth ?? ResolveTextAreaWidth();
+        float quantizedWidth = QuantizeLayoutWidth(rawWidth);
+        IMacTextMeasurer? activeMeasurer = MacTextMetrics.CustomMeasurer;
+        IMacTextShaper? activeShaper = MacTextMetrics.TextShaper;
+        MacTextRenderingMode renderingMode = MacTextMetrics.TextRenderingMode;
+
+        if (_cachedLayout != null &&
+            _cachedLayoutTextVersion == _textVersion &&
+            _cachedLayoutWidth == quantizedWidth &&
+            MathHelper.Approximately(_cachedFontSize, fontSize) &&
+            string.Equals(_cachedFontFamily, fontFamily, StringComparison.Ordinal) &&
+            _cachedFontWeight == fontWeight &&
+            _cachedFontSlant == fontSlant &&
+            MathHelper.Approximately(_cachedLetterSpacing, letterSpacing) &&
+            string.Equals(_cachedOpenTypeFeatures, openTypeFeatures, StringComparison.Ordinal) &&
+            _cachedFlowDirection == flowDirection &&
+            _cachedWordWrap == _wordWrap &&
+            ReferenceEquals(_cachedMeasurer, activeMeasurer) &&
+            ReferenceEquals(_cachedShaper, activeShaper) &&
+            _cachedRenderingMode == renderingMode)
         {
-            MacTextLineSpan line = lines[i];
-            if (clamped < line.StartIndex)
-                return Math.Max(0, i - 1);
-
-            if (clamped < line.EndIndex)
-                return i;
-
-            if (clamped == line.EndIndex)
-            {
-                // Soft wrap boundary: prefer start of next visual line when no '\n' separates them
-                if (i + 1 < lines.Count && lines[i + 1].StartIndex == clamped)
-                    return i + 1;
-                return i;
-            }
+            return _cachedLayout;
         }
 
-        return Math.Max(0, lines.Count - 1);
+        MacTextStyle buildStyle = style ?? BuildTextStyle(resolvedTheme, resolvedTheme.LabelColor);
+        float lineHeight = ResolveLineHeight();
+        CachedWrappedLayout built = BuildWrappedLayoutSnapshot(_text, quantizedWidth, buildStyle, lineHeight, _wordWrap);
+
+        _cachedLayout = built;
+        _cachedLayoutTextVersion = _textVersion;
+        _cachedLayoutWidth = quantizedWidth;
+        _cachedFontSize = fontSize;
+        _cachedFontFamily = fontFamily;
+        _cachedFontWeight = fontWeight;
+        _cachedFontSlant = fontSlant;
+        _cachedLetterSpacing = letterSpacing;
+        _cachedOpenTypeFeatures = openTypeFeatures;
+        _cachedFlowDirection = flowDirection;
+        _cachedWordWrap = _wordWrap;
+        _cachedMeasurer = activeMeasurer;
+        _cachedShaper = activeShaper;
+        _cachedRenderingMode = renderingMode;
+        CachedLayoutRebuildCount++;
+
+        return built;
+    }
+
+    private static CachedWrappedLayout BuildWrappedLayoutSnapshot(
+        string text,
+        float wrapWidth,
+        MacTextStyle style,
+        float lineHeight,
+        bool wordWrap)
+    {
+        List<MacTextLineSpan> spans = MacInputHelpers.BuildVisualLines(text, wrapWidth, style, wordWrap);
+        MacTextStyle singleLineStyle = style with
+        {
+            WordWrap = false,
+            Trimming = MacTextTrimming.None
+        };
+
+        var lines = new CachedVisualLine[spans.Count];
+        float yOffset = 0f;
+
+        for (int i = 0; i < spans.Count; i++)
+        {
+            MacTextLineSpan span = spans[i];
+            float measuredWidth = 0f;
+            if (span.Length > 0)
+            {
+                string lineText = (span.StartIndex == 0 && span.Length == text.Length)
+                    ? text
+                    : text.Substring(span.StartIndex, span.Length);
+                measuredWidth = MacTextMetrics.MeasureSingleLineWidth(lineText, singleLineStyle);
+            }
+
+            lines[i] = new CachedVisualLine(
+                span.LogicalLineIndex,
+                span.StartIndex,
+                span.Length,
+                span.IsFirstVisualOfLogical,
+                yOffset,
+                measuredWidth,
+                lineHeight);
+
+            yOffset += lineHeight;
+        }
+
+        float totalHeight = Math.Max(lineHeight, yOffset);
+        return new CachedWrappedLayout(lines, lineHeight, totalHeight);
+    }
+
+    private static void FindVisibleLineRange(
+        CachedWrappedLayout layout,
+        float scrollOffsetY,
+        float viewportHeight,
+        out int firstVisible,
+        out int lastVisible)
+    {
+        CachedVisualLine[] lines = layout.Lines;
+        int count = lines.Length;
+        if (count == 0 || viewportHeight <= 0f)
+        {
+            firstVisible = 0;
+            lastVisible = -1;
+            return;
+        }
+
+        float viewTop = scrollOffsetY;
+        float viewBottom = scrollOffsetY + viewportHeight;
+        if (viewBottom <= lines[0].YOffset || viewTop >= lines[count - 1].Bottom)
+        {
+            firstVisible = 0;
+            lastVisible = -1;
+            return;
+        }
+
+        int first = -1;
+        if (viewTop <= lines[0].YOffset)
+        {
+            first = 0;
+        }
+        else if (layout.LineHeight > 0f)
+        {
+            int guess = MathHelper.Clamp((int)Math.Floor(viewTop / layout.LineHeight), 0, count - 1);
+            if (lines[guess].Bottom > viewTop && (guess == 0 || lines[guess - 1].Bottom <= viewTop))
+                first = guess;
+        }
+
+        if (first < 0)
+        {
+            int lo = 0;
+            int hi = count - 1;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (lines[mid].Bottom <= viewTop)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            first = lo;
+        }
+
+        int last = -1;
+        if (viewBottom >= lines[count - 1].Bottom)
+        {
+            last = count - 1;
+        }
+        else if (layout.LineHeight > 0f)
+        {
+            int guess = MathHelper.Clamp((int)Math.Floor((viewBottom - 0.0001f) / layout.LineHeight), 0, count - 1);
+            if (lines[guess].YOffset < viewBottom && (guess == count - 1 || lines[guess + 1].YOffset >= viewBottom))
+                last = guess;
+        }
+
+        if (last < 0)
+        {
+            int lo = first;
+            int hi = count - 1;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo + 1) >> 1);
+                if (lines[mid].YOffset < viewBottom)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            last = lo;
+        }
+
+        if (first > last || lines[first].YOffset >= viewBottom || lines[last].Bottom <= viewTop)
+        {
+            firstVisible = 0;
+            lastVisible = -1;
+            return;
+        }
+
+        firstVisible = first;
+        lastVisible = last;
+    }
+
+    private static int FindVisualLineForY(CachedWrappedLayout layout, float contentY)
+    {
+        CachedVisualLine[] lines = layout.Lines;
+        int count = lines.Length;
+        if (count <= 1 || contentY <= lines[0].YOffset)
+            return 0;
+
+        if (contentY >= lines[count - 1].YOffset)
+            return count - 1;
+
+        if (layout.LineHeight > 0f)
+        {
+            int guess = MathHelper.Clamp((int)Math.Floor(contentY / layout.LineHeight), 0, count - 1);
+            if (contentY >= lines[guess].YOffset && contentY < lines[guess].Bottom)
+                return guess;
+        }
+
+        int lo = 0;
+        int hi = count - 1;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo + 1) >> 1);
+            if (lines[mid].YOffset <= contentY)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+
+        return lo;
+    }
+
+    private static int FindVisualLineForIndex(CachedVisualLine[] lines, int charIndex, int textLength)
+    {
+        int count = lines.Length;
+        if (count <= 1)
+            return 0;
+
+        int clamped = MathHelper.Clamp(charIndex, 0, textLength);
+        int lo = 0;
+        int hi = count - 1;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo + 1) >> 1);
+            if (lines[mid].StartIndex <= clamped)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+
+        return lo;
     }
 
     private void ClearImeCompositionState()
@@ -1389,12 +1702,14 @@ public class MacTextArea : MacElement, IMacValidatable
         MacRect editorRect = GetEditorBoxRect();
         float gutterW = GetGutterWidth();
         MacRect textViewport = GetTextViewportRect(editorRect, gutterW);
-        List<MacTextLineSpan> lines = BuildCurrentVisualLines(out _);
+        float textAreaWidth = !editorRect.IsEmpty
+            ? textViewport.Width
+            : Math.Max(20f, (Width ?? 320f) - gutterW - HorizontalPadding * 2f);
+        CachedWrappedLayout layout = GetOrBuildWrappedLayout(theme, style, textAreaWidth);
 
-        float lineHeight = ResolveLineHeight();
         float relY = point.Y - textViewport.Y + _scrollOffsetY;
-        int lineIdx = MathHelper.Clamp((int)Math.Floor(relY / lineHeight), 0, lines.Count - 1);
-        MacTextLineSpan span = lines[lineIdx];
+        int lineIdx = FindVisualLineForY(layout, relY);
+        CachedVisualLine span = layout.Lines[lineIdx];
 
         if (span.Length == 0)
             return span.StartIndex;
@@ -1444,10 +1759,10 @@ public class MacTextArea : MacElement, IMacValidatable
     {
         MacTheme theme = EffectiveTheme;
         MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
-        List<MacTextLineSpan> lines = BuildCurrentVisualLines(out _);
+        CachedWrappedLayout layout = GetOrBuildWrappedLayout(theme, style);
 
-        int currentLineIdx = FindVisualLineForIndex(lines, _caretIndex);
-        MacTextLineSpan currentSpan = lines[currentLineIdx];
+        int currentLineIdx = FindVisualLineForIndex(layout.Lines, _caretIndex, _text.Length);
+        CachedVisualLine currentSpan = layout.Lines[currentLineIdx];
 
         if (!_preferredCaretX.HasValue)
         {
@@ -1456,8 +1771,8 @@ public class MacTextArea : MacElement, IMacValidatable
             _preferredCaretX = MacTextMetrics.MeasurePrefixWidth(currentText, col, style);
         }
 
-        int targetLineIdx = MathHelper.Clamp(currentLineIdx + lineDelta, 0, lines.Count - 1);
-        MacTextLineSpan targetSpan = lines[targetLineIdx];
+        int targetLineIdx = MathHelper.Clamp(currentLineIdx + lineDelta, 0, layout.Lines.Length - 1);
+        CachedVisualLine targetSpan = layout.Lines[targetLineIdx];
 
         int targetIndex;
         if (targetLineIdx == currentLineIdx && lineDelta < 0)
@@ -1491,16 +1806,24 @@ public class MacTextArea : MacElement, IMacValidatable
     private float ComputeMaxScrollOffsetY()
     {
         float viewportH = GetViewportHeightFallback();
-        List<MacTextLineSpan> lines = BuildCurrentVisualLines(out _);
-        float extentH = lines.Count * ResolveLineHeight();
-        return Math.Max(0f, extentH - viewportH);
+        CachedWrappedLayout layout = GetOrBuildWrappedLayout();
+        return Math.Max(0f, layout.TotalContentHeight - viewportH);
     }
 
     private void SyncScrollMetrics()
     {
         float viewportH = GetViewportHeightFallback();
-        List<MacTextLineSpan> lines = BuildCurrentVisualLines(out _);
-        SyncScrollMetrics(lines.Count, viewportH, ResolveLineHeight());
+        bool hasArrangedRect = !GetEditorBoxRect().IsEmpty;
+        bool wasScrollable = _scrollBar.CanScroll;
+
+        CachedWrappedLayout layout = GetOrBuildWrappedLayout();
+        SyncScrollMetrics(layout.TotalContentHeight, viewportH, layout.LineHeight);
+
+        if (hasArrangedRect && _scrollBar.CanScroll != wasScrollable)
+        {
+            layout = GetOrBuildWrappedLayout();
+            SyncScrollMetrics(layout.TotalContentHeight, viewportH, layout.LineHeight);
+        }
     }
 
     private float GetViewportHeightFallback()
@@ -1513,9 +1836,9 @@ public class MacTextArea : MacElement, IMacValidatable
         return Math.Max(ResolveLineHeight(), fallbackH - VerticalPadding * 2f);
     }
 
-    private void SyncScrollMetrics(int lineCount, float viewportHeight, float lineHeight)
+    private void SyncScrollMetrics(float totalContentHeight, float viewportHeight, float lineHeight)
     {
-        float extentH = Math.Max(lineHeight, lineCount * lineHeight);
+        float extentH = Math.Max(lineHeight, totalContentHeight);
         float maxScroll = Math.Max(0f, extentH - viewportHeight);
         float clampedOffset = MathHelper.Clamp(_scrollOffsetY, 0f, maxScroll);
         _scrollOffsetY = clampedOffset;
@@ -1544,11 +1867,11 @@ public class MacTextArea : MacElement, IMacValidatable
         if (viewportH <= 0f)
             return;
 
-        float lineHeight = ResolveLineHeight();
-        List<MacTextLineSpan> lines = BuildCurrentVisualLines(out _);
-        int lineIdx = FindVisualLineForIndex(lines, _caretIndex);
-        float lineTop = lineIdx * lineHeight;
-        float lineBottom = lineTop + lineHeight;
+        CachedWrappedLayout layout = GetOrBuildWrappedLayout();
+        int lineIdx = FindVisualLineForIndex(layout.Lines, _caretIndex, _text.Length);
+        CachedVisualLine span = layout.Lines[lineIdx];
+        float lineTop = span.YOffset;
+        float lineBottom = span.Bottom;
 
         if (lineTop < _scrollOffsetY)
         {
@@ -1579,7 +1902,7 @@ public class MacTextArea : MacElement, IMacValidatable
         }
 
         _undoStack.Push(_text);
-        _text = normalized;
+        SetTextBuffer(normalized);
         _caretIndex = MathHelper.Clamp(newCaret, 0, _text.Length);
         _selection = MacTextSelection.CaretAt(_caretIndex);
         _preferredCaretX = null;
@@ -1594,7 +1917,7 @@ public class MacTextArea : MacElement, IMacValidatable
     private void ApplyHistorySnapshot(string snapshot)
     {
         string before = _text;
-        _text = MacInputHelpers.NormalizeLineEndings(snapshot);
+        SetTextBuffer(MacInputHelpers.NormalizeLineEndings(snapshot));
         _caretIndex = MacInputHelpers.ComputeRestoredCaretIndex(before, _text);
         _selection = MacTextSelection.CaretAt(_caretIndex);
         _preferredCaretX = null;

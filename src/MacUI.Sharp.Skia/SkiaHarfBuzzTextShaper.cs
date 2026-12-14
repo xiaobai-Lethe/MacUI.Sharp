@@ -2,6 +2,7 @@ using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Text;
 using SkiaSharp;
 using SkiaSharp.HarfBuzz;
 
@@ -12,8 +13,9 @@ namespace MacUI.Sharp.Skia;
 /// <see cref="SKShaper"/>-compatible metrics, providing OpenType GSUB/GPOS shaping (including
 /// kerning and explicit feature tags such as <c>tnum</c>, <c>liga</c>, <c>calt</c>, <c>zero</c>,
 /// <c>-kern</c>, <c>+smcp</c>), explicit Unicode BiDi (UAX #9) run direction control, synthetic
-/// oblique slant, RTL/Indic/combining-mark/Emoji ZWJ shaping, thread-safe per-typeface shaper
-/// caching, and graceful fallback when native HarfBuzz assets are unavailable.
+/// oblique slant, RTL/Indic/combining-mark/Emoji ZWJ shaping, thread-safe per-typeface shaper,
+/// shaped-run, and <see cref="SKTextBlob"/> LRU caching, thread-safe <see cref="HarfBuzzSharp.Buffer"/>
+/// pooling, and graceful fallback when native HarfBuzz assets are unavailable.
 /// </summary>
 public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 {
@@ -32,14 +34,41 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     /// </summary>
     public const int MaxCachedBlobTextLength = 256;
 
+    /// <summary>
+    /// Default maximum number of cached <see cref="MacTextShapingResult"/> shaped-run entries retained before LRU eviction.
+    /// </summary>
+    public const int DefaultMaxCachedShapedRuns = 1024;
+
+    /// <summary>
+    /// Maximum text run length eligible for <see cref="MacTextShapingResult"/> shaped-run caching
+    /// (longer runs bypass the cache to avoid evicting hot UI labels).
+    /// </summary>
+    public const int MaxCachedShapedRunTextLength = 512;
+
+    /// <summary>
+    /// Default maximum number of native <see cref="HarfBuzzSharp.Buffer"/> instances kept in the thread-safe buffer pool.
+    /// </summary>
+    public const int DefaultMaxPooledBuffers = 8;
+
     private const float GeometryEpsilon = 0.001f;
     private const float HundredthsScale = 100f;
+    private const float ThousandthsScale = 1000f;
+    private const float MaxQuantizableMetric = 100_000f;
     private const int HarfBuzzFontSizeScale = 512;
     private const float SyntheticObliqueSkewX = -0.22f;
     private const int MaxCachedFeatureSpecs = 128;
+    private const int MaxPooledBufferTextLength = 4096;
 
     private const uint OpenTypeTagLiga = ((uint)'l' << 24) | ((uint)'i' << 16) | ((uint)'g' << 8) | (uint)'a';
     private const uint OpenTypeTagCalt = ((uint)'c' << 24) | ((uint)'a' << 16) | ((uint)'l' << 8) | (uint)'t';
+
+    private static readonly MacTextShapingResult EmptyShapingResult = new(
+        advanceWidth: 0f,
+        glyphCount: 0,
+        containsRtl: false,
+        hasComplexEmoji: false,
+        hasLigatures: false,
+        usedHarfBuzz: false);
 
     private static readonly object FeatureCacheSync = new();
     private static readonly Dictionary<string, HarfBuzzSharp.Feature[]> ParsedFeatureCache = new(StringComparer.Ordinal);
@@ -50,14 +79,27 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     private readonly object _blobCacheSync = new();
     private readonly Dictionary<TextBlobCacheKey, LinkedListNode<TextBlobEntry>> _blobEntries = new();
     private readonly LinkedList<TextBlobEntry> _blobLruList = new();
+    private readonly object _shapedRunCacheSync = new();
+    private readonly Dictionary<ShapedRunCacheKey, LinkedListNode<ShapedRunEntry>> _shapedRunEntries = new();
+    private readonly LinkedList<ShapedRunEntry> _shapedRunLruList = new();
+    private readonly object _bufferPoolSync = new();
+    private readonly HarfBuzzSharp.Buffer?[] _bufferPool;
     private readonly SkiaTypefaceCache _typefaceCache;
     private readonly SkiaTextMeasurer _textMeasurer;
     private readonly int _maxCachedShapers;
     private readonly int _maxCachedTextBlobs;
+    private readonly int _maxCachedShapedRuns;
     private readonly bool _isSharedInstance;
+    private long _cacheHitCount;
+    private long _cacheMissCount;
+    private long _shapedRunCacheGeneration;
+    private long _bufferPoolGeneration;
+    private int _bufferPoolCount;
     private int _nativeUnavailable;
     private bool _disposed;
     private bool _blobsDisposed;
+    private bool _shapedRunsDisposed;
+    private bool _bufferPoolDisposed;
 
     /// <summary>
     /// Gets the process-wide shared <see cref="SkiaHarfBuzzTextShaper"/> backed by
@@ -66,6 +108,8 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     public static SkiaHarfBuzzTextShaper Shared { get; } = new(
         SkiaTypefaceCache.Shared,
         DefaultMaxCachedShapers,
+        DefaultMaxCachedShapedRuns,
+        DefaultMaxPooledBuffers,
         isSharedInstance: true);
 
     /// <summary>
@@ -74,13 +118,33 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     public SkiaHarfBuzzTextShaper(
         SkiaTypefaceCache? typefaceCache = null,
         int maxCachedShapers = DefaultMaxCachedShapers)
-        : this(typefaceCache, maxCachedShapers, isSharedInstance: false)
+        : this(
+            typefaceCache,
+            maxCachedShapers,
+            DefaultMaxCachedShapedRuns,
+            DefaultMaxPooledBuffers,
+            isSharedInstance: false)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new isolated <see cref="SkiaHarfBuzzTextShaper"/> instance with explicit
+    /// typeface shaper cache, shaped-run LRU cache, and <see cref="HarfBuzzSharp.Buffer"/> pool limits.
+    /// </summary>
+    public SkiaHarfBuzzTextShaper(
+        SkiaTypefaceCache? typefaceCache,
+        int maxCachedShapers,
+        int maxCachedShapedRuns,
+        int maxPooledBuffers = DefaultMaxPooledBuffers)
+        : this(typefaceCache, maxCachedShapers, maxCachedShapedRuns, maxPooledBuffers, isSharedInstance: false)
     {
     }
 
     private SkiaHarfBuzzTextShaper(
         SkiaTypefaceCache? typefaceCache,
         int maxCachedShapers,
+        int maxCachedShapedRuns,
+        int maxPooledBuffers,
         bool isSharedInstance)
     {
         if (maxCachedShapers <= 0)
@@ -90,12 +154,30 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                 "Maximum cached shapers must be at least 1.");
         }
 
+        if (maxCachedShapedRuns <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxCachedShapedRuns),
+                "Maximum cached shaped runs must be at least 1.");
+        }
+
+        if (maxPooledBuffers < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxPooledBuffers),
+                "Maximum pooled HarfBuzz buffers cannot be negative.");
+        }
+
         _typefaceCache = typefaceCache ?? SkiaTypefaceCache.Shared;
         _textMeasurer = ReferenceEquals(_typefaceCache, SkiaTypefaceCache.Shared)
             ? SkiaTextMeasurer.Shared
             : new SkiaTextMeasurer(_typefaceCache);
         _maxCachedShapers = maxCachedShapers;
         _maxCachedTextBlobs = DefaultMaxCachedTextBlobs;
+        _maxCachedShapedRuns = maxCachedShapedRuns;
+        _bufferPool = maxPooledBuffers > 0
+            ? new HarfBuzzSharp.Buffer?[maxPooledBuffers]
+            : Array.Empty<HarfBuzzSharp.Buffer?>();
         _isSharedInstance = isSharedInstance;
     }
 
@@ -301,6 +383,56 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the number of <see cref="MacTextShapingResult"/> shaped-run entries currently cached.
+    /// </summary>
+    public int CachedShapedRunCount
+    {
+        get
+        {
+            lock (_shapedRunCacheSync)
+            {
+                return _shapedRunEntries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of reusable native <see cref="HarfBuzzSharp.Buffer"/> instances currently pooled.
+    /// </summary>
+    public int PooledBufferCount
+    {
+        get
+        {
+            lock (_bufferPoolSync)
+            {
+                return _bufferPoolCount;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the cumulative number of shaped-run LRU cache hits served by <see cref="Shape(string, MacTextStyle)"/>
+    /// and <see cref="ShapeRun"/>.
+    /// </summary>
+    public long CacheHitCount => Interlocked.Read(ref _cacheHitCount);
+
+    /// <summary>
+    /// Gets the cumulative number of shaped-run LRU cache misses (including bypassed runs longer than
+    /// <see cref="MaxCachedShapedRunTextLength"/>) recorded by <see cref="Shape(string, MacTextStyle)"/>
+    /// and <see cref="ShapeRun"/>.
+    /// </summary>
+    public long CacheMissCount => Interlocked.Read(ref _cacheMissCount);
+
+    /// <summary>
+    /// Resets <see cref="CacheHitCount"/> and <see cref="CacheMissCount"/> diagnostic counters to zero.
+    /// </summary>
+    public void ResetCacheStatistics()
+    {
+        Interlocked.Exchange(ref _cacheHitCount, 0L);
+        Interlocked.Exchange(ref _cacheMissCount, 0L);
+    }
+
     /// <inheritdoc />
     public bool RequiresComplexShaping(string text)
     {
@@ -393,14 +525,26 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
         if (string.IsNullOrEmpty(text))
         {
-            return new MacTextShapingResult(
-                advanceWidth: 0f,
-                glyphCount: 0,
-                containsRtl: false,
-                hasComplexEmoji: false,
-                hasLigatures: false,
-                usedHarfBuzz: false);
+            return EmptyShapingResult;
         }
+
+        string normalizedFeatures = NormalizeOpenTypeFeatures(style.OpenTypeFeatures);
+        bool cacheable = text.Length <= MaxCachedShapedRunTextLength;
+        ShapedRunCacheKey cacheKey = default;
+        long lookupGeneration = 0L;
+
+        if (cacheable)
+        {
+            cacheKey = BuildShapedRunCacheKey(text, style, forceRightToLeft, normalizedFeatures);
+            if (TryGetCachedShapedRun(cacheKey, out MacTextShapingResult? cachedResult, out lookupGeneration) &&
+                cachedResult is not null)
+            {
+                Interlocked.Increment(ref _cacheHitCount);
+                return cachedResult;
+            }
+        }
+
+        Interlocked.Increment(ref _cacheMissCount);
 
         AnalyzeText(
             text,
@@ -413,7 +557,6 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             out int codePointCount);
 
         bool isMonospace = IsMonospaceOrCodeFont(style.FontFamily);
-        string normalizedFeatures = NormalizeOpenTypeFeatures(style.OpenTypeFeatures);
         HarfBuzzSharp.Feature[] features = GetCachedOpenTypeFeatures(normalizedFeatures);
 
         using SkiaFontCache.FontLease primaryLease = _textMeasurer.AcquirePrimaryFont(style, text);
@@ -499,13 +642,20 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
                              ((!isMonospace || ligatureExplicitlyEnabled) && hasTypographicLigature) ||
                              observedLigatureReduction);
 
-        return new MacTextShapingResult(
+        var result = new MacTextShapingResult(
             advanceWidth: Math.Max(0f, advanceWidth),
             glyphCount: Math.Max(0, glyphCount),
             containsRtl: containsRtl || forceRightToLeft == true,
             hasComplexEmoji: hasComplexEmoji,
             hasLigatures: hasLigatures,
             usedHarfBuzz: usedHarfBuzz);
+
+        if (cacheable)
+        {
+            StoreShapedRunResult(cacheKey, result, lookupGeneration);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -945,13 +1095,15 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
     }
 
     /// <summary>
-    /// Clears and disposes all cached HarfBuzz font shapers and <see cref="SKTextBlob"/> instances
-    /// currently held by this shaper.
+    /// Clears and disposes all cached HarfBuzz font shapers, <see cref="SKTextBlob"/> instances,
+    /// <see cref="MacTextShapingResult"/> shaped-run entries, and pooled <see cref="HarfBuzzSharp.Buffer"/>
+    /// instances currently held by this shaper.
     /// </summary>
     public void ClearCache()
     {
         List<HarfBuzzSharp.Font>? fontsToDispose = null;
         List<SKTextBlob>? blobsToDispose = null;
+        List<HarfBuzzSharp.Buffer>? buffersToDispose = null;
 
         lock (_cacheSync)
         {
@@ -991,12 +1143,35 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             }
         }
 
+        lock (_shapedRunCacheSync)
+        {
+            if (!_shapedRunsDisposed)
+            {
+                _shapedRunCacheGeneration++;
+                if (_shapedRunEntries.Count > 0)
+                {
+                    _shapedRunEntries.Clear();
+                    _shapedRunLruList.Clear();
+                }
+            }
+        }
+
+        lock (_bufferPoolSync)
+        {
+            if (!_bufferPoolDisposed)
+            {
+                buffersToDispose = DrainBufferPoolLocked(markDisposed: false);
+            }
+        }
+
         DisposeHarfBuzzFonts(fontsToDispose);
         DisposeTextBlobs(blobsToDispose);
+        DisposeHarfBuzzBuffers(buffersToDispose);
     }
 
     /// <summary>
-    /// Releases all cached HarfBuzz font shapers and <see cref="SKTextBlob"/> instances owned by this instance.
+    /// Releases all cached HarfBuzz font shapers, <see cref="SKTextBlob"/> instances, shaped-run
+    /// entries, and pooled <see cref="HarfBuzzSharp.Buffer"/> instances owned by this instance.
     /// Calling <see cref="Dispose"/> on <see cref="Shared"/> is a safe no-op.
     /// </summary>
     public void Dispose()
@@ -1008,6 +1183,7 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
 
         List<HarfBuzzSharp.Font>? fontsToDispose = null;
         List<SKTextBlob>? blobsToDispose = null;
+        List<HarfBuzzSharp.Buffer>? buffersToDispose = null;
 
         lock (_cacheSync)
         {
@@ -1055,8 +1231,28 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             }
         }
 
+        lock (_shapedRunCacheSync)
+        {
+            if (!_shapedRunsDisposed)
+            {
+                _shapedRunsDisposed = true;
+                _shapedRunCacheGeneration++;
+                _shapedRunEntries.Clear();
+                _shapedRunLruList.Clear();
+            }
+        }
+
+        lock (_bufferPoolSync)
+        {
+            if (!_bufferPoolDisposed)
+            {
+                buffersToDispose = DrainBufferPoolLocked(markDisposed: true);
+            }
+        }
+
         DisposeHarfBuzzFonts(fontsToDispose);
         DisposeTextBlobs(blobsToDispose);
+        DisposeHarfBuzzBuffers(buffersToDispose);
     }
 
     private bool TryShapeMultiRun(
@@ -1155,9 +1351,13 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             return false;
         }
 
+        HarfBuzzSharp.Buffer? buffer = null;
+        long bufferPoolGeneration = 0L;
+        bool canPoolBuffer = text.Length <= MaxPooledBufferTextLength;
+
         try
         {
-            using var buffer = new HarfBuzzSharp.Buffer();
+            buffer = RentHarfBuzzBuffer(out bufferPoolGeneration);
             buffer.AddUtf16(text, 0, text.Length);
 
             if (forceRightToLeft.HasValue)
@@ -1186,6 +1386,11 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
             lock (entry.ShapeLock)
             {
                 entry.HbFont.Shape(buffer, activeFeatures);
+            }
+
+            if (buffer.Length > MaxPooledBufferTextLength)
+            {
+                canPoolBuffer = false;
             }
 
             if (buffer.Length <= 0)
@@ -1260,15 +1465,22 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         }
         catch (Exception ex) when (IsNativeHarfBuzzLoadFailure(ex))
         {
+            canPoolBuffer = false;
             Volatile.Write(ref _nativeUnavailable, 1);
             return false;
         }
         catch
         {
+            canPoolBuffer = false;
             return false;
         }
         finally
         {
+            if (buffer is not null)
+            {
+                ReturnHarfBuzzBuffer(buffer, bufferPoolGeneration, canPoolBuffer);
+            }
+
             ReleaseShaperLease(entry);
         }
     }
@@ -2332,6 +2544,328 @@ public sealed class SkiaHarfBuzzTextShaper : IMacTextShaper, IDisposable
         {
             blobs[i].Dispose();
         }
+    }
+
+    private static ShapedRunCacheKey BuildShapedRunCacheKey(
+        string text,
+        MacTextStyle style,
+        bool? forceRightToLeft,
+        string normalizedOpenTypeFeatures)
+    {
+        float safeSize = style.FontSize > 0f && !float.IsNaN(style.FontSize) && !float.IsInfinity(style.FontSize)
+            ? style.FontSize
+            : 13f;
+        float clampedSize = safeSize > MaxQuantizableMetric ? MaxQuantizableMetric : safeSize;
+        int fontSizeThousandths = Math.Max(
+            1,
+            (int)Math.Round(clampedSize * ThousandthsScale, MidpointRounding.AwayFromZero));
+
+        int letterSpacingThousandths;
+        if (!IsFiniteNonZeroLetterSpacing(style.LetterSpacing))
+        {
+            letterSpacingThousandths = 0;
+        }
+        else
+        {
+            float clampedSpacing = style.LetterSpacing;
+            if (clampedSpacing > MaxQuantizableMetric)
+            {
+                clampedSpacing = MaxQuantizableMetric;
+            }
+            else if (clampedSpacing < -MaxQuantizableMetric)
+            {
+                clampedSpacing = -MaxQuantizableMetric;
+            }
+
+            letterSpacingThousandths = (int)Math.Round(
+                clampedSpacing * ThousandthsScale,
+                MidpointRounding.AwayFromZero);
+        }
+
+        sbyte biDiDirection = forceRightToLeft.HasValue
+            ? (forceRightToLeft.Value ? (sbyte)1 : (sbyte)0)
+            : (sbyte)-1;
+
+        return new ShapedRunCacheKey(
+            text: text,
+            fontFamily: style.FontFamily ?? string.Empty,
+            fontSizeThousandths: fontSizeThousandths,
+            weight: style.Weight,
+            slant: style.Slant,
+            letterSpacingThousandths: letterSpacingThousandths,
+            flowDirection: style.FlowDirection,
+            biDiDirection: biDiDirection,
+            renderingMode: MacTextMetrics.TextRenderingMode,
+            fontRegistryRevision: MacFontRegistry.Revision,
+            openTypeFeatures: normalizedOpenTypeFeatures);
+    }
+
+    private bool TryGetCachedShapedRun(
+        ShapedRunCacheKey key,
+        out MacTextShapingResult? result,
+        out long generation)
+    {
+        lock (_shapedRunCacheSync)
+        {
+            generation = _shapedRunCacheGeneration;
+            if (_shapedRunsDisposed)
+            {
+                result = null;
+                return false;
+            }
+
+            if (_shapedRunEntries.TryGetValue(key, out LinkedListNode<ShapedRunEntry>? existingNode))
+            {
+                PromoteShapedRunToMostRecentLocked(existingNode);
+                result = existingNode.Value.Result;
+                return true;
+            }
+        }
+
+        result = null;
+        return false;
+    }
+
+    private void StoreShapedRunResult(
+        ShapedRunCacheKey key,
+        MacTextShapingResult result,
+        long expectedGeneration)
+    {
+        lock (_shapedRunCacheSync)
+        {
+            if (_shapedRunsDisposed || _shapedRunCacheGeneration != expectedGeneration)
+            {
+                return;
+            }
+
+            if (_shapedRunEntries.TryGetValue(key, out LinkedListNode<ShapedRunEntry>? existingNode))
+            {
+                existingNode.Value = new ShapedRunEntry(key, result);
+                PromoteShapedRunToMostRecentLocked(existingNode);
+                return;
+            }
+
+            var node = new LinkedListNode<ShapedRunEntry>(new ShapedRunEntry(key, result));
+            _shapedRunLruList.AddFirst(node);
+            _shapedRunEntries[key] = node;
+
+            while (_shapedRunEntries.Count > _maxCachedShapedRuns && _shapedRunLruList.Last is not null)
+            {
+                LinkedListNode<ShapedRunEntry> oldest = _shapedRunLruList.Last;
+                _shapedRunLruList.RemoveLast();
+                _shapedRunEntries.Remove(oldest.Value.Key);
+            }
+        }
+    }
+
+    private void PromoteShapedRunToMostRecentLocked(LinkedListNode<ShapedRunEntry> node)
+    {
+        if (!ReferenceEquals(_shapedRunLruList.First, node))
+        {
+            _shapedRunLruList.Remove(node);
+            _shapedRunLruList.AddFirst(node);
+        }
+    }
+
+    private HarfBuzzSharp.Buffer RentHarfBuzzBuffer(out long poolGeneration)
+    {
+        if (_bufferPool.Length > 0)
+        {
+            lock (_bufferPoolSync)
+            {
+                poolGeneration = _bufferPoolGeneration;
+                if (!_bufferPoolDisposed && _bufferPoolCount > 0)
+                {
+                    int index = --_bufferPoolCount;
+                    HarfBuzzSharp.Buffer? pooled = _bufferPool[index];
+                    _bufferPool[index] = null;
+                    if (pooled is not null)
+                    {
+                        return pooled;
+                    }
+                }
+            }
+        }
+        else
+        {
+            poolGeneration = 0L;
+        }
+
+        return new HarfBuzzSharp.Buffer();
+    }
+
+    private void ReturnHarfBuzzBuffer(HarfBuzzSharp.Buffer buffer, long poolGeneration, bool canPool)
+    {
+        if (!canPool || _bufferPool.Length == 0 || buffer.Handle == IntPtr.Zero)
+        {
+            buffer.Dispose();
+            return;
+        }
+
+        // Clear content, length, direction, script, and language via ClearContents(), then invoke
+        // Reset() to restore buffer flags, cluster level, replacement codepoint, and unicode
+        // functions to pristine newly-created defaults while retaining native buffer capacity.
+        try
+        {
+            buffer.ClearContents();
+            buffer.Reset();
+        }
+        catch
+        {
+            buffer.Dispose();
+            return;
+        }
+
+        bool returned = false;
+        lock (_bufferPoolSync)
+        {
+            if (!_bufferPoolDisposed &&
+                _bufferPoolGeneration == poolGeneration &&
+                _bufferPoolCount < _bufferPool.Length)
+            {
+                _bufferPool[_bufferPoolCount++] = buffer;
+                returned = true;
+            }
+        }
+
+        if (!returned)
+        {
+            buffer.Dispose();
+        }
+    }
+
+    private List<HarfBuzzSharp.Buffer>? DrainBufferPoolLocked(bool markDisposed)
+    {
+        if (markDisposed)
+        {
+            _bufferPoolDisposed = true;
+        }
+
+        _bufferPoolGeneration++;
+
+        if (_bufferPoolCount == 0)
+        {
+            return null;
+        }
+
+        var drained = new List<HarfBuzzSharp.Buffer>(_bufferPoolCount);
+        for (int i = 0; i < _bufferPoolCount; i++)
+        {
+            HarfBuzzSharp.Buffer? buffer = _bufferPool[i];
+            _bufferPool[i] = null;
+            if (buffer is not null)
+            {
+                drained.Add(buffer);
+            }
+        }
+
+        _bufferPoolCount = 0;
+        return drained;
+    }
+
+    private static void DisposeHarfBuzzBuffers(List<HarfBuzzSharp.Buffer>? buffers)
+    {
+        if (buffers is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < buffers.Count; i++)
+        {
+            buffers[i].Dispose();
+        }
+    }
+
+    private readonly struct ShapedRunCacheKey : IEquatable<ShapedRunCacheKey>
+    {
+        public ShapedRunCacheKey(
+            string text,
+            string fontFamily,
+            int fontSizeThousandths,
+            MacFontWeight weight,
+            MacFontSlant slant,
+            int letterSpacingThousandths,
+            MacFlowDirection flowDirection,
+            sbyte biDiDirection,
+            MacTextRenderingMode renderingMode,
+            int fontRegistryRevision,
+            string openTypeFeatures)
+        {
+            Text = text ?? string.Empty;
+            FontFamily = fontFamily ?? string.Empty;
+            FontSizeThousandths = fontSizeThousandths;
+            Weight = weight;
+            Slant = slant;
+            LetterSpacingThousandths = letterSpacingThousandths;
+            FlowDirection = flowDirection;
+            BiDiDirection = biDiDirection;
+            RenderingMode = renderingMode;
+            FontRegistryRevision = fontRegistryRevision;
+            OpenTypeFeatures = openTypeFeatures ?? string.Empty;
+        }
+
+        public string Text { get; }
+        public string FontFamily { get; }
+        public int FontSizeThousandths { get; }
+        public MacFontWeight Weight { get; }
+        public MacFontSlant Slant { get; }
+        public int LetterSpacingThousandths { get; }
+        public MacFlowDirection FlowDirection { get; }
+        public sbyte BiDiDirection { get; }
+        public MacTextRenderingMode RenderingMode { get; }
+        public int FontRegistryRevision { get; }
+        public string OpenTypeFeatures { get; }
+
+        public bool Equals(ShapedRunCacheKey other) =>
+            FontSizeThousandths == other.FontSizeThousandths &&
+            Weight == other.Weight &&
+            Slant == other.Slant &&
+            LetterSpacingThousandths == other.LetterSpacingThousandths &&
+            FlowDirection == other.FlowDirection &&
+            BiDiDirection == other.BiDiDirection &&
+            RenderingMode == other.RenderingMode &&
+            FontRegistryRevision == other.FontRegistryRevision &&
+            string.Equals(Text, other.Text, StringComparison.Ordinal) &&
+            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(OpenTypeFeatures, other.OpenTypeFeatures, StringComparison.Ordinal);
+
+        public override bool Equals(object? obj) => obj is ShapedRunCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Text);
+                hash = (hash * 31) + StringComparer.OrdinalIgnoreCase.GetHashCode(FontFamily);
+                hash = (hash * 31) + FontSizeThousandths;
+                hash = (hash * 31) + (int)Weight;
+                hash = (hash * 31) + (int)Slant;
+                hash = (hash * 31) + LetterSpacingThousandths;
+                hash = (hash * 31) + (int)FlowDirection;
+                hash = (hash * 31) + BiDiDirection;
+                hash = (hash * 31) + (int)RenderingMode;
+                hash = (hash * 31) + FontRegistryRevision;
+                if (OpenTypeFeatures.Length > 0)
+                {
+                    hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(OpenTypeFeatures);
+                }
+
+                return hash;
+            }
+        }
+    }
+
+    private readonly struct ShapedRunEntry
+    {
+        public ShapedRunEntry(ShapedRunCacheKey key, MacTextShapingResult result)
+        {
+            Key = key;
+            Result = result;
+        }
+
+        public ShapedRunCacheKey Key { get; }
+        public MacTextShapingResult Result { get; }
     }
 
     private readonly struct ShapedGlyphRun

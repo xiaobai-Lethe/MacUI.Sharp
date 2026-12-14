@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Buffers;
+#endif
 using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
@@ -27,30 +30,78 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
     public const int DefaultMaxLayoutCacheEntries = 512;
 
     /// <summary>
-    /// Maximum string length eligible for measurement and line-layout caching (longer strings such as
-    /// large code/text editor documents bypass the cache to avoid evicting hot UI labels).
+    /// Default maximum number of cached single-line width entries retained before LRU eviction.
     /// </summary>
-    public const int MaxCachedTextLength = 256;
+    public const int DefaultMaxSingleLineWidthCacheEntries = 1024;
+
+    /// <summary>
+    /// Default maximum number of cached per-line caret cluster geometries retained before LRU eviction.
+    /// </summary>
+    public const int DefaultMaxCaretGeometryCacheEntries = 256;
+
+    /// <summary>
+    /// Maximum string length eligible for measurement, line-layout, single-line width, and caret-cluster
+    /// caching (longer strings such as massive unbroken documents bypass the cache while paragraphs up to
+    /// 4096 characters remain cached under a bounded total character budget).
+    /// </summary>
+    public const int MaxCachedTextLength = 4096;
+
+    /// <summary>
+    /// Default maximum cumulative UTF-16 character budget retained across LRU cache entries in the
+    /// measurement, line-layout, and single-line width caches (512K characters).
+    /// </summary>
+    public const int DefaultMaxCachedCharacters = 512 * 1024;
+
+    /// <summary>
+    /// Default maximum cumulative UTF-16 character budget retained across LRU entries in the
+    /// per-line caret cluster geometry cache (256K characters).
+    /// </summary>
+    public const int DefaultMaxCaretGeometryCachedCharacters = 256 * 1024;
 
     private const string Ellipsis = "\u2026";
     private const float GeometryEpsilon = 0.001f;
+    private const float FloatMatchEpsilon = 0.0001f;
     private const float HundredthsScale = 100f;
     private const float MaxQuantizableWidth = 10_000_000f;
     private const int StackAllocGlyphThreshold = 256;
     private const float HarfBuzzFontSizeScale = 512f;
     private const int MaxHitTestShapers = 32;
+    private const int MaxEntriesPerLayoutBucket = 8;
     internal const float SyntheticObliqueSkewX = -0.22f;
 
     private static readonly string[] EmptySingleLine = { string.Empty };
     private static readonly HitTestShaperPool SharedHitTestShapers = new(MaxHitTestShapers);
 
     private readonly SkiaTypefaceCache _typefaceCache;
+
     private readonly object _measureCacheSync = new();
     private readonly Dictionary<MeasureCacheKey, LinkedListNode<MeasureCacheEntry>> _measureEntries = new();
     private readonly LinkedList<MeasureCacheEntry> _measureLru = new();
+    private long _measureTotalChars;
+
     private readonly object _layoutCacheSync = new();
-    private readonly Dictionary<LayoutCacheKey, LinkedListNode<LayoutCacheEntry>> _layoutEntries = new();
+    private readonly Dictionary<LayoutBaseKey, List<LinkedListNode<LayoutCacheEntry>>> _layoutBuckets = new();
     private readonly LinkedList<LayoutCacheEntry> _layoutLru = new();
+    private long _layoutTotalChars;
+
+    private readonly object _singleLineWidthCacheSync = new();
+    private readonly Dictionary<SingleLineWidthCacheKey, LinkedListNode<SingleLineWidthCacheEntry>> _singleLineWidthEntries = new();
+    private readonly LinkedList<SingleLineWidthCacheEntry> _singleLineWidthLru = new();
+    private long _singleLineWidthTotalChars;
+
+    private readonly object _caretGeometryCacheSync = new();
+    private readonly Dictionary<CaretGeometryCacheKey, LinkedListNode<CaretGeometryCacheEntry>> _caretGeometryEntries = new();
+    private readonly LinkedList<CaretGeometryCacheEntry> _caretGeometryLru = new();
+    private long _caretGeometryTotalChars;
+
+    private long _measureCacheHits;
+    private long _measureCacheMisses;
+    private long _layoutCacheHits;
+    private long _layoutCacheMisses;
+    private long _singleLineWidthCacheHits;
+    private long _singleLineWidthCacheMisses;
+    private long _caretGeometryCacheHits;
+    private long _caretGeometryCacheMisses;
 
     /// <summary>
     /// Gets the process-wide shared <see cref="SkiaTextMeasurer"/> backed by
@@ -90,7 +141,49 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         {
             lock (_layoutCacheSync)
             {
-                return _layoutEntries.Count;
+                return _layoutLru.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the cumulative UTF-16 character count currently retained in the line-layout cache.
+    /// </summary>
+    public long LayoutCacheCharacterCount
+    {
+        get
+        {
+            lock (_layoutCacheSync)
+            {
+                return _layoutTotalChars;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of single-line width entries currently cached.
+    /// </summary>
+    public int SingleLineWidthCacheCount
+    {
+        get
+        {
+            lock (_singleLineWidthCacheSync)
+            {
+                return _singleLineWidthEntries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of per-line caret cluster geometry entries currently cached.
+    /// </summary>
+    public int CaretGeometryCacheCount
+    {
+        get
+        {
+            lock (_caretGeometryCacheSync)
+            {
+                return _caretGeometryEntries.Count;
             }
         }
     }
@@ -101,8 +194,73 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
     public int HitTestShaperCacheCount => SharedHitTestShapers.Count;
 
     /// <summary>
-    /// Clears all cached measurement, line-layout, and HarfBuzz hit-test shaper entries held by
-    /// this measurer and disposes all unleased native hit-test <see cref="SKShaper"/> instances.
+    /// Gets the cumulative number of line-layout cache hits since creation or the last
+    /// <see cref="ResetCacheDiagnostics"/> call.
+    /// </summary>
+    public long LayoutCacheHitCount => Interlocked.Read(ref _layoutCacheHits);
+
+    /// <summary>
+    /// Gets the cumulative number of line-layout cache misses since creation or the last
+    /// <see cref="ResetCacheDiagnostics"/> call.
+    /// </summary>
+    public long LayoutCacheMissCount => Interlocked.Read(ref _layoutCacheMisses);
+
+    /// <summary>
+    /// Gets the cumulative number of <see cref="Measure"/> cache hits since creation or the last
+    /// <see cref="ResetCacheDiagnostics"/> call.
+    /// </summary>
+    public long MeasureCacheHitCount => Interlocked.Read(ref _measureCacheHits);
+
+    /// <summary>
+    /// Gets the cumulative number of <see cref="Measure"/> cache misses since creation or the last
+    /// <see cref="ResetCacheDiagnostics"/> call.
+    /// </summary>
+    public long MeasureCacheMissCount => Interlocked.Read(ref _measureCacheMisses);
+
+    /// <summary>
+    /// Gets the cumulative number of single-line width cache hits since creation or the last
+    /// <see cref="ResetCacheDiagnostics"/> call.
+    /// </summary>
+    public long SingleLineWidthCacheHitCount => Interlocked.Read(ref _singleLineWidthCacheHits);
+
+    /// <summary>
+    /// Gets the cumulative number of single-line width cache misses since creation or the last
+    /// <see cref="ResetCacheDiagnostics"/> call.
+    /// </summary>
+    public long SingleLineWidthCacheMissCount => Interlocked.Read(ref _singleLineWidthCacheMisses);
+
+    /// <summary>
+    /// Gets the cumulative number of caret cluster geometry cache hits since creation or the last
+    /// <see cref="ResetCacheDiagnostics"/> call.
+    /// </summary>
+    public long CaretGeometryCacheHitCount => Interlocked.Read(ref _caretGeometryCacheHits);
+
+    /// <summary>
+    /// Gets the cumulative number of caret cluster geometry cache misses since creation or the last
+    /// <see cref="ResetCacheDiagnostics"/> call.
+    /// </summary>
+    public long CaretGeometryCacheMissCount => Interlocked.Read(ref _caretGeometryCacheMisses);
+
+    /// <summary>
+    /// Resets all cache hit and miss diagnostic counters on this measurer to zero without
+    /// evicting cached entries.
+    /// </summary>
+    public void ResetCacheDiagnostics()
+    {
+        Interlocked.Exchange(ref _measureCacheHits, 0L);
+        Interlocked.Exchange(ref _measureCacheMisses, 0L);
+        Interlocked.Exchange(ref _layoutCacheHits, 0L);
+        Interlocked.Exchange(ref _layoutCacheMisses, 0L);
+        Interlocked.Exchange(ref _singleLineWidthCacheHits, 0L);
+        Interlocked.Exchange(ref _singleLineWidthCacheMisses, 0L);
+        Interlocked.Exchange(ref _caretGeometryCacheHits, 0L);
+        Interlocked.Exchange(ref _caretGeometryCacheMisses, 0L);
+    }
+
+    /// <summary>
+    /// Clears all cached measurement, line-layout, single-line width, caret cluster geometry,
+    /// and HarfBuzz hit-test shaper entries held by this measurer and disposes all unleased
+    /// native hit-test <see cref="SKShaper"/> instances.
     /// </summary>
     public void ClearCaches()
     {
@@ -110,12 +268,28 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         {
             _measureEntries.Clear();
             _measureLru.Clear();
+            _measureTotalChars = 0L;
         }
 
         lock (_layoutCacheSync)
         {
-            _layoutEntries.Clear();
+            _layoutBuckets.Clear();
             _layoutLru.Clear();
+            _layoutTotalChars = 0L;
+        }
+
+        lock (_singleLineWidthCacheSync)
+        {
+            _singleLineWidthEntries.Clear();
+            _singleLineWidthLru.Clear();
+            _singleLineWidthTotalChars = 0L;
+        }
+
+        lock (_caretGeometryCacheSync)
+        {
+            _caretGeometryEntries.Clear();
+            _caretGeometryLru.Clear();
+            _caretGeometryTotalChars = 0L;
         }
 
         SharedHitTestShapers.Clear();
@@ -143,8 +317,32 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return 0f;
         }
 
-        using ScopedFont fontLease = AcquireScopedPrimaryFont(style, text);
-        return MeasureLineWidth(text, fontLease.Font, style);
+        SKTypeface typeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, text, style.Slant);
+        float safeSize = SanitizeFontSize(style.FontSize);
+        bool cacheable = text.Length <= MaxCachedTextLength;
+        SingleLineWidthCacheKey cacheKey = default;
+
+        if (cacheable)
+        {
+            cacheKey = BuildSingleLineWidthCacheKey(text, typeface.Handle, safeSize, scaleX: 1f, style);
+            if (TryGetSingleLineWidth(cacheKey, typeface, out float cachedWidth))
+            {
+                return cachedWidth;
+            }
+        }
+        else
+        {
+            Interlocked.Increment(ref _singleLineWidthCacheMisses);
+        }
+
+        using ScopedFont fontLease = AcquireScopedFont(typeface, safeSize, style.Slant);
+        float measured = MeasureLineWidthCore(text, fontLease.Font, style);
+        if (cacheable)
+        {
+            StoreSingleLineWidth(cacheKey, typeface, measured);
+        }
+
+        return measured;
     }
 
     /// <inheritdoc />
@@ -161,6 +359,62 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         }
 
         int clamped = AlignToCodePointBoundary(text, MathHelper.Clamp(length, 0, text.Length));
+        if (clamped <= 0 &&
+            style.FlowDirection != MacFlowDirection.RightToLeft &&
+            !MacUnicodeBiDi.ContainsRtlCharacters(text))
+        {
+            return 0f;
+        }
+
+        if (text.Length <= MaxCachedTextLength)
+        {
+            LineCaretGeometry geometry = GetOrBuildCaretGeometry(text, style);
+            return geometry.MeasurePrefixWidth(clamped);
+        }
+
+        Interlocked.Increment(ref _caretGeometryCacheMisses);
+        return MeasurePrefixWidthUncached(text, clamped, style);
+    }
+
+    /// <inheritdoc />
+    public int HitTestCaretIndex(string text, float localX, MacTextStyle style)
+    {
+        if (style is null)
+        {
+            throw new ArgumentNullException(nameof(style));
+        }
+
+        if (string.IsNullOrEmpty(text) || float.IsNaN(localX))
+        {
+            return 0;
+        }
+
+        if (style.FlowDirection != MacFlowDirection.RightToLeft &&
+            !MacUnicodeBiDi.ContainsRtlCharacters(text))
+        {
+            if (localX <= 0f)
+            {
+                return 0;
+            }
+
+            if (float.IsPositiveInfinity(localX))
+            {
+                return text.Length;
+            }
+        }
+
+        if (text.Length <= MaxCachedTextLength)
+        {
+            LineCaretGeometry geometry = GetOrBuildCaretGeometry(text, style);
+            return geometry.HitTestCaretIndex(text, localX);
+        }
+
+        Interlocked.Increment(ref _caretGeometryCacheMisses);
+        return HitTestCaretIndexUncached(text, localX, style);
+    }
+
+    private float MeasurePrefixWidthUncached(string text, int clamped, MacTextStyle style)
+    {
         IReadOnlyList<MacBiDiRun>? bidiRuns = ResolveBiDiRunsIfNeeded(text, style.FlowDirection);
 
         // Fast-path for single-run pure LTR text: zero BiDi overhead.
@@ -230,19 +484,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             bidiEffectiveSpacing);
     }
 
-    /// <inheritdoc />
-    public int HitTestCaretIndex(string text, float localX, MacTextStyle style)
+    private int HitTestCaretIndexUncached(string text, float localX, MacTextStyle style)
     {
-        if (style is null)
-        {
-            throw new ArgumentNullException(nameof(style));
-        }
-
-        if (string.IsNullOrEmpty(text) || float.IsNaN(localX))
-        {
-            return 0;
-        }
-
         IReadOnlyList<MacBiDiRun>? bidiRuns = ResolveBiDiRunsIfNeeded(text, style.FlowDirection);
 
         // Fast-path for single-run pure LTR text: zero BiDi overhead.
@@ -1780,16 +2023,24 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 if (_measureEntries.TryGetValue(cacheKey, out LinkedListNode<MeasureCacheEntry>? cachedNode))
                 {
                     PromoteToMostRecentLocked(_measureLru, cachedNode);
+                    Interlocked.Increment(ref _measureCacheHits);
                     return cachedNode.Value.Size;
                 }
             }
         }
 
+        Interlocked.Increment(ref _measureCacheMisses);
+
         using ScopedFont fontLease = AcquireScopedPrimaryFont(style, nonEmptyText);
         SKFont primaryFont = fontLease.Font;
         float lineHeight = ResolveLineHeight(fontLease.Metrics, primaryFont.Size, style);
 
-        IReadOnlyList<string> lines = LayoutTextLinesCached(nonEmptyText, primaryFont, style, maxWidth);
+        IReadOnlyList<string> lines = LayoutTextLinesCachedCore(
+            nonEmptyText,
+            primaryFont,
+            style,
+            maxWidth,
+            out float cachedMaxLineWidth);
         if (lines.Count == 0)
         {
             var emptyResult = new MacSize(0f, lineHeight);
@@ -1807,19 +2058,32 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                           !float.IsNaN(maxWidth) &&
                           maxWidth > 0f;
 
-        float widest = 0f;
-        for (int i = 0; i < lines.Count; i++)
+        float widest;
+        if (!shouldTrim && !float.IsNaN(cachedMaxLineWidth))
         {
-            string line = lines[i];
-            if (shouldTrim)
+            widest = cachedMaxLineWidth;
+        }
+        else
+        {
+            widest = 0f;
+            for (int i = 0; i < lines.Count; i++)
             {
-                line = TruncateLine(line, primaryFont, style, maxWidth, style.Trimming);
+                string line = lines[i];
+                if (shouldTrim)
+                {
+                    line = TruncateLine(line, primaryFont, style, maxWidth, style.Trimming);
+                }
+
+                float width = MeasureLineWidth(line, primaryFont, style);
+                if (width > widest)
+                {
+                    widest = width;
+                }
             }
 
-            float width = MeasureLineWidth(line, primaryFont, style);
-            if (width > widest)
+            if (cacheable && !shouldTrim && float.IsNaN(cachedMaxLineWidth))
             {
-                widest = width;
+                TryStampUnwrappedLayoutMaxWidth(nonEmptyText, primaryFont, style, widest);
             }
         }
 
@@ -1869,9 +2133,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
     internal static SKFont CreateFont(SKTypeface typeface, float fontSize, MacFontSlant slant = MacFontSlant.Upright)
     {
-        float safeSize = fontSize > 0f && !float.IsNaN(fontSize) && !float.IsInfinity(fontSize)
-            ? fontSize
-            : 13f;
+        float safeSize = SanitizeFontSize(fontSize);
 
         SKTypeface resolvedTypeface = typeface ?? SKTypeface.Default;
         SkiaFontCache.ResolveFontSettings(
@@ -1895,6 +2157,11 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         return font;
     }
+
+    private static float SanitizeFontSize(float fontSize) =>
+        fontSize > 0f && !float.IsNaN(fontSize) && !float.IsInfinity(fontSize)
+            ? fontSize
+            : 13f;
 
     internal static float ResolveLineHeight(SKFont font, MacTextStyle style)
     {
@@ -1924,6 +2191,37 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return 0f;
         }
 
+        SKTypeface typeface = primaryFont.Typeface ?? SKTypeface.Default;
+        bool cacheable = line.Length <= MaxCachedTextLength;
+        SingleLineWidthCacheKey cacheKey = default;
+
+        if (cacheable)
+        {
+            float scaleX = primaryFont.ScaleX != 0f && !float.IsNaN(primaryFont.ScaleX) && !float.IsInfinity(primaryFont.ScaleX)
+                ? primaryFont.ScaleX
+                : 1f;
+            cacheKey = BuildSingleLineWidthCacheKey(line, typeface.Handle, primaryFont.Size, scaleX, style);
+            if (TryGetSingleLineWidth(cacheKey, typeface, out float cachedWidth))
+            {
+                return cachedWidth;
+            }
+        }
+        else
+        {
+            Interlocked.Increment(ref _singleLineWidthCacheMisses);
+        }
+
+        float width = MeasureLineWidthCore(line, primaryFont, style);
+        if (cacheable)
+        {
+            StoreSingleLineWidth(cacheKey, typeface, width);
+        }
+
+        return width;
+    }
+
+    private float MeasureLineWidthCore(string line, SKFont primaryFont, MacTextStyle style)
+    {
         bool needObliquePrimary = NeedsSyntheticOblique(style.Slant, primaryFont.Typeface) &&
                                   Math.Abs(primaryFont.SkewX) < GeometryEpsilon;
         using ScopedFont obliquePrimary = needObliquePrimary
@@ -2182,14 +2480,22 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
     /// <summary>
     /// Lays out <paramref name="text"/> into immutable wrapped lines, backed by a bounded thread-safe
-    /// LRU cache for strings up to <see cref="MaxCachedTextLength"/> characters.
+    /// width-interval LRU cache for strings up to <see cref="MaxCachedTextLength"/> characters.
     /// Callers MUST NOT attempt to mutate the returned read-only line sequence.
     /// </summary>
     public IReadOnlyList<string> LayoutTextLinesCached(
         string text,
         SKFont primaryFont,
         MacTextStyle style,
-        float maxWidth)
+        float maxWidth) =>
+        LayoutTextLinesCachedCore(text, primaryFont, style, maxWidth, out _);
+
+    private IReadOnlyList<string> LayoutTextLinesCachedCore(
+        string text,
+        SKFont primaryFont,
+        MacTextStyle style,
+        float maxWidth,
+        out float cachedMaxLineWidth)
     {
         if (primaryFont is null)
         {
@@ -2203,6 +2509,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         if (string.IsNullOrEmpty(text))
         {
+            cachedMaxLineWidth = 0f;
             return EmptySingleLine;
         }
 
@@ -2213,32 +2520,123 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
         bool cacheable = text.Length <= MaxCachedTextLength;
         SKTypeface typeface = primaryFont.Typeface ?? SKTypeface.Default;
-        LayoutCacheKey cacheKey = default;
+        LayoutBaseKey baseKey = default;
+        int requestedMaxWidthQ = -1;
+        LinkedListNode<LayoutCacheEntry>? deferredUnwrappedNode = null;
+        string[]? deferredUnwrappedLines = null;
 
         if (cacheable)
         {
-            cacheKey = BuildLayoutCacheKey(text, typeface.Handle, primaryFont.Size, style, shouldWrap, maxWidth);
+            baseKey = BuildLayoutBaseKey(text, typeface.Handle, primaryFont.Size, style);
+            requestedMaxWidthQ = shouldWrap ? QuantizeWidth(maxWidth) : -1;
+
             lock (_layoutCacheSync)
             {
-                if (_layoutEntries.TryGetValue(cacheKey, out LinkedListNode<LayoutCacheEntry>? existingNode))
+                if (_layoutBuckets.TryGetValue(baseKey, out List<LinkedListNode<LayoutCacheEntry>>? bucket))
                 {
-                    if (ReferenceEquals(existingNode.Value.Typeface, typeface) &&
-                        existingNode.Value.Typeface.Handle == typeface.Handle)
+                    for (int i = bucket.Count - 1; i >= 0; i--)
                     {
-                        PromoteToMostRecentLocked(_layoutLru, existingNode);
-                        return existingNode.Value.Lines;
-                    }
+                        LinkedListNode<LayoutCacheEntry> node = bucket[i];
+                        LayoutCacheEntry entry = node.Value;
 
-                    _layoutEntries.Remove(cacheKey);
-                    _layoutLru.Remove(existingNode);
+                        if (!ReferenceEquals(entry.Typeface, typeface) ||
+                            entry.Typeface.Handle != typeface.Handle)
+                        {
+                            RemoveLayoutNodeLocked(bucket, i, baseKey);
+                            continue;
+                        }
+
+                        if (!shouldWrap)
+                        {
+                            if (entry.RequestedMaxWidthQ == -1 || float.IsPositiveInfinity(entry.ValidMaxWidth))
+                            {
+                                PromoteToMostRecentLocked(_layoutLru, node);
+                                Interlocked.Increment(ref _layoutCacheHits);
+                                cachedMaxLineWidth = entry.MaxLineWidth;
+                                return entry.Lines;
+                            }
+                        }
+                        else
+                        {
+                            if (entry.RequestedMaxWidthQ == requestedMaxWidthQ)
+                            {
+                                PromoteToMostRecentLocked(_layoutLru, node);
+                                Interlocked.Increment(ref _layoutCacheHits);
+                                cachedMaxLineWidth = entry.MaxLineWidth;
+                                return entry.Lines;
+                            }
+
+                            if (!float.IsNaN(entry.ValidMinWidth))
+                            {
+                                if (maxWidth + FloatMatchEpsilon >= entry.ValidMinWidth &&
+                                    maxWidth < entry.ValidMaxWidth)
+                                {
+                                    PromoteToMostRecentLocked(_layoutLru, node);
+                                    Interlocked.Increment(ref _layoutCacheHits);
+                                    cachedMaxLineWidth = entry.MaxLineWidth;
+                                    return entry.Lines;
+                                }
+                            }
+                            else if (entry.RequestedMaxWidthQ == -1 && deferredUnwrappedNode is null)
+                            {
+                                deferredUnwrappedNode = node;
+                                deferredUnwrappedLines = entry.Lines;
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        string[] lines = ComputeLayoutLinesArray(text, primaryFont, style, shouldWrap, maxWidth);
+        // If an unwrapped entry existed whose line widths had not been measured yet, measure once
+        // outside the lock and promote it to a cache hit whenever the requested width already fits.
+        if (deferredUnwrappedNode is not null && deferredUnwrappedLines is not null)
+        {
+            float widest = 0f;
+            for (int i = 0; i < deferredUnwrappedLines.Length; i++)
+            {
+                float lineWidth = MeasureLineWidth(deferredUnwrappedLines[i], primaryFont, style);
+                if (lineWidth > widest)
+                {
+                    widest = lineWidth;
+                }
+            }
+
+            lock (_layoutCacheSync)
+            {
+                if (ReferenceEquals(deferredUnwrappedNode.List, _layoutLru) &&
+                    ReferenceEquals(deferredUnwrappedNode.Value.Typeface, typeface) &&
+                    deferredUnwrappedNode.Value.Typeface.Handle == typeface.Handle)
+                {
+                    deferredUnwrappedNode.Value = deferredUnwrappedNode.Value.WithMeasuredUnwrappedWidth(widest);
+                    if (maxWidth + FloatMatchEpsilon >= widest)
+                    {
+                        PromoteToMostRecentLocked(_layoutLru, deferredUnwrappedNode);
+                        Interlocked.Increment(ref _layoutCacheHits);
+                        cachedMaxLineWidth = widest;
+                        return deferredUnwrappedLines;
+                    }
+                }
+            }
+        }
+
+        Interlocked.Increment(ref _layoutCacheMisses);
+
+        string[] lines = ComputeLayoutLinesArray(
+            text,
+            primaryFont,
+            style,
+            shouldWrap,
+            maxWidth,
+            out float validMinWidth,
+            out float validMaxWidth,
+            out float maxLineWidth);
+
+        cachedMaxLineWidth = maxLineWidth;
+
         if (cacheable)
         {
-            StoreLayoutLines(cacheKey, typeface, lines);
+            StoreLayoutLines(baseKey, requestedMaxWidthQ, typeface, lines, validMinWidth, validMaxWidth, maxLineWidth);
         }
 
         return lines;
@@ -2261,13 +2659,46 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         SKFont primaryFont,
         MacTextStyle style,
         bool shouldWrap,
-        float maxWidth)
+        float maxWidth,
+        out float validMinWidth,
+        out float validMaxWidth,
+        out float maxLineWidth)
     {
+        bool hasNewLines = text.IndexOf('\n') >= 0 || text.IndexOf('\r') >= 0;
+
         // Fast path: single unwrapped line with no newline characters avoids List<string> allocation entirely.
-        if (!shouldWrap && text.IndexOf('\n') < 0 && text.IndexOf('\r') < 0)
+        if (!shouldWrap && !hasNewLines)
         {
+            validMinWidth = float.NaN;
+            validMaxWidth = float.PositiveInfinity;
+            maxLineWidth = float.NaN;
             return new[] { text };
         }
+
+        bool needObliquePrimary = shouldWrap &&
+                                  NeedsSyntheticOblique(style.Slant, primaryFont.Typeface) &&
+                                  Math.Abs(primaryFont.SkewX) < GeometryEpsilon;
+        using ScopedFont obliquePrimary = needObliquePrimary
+            ? new ScopedFont(CreateFont(primaryFont.Typeface ?? SKTypeface.Default, primaryFont.Size, style.Slant))
+            : default;
+        SKFont activePrimaryFont = needObliquePrimary ? obliquePrimary.Font : primaryFont;
+
+        // Fast path: single-paragraph wrapped text that fits on one line avoids List<string> and token buffers.
+        if (shouldWrap && !hasNewLines)
+        {
+            float singleWidth = MeasureLineWidth(text, activePrimaryFont, style);
+            if (singleWidth <= maxWidth)
+            {
+                validMinWidth = singleWidth;
+                validMaxWidth = float.PositiveInfinity;
+                maxLineWidth = singleWidth;
+                return new[] { text };
+            }
+        }
+
+        validMinWidth = shouldWrap ? 0f : float.NaN;
+        validMaxWidth = float.PositiveInfinity;
+        maxLineWidth = shouldWrap ? 0f : float.NaN;
 
         var result = new List<string>();
         int start = 0;
@@ -2287,7 +2718,15 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
             else
             {
-                WrapParagraph(paragraph, primaryFont, style, maxWidth, result);
+                WrapParagraph(
+                    paragraph,
+                    activePrimaryFont,
+                    style,
+                    maxWidth,
+                    result,
+                    ref validMinWidth,
+                    ref validMaxWidth,
+                    ref maxLineWidth);
             }
 
             if (!isEnd && text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
@@ -2389,61 +2828,349 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
     private void WrapParagraph(
         string paragraph,
-        SKFont primaryFont,
+        SKFont activePrimaryFont,
         MacTextStyle style,
         float maxWidth,
-        List<string> output)
+        List<string> output,
+        ref float validMinWidth,
+        ref float validMaxWidth,
+        ref float maxLineWidth)
     {
-        if (MeasureLineWidth(paragraph, primaryFont, style) <= maxWidth)
+        float paragraphWidth = MeasureLineWidth(paragraph, activePrimaryFont, style);
+        if (paragraphWidth <= maxWidth)
         {
+            if (paragraphWidth > validMinWidth)
+            {
+                validMinWidth = paragraphWidth;
+            }
+
+            if (paragraphWidth > maxLineWidth)
+            {
+                maxLineWidth = paragraphWidth;
+            }
+
             output.Add(paragraph);
             return;
         }
 
-        int beforeCount = output.Count;
-        List<string> tokens = TokenizeForWrap(paragraph);
-        string currentLine = string.Empty;
-
-        for (int i = 0; i < tokens.Count; i++)
+        if (paragraphWidth < validMaxWidth)
         {
-            string token = tokens[i];
-            if (currentLine.Length == 0 && IsAllWhitespace(token))
-            {
-                continue;
-            }
+            validMaxWidth = paragraphWidth;
+        }
 
-            string candidate = currentLine.Length == 0 ? token : currentLine + token;
-            if (MeasureLineWidth(candidate, primaryFont, style) <= maxWidth)
-            {
-                currentLine = candidate;
-                continue;
-            }
+        float letterSpacing = style.LetterSpacing;
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+        bool isBiDi = ResolveBiDiRunsIfNeeded(paragraph, style.FlowDirection) is not null;
 
-            if (currentLine.Length > 0)
+        // O(N) fast path: pure LTR non-complex paragraphs with non-negative letter spacing
+        // compute per-codepoint prefix-sum advances ONCE and slice token/line widths in O(1).
+        if (!isBiDi &&
+            (!hasLetterSpacing || effectiveSpacing >= 0f) &&
+            !RequiresComplexShapingOrMarks(paragraph, style) &&
+            TryBuildSimplePrefixAdvances(
+                paragraph,
+                activePrimaryFont,
+                style,
+                effectiveSpacing,
+                out double[]? pooledArray,
+                out double[]? cumAdvances) &&
+            cumAdvances is not null)
+        {
+            try
             {
-                output.Add(currentLine.TrimEnd());
-                currentLine = string.Empty;
+                WrapParagraphFromPrefixAdvances(
+                    paragraph,
+                    cumAdvances,
+                    effectiveSpacing,
+                    maxWidth,
+                    output,
+                    ref validMinWidth,
+                    ref validMaxWidth,
+                    ref maxLineWidth);
+                return;
             }
-
-            if (IsAllWhitespace(token))
+            finally
             {
-                continue;
-            }
-
-            if (MeasureLineWidth(token, primaryFont, style) <= maxWidth)
-            {
-                currentLine = token;
-            }
-            else
-            {
-                // Single token exceeds maxWidth (e.g., long URL/identifier): break cleanly by code point.
-                BreakLongToken(token, primaryFont, style, maxWidth, output, out currentLine);
+#if NET8_0_OR_GREATER
+                if (pooledArray is not null)
+                {
+                    ArrayPool<double>.Shared.Return(pooledArray);
+                }
+#else
+                _ = pooledArray;
+#endif
             }
         }
 
-        if (currentLine.Length > 0)
+        WrapParagraphComplex(
+            paragraph,
+            activePrimaryFont,
+            style,
+            hasLetterSpacing,
+            effectiveSpacing,
+            maxWidth,
+            output,
+            ref validMinWidth,
+            ref validMaxWidth,
+            ref maxLineWidth);
+    }
+
+    private bool TryBuildSimplePrefixAdvances(
+        string paragraph,
+        SKFont activePrimaryFont,
+        MacTextStyle style,
+        float effectiveSpacing,
+        out double[]? pooledArray,
+        out double[]? cumAdvances)
+    {
+        pooledArray = null;
+        cumAdvances = null;
+
+        int requiredLength = paragraph.Length + 1;
+        double[] buffer;
+#if NET8_0_OR_GREATER
+        pooledArray = ArrayPool<double>.Shared.Rent(requiredLength);
+        buffer = pooledArray;
+#else
+        buffer = new double[requiredLength];
+#endif
+
+        try
         {
-            output.Add(currentLine.TrimEnd());
+            buffer[0] = 0.0;
+            double running = 0.0;
+
+            if (!TryGetFallbackRuns(paragraph, activePrimaryFont, style, out List<TextRun>? runs) || runs is null)
+            {
+                float[] widths = activePrimaryFont.GetGlyphWidths(paragraph);
+                int offset = 0;
+                int glyphIndex = 0;
+                while (offset < paragraph.Length)
+                {
+                    int nextOffset = AdvanceOneCodePoint(paragraph, offset);
+                    float glyphW = glyphIndex < widths.Length
+                        ? widths[glyphIndex]
+                        : activePrimaryFont.MeasureText(paragraph.Substring(offset, nextOffset - offset));
+                    if (float.IsNaN(glyphW) || float.IsInfinity(glyphW) || glyphW < 0f)
+                    {
+                        glyphW = 0f;
+                    }
+
+                    running += glyphW + effectiveSpacing;
+                    for (int k = offset + 1; k <= nextOffset; k++)
+                    {
+                        buffer[k] = running;
+                    }
+
+                    glyphIndex++;
+                    offset = nextOffset;
+                }
+
+                cumAdvances = buffer;
+                return true;
+            }
+
+            SKTypeface primaryTypeface = activePrimaryFont.Typeface ?? SKTypeface.Default;
+            for (int r = 0; r < runs.Count; r++)
+            {
+                TextRun run = runs[r];
+                string segment = paragraph.Substring(run.Start, run.Length);
+                if (RequiresComplexShapingOrMarks(segment, style))
+                {
+#if NET8_0_OR_GREATER
+                    if (pooledArray is not null)
+                    {
+                        ArrayPool<double>.Shared.Return(pooledArray);
+                        pooledArray = null;
+                    }
+#endif
+                    return false;
+                }
+
+                bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
+                ScopedFont runLease = usePrimary ? default : AcquireScopedFont(run.Typeface, activePrimaryFont.Size, style.Slant);
+                try
+                {
+                    SKFont activeFont = usePrimary ? activePrimaryFont : runLease.Font;
+                    float[] widths = activeFont.GetGlyphWidths(segment);
+                    int segOffset = 0;
+                    int glyphIndex = 0;
+                    while (segOffset < segment.Length)
+                    {
+                        int nextSegOffset = AdvanceOneCodePoint(segment, segOffset);
+                        float glyphW = glyphIndex < widths.Length
+                            ? widths[glyphIndex]
+                            : activeFont.MeasureText(segment.Substring(segOffset, nextSegOffset - segOffset));
+                        if (float.IsNaN(glyphW) || float.IsInfinity(glyphW) || glyphW < 0f)
+                        {
+                            glyphW = 0f;
+                        }
+
+                        running += glyphW + effectiveSpacing;
+                        int absStart = run.Start + segOffset;
+                        int absEnd = run.Start + nextSegOffset;
+                        for (int k = absStart + 1; k <= absEnd; k++)
+                        {
+                            buffer[k] = running;
+                        }
+
+                        glyphIndex++;
+                        segOffset = nextSegOffset;
+                    }
+                }
+                finally
+                {
+                    runLease.Dispose();
+                }
+            }
+
+            cumAdvances = buffer;
+            return true;
+        }
+        catch
+        {
+#if NET8_0_OR_GREATER
+            if (pooledArray is not null)
+            {
+                ArrayPool<double>.Shared.Return(pooledArray);
+                pooledArray = null;
+            }
+#endif
+            throw;
+        }
+    }
+
+    private static float SlicePrefixAdvanceWidth(double[] cumAdvances, int start, int end, float effectiveSpacing)
+    {
+        if (end <= start)
+        {
+            return 0f;
+        }
+
+        double raw = (cumAdvances[end] - cumAdvances[start]) - effectiveSpacing;
+        return raw > 0.0 ? (float)raw : 0f;
+    }
+
+    private static void WrapParagraphFromPrefixAdvances(
+        string paragraph,
+        double[] cumAdvances,
+        float effectiveSpacing,
+        float maxWidth,
+        List<string> output,
+        ref float validMinWidth,
+        ref float validMaxWidth,
+        ref float maxLineWidth)
+    {
+        int beforeCount = output.Count;
+        List<WrapToken> tokens = TokenizeForWrapSpans(paragraph);
+        int lineStart = -1;
+        int lineEnd = -1;
+
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            WrapToken token = tokens[i];
+            if (lineStart < 0 && token.IsWhitespace)
+            {
+                continue;
+            }
+
+            int candStart = lineStart < 0 ? token.Start : lineStart;
+            int candEnd = token.Start + token.Length;
+            float candWidth = SlicePrefixAdvanceWidth(cumAdvances, candStart, candEnd, effectiveSpacing);
+
+            if (candWidth <= maxWidth)
+            {
+                if (!token.IsWhitespace && candWidth > validMinWidth)
+                {
+                    validMinWidth = candWidth;
+                }
+
+                lineStart = candStart;
+                lineEnd = candEnd;
+                continue;
+            }
+
+            if (candWidth < validMaxWidth)
+            {
+                validMaxWidth = candWidth;
+            }
+
+            if (lineStart >= 0)
+            {
+                int trimmedEnd = TrimEndIndex(paragraph, lineStart, lineEnd);
+                string emitted = paragraph.Substring(lineStart, trimmedEnd - lineStart);
+                float emittedWidth = SlicePrefixAdvanceWidth(cumAdvances, lineStart, trimmedEnd, effectiveSpacing);
+                if (emittedWidth <= maxWidth && emittedWidth > validMinWidth)
+                {
+                    validMinWidth = emittedWidth;
+                }
+
+                if (emittedWidth > maxLineWidth)
+                {
+                    maxLineWidth = emittedWidth;
+                }
+
+                output.Add(emitted);
+                lineStart = -1;
+                lineEnd = -1;
+            }
+
+            if (token.IsWhitespace)
+            {
+                continue;
+            }
+
+            float tokenWidth = SlicePrefixAdvanceWidth(cumAdvances, token.Start, candEnd, effectiveSpacing);
+            if (tokenWidth <= maxWidth)
+            {
+                if (tokenWidth > validMinWidth)
+                {
+                    validMinWidth = tokenWidth;
+                }
+
+                lineStart = token.Start;
+                lineEnd = candEnd;
+            }
+            else
+            {
+                if (tokenWidth < validMaxWidth)
+                {
+                    validMaxWidth = tokenWidth;
+                }
+
+                BreakLongTokenFromPrefixAdvances(
+                    paragraph,
+                    token.Start,
+                    candEnd,
+                    cumAdvances,
+                    effectiveSpacing,
+                    maxWidth,
+                    output,
+                    ref validMinWidth,
+                    ref validMaxWidth,
+                    ref maxLineWidth,
+                    out lineStart,
+                    out lineEnd);
+            }
+        }
+
+        if (lineStart >= 0)
+        {
+            int trimmedEnd = TrimEndIndex(paragraph, lineStart, lineEnd);
+            string emitted = paragraph.Substring(lineStart, trimmedEnd - lineStart);
+            float emittedWidth = SlicePrefixAdvanceWidth(cumAdvances, lineStart, trimmedEnd, effectiveSpacing);
+            if (emittedWidth <= maxWidth && emittedWidth > validMinWidth)
+            {
+                validMinWidth = emittedWidth;
+            }
+
+            if (emittedWidth > maxLineWidth)
+            {
+                maxLineWidth = emittedWidth;
+            }
+
+            output.Add(emitted);
         }
         else if (output.Count == beforeCount)
         {
@@ -2451,74 +3178,516 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         }
     }
 
-    private void BreakLongToken(
-        string token,
-        SKFont primaryFont,
-        MacTextStyle style,
+    private static void BreakLongTokenFromPrefixAdvances(
+        string paragraph,
+        int tokenStart,
+        int tokenEnd,
+        double[] cumAdvances,
+        float effectiveSpacing,
         float maxWidth,
         List<string> output,
-        out string remainder)
+        ref float validMinWidth,
+        ref float validMaxWidth,
+        ref float maxLineWidth,
+        out int remainderStart,
+        out int remainderEnd)
     {
-        int index = 0;
-        while (index < token.Length)
+        int pos = tokenStart;
+        while (pos < tokenEnd)
         {
-            int bestEnd = FindMaxFittingPrefix(token, index, primaryFont, style, maxWidth);
-            if (bestEnd <= index)
+            int bestEnd = pos;
+            int scan = pos;
+            while (scan < tokenEnd)
             {
-                bestEnd = AdvanceOneCodePoint(token, index);
+                int next = AdvanceOneCodePoint(paragraph, scan);
+                float width = SlicePrefixAdvanceWidth(cumAdvances, pos, next, effectiveSpacing);
+                if (width <= maxWidth)
+                {
+                    bestEnd = next;
+                    scan = next;
+                }
+                else
+                {
+                    if (width < validMaxWidth)
+                    {
+                        validMaxWidth = width;
+                    }
+
+                    break;
+                }
             }
 
-            string piece = token.Substring(index, bestEnd - index);
-            index = bestEnd;
-
-            if (index < token.Length)
+            float pieceWidth;
+            if (bestEnd <= pos)
             {
-                output.Add(piece);
+                bestEnd = AdvanceOneCodePoint(paragraph, pos);
+                pieceWidth = SlicePrefixAdvanceWidth(cumAdvances, pos, bestEnd, effectiveSpacing);
+                if (bestEnd < tokenEnd)
+                {
+                    int nextAfterForced = AdvanceOneCodePoint(paragraph, bestEnd);
+                    float twoUnitWidth = SlicePrefixAdvanceWidth(cumAdvances, pos, nextAfterForced, effectiveSpacing);
+                    if (twoUnitWidth > maxWidth && twoUnitWidth < validMaxWidth)
+                    {
+                        validMaxWidth = twoUnitWidth;
+                    }
+                }
             }
             else
             {
-                remainder = piece;
+                pieceWidth = SlicePrefixAdvanceWidth(cumAdvances, pos, bestEnd, effectiveSpacing);
+                if (pieceWidth > validMinWidth)
+                {
+                    validMinWidth = pieceWidth;
+                }
+            }
+
+            if (pieceWidth > maxLineWidth)
+            {
+                maxLineWidth = pieceWidth;
+            }
+
+            if (bestEnd < tokenEnd)
+            {
+                output.Add(paragraph.Substring(pos, bestEnd - pos));
+                pos = bestEnd;
+            }
+            else
+            {
+                remainderStart = pos;
+                remainderEnd = bestEnd;
                 return;
             }
         }
 
-        remainder = string.Empty;
+        remainderStart = -1;
+        remainderEnd = -1;
     }
 
-    private int FindMaxFittingPrefix(
-        string text,
-        int startIndex,
-        SKFont primaryFont,
+    private void WrapParagraphComplex(
+        string paragraph,
+        SKFont activePrimaryFont,
         MacTextStyle style,
-        float maxWidth)
+        bool hasLetterSpacing,
+        float effectiveSpacing,
+        float maxWidth,
+        List<string> output,
+        ref float validMinWidth,
+        ref float validMaxWidth,
+        ref float maxLineWidth)
     {
-        int low = startIndex + 1;
-        int high = text.Length;
-        int best = startIndex;
+        int beforeCount = output.Count;
+        List<WrapToken> tokens = TokenizeForWrapSpans(paragraph);
+        int lineStart = -1;
+        int lineEnd = -1;
+        int lineTokenCount = 0;
+        float currentWidth = 0f;
+        bool currentWidthIsExact = true;
+        bool allowIncrementalFastAccept = !hasLetterSpacing || effectiveSpacing >= 0f;
+        float verifyMargin = Math.Max(activePrimaryFont.Size * 1.25f, maxWidth * 0.08f);
 
-        while (low <= high)
+        for (int i = 0; i < tokens.Count; i++)
         {
-            int mid = low + ((high - low) >> 1);
-            int adjusted = AlignToCodePointBoundary(text, mid);
-            if (adjusted <= startIndex)
+            WrapToken token = tokens[i];
+            if (lineStart < 0 && token.IsWhitespace)
             {
-                low = mid + 1;
                 continue;
             }
 
-            string sub = text.Substring(startIndex, adjusted - startIndex);
-            if (MeasureLineWidth(sub, primaryFont, style) <= maxWidth)
+            int tokenEnd = token.Start + token.Length;
+            string tokenText = paragraph.Substring(token.Start, token.Length);
+            float tokenWidth = MeasureLineWidth(tokenText, activePrimaryFont, style);
+
+            if (lineStart < 0)
             {
-                best = adjusted;
-                low = mid + 1;
+                if (tokenWidth <= maxWidth)
+                {
+                    if (tokenWidth > validMinWidth)
+                    {
+                        validMinWidth = tokenWidth;
+                    }
+
+                    lineStart = token.Start;
+                    lineEnd = tokenEnd;
+                    lineTokenCount = 1;
+                    currentWidth = tokenWidth;
+                    currentWidthIsExact = true;
+                }
+                else
+                {
+                    if (tokenWidth < validMaxWidth)
+                    {
+                        validMaxWidth = tokenWidth;
+                    }
+
+                    BreakLongTokenComplex(
+                        paragraph,
+                        token.Start,
+                        tokenEnd,
+                        activePrimaryFont,
+                        style,
+                        maxWidth,
+                        output,
+                        ref validMinWidth,
+                        ref validMaxWidth,
+                        ref maxLineWidth,
+                        out lineStart,
+                        out lineEnd,
+                        out currentWidth);
+                    lineTokenCount = lineStart >= 0 ? 1 : 0;
+                    currentWidthIsExact = true;
+                }
+
+                continue;
+            }
+
+            float approxCandWidth = currentWidth + (hasLetterSpacing ? effectiveSpacing : 0f) + tokenWidth;
+            if (allowIncrementalFastAccept && approxCandWidth <= maxWidth - verifyMargin)
+            {
+                lineEnd = tokenEnd;
+                lineTokenCount++;
+                currentWidth = approxCandWidth;
+                currentWidthIsExact = false;
+                continue;
+            }
+
+            string candidateText = paragraph.Substring(lineStart, tokenEnd - lineStart);
+            float exactCandWidth = MeasureLineWidth(candidateText, activePrimaryFont, style);
+            if (exactCandWidth <= maxWidth)
+            {
+                if ((!token.IsWhitespace || (hasLetterSpacing && effectiveSpacing < 0f)) &&
+                    exactCandWidth > validMinWidth)
+                {
+                    validMinWidth = exactCandWidth;
+                }
+
+                lineEnd = tokenEnd;
+                lineTokenCount++;
+                currentWidth = exactCandWidth;
+                currentWidthIsExact = true;
+                continue;
+            }
+
+            // Guard against rare positive-kerning fonts where an unverified fast-accepted line
+            // exceeded maxWidth before this token.
+            if (!currentWidthIsExact && lineTokenCount > 1)
+            {
+                bool backtracked = false;
+                float currentExact = MeasureLineWidth(paragraph.Substring(lineStart, lineEnd - lineStart), activePrimaryFont, style);
+                while (currentExact > maxWidth && lineTokenCount > 1 && i > 0)
+                {
+                    if (currentExact < validMaxWidth)
+                    {
+                        validMaxWidth = currentExact;
+                    }
+
+                    i--;
+                    lineTokenCount--;
+                    token = tokens[i];
+                    tokenEnd = token.Start + token.Length;
+                    lineEnd = tokens[i - 1].Start + tokens[i - 1].Length;
+                    backtracked = true;
+                    currentExact = MeasureLineWidth(paragraph.Substring(lineStart, lineEnd - lineStart), activePrimaryFont, style);
+                }
+
+                if (backtracked)
+                {
+                    tokenText = paragraph.Substring(token.Start, token.Length);
+                    tokenWidth = MeasureLineWidth(tokenText, activePrimaryFont, style);
+                    exactCandWidth = MeasureLineWidth(paragraph.Substring(lineStart, tokenEnd - lineStart), activePrimaryFont, style);
+                }
+            }
+
+            if (exactCandWidth > maxWidth && exactCandWidth < validMaxWidth)
+            {
+                validMaxWidth = exactCandWidth;
+            }
+
+            int trimmedEnd = TrimEndIndex(paragraph, lineStart, lineEnd);
+            string emitted = paragraph.Substring(lineStart, trimmedEnd - lineStart);
+            float emittedWidth = MeasureLineWidth(emitted, activePrimaryFont, style);
+            if (emittedWidth <= maxWidth && emittedWidth > validMinWidth)
+            {
+                validMinWidth = emittedWidth;
+            }
+
+            if (emittedWidth > maxLineWidth)
+            {
+                maxLineWidth = emittedWidth;
+            }
+
+            output.Add(emitted);
+            lineStart = -1;
+            lineEnd = -1;
+            lineTokenCount = 0;
+            currentWidth = 0f;
+            currentWidthIsExact = true;
+
+            if (token.IsWhitespace)
+            {
+                continue;
+            }
+
+            if (tokenWidth <= maxWidth)
+            {
+                if (tokenWidth > validMinWidth)
+                {
+                    validMinWidth = tokenWidth;
+                }
+
+                lineStart = token.Start;
+                lineEnd = tokenEnd;
+                lineTokenCount = 1;
+                currentWidth = tokenWidth;
+                currentWidthIsExact = true;
             }
             else
             {
-                high = mid - 1;
+                if (tokenWidth < validMaxWidth)
+                {
+                    validMaxWidth = tokenWidth;
+                }
+
+                BreakLongTokenComplex(
+                    paragraph,
+                    token.Start,
+                    tokenEnd,
+                    activePrimaryFont,
+                    style,
+                    maxWidth,
+                    output,
+                    ref validMinWidth,
+                    ref validMaxWidth,
+                    ref maxLineWidth,
+                    out lineStart,
+                    out lineEnd,
+                    out currentWidth);
+                lineTokenCount = lineStart >= 0 ? 1 : 0;
+                currentWidthIsExact = true;
             }
         }
 
-        return best;
+        if (lineStart >= 0)
+        {
+            int trimmedEnd = TrimEndIndex(paragraph, lineStart, lineEnd);
+            string emitted = paragraph.Substring(lineStart, trimmedEnd - lineStart);
+            float emittedWidth = MeasureLineWidth(emitted, activePrimaryFont, style);
+            if (emittedWidth <= maxWidth && emittedWidth > validMinWidth)
+            {
+                validMinWidth = emittedWidth;
+            }
+
+            if (emittedWidth > maxLineWidth)
+            {
+                maxLineWidth = emittedWidth;
+            }
+
+            output.Add(emitted);
+        }
+        else if (output.Count == beforeCount)
+        {
+            output.Add(string.Empty);
+        }
+    }
+
+    private void BreakLongTokenComplex(
+        string paragraph,
+        int tokenStart,
+        int tokenEnd,
+        SKFont activePrimaryFont,
+        MacTextStyle style,
+        float maxWidth,
+        List<string> output,
+        ref float validMinWidth,
+        ref float validMaxWidth,
+        ref float maxLineWidth,
+        out int remainderStart,
+        out int remainderEnd,
+        out float remainderWidth)
+    {
+        int pos = tokenStart;
+        while (pos < tokenEnd)
+        {
+            int prevFit = pos;
+            float prevFitWidth = 0f;
+            int probe = pos;
+            int step = 1;
+            int overBound = tokenEnd;
+            bool foundOverflow = false;
+
+            // Galloping (exponential) probe avoids O(N^2) measurement over the full remaining token.
+            while (probe < tokenEnd)
+            {
+                int target = pos + step;
+                if (target > tokenEnd)
+                {
+                    target = tokenEnd;
+                }
+
+                int nextProbe = target == tokenEnd ? tokenEnd : AlignToComplexBreakBoundary(paragraph, target);
+                if (nextProbe <= probe)
+                {
+                    nextProbe = AdvanceComplexBreakUnit(paragraph, probe, tokenEnd);
+                }
+
+                float width = MeasureLineWidth(paragraph.Substring(pos, nextProbe - pos), activePrimaryFont, style);
+                if (width <= maxWidth)
+                {
+                    prevFit = nextProbe;
+                    prevFitWidth = width;
+                    probe = nextProbe;
+                    if (probe >= tokenEnd)
+                    {
+                        break;
+                    }
+
+                    int remaining = tokenEnd - pos;
+                    step = step <= (remaining >> 1) ? (step << 1) : remaining;
+                }
+                else
+                {
+                    overBound = nextProbe;
+                    if (width < validMaxWidth)
+                    {
+                        validMaxWidth = width;
+                    }
+
+                    foundOverflow = true;
+                    break;
+                }
+            }
+
+            int bestEnd = prevFit;
+            float bestWidth = prevFitWidth;
+
+            if (foundOverflow)
+            {
+                int low = prevFit + 1;
+                int high = overBound - 1;
+                while (low <= high)
+                {
+                    int mid = low + ((high - low) >> 1);
+                    int adjusted = AlignToComplexBreakBoundary(paragraph, mid);
+                    if (adjusted <= bestEnd)
+                    {
+                        low = mid + 1;
+                        continue;
+                    }
+
+                    if (adjusted >= overBound)
+                    {
+                        high = mid - 1;
+                        continue;
+                    }
+
+                    float width = MeasureLineWidth(paragraph.Substring(pos, adjusted - pos), activePrimaryFont, style);
+                    if (width <= maxWidth)
+                    {
+                        bestEnd = adjusted;
+                        bestWidth = width;
+                        low = mid + 1;
+                    }
+                    else
+                    {
+                        if (width < validMaxWidth)
+                        {
+                            validMaxWidth = width;
+                        }
+
+                        overBound = adjusted;
+                        high = mid - 1;
+                    }
+                }
+            }
+
+            if (bestEnd <= pos)
+            {
+                bestEnd = AdvanceComplexBreakUnit(paragraph, pos, tokenEnd);
+                bestWidth = MeasureLineWidth(paragraph.Substring(pos, bestEnd - pos), activePrimaryFont, style);
+                if (bestEnd < tokenEnd)
+                {
+                    int nextAfter = AdvanceComplexBreakUnit(paragraph, bestEnd, tokenEnd);
+                    float twoUnitWidth = MeasureLineWidth(paragraph.Substring(pos, nextAfter - pos), activePrimaryFont, style);
+                    if (twoUnitWidth > maxWidth && twoUnitWidth < validMaxWidth)
+                    {
+                        validMaxWidth = twoUnitWidth;
+                    }
+                }
+            }
+            else if (bestWidth > validMinWidth)
+            {
+                validMinWidth = bestWidth;
+            }
+
+            if (bestWidth > maxLineWidth)
+            {
+                maxLineWidth = bestWidth;
+            }
+
+            if (bestEnd < tokenEnd)
+            {
+                output.Add(paragraph.Substring(pos, bestEnd - pos));
+                pos = bestEnd;
+            }
+            else
+            {
+                remainderStart = pos;
+                remainderEnd = bestEnd;
+                remainderWidth = bestWidth;
+                return;
+            }
+        }
+
+        remainderStart = -1;
+        remainderEnd = -1;
+        remainderWidth = 0f;
+    }
+
+    private static int TrimEndIndex(string text, int start, int end)
+    {
+        int trimmed = end;
+        while (trimmed > start && char.IsWhiteSpace(text[trimmed - 1]))
+        {
+            trimmed--;
+        }
+
+        return trimmed;
+    }
+
+    private static int AdvanceComplexBreakUnit(string text, int index, int limit)
+    {
+        if (index >= limit)
+        {
+            return limit;
+        }
+
+        int clusterEnd = MacGraphemeCluster.GetNextClusterEnd(text, index);
+        if (clusterEnd <= index)
+        {
+            clusterEnd = AdvanceOneCodePoint(text, index);
+        }
+
+        return clusterEnd > limit ? limit : clusterEnd;
+    }
+
+    private static int AlignToComplexBreakBoundary(string text, int index)
+    {
+        int aligned = AlignToCodePointBoundary(text, index);
+        if (aligned <= 0 || aligned >= text.Length)
+        {
+            return aligned;
+        }
+
+        int prevStart = MacGraphemeCluster.GetPreviousClusterStart(text, aligned);
+        if (prevStart < aligned)
+        {
+            int prevEnd = MacGraphemeCluster.GetNextClusterEnd(text, prevStart);
+            if (prevEnd > aligned)
+            {
+                return prevStart;
+            }
+        }
+
+        return aligned;
     }
 
     private List<TextRun> SegmentRuns(string text, SKFont primaryFont, MacTextStyle style)
@@ -2803,9 +3972,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         codePoint == 0xFE0E ||
         codePoint == 0xFE0F;
 
-    private static List<string> TokenizeForWrap(string text)
+    private static List<WrapToken> TokenizeForWrapSpans(string text)
     {
-        var tokens = new List<string>();
+        var tokens = new List<WrapToken>(Math.Min(text.Length, 256));
         int i = 0;
         while (i < text.Length)
         {
@@ -2818,12 +3987,12 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                     i++;
                 }
 
-                tokens.Add(text.Substring(start, i - start));
+                tokens.Add(new WrapToken(start, i - start, isWhitespace: true));
             }
             else if (SkiaTypefaceCache.IsCjkCodePoint(DecodeCodePoint(text, i, AdvanceOneCodePoint(text, i))))
             {
                 int next = AdvanceOneCodePoint(text, i);
-                tokens.Add(text.Substring(i, next - i));
+                tokens.Add(new WrapToken(i, next - i, isWhitespace: false));
                 i = next;
             }
             else
@@ -2845,7 +4014,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                     }
                 }
 
-                tokens.Add(text.Substring(start, i - start));
+                tokens.Add(new WrapToken(start, i - start, isWhitespace: false));
             }
         }
 
@@ -2913,27 +4082,15 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         return text[startIndex];
     }
 
-    private static bool IsAllWhitespace(string value)
-    {
-        for (int i = 0; i < value.Length; i++)
-        {
-            if (!char.IsWhiteSpace(value[i]))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     private static string NormalizeOpenTypeFeatures(string? openTypeFeatures) =>
         string.IsNullOrWhiteSpace(openTypeFeatures) ? string.Empty : openTypeFeatures!.Trim();
 
+    private static int QuantizeWidth(float width) =>
+        (int)Math.Round(Math.Min(width, MaxQuantizableWidth) * HundredthsScale, MidpointRounding.AwayFromZero);
+
     private static MeasureCacheKey BuildMeasureCacheKey(string text, MacTextStyle style, float maxWidth)
     {
-        float safeSize = style.FontSize > 0f && !float.IsNaN(style.FontSize) && !float.IsInfinity(style.FontSize)
-            ? style.FontSize
-            : 13f;
+        float safeSize = SanitizeFontSize(style.FontSize);
         int sizeQ = Math.Max(1, (int)Math.Round(safeSize * HundredthsScale, MidpointRounding.AwayFromZero));
 
         int letterSpacingQ = float.IsNaN(style.LetterSpacing) || float.IsInfinity(style.LetterSpacing)
@@ -2950,7 +4107,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                         float.IsNaN(maxWidth) ||
                         float.IsPositiveInfinity(maxWidth)
             ? -1
-            : (int)Math.Round(Math.Min(maxWidth, MaxQuantizableWidth) * HundredthsScale, MidpointRounding.AwayFromZero);
+            : QuantizeWidth(maxWidth);
 
         return new MeasureCacheKey(
             text,
@@ -2965,26 +4122,23 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             style.Trimming,
             style.WordWrap,
             MacTextMetrics.TextRenderingMode,
+            MacFontRegistry.Revision,
             maxWidthQ);
     }
 
-    private static LayoutCacheKey BuildLayoutCacheKey(
+    private static LayoutBaseKey BuildLayoutBaseKey(
         string text,
         IntPtr typefaceHandle,
         float fontSize,
-        MacTextStyle style,
-        bool shouldWrap,
-        float maxWidth)
+        MacTextStyle style)
     {
-        int sizeQ = Math.Max(1, (int)Math.Round(fontSize * HundredthsScale, MidpointRounding.AwayFromZero));
+        float safeSize = SanitizeFontSize(fontSize);
+        int sizeQ = Math.Max(1, (int)Math.Round(safeSize * HundredthsScale, MidpointRounding.AwayFromZero));
         int letterSpacingQ = float.IsNaN(style.LetterSpacing) || float.IsInfinity(style.LetterSpacing)
             ? 0
             : (int)Math.Round(style.LetterSpacing * HundredthsScale, MidpointRounding.AwayFromZero);
-        int maxWidthQ = !shouldWrap
-            ? -1
-            : (int)Math.Round(Math.Min(maxWidth, MaxQuantizableWidth) * HundredthsScale, MidpointRounding.AwayFromZero);
 
-        return new LayoutCacheKey(
+        return new LayoutBaseKey(
             text,
             typefaceHandle,
             style.FontFamily ?? string.Empty,
@@ -2994,13 +4148,68 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             NormalizeOpenTypeFeatures(style.OpenTypeFeatures),
             sizeQ,
             letterSpacingQ,
-            shouldWrap,
             MacTextMetrics.TextRenderingMode,
-            maxWidthQ);
+            MacFontRegistry.Revision);
+    }
+
+    private static SingleLineWidthCacheKey BuildSingleLineWidthCacheKey(
+        string text,
+        IntPtr typefaceHandle,
+        float fontSize,
+        float scaleX,
+        MacTextStyle style)
+    {
+        float safeSize = SanitizeFontSize(fontSize);
+        int sizeQ = Math.Max(1, (int)Math.Round(safeSize * HundredthsScale, MidpointRounding.AwayFromZero));
+        int scaleXQ = Math.Max(1, (int)Math.Round(Math.Abs(scaleX) * HundredthsScale, MidpointRounding.AwayFromZero));
+        int letterSpacingQ = float.IsNaN(style.LetterSpacing) || float.IsInfinity(style.LetterSpacing)
+            ? 0
+            : (int)Math.Round(style.LetterSpacing * HundredthsScale, MidpointRounding.AwayFromZero);
+
+        return new SingleLineWidthCacheKey(
+            text,
+            typefaceHandle,
+            style.FontFamily ?? string.Empty,
+            style.Weight,
+            style.Slant,
+            style.FlowDirection,
+            NormalizeOpenTypeFeatures(style.OpenTypeFeatures),
+            sizeQ,
+            scaleXQ,
+            letterSpacingQ,
+            MacTextMetrics.TextRenderingMode,
+            MacFontRegistry.Revision);
+    }
+
+    private static CaretGeometryCacheKey BuildCaretGeometryCacheKey(
+        string text,
+        IntPtr typefaceHandle,
+        float fontSize,
+        MacTextStyle style)
+    {
+        float safeSize = SanitizeFontSize(fontSize);
+        int sizeQ = Math.Max(1, (int)Math.Round(safeSize * HundredthsScale, MidpointRounding.AwayFromZero));
+        int letterSpacingQ = float.IsNaN(style.LetterSpacing) || float.IsInfinity(style.LetterSpacing)
+            ? 0
+            : (int)Math.Round(style.LetterSpacing * HundredthsScale, MidpointRounding.AwayFromZero);
+
+        return new CaretGeometryCacheKey(
+            text,
+            typefaceHandle,
+            style.FontFamily ?? string.Empty,
+            style.Weight,
+            style.Slant,
+            style.FlowDirection,
+            NormalizeOpenTypeFeatures(style.OpenTypeFeatures),
+            sizeQ,
+            letterSpacingQ,
+            MacTextMetrics.TextRenderingMode,
+            MacFontRegistry.Revision);
     }
 
     private void StoreMeasureResult(MeasureCacheKey key, MacSize size)
     {
+        int charCost = key.Text.Length;
         lock (_measureCacheSync)
         {
             if (_measureEntries.TryGetValue(key, out LinkedListNode<MeasureCacheEntry>? existingNode))
@@ -3013,38 +4222,823 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             var node = new LinkedListNode<MeasureCacheEntry>(new MeasureCacheEntry(key, size));
             _measureLru.AddFirst(node);
             _measureEntries[key] = node;
+            _measureTotalChars += charCost;
 
-            while (_measureEntries.Count > DefaultMaxMeasureCacheEntries && _measureLru.Last is not null)
+            while ((_measureEntries.Count > DefaultMaxMeasureCacheEntries ||
+                    _measureTotalChars > DefaultMaxCachedCharacters) &&
+                   _measureLru.Count > 1 &&
+                   _measureLru.Last is not null)
             {
                 LinkedListNode<MeasureCacheEntry> oldest = _measureLru.Last;
                 _measureLru.RemoveLast();
                 _measureEntries.Remove(oldest.Value.Key);
+                _measureTotalChars -= oldest.Value.Key.Text.Length;
             }
         }
     }
 
-    private void StoreLayoutLines(LayoutCacheKey key, SKTypeface typeface, string[] lines)
+    private void StoreLayoutLines(
+        LayoutBaseKey baseKey,
+        int requestedMaxWidthQ,
+        SKTypeface typeface,
+        string[] lines,
+        float validMinWidth,
+        float validMaxWidth,
+        float maxLineWidth)
     {
+        int charCost = baseKey.Text.Length;
+        var newEntry = new LayoutCacheEntry(
+            baseKey,
+            requestedMaxWidthQ,
+            typeface,
+            lines,
+            validMinWidth,
+            validMaxWidth,
+            maxLineWidth,
+            charCost);
+
         lock (_layoutCacheSync)
         {
-            if (_layoutEntries.TryGetValue(key, out LinkedListNode<LayoutCacheEntry>? existingNode))
+            if (!_layoutBuckets.TryGetValue(baseKey, out List<LinkedListNode<LayoutCacheEntry>>? bucket))
             {
-                existingNode.Value = new LayoutCacheEntry(key, typeface, lines);
-                PromoteToMostRecentLocked(_layoutLru, existingNode);
-                return;
+                bucket = new List<LinkedListNode<LayoutCacheEntry>>(2);
+                _layoutBuckets[baseKey] = bucket;
+            }
+            else
+            {
+                for (int i = bucket.Count - 1; i >= 0; i--)
+                {
+                    LinkedListNode<LayoutCacheEntry> existing = bucket[i];
+                    if (existing.Value.RequestedMaxWidthQ == requestedMaxWidthQ &&
+                        ReferenceEquals(existing.Value.Typeface, typeface) &&
+                        existing.Value.Typeface.Handle == typeface.Handle)
+                    {
+                        _layoutTotalChars += charCost - existing.Value.CharCost;
+                        existing.Value = newEntry;
+                        PromoteToMostRecentLocked(_layoutLru, existing);
+                        return;
+                    }
+                }
+
+                while (bucket.Count >= MaxEntriesPerLayoutBucket)
+                {
+                    RemoveLayoutNodeLocked(bucket, 0, baseKey);
+                    if (!_layoutBuckets.TryGetValue(baseKey, out bucket))
+                    {
+                        bucket = new List<LinkedListNode<LayoutCacheEntry>>(2);
+                        _layoutBuckets[baseKey] = bucket;
+                        break;
+                    }
+                }
             }
 
-            var node = new LinkedListNode<LayoutCacheEntry>(new LayoutCacheEntry(key, typeface, lines));
+            var node = new LinkedListNode<LayoutCacheEntry>(newEntry);
             _layoutLru.AddFirst(node);
-            _layoutEntries[key] = node;
+            bucket.Add(node);
+            _layoutTotalChars += charCost;
 
-            while (_layoutEntries.Count > DefaultMaxLayoutCacheEntries && _layoutLru.Last is not null)
+            while ((_layoutLru.Count > DefaultMaxLayoutCacheEntries ||
+                    _layoutTotalChars > DefaultMaxCachedCharacters) &&
+                   _layoutLru.Count > 1 &&
+                   _layoutLru.Last is not null)
             {
                 LinkedListNode<LayoutCacheEntry> oldest = _layoutLru.Last;
                 _layoutLru.RemoveLast();
-                _layoutEntries.Remove(oldest.Value.Key);
+                _layoutTotalChars -= oldest.Value.CharCost;
+
+                LayoutBaseKey oldestKey = oldest.Value.BaseKey;
+                if (_layoutBuckets.TryGetValue(oldestKey, out List<LinkedListNode<LayoutCacheEntry>>? oldestBucket))
+                {
+                    for (int i = oldestBucket.Count - 1; i >= 0; i--)
+                    {
+                        if (ReferenceEquals(oldestBucket[i], oldest))
+                        {
+                            oldestBucket.RemoveAt(i);
+                            break;
+                        }
+                    }
+
+                    if (oldestBucket.Count == 0)
+                    {
+                        _layoutBuckets.Remove(oldestKey);
+                    }
+                }
             }
         }
+    }
+
+    private void TryStampUnwrappedLayoutMaxWidth(
+        string text,
+        SKFont primaryFont,
+        MacTextStyle style,
+        float maxLineWidth)
+    {
+        if (float.IsNaN(maxLineWidth) || float.IsInfinity(maxLineWidth) || maxLineWidth < 0f)
+        {
+            return;
+        }
+
+        SKTypeface typeface = primaryFont.Typeface ?? SKTypeface.Default;
+        LayoutBaseKey baseKey = BuildLayoutBaseKey(text, typeface.Handle, primaryFont.Size, style);
+
+        lock (_layoutCacheSync)
+        {
+            if (!_layoutBuckets.TryGetValue(baseKey, out List<LinkedListNode<LayoutCacheEntry>>? bucket))
+            {
+                return;
+            }
+
+            for (int i = bucket.Count - 1; i >= 0; i--)
+            {
+                LinkedListNode<LayoutCacheEntry> node = bucket[i];
+                LayoutCacheEntry entry = node.Value;
+                if (entry.RequestedMaxWidthQ == -1 &&
+                    float.IsNaN(entry.ValidMinWidth) &&
+                    ReferenceEquals(entry.Typeface, typeface) &&
+                    entry.Typeface.Handle == typeface.Handle)
+                {
+                    node.Value = entry.WithMeasuredUnwrappedWidth(maxLineWidth);
+                    return;
+                }
+            }
+        }
+    }
+
+    private void RemoveLayoutNodeLocked(
+        List<LinkedListNode<LayoutCacheEntry>> bucket,
+        int bucketIndex,
+        LayoutBaseKey baseKey)
+    {
+        LinkedListNode<LayoutCacheEntry> node = bucket[bucketIndex];
+        bucket.RemoveAt(bucketIndex);
+        if (ReferenceEquals(node.List, _layoutLru))
+        {
+            _layoutLru.Remove(node);
+            _layoutTotalChars -= node.Value.CharCost;
+        }
+
+        if (bucket.Count == 0)
+        {
+            _layoutBuckets.Remove(baseKey);
+        }
+    }
+
+    private bool TryGetSingleLineWidth(SingleLineWidthCacheKey key, SKTypeface typeface, out float width)
+    {
+        lock (_singleLineWidthCacheSync)
+        {
+            if (_singleLineWidthEntries.TryGetValue(key, out LinkedListNode<SingleLineWidthCacheEntry>? existingNode))
+            {
+                if (ReferenceEquals(existingNode.Value.Typeface, typeface) &&
+                    existingNode.Value.Typeface.Handle == typeface.Handle)
+                {
+                    PromoteToMostRecentLocked(_singleLineWidthLru, existingNode);
+                    Interlocked.Increment(ref _singleLineWidthCacheHits);
+                    width = existingNode.Value.Width;
+                    return true;
+                }
+
+                _singleLineWidthEntries.Remove(key);
+                _singleLineWidthLru.Remove(existingNode);
+                _singleLineWidthTotalChars -= existingNode.Value.Key.Text.Length;
+            }
+        }
+
+        Interlocked.Increment(ref _singleLineWidthCacheMisses);
+        width = 0f;
+        return false;
+    }
+
+    private void StoreSingleLineWidth(SingleLineWidthCacheKey key, SKTypeface typeface, float width)
+    {
+        int charCost = key.Text.Length;
+        lock (_singleLineWidthCacheSync)
+        {
+            if (_singleLineWidthEntries.TryGetValue(key, out LinkedListNode<SingleLineWidthCacheEntry>? existingNode))
+            {
+                existingNode.Value = new SingleLineWidthCacheEntry(key, typeface, width);
+                PromoteToMostRecentLocked(_singleLineWidthLru, existingNode);
+                return;
+            }
+
+            var node = new LinkedListNode<SingleLineWidthCacheEntry>(new SingleLineWidthCacheEntry(key, typeface, width));
+            _singleLineWidthLru.AddFirst(node);
+            _singleLineWidthEntries[key] = node;
+            _singleLineWidthTotalChars += charCost;
+
+            while ((_singleLineWidthEntries.Count > DefaultMaxSingleLineWidthCacheEntries ||
+                    _singleLineWidthTotalChars > DefaultMaxCachedCharacters) &&
+                   _singleLineWidthLru.Count > 1 &&
+                   _singleLineWidthLru.Last is not null)
+            {
+                LinkedListNode<SingleLineWidthCacheEntry> oldest = _singleLineWidthLru.Last;
+                _singleLineWidthLru.RemoveLast();
+                _singleLineWidthEntries.Remove(oldest.Value.Key);
+                _singleLineWidthTotalChars -= oldest.Value.Key.Text.Length;
+            }
+        }
+    }
+
+    private LineCaretGeometry GetOrBuildCaretGeometry(string text, MacTextStyle style)
+    {
+        SKTypeface typeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, text, style.Slant);
+        float safeSize = SanitizeFontSize(style.FontSize);
+        CaretGeometryCacheKey key = BuildCaretGeometryCacheKey(text, typeface.Handle, safeSize, style);
+
+        lock (_caretGeometryCacheSync)
+        {
+            if (_caretGeometryEntries.TryGetValue(key, out LinkedListNode<CaretGeometryCacheEntry>? existingNode))
+            {
+                if (ReferenceEquals(existingNode.Value.Typeface, typeface) &&
+                    existingNode.Value.Typeface.Handle == typeface.Handle)
+                {
+                    PromoteToMostRecentLocked(_caretGeometryLru, existingNode);
+                    Interlocked.Increment(ref _caretGeometryCacheHits);
+                    return existingNode.Value.Geometry;
+                }
+
+                _caretGeometryEntries.Remove(key);
+                _caretGeometryLru.Remove(existingNode);
+                _caretGeometryTotalChars -= existingNode.Value.Key.Text.Length;
+            }
+        }
+
+        Interlocked.Increment(ref _caretGeometryCacheMisses);
+
+        using ScopedFont fontLease = AcquireScopedFont(typeface, safeSize, style.Slant);
+        LineCaretGeometry built = BuildCaretGeometry(text, fontLease.Font, style);
+        StoreCaretGeometry(key, typeface, built);
+        return built;
+    }
+
+    private void StoreCaretGeometry(CaretGeometryCacheKey key, SKTypeface typeface, LineCaretGeometry geometry)
+    {
+        int charCost = key.Text.Length;
+        lock (_caretGeometryCacheSync)
+        {
+            if (_caretGeometryEntries.TryGetValue(key, out LinkedListNode<CaretGeometryCacheEntry>? existingNode))
+            {
+                existingNode.Value = new CaretGeometryCacheEntry(key, typeface, geometry);
+                PromoteToMostRecentLocked(_caretGeometryLru, existingNode);
+                return;
+            }
+
+            var node = new LinkedListNode<CaretGeometryCacheEntry>(new CaretGeometryCacheEntry(key, typeface, geometry));
+            _caretGeometryLru.AddFirst(node);
+            _caretGeometryEntries[key] = node;
+            _caretGeometryTotalChars += charCost;
+
+            while ((_caretGeometryEntries.Count > DefaultMaxCaretGeometryCacheEntries ||
+                    _caretGeometryTotalChars > DefaultMaxCaretGeometryCachedCharacters) &&
+                   _caretGeometryLru.Count > 1 &&
+                   _caretGeometryLru.Last is not null)
+            {
+                LinkedListNode<CaretGeometryCacheEntry> oldest = _caretGeometryLru.Last;
+                _caretGeometryLru.RemoveLast();
+                _caretGeometryEntries.Remove(oldest.Value.Key);
+                _caretGeometryTotalChars -= oldest.Value.Key.Text.Length;
+            }
+        }
+    }
+
+    private LineCaretGeometry BuildCaretGeometry(string text, SKFont primaryFont, MacTextStyle style)
+    {
+        float letterSpacing = style.LetterSpacing;
+        bool hasLetterSpacing = IsFiniteNonZeroLetterSpacing(letterSpacing);
+        float effectiveSpacing = hasLetterSpacing ? letterSpacing : 0f;
+
+        IReadOnlyList<MacBiDiRun>? bidiRuns = ResolveBiDiRunsIfNeeded(text, style.FlowDirection);
+        if (bidiRuns is null)
+        {
+            return BuildLtrCaretGeometry(text, primaryFont, style, hasLetterSpacing, effectiveSpacing);
+        }
+
+        return BuildBiDiCaretGeometry(text, bidiRuns, primaryFont, style, hasLetterSpacing, effectiveSpacing);
+    }
+
+    private LineCaretGeometry BuildLtrCaretGeometry(
+        string text,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float effectiveSpacing)
+    {
+        var clusters = new List<CaretCluster>(text.Length);
+        float cursorX = 0f;
+        float totalWidth;
+
+        if (!TryGetFallbackRuns(text, primaryFont, style, out List<TextRun>? runs) || runs is null)
+        {
+            bool useHarfBuzz = RequiresComplexShapingOrMarks(text, style) &&
+                               SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable &&
+                               SharedHitTestShapers.IsAvailable;
+            if (useHarfBuzz &&
+                TryShapeVisualClusters(
+                    text,
+                    primaryFont,
+                    effectiveSpacing,
+                    out List<VisualCluster>? shapedClusters,
+                    out float shapedWidth,
+                    out bool shapedIsRtl,
+                    forceRightToLeft: false) &&
+                shapedClusters is not null &&
+                shapedClusters.Count > 0)
+            {
+                AppendHarfBuzzClusters(
+                    text,
+                    logicalBase: 0,
+                    runStartX: 0f,
+                    shapedClusters,
+                    shapedIsRtl,
+                    trailingInterRunSpacing: 0f,
+                    clusters);
+                totalWidth = shapedWidth;
+            }
+            else
+            {
+                AppendSimpleLtrClusters(
+                    text,
+                    logicalBase: 0,
+                    primaryFont,
+                    hasLetterSpacing,
+                    effectiveSpacing,
+                    hasFollowingRun: false,
+                    ref cursorX,
+                    clusters);
+                totalWidth = hasLetterSpacing
+                    ? Math.Max(0f, cursorX)
+                    : Math.Max(0f, primaryFont.MeasureText(text));
+            }
+        }
+        else
+        {
+            SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
+            for (int r = 0; r < runs.Count; r++)
+            {
+                TextRun run = runs[r];
+                string segment = text.Substring(run.Start, run.Length);
+                bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
+                bool hasFollowingRun = r + 1 < runs.Count;
+                ScopedFont runLease = usePrimary ? default : AcquireScopedFont(run.Typeface, primaryFont.Size, style.Slant);
+                try
+                {
+                    SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
+                    bool segmentComplex = RequiresComplexShapingOrMarks(segment, style) &&
+                                          SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable &&
+                                          SharedHitTestShapers.IsAvailable;
+                    if (segmentComplex &&
+                        TryShapeVisualClusters(
+                            segment,
+                            activeFont,
+                            effectiveSpacing,
+                            out List<VisualCluster>? shapedClusters,
+                            out float shapedRunWidth,
+                            out bool runIsRtl,
+                            forceRightToLeft: false) &&
+                        shapedClusters is not null &&
+                        shapedClusters.Count > 0)
+                    {
+                        float trailingGap = hasLetterSpacing && hasFollowingRun ? effectiveSpacing : 0f;
+                        AppendHarfBuzzClusters(
+                            segment,
+                            logicalBase: run.Start,
+                            runStartX: cursorX,
+                            shapedClusters,
+                            runIsRtl,
+                            trailingGap,
+                            clusters);
+                        cursorX += shapedRunWidth + trailingGap;
+                    }
+                    else
+                    {
+                        AppendSimpleLtrClusters(
+                            segment,
+                            logicalBase: run.Start,
+                            activeFont,
+                            hasLetterSpacing,
+                            effectiveSpacing,
+                            hasFollowingRun,
+                            ref cursorX,
+                            clusters);
+                    }
+                }
+                finally
+                {
+                    runLease.Dispose();
+                }
+            }
+
+            totalWidth = Math.Max(0f, cursorX);
+        }
+
+        CaretCluster[] clusterArray = clusters.ToArray();
+        bool isVisualXMonotonic = CheckVisualXMonotonic(clusterArray, 0, clusterArray.Length);
+        bool isLogicallyMonotonic = CheckLogicallyMonotonic(clusterArray, 0, clusterArray.Length, isRtl: false);
+
+        return new LineCaretGeometry(
+            text.Length,
+            totalWidth,
+            clusterArray,
+            visualRuns: null,
+            logicalRunOrder: null,
+            isVisualXMonotonic,
+            isLogicallyMonotonic);
+    }
+
+    private LineCaretGeometry BuildBiDiCaretGeometry(
+        string text,
+        IReadOnlyList<MacBiDiRun> bidiRuns,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool hasLetterSpacing,
+        float effectiveSpacing)
+    {
+        var visualSegments = new List<BiDiVisualSegment>(bidiRuns.Count);
+        SKTypeface primaryTypeface = primaryFont.Typeface ?? SKTypeface.Default;
+
+        for (int i = 0; i < bidiRuns.Count; i++)
+        {
+            MacBiDiRun bidiRun = bidiRuns[i];
+            if (bidiRun.Length <= 0)
+            {
+                continue;
+            }
+
+            string runText = bidiRun.StartIndex == 0 && bidiRun.Length == text.Length
+                ? text
+                : text.Substring(bidiRun.StartIndex, bidiRun.Length);
+
+            if (!TryGetFallbackRuns(runText, primaryFont, style, out List<TextRun>? fontRuns) || fontRuns is null)
+            {
+                visualSegments.Add(new BiDiVisualSegment(
+                    bidiRun.StartIndex,
+                    bidiRun.Length,
+                    runText,
+                    primaryTypeface,
+                    usePrimaryFont: true,
+                    bidiRun.IsRightToLeft));
+            }
+            else
+            {
+                for (int v = 0; v < fontRuns.Count; v++)
+                {
+                    int r = bidiRun.IsRightToLeft ? (fontRuns.Count - 1 - v) : v;
+                    TextRun fontRun = fontRuns[r];
+                    string segText = runText.Substring(fontRun.Start, fontRun.Length);
+                    bool usePrimary = fontRun.Typeface.Handle == primaryTypeface.Handle;
+                    visualSegments.Add(new BiDiVisualSegment(
+                        bidiRun.StartIndex + fontRun.Start,
+                        fontRun.Length,
+                        segText,
+                        fontRun.Typeface,
+                        usePrimary,
+                        bidiRun.IsRightToLeft));
+                }
+            }
+        }
+
+        if (visualSegments.Count == 0)
+        {
+            return new LineCaretGeometry(
+                text.Length,
+                0f,
+                Array.Empty<CaretCluster>(),
+                Array.Empty<CaretVisualRun>(),
+                Array.Empty<int>(),
+                isVisualXMonotonic: true,
+                isLogicallyMonotonic: true);
+        }
+
+        var clusters = new List<CaretCluster>(text.Length);
+        var visualRuns = new CaretVisualRun[visualSegments.Count];
+        float cursorX = 0f;
+
+        for (int s = 0; s < visualSegments.Count; s++)
+        {
+            BiDiVisualSegment seg = visualSegments[s];
+            bool hasFollowingVisualRun = s + 1 < visualSegments.Count;
+            float runStartX = cursorX;
+            int clusterOffset = clusters.Count;
+            float runWidth;
+
+            ScopedFont segLease = seg.UsePrimaryFont ? default : AcquireScopedFont(seg.Typeface, primaryFont.Size, style.Slant);
+            try
+            {
+                SKFont activeFont = seg.UsePrimaryFont ? primaryFont : segLease.Font;
+                bool useHarfBuzz = (seg.IsRtl || RequiresComplexShapingOrMarks(seg.Text, style)) &&
+                                   SkiaHarfBuzzTextShaper.Shared.IsHarfBuzzAvailable &&
+                                   SharedHitTestShapers.IsAvailable;
+
+                if (useHarfBuzz &&
+                    TryShapeVisualClusters(
+                        seg.Text,
+                        activeFont,
+                        effectiveSpacing,
+                        out List<VisualCluster>? shapedClusters,
+                        out float shapedWidth,
+                        out bool shapedIsRtl,
+                        forceRightToLeft: seg.IsRtl) &&
+                    shapedClusters is not null &&
+                    shapedClusters.Count > 0)
+                {
+                    AppendHarfBuzzClusters(
+                        seg.Text,
+                        logicalBase: seg.LogicalStart,
+                        runStartX: runStartX,
+                        shapedClusters,
+                        shapedIsRtl,
+                        trailingInterRunSpacing: 0f,
+                        clusters);
+                    runWidth = shapedWidth;
+                }
+                else
+                {
+                    runWidth = AppendSimpleUnidirectionalClusters(
+                        seg.Text,
+                        logicalBase: seg.LogicalStart,
+                        runStartX: runStartX,
+                        activeFont,
+                        seg.IsRtl,
+                        hasLetterSpacing,
+                        effectiveSpacing,
+                        clusters);
+                }
+            }
+            finally
+            {
+                segLease.Dispose();
+            }
+
+            int clusterCount = clusters.Count - clusterOffset;
+            float interRunSpacing = hasLetterSpacing && hasFollowingVisualRun ? effectiveSpacing : 0f;
+            float effectiveSpan = hasLetterSpacing && hasFollowingVisualRun && effectiveSpacing < 0f
+                ? Math.Max(0f, runWidth + effectiveSpacing)
+                : runWidth;
+            int rightEdgeIndex = seg.IsRtl ? seg.LogicalStart : (seg.LogicalStart + seg.Length);
+            bool preferCurrentAtExactBoundary = !hasFollowingVisualRun || rightEdgeIndex == text.Length;
+            float nextVisualStartX = runStartX + runWidth + interRunSpacing;
+
+            bool clusterVisualXMonotonic = CheckVisualXMonotonic(clusters, clusterOffset, clusterCount);
+            bool clusterLogicallyMonotonic = CheckLogicallyMonotonic(clusters, clusterOffset, clusterCount, seg.IsRtl);
+
+            visualRuns[s] = new CaretVisualRun(
+                seg.LogicalStart,
+                seg.LogicalStart + seg.Length,
+                runStartX,
+                runWidth,
+                effectiveSpan,
+                interRunSpacing,
+                nextVisualStartX,
+                clusterOffset,
+                clusterCount,
+                seg.IsRtl,
+                hasFollowingVisualRun,
+                preferCurrentAtExactBoundary,
+                clusterVisualXMonotonic,
+                clusterLogicallyMonotonic);
+
+            cursorX = nextVisualStartX;
+        }
+
+        // Build logical-order index mapping via insertion sort (BiDi run counts are typically 1-8).
+        var logicalRunOrder = new int[visualRuns.Length];
+        for (int i = 0; i < logicalRunOrder.Length; i++)
+        {
+            logicalRunOrder[i] = i;
+        }
+
+        for (int i = 1; i < logicalRunOrder.Length; i++)
+        {
+            int keyIdx = logicalRunOrder[i];
+            int keyStart = visualRuns[keyIdx].LogicalStart;
+            int j = i - 1;
+            while (j >= 0 && visualRuns[logicalRunOrder[j]].LogicalStart > keyStart)
+            {
+                logicalRunOrder[j + 1] = logicalRunOrder[j];
+                j--;
+            }
+
+            logicalRunOrder[j + 1] = keyIdx;
+        }
+
+        bool runsVisualXMonotonic = true;
+        for (int i = 1; i < visualRuns.Length; i++)
+        {
+            if (visualRuns[i].VisualStartX < visualRuns[i - 1].VisualStartX ||
+                visualRuns[i].NextVisualStartX < visualRuns[i - 1].NextVisualStartX)
+            {
+                runsVisualXMonotonic = false;
+                break;
+            }
+        }
+
+        CaretCluster[] clusterArray = clusters.ToArray();
+        return new LineCaretGeometry(
+            text.Length,
+            Math.Max(0f, cursorX),
+            clusterArray,
+            visualRuns,
+            logicalRunOrder,
+            runsVisualXMonotonic,
+            isLogicallyMonotonic: true);
+    }
+
+    private static void AppendHarfBuzzClusters(
+        string segment,
+        int logicalBase,
+        float runStartX,
+        List<VisualCluster> shapedClusters,
+        bool isRtl,
+        float trailingInterRunSpacing,
+        List<CaretCluster> output)
+    {
+        int count = shapedClusters.Count;
+        for (int i = 0; i < count; i++)
+        {
+            VisualCluster vc = shapedClusters[i];
+            bool isLast = i == count - 1;
+            float startX = runStartX + vc.StartX;
+            float cellWidth = isLast ? (vc.Width + trailingInterRunSpacing) : vc.Width;
+            float endX = isLast
+                ? (startX + cellWidth)
+                : (runStartX + shapedClusters[i + 1].StartX);
+            bool subdivideAscii = !isRtl &&
+                                  (vc.ClusterEnd - vc.ClusterStart > 1) &&
+                                  IsPureAsciiSpan(segment, vc.ClusterStart, vc.ClusterEnd);
+
+            output.Add(new CaretCluster(
+                logicalBase + vc.ClusterStart,
+                logicalBase + vc.ClusterEnd,
+                startX,
+                endX,
+                vc.AdvanceWidth,
+                cellWidth,
+                isRtl,
+                subdivideAscii));
+        }
+    }
+
+    private static void AppendSimpleLtrClusters(
+        string segment,
+        int logicalBase,
+        SKFont activeFont,
+        bool hasLetterSpacing,
+        float effectiveSpacing,
+        bool hasFollowingRun,
+        ref float cursorX,
+        List<CaretCluster> output)
+    {
+        float[] widths = activeFont.GetGlyphWidths(segment);
+        int offset = 0;
+        int glyphIndex = 0;
+
+        while (offset < segment.Length)
+        {
+            int nextOffset = AdvanceOneCodePoint(segment, offset);
+            float glyphW = glyphIndex < widths.Length
+                ? widths[glyphIndex]
+                : activeFont.MeasureText(segment.Substring(offset, nextOffset - offset));
+            bool hasNext = hasFollowingRun || nextOffset < segment.Length;
+            float cellW = glyphW + (hasLetterSpacing && hasNext ? effectiveSpacing : 0f);
+            float startX = cursorX;
+            cursorX += cellW;
+
+            output.Add(new CaretCluster(
+                logicalBase + offset,
+                logicalBase + nextOffset,
+                startX,
+                cursorX,
+                glyphW,
+                cellW,
+                isRtl: false,
+                subdivideAscii: false));
+
+            glyphIndex++;
+            offset = nextOffset;
+        }
+    }
+
+    private static float AppendSimpleUnidirectionalClusters(
+        string segment,
+        int logicalBase,
+        float runStartX,
+        SKFont activeFont,
+        bool isRtl,
+        bool hasLetterSpacing,
+        float effectiveSpacing,
+        List<CaretCluster> output)
+    {
+        float[] widths = activeFont.GetGlyphWidths(segment);
+        if (!isRtl)
+        {
+            float cursorX = runStartX;
+            AppendSimpleLtrClusters(
+                segment,
+                logicalBase,
+                activeFont,
+                hasLetterSpacing,
+                effectiveSpacing,
+                hasFollowingRun: false,
+                ref cursorX,
+                output);
+            return hasLetterSpacing
+                ? Math.Max(0f, cursorX - runStartX)
+                : Math.Max(0f, activeFont.MeasureText(segment));
+        }
+
+        // Collect logical code points then emit in visual left-to-right (logically descending) order.
+        var logicalStarts = new List<int>(segment.Length);
+        var logicalEnds = new List<int>(segment.Length);
+        var glyphAdvances = new List<float>(segment.Length);
+
+        int offset = 0;
+        int glyphIndex = 0;
+        while (offset < segment.Length)
+        {
+            int nextOffset = AdvanceOneCodePoint(segment, offset);
+            float glyphW = glyphIndex < widths.Length
+                ? widths[glyphIndex]
+                : activeFont.MeasureText(segment.Substring(offset, nextOffset - offset));
+            logicalStarts.Add(logicalBase + offset);
+            logicalEnds.Add(logicalBase + nextOffset);
+            glyphAdvances.Add(glyphW);
+            glyphIndex++;
+            offset = nextOffset;
+        }
+
+        float rtlCursorX = runStartX;
+        for (int i = logicalStarts.Count - 1; i >= 0; i--)
+        {
+            float glyphW = glyphAdvances[i];
+            bool hasFollowingVisual = i > 0;
+            float cellW = glyphW + (hasLetterSpacing && hasFollowingVisual ? effectiveSpacing : 0f);
+            float startX = rtlCursorX;
+            rtlCursorX += cellW;
+
+            output.Add(new CaretCluster(
+                logicalStarts[i],
+                logicalEnds[i],
+                startX,
+                rtlCursorX,
+                glyphW,
+                cellW,
+                isRtl: true,
+                subdivideAscii: false));
+        }
+
+        return hasLetterSpacing
+            ? Math.Max(0f, rtlCursorX - runStartX)
+            : Math.Max(0f, activeFont.MeasureText(segment));
+    }
+
+    private static bool CheckVisualXMonotonic(IReadOnlyList<CaretCluster> clusters, int offset, int count)
+    {
+        if (count <= 0)
+        {
+            return true;
+        }
+
+        if (clusters[offset].EndX < clusters[offset].StartX)
+        {
+            return false;
+        }
+
+        for (int i = 1; i < count; i++)
+        {
+            CaretCluster prev = clusters[offset + i - 1];
+            CaretCluster curr = clusters[offset + i];
+            if (curr.StartX < prev.StartX || curr.EndX < curr.StartX || curr.EndX < prev.EndX)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CheckLogicallyMonotonic(IReadOnlyList<CaretCluster> clusters, int offset, int count, bool isRtl)
+    {
+        for (int i = 1; i < count; i++)
+        {
+            CaretCluster prev = clusters[offset + i - 1];
+            CaretCluster curr = clusters[offset + i];
+            if (isRtl)
+            {
+                if (curr.LogicalEnd > prev.LogicalStart)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                if (curr.LogicalStart < prev.LogicalEnd)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private static void PromoteToMostRecentLocked<T>(LinkedList<T> list, LinkedListNode<T> node)
@@ -3053,6 +5047,682 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         {
             list.Remove(node);
             list.AddFirst(node);
+        }
+    }
+
+    private readonly struct WrapToken
+    {
+        public WrapToken(int start, int length, bool isWhitespace)
+        {
+            Start = start;
+            Length = length;
+            IsWhitespace = isWhitespace;
+        }
+
+        public int Start { get; }
+        public int Length { get; }
+        public bool IsWhitespace { get; }
+    }
+
+    private readonly struct BiDiVisualSegment
+    {
+        public BiDiVisualSegment(
+            int logicalStart,
+            int length,
+            string text,
+            SKTypeface typeface,
+            bool usePrimaryFont,
+            bool isRtl)
+        {
+            LogicalStart = logicalStart;
+            Length = length;
+            Text = text;
+            Typeface = typeface;
+            UsePrimaryFont = usePrimaryFont;
+            IsRtl = isRtl;
+        }
+
+        public int LogicalStart { get; }
+        public int Length { get; }
+        public string Text { get; }
+        public SKTypeface Typeface { get; }
+        public bool UsePrimaryFont { get; }
+        public bool IsRtl { get; }
+    }
+
+    private readonly struct CaretCluster
+    {
+        public CaretCluster(
+            int logicalStart,
+            int logicalEnd,
+            float startX,
+            float endX,
+            float advanceWidth,
+            float cellWidth,
+            bool isRtl,
+            bool subdivideAscii)
+        {
+            LogicalStart = logicalStart;
+            LogicalEnd = logicalEnd;
+            StartX = startX;
+            EndX = endX;
+            AdvanceWidth = advanceWidth;
+            CellWidth = cellWidth;
+            IsRtl = isRtl;
+            SubdivideAscii = subdivideAscii;
+        }
+
+        public int LogicalStart { get; }
+        public int LogicalEnd { get; }
+        public float StartX { get; }
+        public float EndX { get; }
+        public float AdvanceWidth { get; }
+        public float CellWidth { get; }
+        public bool IsRtl { get; }
+        public bool SubdivideAscii { get; }
+    }
+
+    private readonly struct CaretVisualRun
+    {
+        public CaretVisualRun(
+            int logicalStart,
+            int logicalEnd,
+            float visualStartX,
+            float runWidth,
+            float effectiveSpan,
+            float interRunSpacing,
+            float nextVisualStartX,
+            int clusterOffset,
+            int clusterCount,
+            bool isRtl,
+            bool hasFollowingVisualRun,
+            bool preferCurrentAtExactBoundary,
+            bool isVisualXMonotonic,
+            bool isLogicallyMonotonic)
+        {
+            LogicalStart = logicalStart;
+            LogicalEnd = logicalEnd;
+            VisualStartX = visualStartX;
+            RunWidth = runWidth;
+            EffectiveSpan = effectiveSpan;
+            InterRunSpacing = interRunSpacing;
+            NextVisualStartX = nextVisualStartX;
+            ClusterOffset = clusterOffset;
+            ClusterCount = clusterCount;
+            IsRtl = isRtl;
+            HasFollowingVisualRun = hasFollowingVisualRun;
+            PreferCurrentAtExactBoundary = preferCurrentAtExactBoundary;
+            IsVisualXMonotonic = isVisualXMonotonic;
+            IsLogicallyMonotonic = isLogicallyMonotonic;
+        }
+
+        public int LogicalStart { get; }
+        public int LogicalEnd { get; }
+        public float VisualStartX { get; }
+        public float RunWidth { get; }
+        public float EffectiveSpan { get; }
+        public float InterRunSpacing { get; }
+        public float NextVisualStartX { get; }
+        public int ClusterOffset { get; }
+        public int ClusterCount { get; }
+        public bool IsRtl { get; }
+        public bool HasFollowingVisualRun { get; }
+        public bool PreferCurrentAtExactBoundary { get; }
+        public bool IsVisualXMonotonic { get; }
+        public bool IsLogicallyMonotonic { get; }
+
+        public int LeftEdgeLogicalIndex => IsRtl ? LogicalEnd : LogicalStart;
+        public int RightEdgeLogicalIndex => IsRtl ? LogicalStart : LogicalEnd;
+    }
+
+    private sealed class LineCaretGeometry
+    {
+        private readonly int _textLength;
+        private readonly float _totalWidth;
+        private readonly CaretCluster[] _clusters;
+        private readonly CaretVisualRun[]? _visualRuns;
+        private readonly int[]? _logicalRunOrder;
+        private readonly bool _isVisualXMonotonic;
+        private readonly bool _isLogicallyMonotonic;
+
+        public LineCaretGeometry(
+            int textLength,
+            float totalWidth,
+            CaretCluster[] clusters,
+            CaretVisualRun[]? visualRuns,
+            int[]? logicalRunOrder,
+            bool isVisualXMonotonic,
+            bool isLogicallyMonotonic)
+        {
+            _textLength = textLength;
+            _totalWidth = totalWidth;
+            _clusters = clusters;
+            _visualRuns = visualRuns;
+            _logicalRunOrder = logicalRunOrder;
+            _isVisualXMonotonic = isVisualXMonotonic;
+            _isLogicallyMonotonic = isLogicallyMonotonic;
+        }
+
+        public float MeasurePrefixWidth(int clamped)
+        {
+            if (_visualRuns is null)
+            {
+                return MeasurePrefixWidthLtr(clamped);
+            }
+
+            return MeasurePrefixWidthBiDi(clamped);
+        }
+
+        public int HitTestCaretIndex(string text, float localX)
+        {
+            if (_visualRuns is null)
+            {
+                return HitTestCaretIndexLtr(text, localX);
+            }
+
+            return HitTestCaretIndexBiDi(text, localX);
+        }
+
+        private float MeasurePrefixWidthLtr(int clamped)
+        {
+            if (clamped <= 0 || _clusters.Length == 0)
+            {
+                return 0f;
+            }
+
+            if (clamped >= _textLength)
+            {
+                return _totalWidth;
+            }
+
+            if (_isLogicallyMonotonic)
+            {
+                int lo = 0;
+                int hi = _clusters.Length - 1;
+                int match = -1;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (clamped < _clusters[mid].LogicalEnd)
+                    {
+                        match = mid;
+                        hi = mid - 1;
+                    }
+                    else
+                    {
+                        lo = mid + 1;
+                    }
+                }
+
+                if (match < 0)
+                {
+                    return _totalWidth;
+                }
+
+                return EvaluateLtrClusterCaretX(_clusters[match], clamped);
+            }
+
+            for (int i = 0; i < _clusters.Length; i++)
+            {
+                CaretCluster c = _clusters[i];
+                if (clamped <= c.LogicalStart)
+                {
+                    return Math.Max(0f, c.StartX);
+                }
+
+                if (clamped < c.LogicalEnd)
+                {
+                    return EvaluateLtrClusterCaretX(c, clamped);
+                }
+            }
+
+            return _totalWidth;
+        }
+
+        private float MeasurePrefixWidthBiDi(int clamped)
+        {
+            CaretVisualRun[] runs = _visualRuns!;
+            int[] logicalOrder = _logicalRunOrder!;
+            if (runs.Length == 0)
+            {
+                return 0f;
+            }
+
+            int visualIndex = FindVisualRunForCaret(runs, logicalOrder, clamped);
+            CaretVisualRun run = runs[visualIndex];
+            float runStartX = run.VisualStartX;
+            float runEndX = run.VisualStartX + run.RunWidth;
+
+            if (!run.IsRtl)
+            {
+                if (clamped <= run.LogicalStart)
+                {
+                    return Math.Max(0f, runStartX);
+                }
+
+                if (clamped >= run.LogicalEnd || run.ClusterCount == 0)
+                {
+                    return Math.Max(0f, runEndX);
+                }
+
+                if (run.IsLogicallyMonotonic)
+                {
+                    int lo = run.ClusterOffset;
+                    int hi = run.ClusterOffset + run.ClusterCount - 1;
+                    int match = -1;
+                    while (lo <= hi)
+                    {
+                        int mid = lo + ((hi - lo) >> 1);
+                        if (clamped < _clusters[mid].LogicalEnd)
+                        {
+                            match = mid;
+                            hi = mid - 1;
+                        }
+                        else
+                        {
+                            lo = mid + 1;
+                        }
+                    }
+
+                    if (match >= 0)
+                    {
+                        return Math.Max(0f, EvaluateLtrClusterCaretX(_clusters[match], clamped));
+                    }
+
+                    return Math.Max(0f, runEndX);
+                }
+
+                int endOffset = run.ClusterOffset + run.ClusterCount;
+                for (int i = run.ClusterOffset; i < endOffset; i++)
+                {
+                    CaretCluster c = _clusters[i];
+                    if (clamped <= c.LogicalStart)
+                    {
+                        return Math.Max(0f, c.StartX);
+                    }
+
+                    if (clamped < c.LogicalEnd)
+                    {
+                        return Math.Max(0f, EvaluateLtrClusterCaretX(c, clamped));
+                    }
+                }
+
+                return Math.Max(0f, runEndX);
+            }
+
+            // RTL run: caret LogicalStart sits at the RIGHT edge (runEndX), LogicalEnd sits at the LEFT edge (runStartX).
+            if (clamped >= run.LogicalEnd || run.ClusterCount == 0)
+            {
+                return Math.Max(0f, runStartX);
+            }
+
+            if (clamped <= run.LogicalStart)
+            {
+                return Math.Max(0f, runEndX);
+            }
+
+            if (run.IsLogicallyMonotonic)
+            {
+                int lo = run.ClusterOffset;
+                int hi = run.ClusterOffset + run.ClusterCount - 1;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    CaretCluster c = _clusters[mid];
+                    if (clamped >= c.LogicalStart && clamped < c.LogicalEnd)
+                    {
+                        float x = clamped == c.LogicalStart ? c.EndX : c.StartX;
+                        return Math.Max(0f, MathHelper.Clamp(x, runStartX, runEndX));
+                    }
+
+                    if (clamped >= c.LogicalEnd)
+                    {
+                        hi = mid - 1;
+                    }
+                    else
+                    {
+                        lo = mid + 1;
+                    }
+                }
+            }
+
+            // Linear fallback matching MeasureRtlCaretInVisualClusters for non-monotonic or gap indices.
+            int rtlEnd = run.ClusterOffset + run.ClusterCount;
+            for (int i = run.ClusterOffset; i < rtlEnd; i++)
+            {
+                CaretCluster c = _clusters[i];
+                if (clamped == c.LogicalStart)
+                {
+                    return Math.Max(0f, MathHelper.Clamp(c.EndX, runStartX, runEndX));
+                }
+
+                if (clamped > c.LogicalStart && clamped < c.LogicalEnd)
+                {
+                    return Math.Max(0f, MathHelper.Clamp(c.StartX, runStartX, runEndX));
+                }
+            }
+
+            for (int i = run.ClusterOffset; i < rtlEnd; i++)
+            {
+                CaretCluster c = _clusters[i];
+                if (clamped == c.LogicalEnd)
+                {
+                    return Math.Max(0f, MathHelper.Clamp(c.StartX, runStartX, runEndX));
+                }
+            }
+
+            for (int i = run.ClusterOffset; i < rtlEnd; i++)
+            {
+                if (_clusters[i].LogicalStart < clamped)
+                {
+                    return Math.Max(0f, MathHelper.Clamp(_clusters[i].StartX, runStartX, runEndX));
+                }
+            }
+
+            return Math.Max(0f, runStartX);
+        }
+
+        private int FindVisualRunForCaret(CaretVisualRun[] runs, int[] logicalOrder, int clamped)
+        {
+            if (clamped < _textLength)
+            {
+                int lo = 0;
+                int hi = logicalOrder.Length - 1;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    CaretVisualRun run = runs[logicalOrder[mid]];
+                    if (clamped >= run.LogicalStart && clamped < run.LogicalEnd)
+                    {
+                        return logicalOrder[mid];
+                    }
+
+                    if (clamped < run.LogicalStart)
+                    {
+                        hi = mid - 1;
+                    }
+                    else
+                    {
+                        lo = mid + 1;
+                    }
+                }
+            }
+
+            // Logical end of line (or gap fallback): prefer the run whose LogicalEnd matches clamped,
+            // otherwise the logically last run (matching FindBiDiRunForCaret).
+            int lastLogicalRunIndex = logicalOrder[logicalOrder.Length - 1];
+            if (runs[lastLogicalRunIndex].LogicalEnd == clamped)
+            {
+                return lastLogicalRunIndex;
+            }
+
+            for (int i = 0; i < runs.Length; i++)
+            {
+                if (runs[i].LogicalEnd == clamped)
+                {
+                    return i;
+                }
+            }
+
+            return lastLogicalRunIndex;
+        }
+
+        private int HitTestCaretIndexLtr(string text, float localX)
+        {
+            if (localX <= 0f || _clusters.Length == 0)
+            {
+                return 0;
+            }
+
+            if (float.IsPositiveInfinity(localX))
+            {
+                return _textLength;
+            }
+
+            if (_isVisualXMonotonic)
+            {
+                int lo = 0;
+                int hi = _clusters.Length - 1;
+                int match = -1;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (localX < _clusters[mid].EndX)
+                    {
+                        match = mid;
+                        hi = mid - 1;
+                    }
+                    else
+                    {
+                        lo = mid + 1;
+                    }
+                }
+
+                if (match < 0)
+                {
+                    return _textLength;
+                }
+
+                return EvaluateClusterHit(text, _clusters[match], localX);
+            }
+
+            // Linear scan for extreme negative letter spacing where visual X can step backward.
+            for (int i = 0; i < _clusters.Length; i++)
+            {
+                CaretCluster c = _clusters[i];
+                float hitSpan = Math.Max(0f, Math.Min(c.AdvanceWidth, c.CellWidth));
+                if (localX < c.StartX + (hitSpan * 0.5f))
+                {
+                    return AlignToCodePointBoundary(text, c.LogicalStart);
+                }
+
+                if (localX < c.EndX)
+                {
+                    return EvaluateClusterHit(text, c, localX);
+                }
+            }
+
+            return _textLength;
+        }
+
+        private int HitTestCaretIndexBiDi(string text, float localX)
+        {
+            CaretVisualRun[] runs = _visualRuns!;
+            if (runs.Length == 0)
+            {
+                return 0;
+            }
+
+            if (localX <= 0f)
+            {
+                return AlignToCodePointBoundary(text, runs[0].LeftEdgeLogicalIndex);
+            }
+
+            if (float.IsPositiveInfinity(localX))
+            {
+                return AlignToCodePointBoundary(text, runs[runs.Length - 1].RightEdgeLogicalIndex);
+            }
+
+            if (_isVisualXMonotonic)
+            {
+                int lo = 0;
+                int hi = runs.Length - 1;
+                int match = runs.Length - 1;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (localX < runs[mid].NextVisualStartX)
+                    {
+                        match = mid;
+                        hi = mid - 1;
+                    }
+                    else
+                    {
+                        lo = mid + 1;
+                    }
+                }
+
+                // Check if localX sits within GeometryEpsilon of the previous run's exact boundary
+                // when that run prefers current at exact boundary.
+                if (match > 0)
+                {
+                    CaretVisualRun prev = runs[match - 1];
+                    float prevRelX = localX - prev.VisualStartX;
+                    if (Math.Abs(prevRelX - prev.EffectiveSpan) <= GeometryEpsilon &&
+                        prev.PreferCurrentAtExactBoundary)
+                    {
+                        return AlignToCodePointBoundary(text, prev.RightEdgeLogicalIndex);
+                    }
+                }
+
+                return HitTestBiDiRun(text, runs, match, localX);
+            }
+
+            // Linear fallback for extreme negative inter-run tracking.
+            for (int i = 0; i < runs.Length; i++)
+            {
+                CaretVisualRun run = runs[i];
+                float relX = localX - run.VisualStartX;
+                if (relX <= 0f)
+                {
+                    return AlignToCodePointBoundary(text, run.LeftEdgeLogicalIndex);
+                }
+
+                if (relX < run.EffectiveSpan - GeometryEpsilon)
+                {
+                    return HitTestClustersInRun(text, run, localX);
+                }
+
+                if (Math.Abs(relX - run.EffectiveSpan) <= GeometryEpsilon && run.PreferCurrentAtExactBoundary)
+                {
+                    return AlignToCodePointBoundary(text, run.RightEdgeLogicalIndex);
+                }
+
+                if (run.HasFollowingVisualRun &&
+                    run.InterRunSpacing > 0f &&
+                    localX < run.VisualStartX + run.RunWidth + (run.InterRunSpacing * 0.5f))
+                {
+                    return AlignToCodePointBoundary(text, run.RightEdgeLogicalIndex);
+                }
+            }
+
+            return AlignToCodePointBoundary(text, runs[runs.Length - 1].RightEdgeLogicalIndex);
+        }
+
+        private int HitTestBiDiRun(string text, CaretVisualRun[] runs, int runIndex, float localX)
+        {
+            CaretVisualRun run = runs[runIndex];
+            float relX = localX - run.VisualStartX;
+            if (relX <= 0f)
+            {
+                return AlignToCodePointBoundary(text, run.LeftEdgeLogicalIndex);
+            }
+
+            if (relX < run.EffectiveSpan - GeometryEpsilon)
+            {
+                return HitTestClustersInRun(text, run, localX);
+            }
+
+            if (Math.Abs(relX - run.EffectiveSpan) <= GeometryEpsilon && run.PreferCurrentAtExactBoundary)
+            {
+                return AlignToCodePointBoundary(text, run.RightEdgeLogicalIndex);
+            }
+
+            if (run.HasFollowingVisualRun &&
+                run.InterRunSpacing > 0f &&
+                localX < run.VisualStartX + run.RunWidth + (run.InterRunSpacing * 0.5f))
+            {
+                return AlignToCodePointBoundary(text, run.RightEdgeLogicalIndex);
+            }
+
+            if (runIndex + 1 < runs.Length)
+            {
+                return AlignToCodePointBoundary(text, runs[runIndex + 1].LeftEdgeLogicalIndex);
+            }
+
+            return AlignToCodePointBoundary(text, run.RightEdgeLogicalIndex);
+        }
+
+        private int HitTestClustersInRun(string text, CaretVisualRun run, float localX)
+        {
+            if (run.ClusterCount <= 0)
+            {
+                return AlignToCodePointBoundary(text, run.LeftEdgeLogicalIndex);
+            }
+
+            int startOffset = run.ClusterOffset;
+            int lastOffset = startOffset + run.ClusterCount - 1;
+
+            if (run.IsVisualXMonotonic)
+            {
+                int lo = startOffset;
+                int hi = lastOffset;
+                int match = lastOffset;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (localX < _clusters[mid].EndX)
+                    {
+                        match = mid;
+                        hi = mid - 1;
+                    }
+                    else
+                    {
+                        lo = mid + 1;
+                    }
+                }
+
+                return EvaluateClusterHit(text, _clusters[match], localX);
+            }
+
+            for (int i = startOffset; i <= lastOffset; i++)
+            {
+                CaretCluster c = _clusters[i];
+                if (localX < c.EndX || i == lastOffset)
+                {
+                    return EvaluateClusterHit(text, c, localX);
+                }
+            }
+
+            return AlignToCodePointBoundary(text, run.RightEdgeLogicalIndex);
+        }
+
+        private static float EvaluateLtrClusterCaretX(CaretCluster c, int clamped)
+        {
+            if (clamped <= c.LogicalStart)
+            {
+                return Math.Max(0f, c.StartX);
+            }
+
+            float hitSpan = Math.Max(0f, Math.Min(c.AdvanceWidth, c.CellWidth));
+            if (c.SubdivideAscii && c.LogicalEnd - c.LogicalStart > 1)
+            {
+                float fraction = (float)(clamped - c.LogicalStart) / (c.LogicalEnd - c.LogicalStart);
+                return Math.Max(0f, c.StartX + (hitSpan * fraction));
+            }
+
+            return Math.Max(0f, c.StartX + hitSpan);
+        }
+
+        private static int EvaluateClusterHit(string text, CaretCluster c, float localX)
+        {
+            float hitSpan = Math.Max(0f, Math.Min(c.AdvanceWidth, c.CellWidth));
+
+            if (c.SubdivideAscii && !c.IsRtl && c.LogicalEnd - c.LogicalStart > 1)
+            {
+                int charCount = c.LogicalEnd - c.LogicalStart;
+                float fraction = hitSpan > GeometryEpsilon
+                    ? MathHelper.Clamp((localX - c.StartX) / hitSpan, 0f, 1f)
+                    : 0f;
+                int subOffset = (int)Math.Round(fraction * charCount, MidpointRounding.AwayFromZero);
+                return c.LogicalStart + MathHelper.Clamp(subOffset, 0, charCount);
+            }
+
+            bool isLeftHalf = localX < c.StartX + (hitSpan * 0.5f);
+            int offset = c.IsRtl
+                ? (isLeftHalf ? c.LogicalEnd : c.LogicalStart)
+                : (isLeftHalf ? c.LogicalStart : c.LogicalEnd);
+            return AlignToCodePointBoundary(text, offset);
         }
     }
 
@@ -3071,6 +5741,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             MacTextTrimming trimming,
             bool wordWrap,
             MacTextRenderingMode renderingMode,
+            int fontRegistryRevision,
             int maxWidthHundredths)
         {
             Text = text;
@@ -3085,6 +5756,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             Trimming = trimming;
             WordWrap = wordWrap;
             RenderingMode = renderingMode;
+            FontRegistryRevision = fontRegistryRevision;
             MaxWidthHundredths = maxWidthHundredths;
         }
 
@@ -3100,6 +5772,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public MacTextTrimming Trimming { get; }
         public bool WordWrap { get; }
         public MacTextRenderingMode RenderingMode { get; }
+        public int FontRegistryRevision { get; }
         public int MaxWidthHundredths { get; }
 
         public bool Equals(MeasureCacheKey other) =>
@@ -3112,6 +5785,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             Trimming == other.Trimming &&
             WordWrap == other.WordWrap &&
             RenderingMode == other.RenderingMode &&
+            FontRegistryRevision == other.FontRegistryRevision &&
             MaxWidthHundredths == other.MaxWidthHundredths &&
             string.Equals(Text, other.Text, StringComparison.Ordinal) &&
             string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase) &&
@@ -3136,6 +5810,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 hash = (hash * 31) + (int)Trimming;
                 hash = (hash * 31) + (WordWrap ? 1 : 0);
                 hash = (hash * 31) + (int)RenderingMode;
+                hash = (hash * 31) + FontRegistryRevision;
                 hash = (hash * 31) + MaxWidthHundredths;
                 return hash;
             }
@@ -3154,9 +5829,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public MacSize Size { get; }
     }
 
-    private readonly struct LayoutCacheKey : IEquatable<LayoutCacheKey>
+    private readonly struct LayoutBaseKey : IEquatable<LayoutBaseKey>
     {
-        public LayoutCacheKey(
+        public LayoutBaseKey(
             string text,
             IntPtr typefaceHandle,
             string fontFamily,
@@ -3166,9 +5841,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             string openTypeFeatures,
             int fontSizeHundredths,
             int letterSpacingHundredths,
-            bool shouldWrap,
             MacTextRenderingMode renderingMode,
-            int maxWidthHundredths)
+            int fontRegistryRevision)
         {
             Text = text;
             TypefaceHandle = typefaceHandle;
@@ -3179,9 +5853,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             OpenTypeFeatures = openTypeFeatures;
             FontSizeHundredths = fontSizeHundredths;
             LetterSpacingHundredths = letterSpacingHundredths;
-            ShouldWrap = shouldWrap;
             RenderingMode = renderingMode;
-            MaxWidthHundredths = maxWidthHundredths;
+            FontRegistryRevision = fontRegistryRevision;
         }
 
         public string Text { get; }
@@ -3193,25 +5866,23 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         public string OpenTypeFeatures { get; }
         public int FontSizeHundredths { get; }
         public int LetterSpacingHundredths { get; }
-        public bool ShouldWrap { get; }
         public MacTextRenderingMode RenderingMode { get; }
-        public int MaxWidthHundredths { get; }
+        public int FontRegistryRevision { get; }
 
-        public bool Equals(LayoutCacheKey other) =>
+        public bool Equals(LayoutBaseKey other) =>
             TypefaceHandle == other.TypefaceHandle &&
             Weight == other.Weight &&
             Slant == other.Slant &&
             FlowDirection == other.FlowDirection &&
             FontSizeHundredths == other.FontSizeHundredths &&
             LetterSpacingHundredths == other.LetterSpacingHundredths &&
-            ShouldWrap == other.ShouldWrap &&
             RenderingMode == other.RenderingMode &&
-            MaxWidthHundredths == other.MaxWidthHundredths &&
+            FontRegistryRevision == other.FontRegistryRevision &&
             string.Equals(Text, other.Text, StringComparison.Ordinal) &&
             string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(OpenTypeFeatures, other.OpenTypeFeatures, StringComparison.Ordinal);
 
-        public override bool Equals(object? obj) => obj is LayoutCacheKey other && Equals(other);
+        public override bool Equals(object? obj) => obj is LayoutBaseKey other && Equals(other);
 
         public override int GetHashCode()
         {
@@ -3227,12 +5898,196 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
                 hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(OpenTypeFeatures);
                 hash = (hash * 31) + FontSizeHundredths;
                 hash = (hash * 31) + LetterSpacingHundredths;
-                hash = (hash * 31) + (ShouldWrap ? 1 : 0);
                 hash = (hash * 31) + (int)RenderingMode;
-                hash = (hash * 31) + MaxWidthHundredths;
+                hash = (hash * 31) + FontRegistryRevision;
                 return hash;
             }
         }
+    }
+
+    private readonly struct SingleLineWidthCacheKey : IEquatable<SingleLineWidthCacheKey>
+    {
+        public SingleLineWidthCacheKey(
+            string text,
+            IntPtr typefaceHandle,
+            string fontFamily,
+            MacFontWeight weight,
+            MacFontSlant slant,
+            MacFlowDirection flowDirection,
+            string openTypeFeatures,
+            int fontSizeHundredths,
+            int scaleXHundredths,
+            int letterSpacingHundredths,
+            MacTextRenderingMode renderingMode,
+            int fontRegistryRevision)
+        {
+            Text = text;
+            TypefaceHandle = typefaceHandle;
+            FontFamily = fontFamily;
+            Weight = weight;
+            Slant = slant;
+            FlowDirection = flowDirection;
+            OpenTypeFeatures = openTypeFeatures;
+            FontSizeHundredths = fontSizeHundredths;
+            ScaleXHundredths = scaleXHundredths;
+            LetterSpacingHundredths = letterSpacingHundredths;
+            RenderingMode = renderingMode;
+            FontRegistryRevision = fontRegistryRevision;
+        }
+
+        public string Text { get; }
+        public IntPtr TypefaceHandle { get; }
+        public string FontFamily { get; }
+        public MacFontWeight Weight { get; }
+        public MacFontSlant Slant { get; }
+        public MacFlowDirection FlowDirection { get; }
+        public string OpenTypeFeatures { get; }
+        public int FontSizeHundredths { get; }
+        public int ScaleXHundredths { get; }
+        public int LetterSpacingHundredths { get; }
+        public MacTextRenderingMode RenderingMode { get; }
+        public int FontRegistryRevision { get; }
+
+        public bool Equals(SingleLineWidthCacheKey other) =>
+            TypefaceHandle == other.TypefaceHandle &&
+            Weight == other.Weight &&
+            Slant == other.Slant &&
+            FlowDirection == other.FlowDirection &&
+            FontSizeHundredths == other.FontSizeHundredths &&
+            ScaleXHundredths == other.ScaleXHundredths &&
+            LetterSpacingHundredths == other.LetterSpacingHundredths &&
+            RenderingMode == other.RenderingMode &&
+            FontRegistryRevision == other.FontRegistryRevision &&
+            string.Equals(Text, other.Text, StringComparison.Ordinal) &&
+            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(OpenTypeFeatures, other.OpenTypeFeatures, StringComparison.Ordinal);
+
+        public override bool Equals(object? obj) => obj is SingleLineWidthCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Text);
+                hash = (hash * 31) + TypefaceHandle.GetHashCode();
+                hash = (hash * 31) + StringComparer.OrdinalIgnoreCase.GetHashCode(FontFamily);
+                hash = (hash * 31) + (int)Weight;
+                hash = (hash * 31) + (int)Slant;
+                hash = (hash * 31) + (int)FlowDirection;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(OpenTypeFeatures);
+                hash = (hash * 31) + FontSizeHundredths;
+                hash = (hash * 31) + ScaleXHundredths;
+                hash = (hash * 31) + LetterSpacingHundredths;
+                hash = (hash * 31) + (int)RenderingMode;
+                hash = (hash * 31) + FontRegistryRevision;
+                return hash;
+            }
+        }
+    }
+
+    private readonly struct SingleLineWidthCacheEntry
+    {
+        public SingleLineWidthCacheEntry(SingleLineWidthCacheKey key, SKTypeface typeface, float width)
+        {
+            Key = key;
+            Typeface = typeface;
+            Width = width;
+        }
+
+        public SingleLineWidthCacheKey Key { get; }
+        public SKTypeface Typeface { get; }
+        public float Width { get; }
+    }
+
+    private readonly struct CaretGeometryCacheKey : IEquatable<CaretGeometryCacheKey>
+    {
+        public CaretGeometryCacheKey(
+            string text,
+            IntPtr typefaceHandle,
+            string fontFamily,
+            MacFontWeight weight,
+            MacFontSlant slant,
+            MacFlowDirection flowDirection,
+            string openTypeFeatures,
+            int fontSizeHundredths,
+            int letterSpacingHundredths,
+            MacTextRenderingMode renderingMode,
+            int fontRegistryRevision)
+        {
+            Text = text;
+            TypefaceHandle = typefaceHandle;
+            FontFamily = fontFamily;
+            Weight = weight;
+            Slant = slant;
+            FlowDirection = flowDirection;
+            OpenTypeFeatures = openTypeFeatures;
+            FontSizeHundredths = fontSizeHundredths;
+            LetterSpacingHundredths = letterSpacingHundredths;
+            RenderingMode = renderingMode;
+            FontRegistryRevision = fontRegistryRevision;
+        }
+
+        public string Text { get; }
+        public IntPtr TypefaceHandle { get; }
+        public string FontFamily { get; }
+        public MacFontWeight Weight { get; }
+        public MacFontSlant Slant { get; }
+        public MacFlowDirection FlowDirection { get; }
+        public string OpenTypeFeatures { get; }
+        public int FontSizeHundredths { get; }
+        public int LetterSpacingHundredths { get; }
+        public MacTextRenderingMode RenderingMode { get; }
+        public int FontRegistryRevision { get; }
+
+        public bool Equals(CaretGeometryCacheKey other) =>
+            TypefaceHandle == other.TypefaceHandle &&
+            Weight == other.Weight &&
+            Slant == other.Slant &&
+            FlowDirection == other.FlowDirection &&
+            FontSizeHundredths == other.FontSizeHundredths &&
+            LetterSpacingHundredths == other.LetterSpacingHundredths &&
+            RenderingMode == other.RenderingMode &&
+            FontRegistryRevision == other.FontRegistryRevision &&
+            string.Equals(Text, other.Text, StringComparison.Ordinal) &&
+            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(OpenTypeFeatures, other.OpenTypeFeatures, StringComparison.Ordinal);
+
+        public override bool Equals(object? obj) => obj is CaretGeometryCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Text);
+                hash = (hash * 31) + TypefaceHandle.GetHashCode();
+                hash = (hash * 31) + StringComparer.OrdinalIgnoreCase.GetHashCode(FontFamily);
+                hash = (hash * 31) + (int)Weight;
+                hash = (hash * 31) + (int)Slant;
+                hash = (hash * 31) + (int)FlowDirection;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(OpenTypeFeatures);
+                hash = (hash * 31) + FontSizeHundredths;
+                hash = (hash * 31) + LetterSpacingHundredths;
+                hash = (hash * 31) + (int)RenderingMode;
+                hash = (hash * 31) + FontRegistryRevision;
+                return hash;
+            }
+        }
+    }
+
+    private readonly struct CaretGeometryCacheEntry
+    {
+        public CaretGeometryCacheEntry(CaretGeometryCacheKey key, SKTypeface typeface, LineCaretGeometry geometry)
+        {
+            Key = key;
+            Typeface = typeface;
+            Geometry = geometry;
+        }
+
+        public CaretGeometryCacheKey Key { get; }
+        public SKTypeface Typeface { get; }
+        public LineCaretGeometry Geometry { get; }
     }
 
     private readonly struct ScopedFont : IDisposable
@@ -3271,16 +6126,45 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
 
     private readonly struct LayoutCacheEntry
     {
-        public LayoutCacheEntry(LayoutCacheKey key, SKTypeface typeface, string[] lines)
+        public LayoutCacheEntry(
+            LayoutBaseKey baseKey,
+            int requestedMaxWidthQ,
+            SKTypeface typeface,
+            string[] lines,
+            float validMinWidth,
+            float validMaxWidth,
+            float maxLineWidth,
+            int charCost)
         {
-            Key = key;
+            BaseKey = baseKey;
+            RequestedMaxWidthQ = requestedMaxWidthQ;
             Typeface = typeface;
             Lines = lines;
+            ValidMinWidth = validMinWidth;
+            ValidMaxWidth = validMaxWidth;
+            MaxLineWidth = maxLineWidth;
+            CharCost = charCost;
         }
 
-        public LayoutCacheKey Key { get; }
+        public LayoutBaseKey BaseKey { get; }
+        public int RequestedMaxWidthQ { get; }
         public SKTypeface Typeface { get; }
         public string[] Lines { get; }
+        public float ValidMinWidth { get; }
+        public float ValidMaxWidth { get; }
+        public float MaxLineWidth { get; }
+        public int CharCost { get; }
+
+        public LayoutCacheEntry WithMeasuredUnwrappedWidth(float measuredMaxLineWidth) =>
+            new(
+                BaseKey,
+                RequestedMaxWidthQ,
+                Typeface,
+                Lines,
+                validMinWidth: measuredMaxLineWidth,
+                validMaxWidth: ValidMaxWidth,
+                maxLineWidth: measuredMaxLineWidth,
+                CharCost);
     }
 
     internal readonly struct TextRun

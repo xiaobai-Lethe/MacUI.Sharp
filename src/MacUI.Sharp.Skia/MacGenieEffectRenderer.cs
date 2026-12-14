@@ -1,3 +1,4 @@
+using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Primitives;
@@ -11,19 +12,24 @@ namespace MacUI.Sharp.Skia;
 /// </summary>
 /// <remarks>
 /// Designed for 60-120 fps transparent overlay presentation on both Win32 (<c>WS_EX_LAYERED</c> +
-/// <c>UpdateLayeredWindow</c>) and Linux X11 (32-bit ARGB overlay windows) using caller-owned
-/// reusable premultiplied BGRA32 bitmaps.
+/// <c>UpdateLayeredWindow</c>) and Linux X11/Wayland (32-bit ARGB overlay windows) using caller-owned
+/// reusable premultiplied BGRA32 bitmaps. Managed mesh arrays are pooled lock-free across frames with
+/// zero retained native Skia handles between static calls; callers driving a multi-frame animation loop
+/// can optionally use <see cref="MacGenieRenderSession"/> to reuse native <see cref="SKPaint"/> and
+/// <see cref="SKPath"/> objects deterministically across frames.
 /// </remarks>
 public static class MacGenieEffectRenderer
 {
     private const int MaxMeshDimension = 254;
+    private const int MeshPoolSize = 4;
+
     // Fast SIMD bilinear sampling (avoids expensive per-frame CPU mipmap generation during 60-144 fps animation).
     private static readonly SKSamplingOptions FastSmoothSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
 
-    [ThreadStatic]
-    private static GenieScratchBuffers? s_scratch;
+    // Bounded lock-free pool of managed-only mesh scratch arrays (zero native Skia handles, GC-safe).
+    private static readonly GenieMeshBuffers?[] s_meshPool = new GenieMeshBuffers?[MeshPoolSize];
 
-    private sealed class GenieScratchBuffers
+    internal sealed class GenieMeshBuffers
     {
         private int _cols;
         private int _rows;
@@ -31,30 +37,33 @@ public static class MacGenieEffectRenderer
         private float _texHeight = -1f;
         private bool _texCoordsValid;
 
-        public SKPoint[] Positions = Array.Empty<SKPoint>();
-        public SKPoint[] TexCoords = Array.Empty<SKPoint>();
-        public ushort[] Indices = Array.Empty<ushort>();
-
-        public readonly SKPath SilhouettePath = new();
-        public readonly SKPaint MeshPaint = new()
-        {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
-        public readonly SKPaint ShadowPaint = new()
-        {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
+        public int Cols => _cols;
+        public int Rows => _rows;
+        public SKPoint[] Positions { get; private set; } = Array.Empty<SKPoint>();
+        public SKPoint[] TexCoords { get; private set; } = Array.Empty<SKPoint>();
+        public ushort[] Indices { get; private set; } = Array.Empty<ushort>();
 
         public void EnsureBuffers(int cols, int rows, float texWidth, float texHeight)
         {
             if (_cols != cols || _rows != rows)
             {
                 int vertexCount = (cols + 1) * (rows + 1);
-                Positions = new SKPoint[vertexCount];
-                TexCoords = new SKPoint[vertexCount];
-                Indices = BuildGridIndices(cols, rows);
+                int indexCount = cols * rows * 6;
+
+                if (Positions.Length != vertexCount || TexCoords.Length != vertexCount)
+                {
+                    SKPoint[] positions = new SKPoint[vertexCount];
+                    SKPoint[] texCoords = new SKPoint[vertexCount];
+                    Positions = positions;
+                    TexCoords = texCoords;
+                }
+
+                if (Indices.Length != indexCount)
+                {
+                    Indices = new ushort[indexCount];
+                }
+
+                FillGridIndices(cols, rows, Indices);
                 _cols = cols;
                 _rows = rows;
                 _texCoordsValid = false;
@@ -81,6 +90,33 @@ public static class MacGenieEffectRenderer
                 _texCoordsValid = true;
             }
         }
+
+        public void Clear()
+        {
+            _cols = 0;
+            _rows = 0;
+            _texWidth = -1f;
+            _texHeight = -1f;
+            _texCoordsValid = false;
+            Positions = Array.Empty<SKPoint>();
+            TexCoords = Array.Empty<SKPoint>();
+            Indices = Array.Empty<ushort>();
+        }
+    }
+
+    /// <summary>
+    /// Releases all pooled managed mesh scratch buffers retained by <see cref="MacGenieEffectRenderer"/>
+    /// (and <see cref="MacWindowMaximizeRenderer"/>) so their arrays can be reclaimed immediately by the
+    /// garbage collector. Safe to invoke concurrently from any thread; in-flight renders are unaffected.
+    /// </summary>
+    public static void ReleaseCachedResources()
+    {
+        for (int i = 0; i < MeshPoolSize; i++)
+        {
+            Interlocked.Exchange(ref s_meshPool[i], null);
+        }
+
+        MacWindowMaximizeRenderer.ReleaseCachedResources();
     }
 
     /// <summary>
@@ -96,6 +132,35 @@ public static class MacGenieEffectRenderer
         int cols = 24,
         int rows = 32,
         bool drawShadow = true)
+    {
+        RenderFrameToCanvasCore(
+            canvas,
+            snapshot,
+            geometry,
+            effect,
+            progress,
+            cols,
+            rows,
+            drawShadow,
+            sessionBuffers: null,
+            reusableSilhouettePath: null,
+            reusableMeshPaint: null,
+            reusableShadowPaint: null);
+    }
+
+    internal static void RenderFrameToCanvasCore(
+        SKCanvas canvas,
+        SKImage snapshot,
+        MacGenieGeometry geometry,
+        MacWindowMinimizeEffect effect,
+        float progress,
+        int cols,
+        int rows,
+        bool drawShadow,
+        GenieMeshBuffers? sessionBuffers,
+        SKPath? reusableSilhouettePath,
+        SKPaint? reusableMeshPaint,
+        SKPaint? reusableShadowPaint)
     {
         if (canvas is null)
         {
@@ -136,60 +201,147 @@ public static class MacGenieEffectRenderer
             ? MathHelper.Clamp(rows, 1, MaxMeshDimension)
             : 1;
 
-        GenieScratchBuffers scratch = s_scratch ??= new GenieScratchBuffers();
-        scratch.EnsureBuffers(effectiveCols, effectiveRows, snapshot.Width, snapshot.Height);
-
-        SKPoint[] skPositions = scratch.Positions;
-        SKPoint[] skTexCoords = scratch.TexCoords;
-        ushort[] indices = scratch.Indices;
-
-        if (skPositions.Length == 0 || indices.Length == 0)
-        {
-            return;
-        }
-
-        FillPositions(geometry, effect, p, effectiveCols, effectiveRows, skPositions);
-
-        if (drawShadow)
-        {
-            DrawWarpedDropShadow(canvas, scratch, skPositions, effectiveCols, effectiveRows, p, opacity);
-        }
-
-        using SKShader? imageShader = SKShader.CreateImage(
-            snapshot,
-            SKShaderTileMode.Clamp,
-            SKShaderTileMode.Clamp,
-            FastSmoothSampling);
-
-        if (imageShader is null)
-        {
-            return;
-        }
-
-        using SKVertices? vertices = SKVertices.CreateCopy(
-            SKVertexMode.Triangles,
-            skPositions,
-            skTexCoords,
-            colors: null,
-            indices);
-
-        if (vertices is null)
-        {
-            return;
-        }
-
-        SKPaint paint = scratch.MeshPaint;
-        paint.Color = new SKColor(255, 255, 255, alphaByte);
-        paint.Shader = imageShader;
+        GenieMeshBuffers? rentedBuffers = sessionBuffers is null
+            ? RentMeshBuffers(effectiveCols, effectiveRows)
+            : null;
+        GenieMeshBuffers buffers = sessionBuffers ?? rentedBuffers!;
         try
         {
-            canvas.DrawVertices(vertices, SKBlendMode.Modulate, paint);
+            buffers.EnsureBuffers(effectiveCols, effectiveRows, snapshot.Width, snapshot.Height);
+
+            SKPoint[] skPositions = buffers.Positions;
+            SKPoint[] skTexCoords = buffers.TexCoords;
+            ushort[] indices = buffers.Indices;
+
+            if (skPositions.Length == 0 || indices.Length == 0)
+            {
+                return;
+            }
+
+            FillPositions(geometry, effect, p, effectiveCols, effectiveRows, skPositions);
+
+            if (drawShadow)
+            {
+                DrawWarpedDropShadow(
+                    canvas,
+                    skPositions,
+                    effectiveCols,
+                    effectiveRows,
+                    p,
+                    opacity,
+                    reusableSilhouettePath,
+                    reusableShadowPaint);
+            }
+
+            using SKShader? imageShader = SKShader.CreateImage(
+                snapshot,
+                SKShaderTileMode.Clamp,
+                SKShaderTileMode.Clamp,
+                FastSmoothSampling);
+
+            if (imageShader is null)
+            {
+                return;
+            }
+
+            using SKVertices? vertices = SKVertices.CreateCopy(
+                SKVertexMode.Triangles,
+                skPositions,
+                skTexCoords,
+                colors: null,
+                indices);
+
+            if (vertices is null)
+            {
+                return;
+            }
+
+            if (reusableMeshPaint is not null)
+            {
+                reusableMeshPaint.Color = new SKColor(255, 255, 255, alphaByte);
+                reusableMeshPaint.Shader = imageShader;
+                try
+                {
+                    canvas.DrawVertices(vertices, SKBlendMode.Modulate, reusableMeshPaint);
+                }
+                finally
+                {
+                    // Clear shader immediately so session paint never pins snapshot SKImage memory.
+                    reusableMeshPaint.Shader = null;
+                }
+            }
+            else
+            {
+                using var meshPaint = new SKPaint
+                {
+                    IsAntialias = true,
+                    Style = SKPaintStyle.Fill,
+                    Color = new SKColor(255, 255, 255, alphaByte),
+                    Shader = imageShader
+                };
+                canvas.DrawVertices(vertices, SKBlendMode.Modulate, meshPaint);
+            }
         }
         finally
         {
-            // Clear shader immediately so thread-local scratch paint never pins snapshot SKImage memory.
-            paint.Shader = null;
+            if (rentedBuffers is not null)
+            {
+                ReturnMeshBuffers(rentedBuffers);
+            }
         }
+    }
+
+    private static GenieMeshBuffers RentMeshBuffers(int cols, int rows)
+    {
+        // Pass 1: prefer a pooled buffer whose (Cols, Rows) already matches so indices & arrays are reused verbatim.
+        for (int i = 0; i < MeshPoolSize; i++)
+        {
+            GenieMeshBuffers? candidate = Volatile.Read(ref s_meshPool[i]);
+            if (candidate is not null && candidate.Cols == cols && candidate.Rows == rows)
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(ref s_meshPool[i], null, candidate), candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        // Pass 2: if any slot is empty, allocate a dedicated buffer for this resolution so common resolutions
+        // (e.g. Genie 24x32 and Scale 1x1) stay warm side by side without thrashing.
+        for (int i = 0; i < MeshPoolSize; i++)
+        {
+            if (Volatile.Read(ref s_meshPool[i]) is null)
+            {
+                return new GenieMeshBuffers();
+            }
+        }
+
+        // Pass 3: all slots hold other resolutions; recycle the first available slot to keep memory bounded.
+        for (int i = 0; i < MeshPoolSize; i++)
+        {
+            GenieMeshBuffers? recycled = Interlocked.Exchange(ref s_meshPool[i], null);
+            if (recycled is not null)
+            {
+                return recycled;
+            }
+        }
+
+        return new GenieMeshBuffers();
+    }
+
+    private static void ReturnMeshBuffers(GenieMeshBuffers buffers)
+    {
+        for (int i = 0; i < MeshPoolSize; i++)
+        {
+            if (Interlocked.CompareExchange(ref s_meshPool[i], buffers, null) is null)
+            {
+                return;
+            }
+        }
+
+        // Pool is full; rotate slot 0 so the most recently used resolution remains warm while older
+        // managed arrays are released cleanly to the GC.
+        Interlocked.Exchange(ref s_meshPool[0], buffers);
     }
 
     /// <summary>
@@ -313,12 +465,13 @@ public static class MacGenieEffectRenderer
 
     private static void DrawWarpedDropShadow(
         SKCanvas canvas,
-        GenieScratchBuffers scratch,
         SKPoint[] positions,
         int cols,
         int rows,
         float progress,
-        float opacity)
+        float opacity,
+        SKPath? reusableSilhouettePath,
+        SKPaint? reusableShadowPaint)
     {
         float p = Clamp01(progress);
         float shadowFade = MathHelper.Lerp(1f, 0.35f, p);
@@ -330,30 +483,61 @@ public static class MacGenieEffectRenderer
             return;
         }
 
-        // Fast zero-blur 2-layer soft silhouette shadow (eliminates ~15 ms/frame CPU Gaussian MaskFilter stall).
-        SKPath silhouette = scratch.SilhouettePath;
-        FillSilhouettePath(silhouette, positions, cols, rows);
-        SKPaint shadowPaint = scratch.ShadowPaint;
-
         byte outerAlpha = (byte)MathHelper.Clamp((int)Math.Round(alphaBase * 0.42f), 0, 255);
         byte innerAlpha = (byte)MathHelper.Clamp((int)Math.Round(alphaBase * 0.68f), 0, 255);
-
-        if (outerAlpha > 0)
+        if (outerAlpha == 0 && innerAlpha == 0)
         {
-            shadowPaint.Color = new SKColor(0, 0, 0, outerAlpha);
-            canvas.Save();
-            canvas.Translate(0f, shadowOffsetY * 1.9f);
-            canvas.DrawPath(silhouette, shadowPaint);
-            canvas.Restore();
+            return;
         }
 
-        if (innerAlpha > 0)
+        // Fast zero-blur 2-layer soft silhouette shadow (eliminates ~15 ms/frame CPU Gaussian MaskFilter stall).
+        SKPath? ownedSilhouette = null;
+        SKPaint? ownedShadowPaint = null;
+        try
         {
-            shadowPaint.Color = new SKColor(0, 0, 0, innerAlpha);
-            canvas.Save();
-            canvas.Translate(0f, shadowOffsetY);
-            canvas.DrawPath(silhouette, shadowPaint);
-            canvas.Restore();
+            SKPath silhouette = reusableSilhouettePath ?? (ownedSilhouette = new SKPath());
+            SKPaint shadowPaint = reusableShadowPaint ?? (ownedShadowPaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Fill
+            });
+
+            FillSilhouettePath(silhouette, positions, cols, rows);
+
+            if (outerAlpha > 0)
+            {
+                shadowPaint.Color = new SKColor(0, 0, 0, outerAlpha);
+                canvas.Save();
+                try
+                {
+                    canvas.Translate(0f, shadowOffsetY * 1.9f);
+                    canvas.DrawPath(silhouette, shadowPaint);
+                }
+                finally
+                {
+                    canvas.Restore();
+                }
+            }
+
+            if (innerAlpha > 0)
+            {
+                shadowPaint.Color = new SKColor(0, 0, 0, innerAlpha);
+                canvas.Save();
+                try
+                {
+                    canvas.Translate(0f, shadowOffsetY);
+                    canvas.DrawPath(silhouette, shadowPaint);
+                }
+                finally
+                {
+                    canvas.Restore();
+                }
+            }
+        }
+        finally
+        {
+            ownedShadowPaint?.Dispose();
+            ownedSilhouette?.Dispose();
         }
     }
 
@@ -694,10 +878,9 @@ public static class MacGenieEffectRenderer
         }
     }
 
-    private static ushort[] BuildGridIndices(int cols, int rows)
+    private static void FillGridIndices(int cols, int rows, ushort[] indices)
     {
         int stride = cols + 1;
-        var indices = new ushort[cols * rows * 6];
         int write = 0;
 
         for (int r = 0; r < rows; r++)
@@ -721,8 +904,6 @@ public static class MacGenieEffectRenderer
                 indices[write++] = i01;
             }
         }
-
-        return indices;
     }
 
     private static float Distance(float x, float y, float ax, float ay)
@@ -777,62 +958,298 @@ public static class MacGenieEffectRenderer
 }
 
 /// <summary>
+/// Reusable, deterministically disposable rendering session for multi-frame macOS Genie, Scale,
+/// Suck, FadeSlide, and FlipCollapse window animations.
+/// </summary>
+/// <remarks>
+/// Owns reusable native <see cref="SKPaint"/> and <see cref="SKPath"/> instances alongside
+/// pre-sized managed mesh buffers (<see cref="SKPoint"/> positions/texture coordinates and
+/// <see cref="ushort"/> triangle indices) so a 60-144 fps animation sequence performs zero
+/// per-frame paint, path, or mesh-array allocations and releases every native Skia handle
+/// immediately upon <see cref="Dispose"/>. Instances are intended for sequential single-thread
+/// animation loops and are not safe for concurrent frame rendering on the same instance.
+/// </remarks>
+public sealed class MacGenieRenderSession : IDisposable
+{
+    private readonly MacGenieEffectRenderer.GenieMeshBuffers _buffers = new();
+    private readonly SKPath _silhouettePath;
+    private readonly SKPaint _meshPaint;
+    private readonly SKPaint _shadowPaint;
+    private int _disposed;
+
+    /// <summary>
+    /// Initializes a new <see cref="MacGenieRenderSession"/> with reusable native paint/path
+    /// scratch objects and managed mesh buffers.
+    /// </summary>
+    public MacGenieRenderSession()
+    {
+        SKPath? silhouettePath = null;
+        SKPaint? meshPaint = null;
+        SKPaint? shadowPaint = null;
+        try
+        {
+            silhouettePath = new SKPath();
+            meshPaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Fill
+            };
+            shadowPaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Fill
+            };
+
+            _silhouettePath = silhouettePath;
+            _meshPaint = meshPaint;
+            _shadowPaint = shadowPaint;
+        }
+        catch
+        {
+            shadowPaint?.Dispose();
+            meshPaint?.Dispose();
+            silhouettePath?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether this render session has been disposed.
+    /// </summary>
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    /// <summary>
+    /// Renders a single warped transition frame of <paramref name="snapshot"/> onto <paramref name="canvas"/>
+    /// in local coordinates relative to <see cref="MacGenieGeometry.OverlayBounds"/>, reusing this session's
+    /// native paint/path objects and managed mesh arrays.
+    /// </summary>
+    public void RenderFrameToCanvas(
+        SKCanvas canvas,
+        SKImage snapshot,
+        MacGenieGeometry geometry,
+        MacWindowMinimizeEffect effect,
+        float progress,
+        int cols = 24,
+        int rows = 32,
+        bool drawShadow = true)
+    {
+        ThrowIfDisposed();
+        MacGenieEffectRenderer.RenderFrameToCanvasCore(
+            canvas,
+            snapshot,
+            geometry,
+            effect,
+            progress,
+            cols,
+            rows,
+            drawShadow,
+            _buffers,
+            _silhouettePath,
+            _meshPaint,
+            _shadowPaint);
+    }
+
+    /// <summary>
+    /// Renders a single warped transition frame of a bitmap <paramref name="snapshot"/> onto <paramref name="canvas"/>,
+    /// reusing this session's native paint/path objects and managed mesh arrays.
+    /// </summary>
+    public void RenderFrameToCanvas(
+        SKCanvas canvas,
+        SKBitmap snapshot,
+        MacGenieGeometry geometry,
+        MacWindowMinimizeEffect effect,
+        float progress,
+        int cols = 24,
+        int rows = 32,
+        bool drawShadow = true)
+    {
+        ThrowIfDisposed();
+        if (canvas is null)
+        {
+            throw new ArgumentNullException(nameof(canvas));
+        }
+
+        if (snapshot is null)
+        {
+            throw new ArgumentNullException(nameof(snapshot));
+        }
+
+        if (snapshot.Width <= 0 || snapshot.Height <= 0)
+        {
+            return;
+        }
+
+        using SKImage? snapshotImage = SKImage.FromBitmap(snapshot);
+        if (snapshotImage is null)
+        {
+            return;
+        }
+
+        RenderFrameToCanvas(canvas, snapshotImage, geometry, effect, progress, cols, rows, drawShadow);
+    }
+
+    /// <summary>
+    /// Clears <paramref name="targetPremulBgra"/> to transparent and renders a single warped frame of
+    /// <paramref name="snapshot"/> directly into the caller's reusable BGRA32 premultiplied bitmap buffer.
+    /// </summary>
+    public void RenderFrameToBitmap(
+        SKBitmap targetPremulBgra,
+        SKImage snapshot,
+        MacGenieGeometry geometry,
+        MacWindowMinimizeEffect effect,
+        float progress,
+        int cols = 24,
+        int rows = 32,
+        bool drawShadow = true)
+    {
+        ThrowIfDisposed();
+        if (targetPremulBgra is null)
+        {
+            throw new ArgumentNullException(nameof(targetPremulBgra));
+        }
+
+        if (snapshot is null)
+        {
+            throw new ArgumentNullException(nameof(snapshot));
+        }
+
+        if (targetPremulBgra.Width <= 0 || targetPremulBgra.Height <= 0)
+        {
+            return;
+        }
+
+        using var canvas = new SKCanvas(targetPremulBgra);
+        canvas.Clear(SKColors.Transparent);
+        RenderFrameToCanvas(canvas, snapshot, geometry, effect, progress, cols, rows, drawShadow);
+        canvas.Flush();
+    }
+
+    /// <summary>
+    /// Clears <paramref name="targetPremulBgra"/> to transparent and renders a single warped frame of
+    /// bitmap <paramref name="snapshot"/> directly into the caller's reusable BGRA32 premultiplied buffer.
+    /// </summary>
+    public void RenderFrameToBitmap(
+        SKBitmap targetPremulBgra,
+        SKBitmap snapshot,
+        MacGenieGeometry geometry,
+        MacWindowMinimizeEffect effect,
+        float progress,
+        int cols = 24,
+        int rows = 32,
+        bool drawShadow = true)
+    {
+        ThrowIfDisposed();
+        if (targetPremulBgra is null)
+        {
+            throw new ArgumentNullException(nameof(targetPremulBgra));
+        }
+
+        if (snapshot is null)
+        {
+            throw new ArgumentNullException(nameof(snapshot));
+        }
+
+        if (targetPremulBgra.Width <= 0 || targetPremulBgra.Height <= 0)
+        {
+            return;
+        }
+
+        if (snapshot.Width <= 0 || snapshot.Height <= 0)
+        {
+            using var clearCanvas = new SKCanvas(targetPremulBgra);
+            clearCanvas.Clear(SKColors.Transparent);
+            clearCanvas.Flush();
+            return;
+        }
+
+        using SKImage? snapshotImage = SKImage.FromBitmap(snapshot);
+        if (snapshotImage is null)
+        {
+            return;
+        }
+
+        RenderFrameToBitmap(targetPremulBgra, snapshotImage, geometry, effect, progress, cols, rows, drawShadow);
+    }
+
+    /// <summary>
+    /// Immediately disposes all owned native Skia objects (<see cref="SKPaint"/> and <see cref="SKPath"/>)
+    /// and releases managed mesh scratch arrays. Safe to call multiple times.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _meshPaint.Shader = null;
+        _meshPaint.Dispose();
+        _shadowPaint.Dispose();
+        _silhouettePath.Dispose();
+        _buffers.Clear();
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(MacGenieRenderSession));
+        }
+    }
+}
+
+/// <summary>
 /// High-performance SkiaSharp 3.x dual-snapshot morphing renderer for smooth Apple-style maximize / fullscreen /
-/// restore window transitions across Win32 layered overlays and Linux X11 ARGB overlays.
+/// restore window transitions across Win32 layered overlays and Linux X11/Wayland ARGB overlays.
 /// Optimized for locked 60-144 fps CPU-layered compositing via pre-blurred 1/4-res GlassBlur snapshots,
 /// zero-blur multi-ring elevation shadows, fast SIMD bilinear sampling, and dirty-rect tracking.
 /// </summary>
 public static class MacWindowMaximizeRenderer
 {
     private const float MaxGlassBlurSigma = 14f;
+    private const int SheenColorPoolSize = 4;
     private static readonly SKSamplingOptions FastSmoothSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
     private static readonly float[] SheenGradientStops = { 0f, 0.30f, 0.50f, 0.70f, 1f };
 
-    [ThreadStatic]
-    private static MaximizeScratchBuffers? s_scratch;
+    // Bounded lock-free pool of managed-only 5-stop sheen color arrays (zero native Skia handles).
+    private static readonly SKColor[]?[] s_sheenColorPool = new SKColor[]?[SheenColorPoolSize];
 
-    private sealed class MaximizeScratchBuffers
+    /// <summary>
+    /// Releases all pooled managed scratch buffers retained by <see cref="MacWindowMaximizeRenderer"/>
+    /// so their arrays can be reclaimed immediately by the garbage collector.
+    /// Safe to invoke concurrently from any thread; in-flight renders are unaffected.
+    /// </summary>
+    public static void ReleaseCachedResources()
     {
-        public readonly SKPaint ImagePaint = new()
+        for (int i = 0; i < SheenColorPoolSize; i++)
         {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
+            Interlocked.Exchange(ref s_sheenColorPool[i], null);
+        }
+    }
 
-        public readonly SKPaint LayerPaint = new()
+    private static SKColor[] RentSheenColors()
+    {
+        for (int i = 0; i < SheenColorPoolSize; i++)
         {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill,
-            BlendMode = SKBlendMode.SrcOver
-        };
+            SKColor[]? cached = Interlocked.Exchange(ref s_sheenColorPool[i], null);
+            if (cached is not null)
+            {
+                return cached;
+            }
+        }
 
-        public readonly SKPaint VeilPaint = new()
+        return new SKColor[5];
+    }
+
+    private static void ReturnSheenColors(SKColor[] colors)
+    {
+        for (int i = 0; i < SheenColorPoolSize; i++)
         {
-            IsAntialias = false,
-            Style = SKPaintStyle.Fill
-        };
-
-        public readonly SKPaint ShadowPaint = new()
-        {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
-
-        public readonly SKPaint SheenPaint = new()
-        {
-            IsAntialias = false,
-            Style = SKPaintStyle.Fill,
-            BlendMode = SKBlendMode.Screen
-        };
-
-        public readonly SKPaint RimPaint = new()
-        {
-            IsAntialias = true,
-            Style = SKPaintStyle.Stroke
-        };
-
-        public readonly SKRoundRect ClipRoundRect = new();
-        public readonly SKColor[] SheenColors = new SKColor[5];
+            if (Interlocked.CompareExchange(ref s_sheenColorPool[i], colors, null) is null)
+            {
+                return;
+            }
+        }
     }
 
     /// <summary>
@@ -896,8 +1313,6 @@ public static class MacWindowMaximizeRenderer
         if (fromSnapshot is null)
             throw new ArgumentNullException(nameof(fromSnapshot));
 
-        MaximizeScratchBuffers scratch = s_scratch ??= new MaximizeScratchBuffers();
-
         MacWindowMaximizeFrame frame = MacWindowMaximizeCalculator.Evaluate(
             geometry.FromRectLocal,
             geometry.ToRectLocal,
@@ -916,7 +1331,6 @@ public static class MacWindowMaximizeRenderer
         {
             return RenderDualRectCrossFade(
                 canvas,
-                scratch,
                 fromSnapshot,
                 toSnapshot!,
                 fromMac,
@@ -936,35 +1350,42 @@ public static class MacWindowMaximizeRenderer
         if (drawShadow)
         {
             float shadowWeight = isMaximizing ? (1f - clampedP) : clampedP;
-            shadowMargin = DrawFastLayeredShadow(canvas, scratch, dest, r, shadowWeight);
+            shadowMargin = DrawFastLayeredShadow(canvas, dest, r, shadowWeight);
         }
 
         // 2. Clip to dynamically morphing rounded rectangle (or square at fullscreen)
         canvas.Save();
-        if (r > 0.5f)
-        {
-            scratch.ClipRoundRect.SetRect(dest, r, r);
-            canvas.ClipRoundRect(scratch.ClipRoundRect, SKClipOperation.Intersect, antialias: true);
-        }
-        else
-        {
-            canvas.ClipRect(dest, SKClipOperation.Intersect, antialias: true);
-        }
-
-        float blurBlend = frame.BlurSigma > 0.25f
-            ? Clamp01(frame.BlurSigma / MaxGlassBlurSigma)
-            : 0f;
-        bool hasPreBlurred = blurBlend > 0.01f &&
-                             fromBlurredSnapshot != null &&
-                             (toSnapshot == null || toBlurredSnapshot != null);
-
-        // Fallback CPU blur only when caller didn't supply pre-blurred snapshots (e.g. headless unit tests)
-        SKImageFilter? fallbackBlurFilter = (!hasPreBlurred && frame.BlurSigma > 0.25f)
-            ? SKImageFilter.CreateBlur(frame.BlurSigma, frame.BlurSigma, SKShaderTileMode.Clamp)
-            : null;
-
+        SKImageFilter? fallbackBlurFilter = null;
         try
         {
+            if (r > 0.5f)
+            {
+                using var clipRoundRect = new SKRoundRect(dest, r, r);
+                canvas.ClipRoundRect(clipRoundRect, SKClipOperation.Intersect, antialias: true);
+            }
+            else
+            {
+                canvas.ClipRect(dest, SKClipOperation.Intersect, antialias: true);
+            }
+
+            float blurBlend = frame.BlurSigma > 0.25f
+                ? Clamp01(frame.BlurSigma / MaxGlassBlurSigma)
+                : 0f;
+            bool hasPreBlurred = blurBlend > 0.01f &&
+                                 fromBlurredSnapshot != null &&
+                                 (toSnapshot == null || toBlurredSnapshot != null);
+
+            // Fallback CPU blur only when caller didn't supply pre-blurred snapshots (e.g. headless unit tests)
+            fallbackBlurFilter = (!hasPreBlurred && frame.BlurSigma > 0.25f)
+                ? SKImageFilter.CreateBlur(frame.BlurSigma, frame.BlurSigma, SKShaderTileMode.Clamp)
+                : null;
+
+            using var imagePaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Fill
+            };
+
             if (toSnapshot != null)
             {
                 // Porter-Duff SrcOver cross-fade on identical dest rect: draw outgoing at full opacity as solid base
@@ -974,23 +1395,23 @@ public static class MacWindowMaximizeRenderer
                 if (hasPreBlurred)
                 {
                     if (needBase)
-                        DrawBlendedCrispAndBlurred(canvas, fromSnapshot, fromBlurredSnapshot!, dest, 1f, blurBlend);
-                    DrawBlendedCrispAndBlurred(canvas, toSnapshot, toBlurredSnapshot!, dest, frame.ToOpacity, blurBlend);
+                        DrawBlendedCrispAndBlurred(canvas, imagePaint, fromSnapshot, fromBlurredSnapshot!, dest, 1f, blurBlend);
+                    DrawBlendedCrispAndBlurred(canvas, imagePaint, toSnapshot, toBlurredSnapshot!, dest, frame.ToOpacity, blurBlend);
                 }
                 else
                 {
                     if (needBase)
-                        DrawSnapshotLayer(canvas, scratch, fromSnapshot, dest, 1f, fallbackBlurFilter);
-                    DrawSnapshotLayer(canvas, scratch, toSnapshot, dest, frame.ToOpacity, fallbackBlurFilter);
+                        DrawSnapshotLayer(canvas, imagePaint, fromSnapshot, dest, 1f, fallbackBlurFilter);
+                    DrawSnapshotLayer(canvas, imagePaint, toSnapshot, dest, frame.ToOpacity, fallbackBlurFilter);
                 }
             }
             else if (hasPreBlurred)
             {
-                DrawBlendedCrispAndBlurred(canvas, fromSnapshot, fromBlurredSnapshot!, dest, 1f, blurBlend);
+                DrawBlendedCrispAndBlurred(canvas, imagePaint, fromSnapshot, fromBlurredSnapshot!, dest, 1f, blurBlend);
             }
             else
             {
-                DrawSnapshotLayer(canvas, scratch, fromSnapshot, dest, 1f, fallbackBlurFilter);
+                DrawSnapshotLayer(canvas, imagePaint, fromSnapshot, dest, 1f, fallbackBlurFilter);
             }
 
             // 2b. Subtle frosted luminous veil at peak GlassBlur depth-of-field
@@ -999,8 +1420,12 @@ public static class MacWindowMaximizeRenderer
                 byte veilAlpha = (byte)MathHelper.Clamp((int)Math.Round(blurBlend * 34f), 0, 255);
                 if (veilAlpha > 0)
                 {
-                    SKPaint veilPaint = scratch.VeilPaint;
-                    veilPaint.Color = new SKColor(235, 246, 255, veilAlpha);
+                    using var veilPaint = new SKPaint
+                    {
+                        IsAntialias = false,
+                        Style = SKPaintStyle.Fill,
+                        Color = new SKColor(235, 246, 255, veilAlpha)
+                    };
                     canvas.DrawRect(dest, veilPaint);
                 }
             }
@@ -1008,7 +1433,7 @@ public static class MacWindowMaximizeRenderer
             // 2c. Diagonal macOS 26 Liquid Glass optical light sheen sweeping across surface during LiquidExpand
             if (frame.SheenProgress >= 0f && frame.SheenProgress <= 1f)
             {
-                DrawLiquidGlassSheen(canvas, scratch, dest, frame.SheenProgress);
+                DrawLiquidGlassSheen(canvas, dest, frame.SheenProgress);
             }
         }
         finally
@@ -1021,7 +1446,7 @@ public static class MacWindowMaximizeRenderer
         float rimPad = 0f;
         if (frame.SpecularRimOpacity > 0.01f)
         {
-            rimPad = DrawLiquidSpecularRim(canvas, scratch, dest, r, frame.SpecularRimOpacity, isStrongBloom: effect == MacWindowMaximizeEffect.LiquidExpand);
+            rimPad = DrawLiquidSpecularRim(canvas, dest, r, frame.SpecularRimOpacity, isStrongBloom: effect == MacWindowMaximizeEffect.LiquidExpand);
         }
 
         float pad = Math.Max(shadowMargin, rimPad) + 4f;
@@ -1030,7 +1455,6 @@ public static class MacWindowMaximizeRenderer
 
     private static SKRect RenderDualRectCrossFade(
         SKCanvas canvas,
-        MaximizeScratchBuffers scratch,
         SKImage fromSnapshot,
         SKImage toSnapshot,
         MacRect fromMac,
@@ -1047,20 +1471,26 @@ public static class MacWindowMaximizeRenderer
 
         float maxShadowMargin = 0f;
 
+        using var imagePaint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+
         if (frame.FromOpacity > 0.005f)
         {
             if (drawShadow && isMaximizing)
-                maxShadowMargin = Math.Max(maxShadowMargin, DrawFastLayeredShadow(canvas, scratch, fromSk, fromR, frame.FromOpacity));
+                maxShadowMargin = Math.Max(maxShadowMargin, DrawFastLayeredShadow(canvas, fromSk, fromR, frame.FromOpacity));
 
-            DrawClippedSnapshot(canvas, scratch, fromSnapshot, fromSk, fromR, frame.FromOpacity);
+            DrawClippedSnapshot(canvas, imagePaint, fromSnapshot, fromSk, fromR, frame.FromOpacity);
         }
 
         if (frame.ToOpacity > 0.005f)
         {
             if (drawShadow && !isMaximizing)
-                maxShadowMargin = Math.Max(maxShadowMargin, DrawFastLayeredShadow(canvas, scratch, toSk, toR, frame.ToOpacity));
+                maxShadowMargin = Math.Max(maxShadowMargin, DrawFastLayeredShadow(canvas, toSk, toR, frame.ToOpacity));
 
-            DrawClippedSnapshot(canvas, scratch, toSnapshot, toSk, toR, frame.ToOpacity);
+            DrawClippedSnapshot(canvas, imagePaint, toSnapshot, toSk, toR, frame.ToOpacity);
         }
 
         SKRect union = SKRect.Union(fromSk, toSk);
@@ -1070,7 +1500,7 @@ public static class MacWindowMaximizeRenderer
 
     private static void DrawClippedSnapshot(
         SKCanvas canvas,
-        MaximizeScratchBuffers scratch,
+        SKPaint imagePaint,
         SKImage snapshot,
         SKRect dest,
         float radius,
@@ -1085,15 +1515,14 @@ public static class MacWindowMaximizeRenderer
         {
             if (radius > 0.5f)
             {
-                scratch.ClipRoundRect.SetRect(dest, radius, radius);
-                canvas.ClipRoundRect(scratch.ClipRoundRect, SKClipOperation.Intersect, antialias: true);
+                using var clipRoundRect = new SKRoundRect(dest, radius, radius);
+                canvas.ClipRoundRect(clipRoundRect, SKClipOperation.Intersect, antialias: true);
             }
             else
             {
                 canvas.ClipRect(dest, SKClipOperation.Intersect, antialias: true);
             }
 
-            SKPaint imagePaint = scratch.ImagePaint;
             imagePaint.ImageFilter = null;
             imagePaint.Color = new SKColor(255, 255, 255, alpha);
             canvas.DrawImage(snapshot, dest, FastSmoothSampling, imagePaint);
@@ -1106,7 +1535,7 @@ public static class MacWindowMaximizeRenderer
 
     private static void DrawSnapshotLayer(
         SKCanvas canvas,
-        MaximizeScratchBuffers scratch,
+        SKPaint imagePaint,
         SKImage snapshot,
         SKRect dest,
         float opacity,
@@ -1120,21 +1549,21 @@ public static class MacWindowMaximizeRenderer
         if (alpha == 0)
             return;
 
-        SKPaint paint = scratch.ImagePaint;
-        paint.Color = new SKColor(255, 255, 255, alpha);
-        paint.ImageFilter = imageFilter;
+        imagePaint.Color = new SKColor(255, 255, 255, alpha);
+        imagePaint.ImageFilter = imageFilter;
         try
         {
-            canvas.DrawImage(snapshot, dest, FastSmoothSampling, paint);
+            canvas.DrawImage(snapshot, dest, FastSmoothSampling, imagePaint);
         }
         finally
         {
-            paint.ImageFilter = null;
+            imagePaint.ImageFilter = null;
         }
     }
 
     private static void DrawBlendedCrispAndBlurred(
         SKCanvas canvas,
+        SKPaint imagePaint,
         SKImage crisp,
         SKImage blurred,
         SKRect dest,
@@ -1150,8 +1579,6 @@ public static class MacWindowMaximizeRenderer
             return;
 
         float clampedBlur = Clamp01(blurBlend);
-        MaximizeScratchBuffers scratch = s_scratch ??= new MaximizeScratchBuffers();
-        SKPaint imagePaint = scratch.ImagePaint;
         imagePaint.ImageFilter = null;
 
         // Pure crisp fast path (no SaveLayer allocation).
@@ -1200,8 +1627,13 @@ public static class MacWindowMaximizeRenderer
         // Translucent cross-fade path: wrap crisp (alpha 1.0) + blurred SrcOver (alpha blurBlend)
         // inside a single outer SaveLayer at layerOpacity so combined alpha equals layerOpacity
         // exactly, eliminating the a + a*b*(1 - a) > a opacity bulge during fades.
-        SKPaint layerPaint = scratch.LayerPaint;
-        layerPaint.Color = new SKColor(255, 255, 255, layerAlpha);
+        using var layerPaint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            BlendMode = SKBlendMode.SrcOver,
+            Color = new SKColor(255, 255, 255, layerAlpha)
+        };
         canvas.SaveLayer(dest, layerPaint);
         try
         {
@@ -1219,7 +1651,6 @@ public static class MacWindowMaximizeRenderer
 
     private static float DrawFastLayeredShadow(
         SKCanvas canvas,
-        MaximizeScratchBuffers scratch,
         SKRect dest,
         float radius,
         float weight)
@@ -1232,7 +1663,11 @@ public static class MacWindowMaximizeRenderer
         float maxExpand = 14f * (0.4f + 0.6f * w);
         float baseDy = 6f * (0.35f + 0.65f * w);
 
-        SKPaint shadowPaint = scratch.ShadowPaint;
+        using var shadowPaint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
 
         DrawShadowRing(canvas, dest, radius, maxExpand, baseDy, 14f * w, shadowPaint);
         DrawShadowRing(canvas, dest, radius, maxExpand * 0.55f, baseDy, 22f * w, shadowPaint);
@@ -1265,7 +1700,6 @@ public static class MacWindowMaximizeRenderer
 
     private static void DrawLiquidGlassSheen(
         SKCanvas canvas,
-        MaximizeScratchBuffers scratch,
         SKRect dest,
         float progress)
     {
@@ -1281,38 +1715,42 @@ public static class MacWindowMaximizeRenderer
         byte peakAlpha = (byte)MathHelper.Clamp((int)Math.Round(bell * 92f), 0, 255);
         byte tintAlpha = (byte)MathHelper.Clamp((int)Math.Round(bell * 54f), 0, 255);
 
-        SKColor[] sheenColors = scratch.SheenColors;
-        sheenColors[0] = new SKColor(180, 240, 255, 0);
-        sheenColors[1] = new SKColor(120, 235, 255, tintAlpha);
-        sheenColors[2] = new SKColor(255, 255, 255, peakAlpha);
-        sheenColors[3] = new SKColor(120, 235, 255, tintAlpha);
-        sheenColors[4] = new SKColor(180, 240, 255, 0);
-
-        using SKShader? sheenShader = SKShader.CreateLinearGradient(
-            new SKPoint(cx - bandSpan, cy - bandSpan * 0.55f),
-            new SKPoint(cx + bandSpan, cy + bandSpan * 0.55f),
-            sheenColors,
-            SheenGradientStops,
-            SKShaderTileMode.Clamp);
-
-        if (sheenShader is null)
-            return;
-
-        SKPaint paint = scratch.SheenPaint;
-        paint.Shader = sheenShader;
+        SKColor[] sheenColors = RentSheenColors();
         try
         {
+            sheenColors[0] = new SKColor(180, 240, 255, 0);
+            sheenColors[1] = new SKColor(120, 235, 255, tintAlpha);
+            sheenColors[2] = new SKColor(255, 255, 255, peakAlpha);
+            sheenColors[3] = new SKColor(120, 235, 255, tintAlpha);
+            sheenColors[4] = new SKColor(180, 240, 255, 0);
+
+            using SKShader? sheenShader = SKShader.CreateLinearGradient(
+                new SKPoint(cx - bandSpan, cy - bandSpan * 0.55f),
+                new SKPoint(cx + bandSpan, cy + bandSpan * 0.55f),
+                sheenColors,
+                SheenGradientStops,
+                SKShaderTileMode.Clamp);
+
+            if (sheenShader is null)
+                return;
+
+            using var paint = new SKPaint
+            {
+                IsAntialias = false,
+                Style = SKPaintStyle.Fill,
+                BlendMode = SKBlendMode.Screen,
+                Shader = sheenShader
+            };
             canvas.DrawRect(dest, paint);
         }
         finally
         {
-            paint.Shader = null;
+            ReturnSheenColors(sheenColors);
         }
     }
 
     private static float DrawLiquidSpecularRim(
         SKCanvas canvas,
-        MaximizeScratchBuffers scratch,
         SKRect dest,
         float radius,
         float rimOpacity,
@@ -1320,7 +1758,12 @@ public static class MacWindowMaximizeRenderer
     {
         float clamped = Clamp01(rimOpacity);
         float maxPad = 0f;
-        SKPaint rimPaint = scratch.RimPaint;
+
+        using var rimPaint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke
+        };
 
         // Outer soft luminous cyan-sky halo
         if (isStrongBloom)

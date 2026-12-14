@@ -1,5 +1,6 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using SkiaSharp;
 
 namespace MacUI.Sharp.Skia;
@@ -12,13 +13,17 @@ namespace MacUI.Sharp.Skia;
 public sealed class SkiaSurfaceHost : IDisposable
 {
     private const int RetirementTrimFrameInterval = 60;
+    private const float DpiChangeThreshold = 0.05f;
     private static int _globalFlushCount;
+    private static volatile Func<SKPixelGeometry>? _platformPixelGeometryDetector;
 
     private readonly int _samples;
     private readonly int _stencilBits;
     private readonly bool _enableRetainedLayer;
     private bool _requiresPerPixelAlpha;
     private bool _retainedLayerNeedsFullFrame;
+    private IntPtr _directPixels;
+    private int _directRowBytes;
     private GRContext? _grContext;
     private GRBackendRenderTarget? _renderTarget;
     private SKSurface? _surface;
@@ -42,7 +47,10 @@ public sealed class SkiaSurfaceHost : IDisposable
         int stencilBits,
         bool isGpuAccelerated,
         bool enableRetainedLayer,
-        bool requiresPerPixelAlpha)
+        bool requiresPerPixelAlpha,
+        SKPixelGeometry activePixelGeometry,
+        IntPtr directPixels = default,
+        int directRowBytes = 0)
     {
         _surface = surface;
         _retainedLayer = retainedLayer;
@@ -56,7 +64,79 @@ public sealed class SkiaSurfaceHost : IDisposable
         IsGpuAccelerated = isGpuAccelerated;
         _enableRetainedLayer = enableRetainedLayer;
         _requiresPerPixelAlpha = requiresPerPixelAlpha;
+        ActivePixelGeometry = activePixelGeometry;
+        _directPixels = directPixels;
+        _directRowBytes = directRowBytes;
         _retainedLayerNeedsFullFrame = retainedLayer is not null;
+        SkiaResourceCaches.EnsureDpiListenerRegistered();
+    }
+
+    /// <summary>
+    /// Gets or sets the platform backend delegate used to query the monitor's physical LCD subpixel
+    /// orientation (such as Windows ClearType orientation or Linux Fontconfig/Xft <c>rgba</c> order)
+    /// when <see cref="MacConfig.PreferredSubpixelGeometry"/> is <see cref="MacSubpixelGeometry.Auto"/>.
+    /// </summary>
+    public static Func<SKPixelGeometry>? PlatformPixelGeometryDetector
+    {
+        get => _platformPixelGeometryDetector;
+        set => _platformPixelGeometryDetector = value;
+    }
+
+    /// <summary>
+    /// Resolves the effective Skia <see cref="SKPixelGeometry"/> to apply when constructing
+    /// <see cref="SKSurfaceProperties"/> for GPU or CPU software surfaces.
+    /// When <paramref name="requiresPerPixelAlpha"/> is <see langword="true"/>, always returns
+    /// <see cref="SKPixelGeometry.Unknown"/> to prevent subpixel color fringing on transparent ARGB,
+    /// Mica, or Acrylic pixels. Otherwise honors <see cref="MacConfig.PreferredSubpixelGeometry"/>,
+    /// invoking <see cref="PlatformPixelGeometryDetector"/> in <see cref="MacSubpixelGeometry.Auto"/>
+    /// mode and falling back to <see cref="SKPixelGeometry.RgbHorizontal"/>.
+    /// </summary>
+    public static SKPixelGeometry ResolveEffectivePixelGeometry(bool requiresPerPixelAlpha)
+    {
+        if (requiresPerPixelAlpha)
+        {
+            return SKPixelGeometry.Unknown;
+        }
+
+        switch (MacConfig.PreferredSubpixelGeometry)
+        {
+            case MacSubpixelGeometry.RgbHorizontal:
+                return SKPixelGeometry.RgbHorizontal;
+            case MacSubpixelGeometry.BgrHorizontal:
+                return SKPixelGeometry.BgrHorizontal;
+            case MacSubpixelGeometry.RgbVertical:
+                return SKPixelGeometry.RgbVertical;
+            case MacSubpixelGeometry.BgrVertical:
+                return SKPixelGeometry.BgrVertical;
+            case MacSubpixelGeometry.Unknown:
+                return SKPixelGeometry.Unknown;
+            case MacSubpixelGeometry.Auto:
+            default:
+            {
+                Func<SKPixelGeometry>? detector = _platformPixelGeometryDetector;
+                if (detector is not null)
+                {
+                    try
+                    {
+                        SKPixelGeometry detected = detector();
+                        if (detected is SKPixelGeometry.Unknown
+                            or SKPixelGeometry.RgbHorizontal
+                            or SKPixelGeometry.BgrHorizontal
+                            or SKPixelGeometry.RgbVertical
+                            or SKPixelGeometry.BgrVertical)
+                        {
+                            return detected;
+                        }
+                    }
+                    catch
+                    {
+                        // Fall back to standard horizontal RGB LCD geometry if OS detection fails.
+                    }
+                }
+
+                return SKPixelGeometry.RgbHorizontal;
+            }
+        }
     }
 
     /// <summary>
@@ -74,11 +154,22 @@ public sealed class SkiaSurfaceHost : IDisposable
     /// <summary>
     /// Gets a value indicating whether this surface host is configured for per-pixel alpha transparency
     /// (such as Mica/Acrylic/Tabbed backdrops or transparent ARGB windows). When <see langword="false"/>,
-    /// GPU surfaces use <see cref="SKPixelGeometry.RgbHorizontal"/> for crisp ClearType LCD text; when
-    /// <see langword="true"/>, GPU surfaces use <see cref="SKPixelGeometry.Unknown"/> to prevent subpixel
-    /// color fringing on transparent pixels.
+    /// surfaces use the pixel geometry resolved by <see cref="ResolveEffectivePixelGeometry(bool)"/> for
+    /// crisp ClearType/Fontconfig LCD text; when <see langword="true"/>, surfaces use
+    /// <see cref="SKPixelGeometry.Unknown"/> to prevent subpixel color fringing on transparent pixels.
     /// </summary>
     public bool RequiresPerPixelAlpha => _requiresPerPixelAlpha;
+
+    /// <summary>
+    /// Gets the active <see cref="SKPixelGeometry"/> currently applied to this surface host's Skia surface(s).
+    /// </summary>
+    public SKPixelGeometry ActivePixelGeometry { get; private set; }
+
+    /// <summary>
+    /// Gets the most recent DPI scale factor reported to this surface host via
+    /// <see cref="NotifyDpiScaleChanged(float)"/> (defaults to <c>1.0f</c> for 96 DPI).
+    /// </summary>
+    public float CurrentDpiScale { get; private set; } = 1f;
 
     /// <summary>
     /// Gets a value indicating whether an Avalonia-style persistent GPU offscreen backing layer
@@ -193,9 +284,10 @@ public sealed class SkiaSurfaceHost : IDisposable
     /// Avalonia-style persistent GPU offscreen backing surface so partial dirty-rect repaints remain flicker-free
     /// across swap-chain buffer swaps (gracefully falling back to direct rendering if offscreen allocation fails).
     /// When <paramref name="requiresPerPixelAlpha"/> is <see langword="false"/> (default), uses
-    /// <see cref="SKPixelGeometry.RgbHorizontal"/> so ClearType LCD subpixel text stays crisp on opaque GPU windows;
-    /// when <see langword="true"/> (Mica/Acrylic/Tabbed backdrops or ARGB transparent windows), uses
-    /// <see cref="SKPixelGeometry.Unknown"/> to prevent subpixel color fringing on transparent pixels.
+    /// <see cref="ResolveEffectivePixelGeometry(bool)"/> so ClearType/Fontconfig LCD subpixel text matches the
+    /// monitor orientation on opaque GPU windows; when <see langword="true"/> (Mica/Acrylic/Tabbed backdrops or
+    /// ARGB transparent windows), uses <see cref="SKPixelGeometry.Unknown"/> to prevent subpixel color fringing
+    /// on transparent pixels.
     /// Returns <c>null</c> if GPU surface initialization fails so the caller can fall back to <see cref="CreateSoftware"/>.
     /// </summary>
     public static SkiaSurfaceHost? TryCreateGl(
@@ -217,6 +309,7 @@ public sealed class SkiaSurfaceHost : IDisposable
         int safeHeight = Math.Max(1, height);
         int safeSamples = Math.Max(0, samples);
         int safeStencil = Math.Max(0, stencilBits);
+        SKPixelGeometry resolvedPixelGeometry = ResolveEffectivePixelGeometry(requiresPerPixelAlpha);
 
         GRContext? grContext = null;
         GRBackendRenderTarget? renderTarget = null;
@@ -241,9 +334,10 @@ public sealed class SkiaSurfaceHost : IDisposable
                     safeHeight,
                     safeSamples,
                     safeStencil,
-                    requiresPerPixelAlpha,
+                    resolvedPixelGeometry,
                     out renderTarget,
-                    out surface))
+                    out surface,
+                    out SKPixelGeometry activePixelGeometry))
             {
                 GRContext failedContext = grContext;
                 grContext = null;
@@ -253,7 +347,7 @@ public sealed class SkiaSurfaceHost : IDisposable
 
             if (enableRetainedLayer)
             {
-                retainedLayer = TryCreateRetainedGpuLayer(grContext, safeWidth, safeHeight, requiresPerPixelAlpha);
+                retainedLayer = TryCreateRetainedGpuLayer(grContext, safeWidth, safeHeight, resolvedPixelGeometry);
             }
 
             return new SkiaSurfaceHost(
@@ -268,7 +362,8 @@ public sealed class SkiaSurfaceHost : IDisposable
                 safeStencil,
                 isGpuAccelerated: true,
                 enableRetainedLayer: enableRetainedLayer,
-                requiresPerPixelAlpha: requiresPerPixelAlpha);
+                requiresPerPixelAlpha: requiresPerPixelAlpha,
+                activePixelGeometry: activePixelGeometry);
         }
         catch
         {
@@ -284,12 +379,17 @@ public sealed class SkiaSurfaceHost : IDisposable
     /// Creates a CPU software-rasterized <see cref="SkiaSurfaceHost"/> using <see cref="SKColorType.Bgra8888"/>
     /// and premultiplied alpha (directly compatible with Win32 DIB sections and X11/Wayland BGRA buffers).
     /// </summary>
-    public static SkiaSurfaceHost CreateSoftware(int width, int height)
+    public static SkiaSurfaceHost CreateSoftware(int width, int height, bool requiresPerPixelAlpha = false)
     {
         int safeWidth = Math.Max(1, width);
         int safeHeight = Math.Max(1, height);
+        SKPixelGeometry resolvedPixelGeometry = ResolveEffectivePixelGeometry(requiresPerPixelAlpha);
 
-        SKSurface surface = CreateSoftwareSurface(safeWidth, safeHeight);
+        SKSurface surface = CreateSoftwareSurface(
+            safeWidth,
+            safeHeight,
+            resolvedPixelGeometry,
+            out SKPixelGeometry activePixelGeometry);
         return new SkiaSurfaceHost(
             surface,
             retainedLayer: null,
@@ -302,7 +402,8 @@ public sealed class SkiaSurfaceHost : IDisposable
             stencilBits: 0,
             isGpuAccelerated: false,
             enableRetainedLayer: false,
-            requiresPerPixelAlpha: false);
+            requiresPerPixelAlpha: requiresPerPixelAlpha,
+            activePixelGeometry: activePixelGeometry);
     }
 
     /// <summary>
@@ -311,7 +412,12 @@ public sealed class SkiaSurfaceHost : IDisposable
     /// buffer or an X11 <c>XImage</c> backing buffer) so Skia rasterizes directly into the presentation
     /// surface without per-frame <see cref="ReadPixelsTo"/> copies.
     /// </summary>
-    public static SkiaSurfaceHost? TryCreateSoftwareDirect(IntPtr pixels, int width, int height, int rowBytes)
+    public static SkiaSurfaceHost? TryCreateSoftwareDirect(
+        IntPtr pixels,
+        int width,
+        int height,
+        int rowBytes,
+        bool requiresPerPixelAlpha = false)
     {
         if (pixels == IntPtr.Zero)
             return null;
@@ -322,7 +428,14 @@ public sealed class SkiaSurfaceHost : IDisposable
         if (rowBytes < minRowBytes)
             return null;
 
-        SKSurface? surface = TryCreateDirectSoftwareSurface(pixels, safeWidth, safeHeight, rowBytes);
+        SKPixelGeometry resolvedPixelGeometry = ResolveEffectivePixelGeometry(requiresPerPixelAlpha);
+        SKSurface? surface = TryCreateDirectSoftwareSurface(
+            pixels,
+            safeWidth,
+            safeHeight,
+            rowBytes,
+            resolvedPixelGeometry,
+            out SKPixelGeometry activePixelGeometry);
         if (surface is null)
             return null;
 
@@ -338,7 +451,10 @@ public sealed class SkiaSurfaceHost : IDisposable
             stencilBits: 0,
             isGpuAccelerated: false,
             enableRetainedLayer: false,
-            requiresPerPixelAlpha: false);
+            requiresPerPixelAlpha: requiresPerPixelAlpha,
+            activePixelGeometry: activePixelGeometry,
+            directPixels: pixels,
+            directRowBytes: rowBytes);
     }
 
     /// <summary>
@@ -357,7 +473,14 @@ public sealed class SkiaSurfaceHost : IDisposable
         if (rowBytes < minRowBytes)
             return false;
 
-        SKSurface? newSurface = TryCreateDirectSoftwareSurface(pixels, safeWidth, safeHeight, rowBytes);
+        SKPixelGeometry resolvedPixelGeometry = ResolveEffectivePixelGeometry(_requiresPerPixelAlpha);
+        SKSurface? newSurface = TryCreateDirectSoftwareSurface(
+            pixels,
+            safeWidth,
+            safeHeight,
+            rowBytes,
+            resolvedPixelGeometry,
+            out SKPixelGeometry activePixelGeometry);
         if (newSurface is null)
             return false;
 
@@ -365,6 +488,9 @@ public sealed class SkiaSurfaceHost : IDisposable
         _surface = newSurface;
         PixelWidth = safeWidth;
         PixelHeight = safeHeight;
+        ActivePixelGeometry = activePixelGeometry;
+        _directPixels = pixels;
+        _directRowBytes = rowBytes;
 
         if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed)
         {
@@ -376,11 +502,26 @@ public sealed class SkiaSurfaceHost : IDisposable
         return true;
     }
 
-    private static SKSurface? TryCreateDirectSoftwareSurface(IntPtr pixels, int width, int height, int rowBytes)
+    private static SKSurface? TryCreateDirectSoftwareSurface(
+        IntPtr pixels,
+        int width,
+        int height,
+        int rowBytes,
+        SKPixelGeometry pixelGeometry,
+        out SKPixelGeometry actualPixelGeometry)
     {
         var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surfaceProps = new SKSurfaceProperties(SKPixelGeometry.RgbHorizontal);
-        return SKSurface.Create(info, pixels, rowBytes, surfaceProps) ?? SKSurface.Create(info, pixels, rowBytes);
+        using var surfaceProps = new SKSurfaceProperties(pixelGeometry);
+        SKSurface? surface = SKSurface.Create(info, pixels, rowBytes, surfaceProps);
+        if (surface is not null)
+        {
+            actualPixelGeometry = pixelGeometry;
+            return surface;
+        }
+
+        surface = SKSurface.Create(info, pixels, rowBytes);
+        actualPixelGeometry = SKPixelGeometry.Unknown;
+        return surface;
     }
 
     /// <summary>
@@ -464,23 +605,104 @@ public sealed class SkiaSurfaceHost : IDisposable
     }
 
     /// <summary>
+    /// Reports a dynamic monitor or window DPI scale change to this surface host.
+    /// Ignores non-finite or non-positive values, disposed hosts, and sub-threshold jitter below <c>0.05</c>.
+    /// When the scale delta is at least <c>0.05</c>, updates <see cref="CurrentDpiScale"/>, ensures the
+    /// process-wide Skia DPI cache listener is registered via <see cref="SkiaResourceCaches.EnsureDpiListenerRegistered"/>,
+    /// broadcasts the update via <see cref="MacConfig.NotifyDpiScaleChanged(float, float)"/>, and invalidates
+    /// DPI-dependent entries via <see cref="SkiaResourceCaches.OnDpiScaleChanged(float, float)"/>.
+    /// </summary>
+    public void NotifyDpiScaleChanged(float newDpiScale)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (float.IsNaN(newDpiScale) || float.IsInfinity(newDpiScale) || newDpiScale <= 0f)
+        {
+            return;
+        }
+
+        float oldScale = CurrentDpiScale;
+        if (Math.Abs(newDpiScale - oldScale) < DpiChangeThreshold - 1e-6f)
+        {
+            return;
+        }
+
+        CurrentDpiScale = newDpiScale;
+        SkiaResourceCaches.EnsureDpiListenerRegistered();
+        MacConfig.NotifyDpiScaleChanged(oldScale, newDpiScale);
+        SkiaResourceCaches.OnDpiScaleChanged(oldScale, newDpiScale);
+    }
+
+    /// <summary>
     /// Updates whether this surface host requires per-pixel alpha transparency (e.g., Mica, Acrylic,
-    /// Tabbed backdrops, or transparent ARGB windows). On active GPU hosts, recreates the persistent
-    /// retained backing layer (and swap-chain surface wrapper) with the matching <see cref="SKPixelGeometry"/>
-    /// and invalidates the retained frame so the next render performs a clean full-frame repaint.
+    /// Tabbed backdrops, or transparent ARGB windows). Recreates the backing Skia surface(s) with the
+    /// matching <see cref="SKPixelGeometry"/> from <see cref="ResolveEffectivePixelGeometry(bool)"/>,
+    /// updates <see cref="ActivePixelGeometry"/>, rebinds any pooled canvas, and invalidates the retained
+    /// GPU layer so the next render performs a clean full-frame repaint.
     /// </summary>
     public void SetRequiresPerPixelAlpha(bool requiresPerPixelAlpha)
     {
         ThrowIfDisposed();
 
-        if (_requiresPerPixelAlpha == requiresPerPixelAlpha)
+        SKPixelGeometry targetPixelGeometry = ResolveEffectivePixelGeometry(requiresPerPixelAlpha);
+        if (_requiresPerPixelAlpha == requiresPerPixelAlpha && ActivePixelGeometry == targetPixelGeometry)
         {
             return;
         }
 
         _requiresPerPixelAlpha = requiresPerPixelAlpha;
 
-        if (!IsGpuAccelerated || IsGpuContextLost || _grContext is null || _grContext.IsAbandoned)
+        if (!IsGpuAccelerated)
+        {
+            if (_directPixels != IntPtr.Zero)
+            {
+                SKSurface? newDirectSurface = TryCreateDirectSoftwareSurface(
+                    _directPixels,
+                    PixelWidth,
+                    PixelHeight,
+                    _directRowBytes,
+                    targetPixelGeometry,
+                    out SKPixelGeometry createdPixelGeometry);
+                if (newDirectSurface is not null)
+                {
+                    SKSurface? oldSurface = _surface;
+                    _surface = newDirectSurface;
+                    ActivePixelGeometry = createdPixelGeometry;
+
+                    if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed)
+                    {
+                        _borrowedCanvas.RebindSurface(newDirectSurface.Canvas, _grContext);
+                    }
+
+                    SafeDispose(oldSurface);
+                }
+            }
+            else
+            {
+                SKSurface newSoftwareSurface = CreateSoftwareSurface(
+                    PixelWidth,
+                    PixelHeight,
+                    targetPixelGeometry,
+                    out SKPixelGeometry createdPixelGeometry);
+                SKSurface? oldSurface = _surface;
+                _surface = newSoftwareSurface;
+                ActivePixelGeometry = createdPixelGeometry;
+
+                if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed)
+                {
+                    _borrowedCanvas.RebindSurface(newSoftwareSurface.Canvas, _grContext);
+                }
+
+                SafeDispose(oldSurface);
+            }
+
+            return;
+        }
+
+        if (IsGpuContextLost || _grContext is null || _grContext.IsAbandoned)
         {
             return;
         }
@@ -503,14 +725,16 @@ public sealed class SkiaSurfaceHost : IDisposable
                     PixelHeight,
                     _samples,
                     _stencilBits,
-                    _requiresPerPixelAlpha,
+                    targetPixelGeometry,
                     out GRBackendRenderTarget? newRenderTarget,
-                    out SKSurface? newSurface))
+                    out SKSurface? newSurface,
+                    out SKPixelGeometry createdPixelGeometry))
             {
                 SKSurface? oldSurface = _surface;
                 GRBackendRenderTarget? oldRenderTarget = _renderTarget;
                 _surface = newSurface;
                 _renderTarget = newRenderTarget;
+                ActivePixelGeometry = createdPixelGeometry;
                 SafeDispose(oldSurface);
                 SafeDispose(oldRenderTarget);
             }
@@ -521,7 +745,7 @@ public sealed class SkiaSurfaceHost : IDisposable
                     _grContext,
                     PixelWidth,
                     PixelHeight,
-                    _requiresPerPixelAlpha);
+                    targetPixelGeometry);
 
                 if (newRetainedLayer is not null)
                 {
@@ -539,7 +763,7 @@ public sealed class SkiaSurfaceHost : IDisposable
                         _grContext,
                         PixelWidth,
                         PixelHeight,
-                        _requiresPerPixelAlpha);
+                        targetPixelGeometry);
                 }
 
                 _retainedLayerNeedsFullFrame = _retainedLayer is not null;
@@ -631,6 +855,7 @@ public sealed class SkiaSurfaceHost : IDisposable
 
         int safeWidth = Math.Max(1, width);
         int safeHeight = Math.Max(1, height);
+        SKPixelGeometry targetPixelGeometry = ResolveEffectivePixelGeometry(_requiresPerPixelAlpha);
 
         if (IsGpuAccelerated)
         {
@@ -643,6 +868,7 @@ public sealed class SkiaSurfaceHost : IDisposable
             if (safeWidth == PixelWidth &&
                 safeHeight == PixelHeight &&
                 framebufferId == _framebufferId &&
+                ActivePixelGeometry == targetPixelGeometry &&
                 _surface is not null)
             {
                 return;
@@ -666,9 +892,10 @@ public sealed class SkiaSurfaceHost : IDisposable
                     safeHeight,
                     _samples,
                     _stencilBits,
-                    _requiresPerPixelAlpha,
+                    targetPixelGeometry,
                     out GRBackendRenderTarget? newRenderTarget,
-                    out SKSurface? newSurface))
+                    out SKSurface? newSurface,
+                    out SKPixelGeometry createdPixelGeometry))
             {
                 SKSurface? oldRetainedLayer = _retainedLayer;
                 SKSurface? oldSurface = _surface;
@@ -693,13 +920,14 @@ public sealed class SkiaSurfaceHost : IDisposable
                         _grContext,
                         safeWidth,
                         safeHeight,
-                        _requiresPerPixelAlpha);
+                        targetPixelGeometry);
                 }
 
                 _retainedLayerNeedsFullFrame = _retainedLayer is not null;
                 _framebufferId = framebufferId;
                 PixelWidth = safeWidth;
                 PixelHeight = safeHeight;
+                ActivePixelGeometry = createdPixelGeometry;
             }
             else
             {
@@ -724,9 +952,10 @@ public sealed class SkiaSurfaceHost : IDisposable
                         safeHeight,
                         _samples,
                         _stencilBits,
-                        _requiresPerPixelAlpha,
+                        targetPixelGeometry,
                         out newRenderTarget,
-                        out newSurface))
+                        out newSurface,
+                        out createdPixelGeometry))
                 {
                     DisposeBorrowedCanvas();
                     SafeDispose(_blitPaint);
@@ -749,27 +978,38 @@ public sealed class SkiaSurfaceHost : IDisposable
                         _grContext,
                         safeWidth,
                         safeHeight,
-                        _requiresPerPixelAlpha);
+                        targetPixelGeometry);
                 }
 
                 _retainedLayerNeedsFullFrame = _retainedLayer is not null;
                 _framebufferId = framebufferId;
                 PixelWidth = safeWidth;
                 PixelHeight = safeHeight;
+                ActivePixelGeometry = createdPixelGeometry;
             }
         }
         else
         {
-            if (safeWidth == PixelWidth && safeHeight == PixelHeight && _surface is not null)
+            if (safeWidth == PixelWidth &&
+                safeHeight == PixelHeight &&
+                ActivePixelGeometry == targetPixelGeometry &&
+                _surface is not null)
             {
                 return;
             }
 
-            SKSurface newSurface = CreateSoftwareSurface(safeWidth, safeHeight);
+            SKSurface newSurface = CreateSoftwareSurface(
+                safeWidth,
+                safeHeight,
+                targetPixelGeometry,
+                out SKPixelGeometry createdPixelGeometry);
             SKSurface? oldSurface = _surface;
             _surface = newSurface;
+            _directPixels = IntPtr.Zero;
+            _directRowBytes = 0;
             PixelWidth = safeWidth;
             PixelHeight = safeHeight;
+            ActivePixelGeometry = createdPixelGeometry;
 
             if (_borrowedCanvas is not null && !_borrowedCanvas.IsDisposed)
             {
@@ -929,6 +1169,8 @@ public sealed class SkiaSurfaceHost : IDisposable
         }
 
         _disposed = true;
+        _directPixels = IntPtr.Zero;
+        _directRowBytes = 0;
 
         DisposeBorrowedCanvas();
 
@@ -1011,12 +1253,14 @@ public sealed class SkiaSurfaceHost : IDisposable
         int height,
         int samples,
         int stencilBits,
-        bool requiresPerPixelAlpha,
+        SKPixelGeometry pixelGeometry,
         out GRBackendRenderTarget? renderTarget,
-        out SKSurface? surface)
+        out SKSurface? surface,
+        out SKPixelGeometry actualPixelGeometry)
     {
         renderTarget = null;
         surface = null;
+        actualPixelGeometry = SKPixelGeometry.Unknown;
 
         var fbInfo = new GRGlFramebufferInfo(
             unchecked((uint)framebufferId),
@@ -1027,9 +1271,6 @@ public sealed class SkiaSurfaceHost : IDisposable
         try
         {
             createdTarget = new GRBackendRenderTarget(width, height, samples, stencilBits, fbInfo);
-            SKPixelGeometry pixelGeometry = requiresPerPixelAlpha
-                ? SKPixelGeometry.Unknown
-                : SKPixelGeometry.RgbHorizontal;
             using var surfaceProps = new SKSurfaceProperties(pixelGeometry);
 
             createdSurface = SKSurface.Create(
@@ -1039,13 +1280,18 @@ public sealed class SkiaSurfaceHost : IDisposable
                 SKColorType.Rgba8888,
                 surfaceProps);
 
-            if (createdSurface is null)
+            if (createdSurface is not null)
+            {
+                actualPixelGeometry = pixelGeometry;
+            }
+            else
             {
                 createdSurface = SKSurface.Create(
                     (GRRecordingContext)grContext,
                     createdTarget,
                     GRSurfaceOrigin.BottomLeft,
                     SKColorType.Rgba8888);
+                actualPixelGeometry = SKPixelGeometry.Unknown;
             }
 
             if (createdSurface is null)
@@ -1064,6 +1310,7 @@ public sealed class SkiaSurfaceHost : IDisposable
             SafeDispose(createdTarget);
             renderTarget = null;
             surface = null;
+            actualPixelGeometry = SKPixelGeometry.Unknown;
             return false;
         }
     }
@@ -1072,15 +1319,13 @@ public sealed class SkiaSurfaceHost : IDisposable
         GRContext grContext,
         int width,
         int height,
-        bool requiresPerPixelAlpha)
+        SKPixelGeometry pixelGeometry)
     {
         var layerInfo = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
-        // Use RgbHorizontal on opaque GPU windows so ClearType LCD subpixel antialiasing remains crisp
-        // across ANGLE, WGL, EGL, and GLX; use Unknown only when per-pixel alpha transparency
-        // (Mica/Acrylic/Tabbed/ARGB) is required so transparent edges never suffer subpixel color fringing.
-        SKPixelGeometry pixelGeometry = requiresPerPixelAlpha
-            ? SKPixelGeometry.Unknown
-            : SKPixelGeometry.RgbHorizontal;
+        // Apply the resolved monitor pixel geometry on opaque GPU windows so ClearType/Fontconfig LCD
+        // subpixel antialiasing remains crisp across ANGLE, WGL, EGL, and GLX; ResolveEffectivePixelGeometry
+        // forces Unknown whenever per-pixel alpha transparency (Mica/Acrylic/Tabbed/ARGB) is required so
+        // transparent edges never suffer subpixel color fringing.
 
         SKSurface? layer = null;
         try
@@ -1120,17 +1365,29 @@ public sealed class SkiaSurfaceHost : IDisposable
         }
     }
 
-    private static SKSurface CreateSoftwareSurface(int width, int height)
+    private static SKSurface CreateSoftwareSurface(
+        int width,
+        int height,
+        SKPixelGeometry pixelGeometry,
+        out SKPixelGeometry actualPixelGeometry)
     {
         var imageInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surfaceProps = new SKSurfaceProperties(SKPixelGeometry.RgbHorizontal);
+        using var surfaceProps = new SKSurfaceProperties(pixelGeometry);
 
-        SKSurface? surface = SKSurface.Create(imageInfo, surfaceProps) ?? SKSurface.Create(imageInfo);
+        SKSurface? surface = SKSurface.Create(imageInfo, surfaceProps);
+        if (surface is not null)
+        {
+            actualPixelGeometry = pixelGeometry;
+            return surface;
+        }
+
+        surface = SKSurface.Create(imageInfo);
         if (surface is null)
         {
             throw new InvalidOperationException($"Failed to allocate software SKSurface ({width}x{height}).");
         }
 
+        actualPixelGeometry = SKPixelGeometry.Unknown;
         return surface;
     }
 

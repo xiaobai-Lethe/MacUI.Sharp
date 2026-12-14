@@ -10,6 +10,19 @@ using MacUI.Sharp.Theme;
 namespace MacUI.Sharp.Facades;
 
 /// <summary>
+/// Subpixel LCD panel geometry hint used for text anti-aliasing on opaque surfaces.
+/// </summary>
+public enum MacSubpixelGeometry
+{
+    Auto = 0,
+    Unknown = 1,
+    RgbHorizontal = 2,
+    BgrHorizontal = 3,
+    RgbVertical = 4,
+    BgrVertical = 5
+}
+
+/// <summary>
 /// Global AntdUI-inspired configuration hub for MacUI.Sharp controlling active theme appearance,
 /// visual style (Classic Sequoia vs. Liquid Glass), accent color, runtime language, animation toggles,
 /// on-demand rendering, and window minimize/restore transition effects.
@@ -24,6 +37,8 @@ public static class MacConfig
     private const double DefaultPageTransitionDurationSeconds = 0.28;
     private const double MinPageTransitionDurationSeconds = 0.06;
     private const double MaxPageTransitionDurationSeconds = 1.5;
+    private const float DefaultLiquidGlassRefractionStrength = 0.35f;
+    private const float MinDpiScaleChangeDelta = 0.01f;
 
     private static readonly object Sync = new();
     private static readonly List<AttachedWindowEntry> AttachedWindows = new();
@@ -45,6 +60,9 @@ public static class MacConfig
     private static MacPerformanceMode _performanceMode = MacPerformanceMode.Balanced;
     private static MacFrameRateLimitMode _frameRateMode = MacFrameRateLimitMode.AutoVSync;
     private static int _targetFps;
+    private static bool _liquidGlassRefractionEnabled = true;
+    private static float _liquidGlassRefractionStrength = DefaultLiquidGlassRefractionStrength;
+    private static MacSubpixelGeometry _preferredSubpixelGeometry = MacSubpixelGeometry.Auto;
 
     static MacConfig()
     {
@@ -95,6 +113,12 @@ public static class MacConfig
     /// Raised whenever <see cref="FrameRateMode"/> or <see cref="TargetFps"/> changes.
     /// </summary>
     public static event Action<MacFrameRateLimitMode, int>? FrameRatePolicyChanged;
+
+    /// <summary>
+    /// Raised whenever a host display DPI scale change is reported via <see cref="NotifyDpiScaleChanged(float, float)"/>.
+    /// Parameters are <c>(oldDpiScale, newDpiScale)</c>.
+    /// </summary>
+    public static event Action<float, float>? DpiScaleChanged;
 
     /// <summary>
     /// Gets or sets the active global <see cref="MacTheme"/>.
@@ -934,6 +958,127 @@ public static class MacConfig
     }
 
     /// <summary>
+    /// Gets or sets whether optical edge refraction and dispersion effects are enabled for Liquid Glass surfaces
+    /// (default <see langword="true"/>). Updating this property invalidates all attached windows.
+    /// </summary>
+    public static bool LiquidGlassRefractionEnabled
+    {
+        get
+        {
+            lock (Sync)
+                return _liquidGlassRefractionEnabled;
+        }
+        set
+        {
+            bool changed;
+            lock (Sync)
+            {
+                changed = _liquidGlassRefractionEnabled != value;
+                _liquidGlassRefractionEnabled = value;
+            }
+
+            if (changed)
+                InvalidateAttachedWindows();
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the optical refraction strength for Liquid Glass surfaces (clamped to <c>[0 .. 1]</c>,
+    /// default <c>0.35</c>). Non-finite values (<see cref="float.NaN"/> or infinity) are ignored.
+    /// Updating this property invalidates all attached windows.
+    /// </summary>
+    public static float LiquidGlassRefractionStrength
+    {
+        get
+        {
+            lock (Sync)
+                return _liquidGlassRefractionStrength;
+        }
+        set
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value))
+                return;
+
+            float clamped = MathHelper.Clamp(value, 0f, 1f);
+            bool changed;
+            lock (Sync)
+            {
+                changed = !MathHelper.Approximately(_liquidGlassRefractionStrength, clamped);
+                _liquidGlassRefractionStrength = clamped;
+            }
+
+            if (changed)
+                InvalidateAttachedWindows();
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the preferred LCD subpixel geometry hint used for text anti-aliasing on opaque surfaces
+    /// (default <see cref="MacSubpixelGeometry.Auto"/>). Updating this property invalidates all attached windows.
+    /// </summary>
+    public static MacSubpixelGeometry PreferredSubpixelGeometry
+    {
+        get
+        {
+            lock (Sync)
+                return _preferredSubpixelGeometry;
+        }
+        set
+        {
+            bool changed;
+            lock (Sync)
+            {
+                changed = _preferredSubpixelGeometry != value;
+                _preferredSubpixelGeometry = value;
+            }
+
+            if (changed)
+                InvalidateAttachedWindows();
+        }
+    }
+
+    /// <summary>
+    /// Broadcasts a dynamic display DPI scale change notification to <see cref="DpiScaleChanged"/> subscribers.
+    /// Non-finite values, values <c>&lt;= 0</c>, and deltas <c>&lt; 0.01</c> are ignored.
+    /// </summary>
+    public static void NotifyDpiScaleChanged(float oldDpiScale, float newDpiScale)
+    {
+        if (float.IsNaN(oldDpiScale) || float.IsInfinity(oldDpiScale) ||
+            float.IsNaN(newDpiScale) || float.IsInfinity(newDpiScale) ||
+            oldDpiScale <= 0f || newDpiScale <= 0f ||
+            Math.Abs(newDpiScale - oldDpiScale) < MinDpiScaleChangeDelta - 1e-7f)
+        {
+            return;
+        }
+
+        if (DpiScaleChanged == null)
+            return;
+
+        InvokeOnUiOrDirect(() =>
+        {
+            Action<float, float>? snapshot = DpiScaleChanged;
+            if (snapshot == null)
+                return;
+
+            Delegate[] handlers = snapshot.GetInvocationList();
+            for (int i = 0; i < handlers.Length; i++)
+            {
+                if (handlers[i] is Action<float, float> handler)
+                {
+                    try
+                    {
+                        handler(oldDpiScale, newDpiScale);
+                    }
+                    catch
+                    {
+                        // Isolate subscriber exceptions so remaining handlers still receive DPI updates.
+                    }
+                }
+            }
+        });
+    }
+
+    /// <summary>
     /// Gets or sets the global text anti-aliasing and HiDPI sharpness mode (e.g. ClearTypeGridFit).
     /// Updating this property invalidates all attached windows immediately.
     /// </summary>
@@ -952,19 +1097,7 @@ public static class MacConfig
             return;
 
         MacTextMetrics.TextRenderingMode = mode;
-
-        InvokeOnUiOrDirect(() =>
-        {
-            List<WindowBindingSnapshot> targets;
-            lock (Sync)
-                targets = SnapshotLiveWindowsLocked();
-
-            for (int i = 0; i < targets.Count; i++)
-            {
-                targets[i].Root.InvalidateMeasure();
-                targets[i].Root.InvalidateVisual();
-            }
-        });
+        InvalidateAttachedWindows(invalidateMeasure: true);
     }
 
     /// <summary>
@@ -975,6 +1108,7 @@ public static class MacConfig
     public static void ResetDefaults()
     {
         bool reduceMotionChanged;
+        bool visualConfigChanged;
         lock (Sync)
         {
             _animationEnabled = true;
@@ -983,10 +1117,20 @@ public static class MacConfig
             _enableThemeTransition = true;
             reduceMotionChanged = _reduceMotion;
             _reduceMotion = false;
+            visualConfigChanged =
+                !_liquidGlassRefractionEnabled ||
+                !MathHelper.Approximately(_liquidGlassRefractionStrength, DefaultLiquidGlassRefractionStrength) ||
+                _preferredSubpixelGeometry != MacSubpixelGeometry.Auto;
+            _liquidGlassRefractionEnabled = true;
+            _liquidGlassRefractionStrength = DefaultLiquidGlassRefractionStrength;
+            _preferredSubpixelGeometry = MacSubpixelGeometry.Auto;
         }
 
         if (reduceMotionChanged)
             InvokeOnUiOrDirect(() => ReduceMotionChanged?.Invoke(false));
+
+        if (visualConfigChanged)
+            InvalidateAttachedWindows();
 
         SetPageTransition(MacPageTransitionKind.SlideVertical, DefaultPageTransitionDurationSeconds);
         SetTheme(MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue));
@@ -1061,6 +1205,26 @@ public static class MacConfig
             }
 
             LanguageChanged?.Invoke(languageCode);
+        });
+    }
+
+    private static void InvalidateAttachedWindows(bool invalidateMeasure = false)
+    {
+        InvokeOnUiOrDirect(() =>
+        {
+            List<WindowBindingSnapshot> targets;
+            lock (Sync)
+                targets = SnapshotLiveWindowsLocked();
+
+            for (int i = 0; i < targets.Count; i++)
+            {
+                WindowBindingSnapshot target = targets[i];
+                if (invalidateMeasure)
+                    target.Root.InvalidateMeasure();
+                target.Root.InvalidateVisual(null);
+                if (target.Window != null && !ReferenceEquals(target.Root.AttachedWindow, target.Window))
+                    target.Window.Invalidate();
+            }
         });
     }
 

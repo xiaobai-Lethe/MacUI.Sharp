@@ -84,6 +84,15 @@ public sealed class Win32Window :
     private const int CoENotInitialized = unchecked((int)0x800401F0);
     private const int MaxConsecutiveGpuContextLosses = 3;
     private const string SharedWindowClassName = "MacUISharpWin32Window";
+    private const uint SpiGetFontSmoothing = 0x004A;
+    private const uint SpiSetFontSmoothing = 0x004B;
+    private const uint SpiGetFontSmoothingType = 0x200A;
+    private const uint SpiSetFontSmoothingType = 0x200B;
+    private const uint SpiGetFontSmoothingOrientation = 0x2012;
+    private const uint SpiSetFontSmoothingOrientation = 0x2013;
+    private const uint FeFontSmoothingClearType = 0x0002;
+    private const uint FeFontSmoothingOrientationBgr = 0x0000;
+    private const uint FeFontSmoothingOrientationRgb = 0x0001;
     private static readonly Guid ClsidTaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
     private static readonly Guid IidTaskbarList3 = new("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF");
 
@@ -92,6 +101,16 @@ public sealed class Win32Window :
     private static readonly Win32Native.WndProcDelegate s_sharedWndProc = SharedWndProc;
     private static bool s_classRegistered;
     private static IntPtr s_registeredHInstance;
+    private static int s_cachedPixelGeometry = -1;
+    private static float s_lastNotifiedDpiScale = 1f;
+
+    [DllImport(Win32Native.User32, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SystemParametersInfoW(
+        uint uiAction,
+        uint uiParam,
+        out uint pvParam,
+        uint fWinIni);
 
     [ThreadStatic]
     private static Win32Window? s_creatingWindow;
@@ -208,6 +227,11 @@ public sealed class Win32Window :
     private bool _canMinimize = true;
     private bool _canMaximize = true;
     private MacPoint _lastKnownPositionDip;
+
+    static Win32Window()
+    {
+        EnsurePlatformPixelGeometryDetectorRegistered();
+    }
 
     internal Win32Window(MacWindowOptions windowOptions, MacPlatformOptions platformOptions)
     {
@@ -443,6 +467,7 @@ public sealed class Win32Window :
 
         UpdateClientMetrics();
 
+        EnsurePlatformPixelGeometryDetectorRegistered();
         var (presenter, diagnostics) = Win32PresenterFactory.CreatePresenter(
             _hwnd,
             Math.Max(1, _pixelWidth),
@@ -459,6 +484,8 @@ public sealed class Win32Window :
             retained.ApplyPerformanceMode(_performanceMode);
             ApplyResolvedVSync(retained);
         }
+
+        NotifyInitialDpiScale(_dpiScale);
 
         if (_windowOptions.StartFullscreen)
             SetFullscreen(true);
@@ -1872,6 +1899,7 @@ public sealed class Win32Window :
 
         DisposePresenterSafely();
 
+        EnsurePlatformPixelGeometryDetectorRegistered();
         int safeW = Math.Max(1, _pixelWidth);
         int safeH = Math.Max(1, _pixelHeight);
 
@@ -2440,8 +2468,15 @@ public sealed class Win32Window :
                 int newDpi = Win32Native.LowWord(wParam);
                 if (newDpi >= 72 && newDpi <= 960)
                 {
-                    _dpiScale = newDpi / 96f;
+                    float oldDpiScale = NormalizeDpiScale(_dpiScale);
+                    float newDpiScale = newDpi / 96f;
+                    _dpiScale = newDpiScale;
                     RefreshMonitorRefreshRate(forceQuery: true);
+                    if (Math.Abs(newDpiScale - oldDpiScale) > 0.001f)
+                    {
+                        Interlocked.Exchange(ref s_lastNotifiedDpiScale, newDpiScale);
+                        MacConfig.NotifyDpiScaleChanged(oldDpiScale, newDpiScale);
+                    }
                     DpiChanged?.Invoke(_dpiScale);
 
                     bool prevDpiTracking = _inDpiChanged;
@@ -2723,6 +2758,15 @@ public sealed class Win32Window :
 
             case Win32Native.WM_SETTINGCHANGE:
             {
+                uint spiAction = unchecked((uint)wParam.ToInt64());
+                if (spiAction == SpiSetFontSmoothing ||
+                    spiAction == SpiSetFontSmoothingType ||
+                    spiAction == SpiSetFontSmoothingOrientation)
+                {
+                    Volatile.Write(ref s_cachedPixelGeometry, -1);
+                    Invalidate();
+                }
+
                 if (lParam != IntPtr.Zero)
                 {
                     string? setting = Marshal.PtrToStringUni(lParam);
@@ -4052,6 +4096,75 @@ public sealed class Win32Window :
         if (float.IsNaN(value) || float.IsInfinity(value))
             return 1f;
         return MathHelper.Clamp(value, 0f, 1f);
+    }
+
+    private static float NormalizeDpiScale(float dpiScale) =>
+        dpiScale > 0f && !float.IsNaN(dpiScale) && !float.IsInfinity(dpiScale)
+            ? dpiScale
+            : 1f;
+
+    private static void EnsurePlatformPixelGeometryDetectorRegistered()
+    {
+        if (PlatformInfo.IsWindows)
+            SkiaSurfaceHost.PlatformPixelGeometryDetector ??= DetectWindowsPixelGeometry;
+    }
+
+    private static void NotifyInitialDpiScale(float dpiScale)
+    {
+        float normalized = NormalizeDpiScale(dpiScale);
+        float previous = Interlocked.Exchange(ref s_lastNotifiedDpiScale, normalized);
+        if (Math.Abs(normalized - previous) >= 0.05f)
+        {
+            MacConfig.NotifyDpiScaleChanged(previous, normalized);
+        }
+    }
+
+    private static SKPixelGeometry DetectWindowsPixelGeometry()
+    {
+        int cached = Volatile.Read(ref s_cachedPixelGeometry);
+        if (cached >= 0)
+            return (SKPixelGeometry)cached;
+
+        SKPixelGeometry detected = QueryWindowsPixelGeometryCore();
+        Volatile.Write(ref s_cachedPixelGeometry, (int)detected);
+        return detected;
+    }
+
+    private static SKPixelGeometry QueryWindowsPixelGeometryCore()
+    {
+        if (!PlatformInfo.IsWindows)
+            return SKPixelGeometry.Unknown;
+
+        try
+        {
+            if (!SystemParametersInfoW(SpiGetFontSmoothing, 0u, out uint fontSmoothing, 0u) ||
+                fontSmoothing == 0u)
+            {
+                return SKPixelGeometry.Unknown;
+            }
+
+            if (!SystemParametersInfoW(SpiGetFontSmoothingType, 0u, out uint smoothingType, 0u) ||
+                smoothingType != FeFontSmoothingClearType)
+            {
+                return SKPixelGeometry.Unknown;
+            }
+
+            if (SystemParametersInfoW(SpiGetFontSmoothingOrientation, 0u, out uint orientation, 0u))
+            {
+                if (orientation == FeFontSmoothingOrientationBgr)
+                    return SKPixelGeometry.BgrHorizontal;
+
+                if (orientation == FeFontSmoothingOrientationRgb)
+                    return SKPixelGeometry.RgbHorizontal;
+            }
+
+            return SKPixelGeometry.RgbHorizontal;
+        }
+        catch
+        {
+            // Never crash on headless sessions, older Windows builds, or restricted environments.
+            return SKPixelGeometry.Unknown;
+        }
     }
 
     private static IntPtr StyleUIntToIntPtr(uint value) =>

@@ -4,6 +4,51 @@
 
 ---
 
+## [V0.6-RC3] (0.6.0-rc.3) - 2026-12-15
+
+**MacUI.Sharp** V0.6 系列 Skia 渲染API 深度性能优化、光学液态玻璃着色器与大文档视口裁剪候选版（对应 NuGet 包版本 `0.6.0-rc.3` / Series 0.6 Skia Rendering API Performance, Optical Liquid Glass Shaders & Large-Document Viewport Culling）：聚焦高帧率渲染热路径与内存零分配治理，全面升级 `SkiaTextMeasurer` 布局缓存与 `SkiaMacCanvas` 左对齐零预测量文本绘制，推出九宫格阴影位图缓存、渐变 `SKShader` LRU 缓存、零分配超椭圆路径复用及 HarfBuzz 塑形 LRU 缓存与缓冲池，新增可选 `SKRuntimeEffect` SkSL 光学液态玻璃折射边缘着色器，彻底消除 `MacGenieEffectRenderer` 的 `[ThreadStatic]` 原生泄漏与每帧网格分配，接入动态 DPI 变化全缓存失效联动与 Windows / Linux 真实显示器次像素排列检测，并为 `MacTextArea` 与 `MacMarkdownView` 引入折行/块级布局缓存与视口裁剪。
+
+### 文本排版测量与零预测量绘制优化（`SkiaTextMeasurer` & Zero-Pre-Measure `SkiaMacCanvas`）
+- **`SkiaTextMeasurer` Measure→DrawText 缓存命中对齐与 `O(N)` 增量折行**：
+  - 对齐测量阶段（`Measure`）与绘制阶段（`DrawText`）的文本布局缓存键，避免同一段落在单帧内重复触发塑形与折行计算；
+  - 将长段落软折行升级为 `O(N)` 增量段落折行算法，彻底消除此前 256 字符以上的缓存失效断崖（Cache Cliff），大幅降低长文本排版 CPU 耗时；
+  - 新增单行文本度量与光标字素簇（Caret Cluster）几何缓存，显著加速高频光标移动、选区高亮与命中测试响应；
+- **左对齐 `SkiaMacCanvas` 零预测量文本渲染**：
+  - 在 `SkiaMacCanvas` 左对齐文本绘制路径中去除冗余的前置全量宽度预测量步骤，实现零预测量直出绘制，降低列表、表格与密集标签界面的每帧文本开销。
+
+### Skia 渲染API 缓存体系与零分配塑形优化（9-Slice Shadow, Shader LRU, Squircle & HarfBuzz Pooling）
+- **九宫格阴影位图缓存（`SkiaShadowBitmapCache.TryAcquireNineSliceShadow`）**：
+  - 新增支持九宫格（9-Slice）拉伸复用的阴影位图缓存 `SkiaShadowBitmapCache.TryAcquireNineSliceShadow`，不同尺寸但圆角/模糊参数一致的卡片、弹窗与按钮共享同一阴影图元，避免大尺寸阴影重复离屏高斯模糊与显存膨胀；
+- **渐变 `SKShader` LRU 缓存（`SkiaGradientShaderCache`）**：
+  - 引入按容量上限管理的渐变着色器 LRU 缓存 `SkiaGradientShaderCache`，缓存复用高频线性/径向渐变 `SKShader` 原生句柄，显著减少每帧原生着色器创建与销毁；
+- **零分配超椭圆路径构造（`SquirclePathBuilder.BuildInto`）**：
+  - 为苹果连续曲率圆角（Squircle）路径构造器新增 `SquirclePathBuilder.BuildInto` 原地复用写入接口，彻底消除按钮、卡片与玻璃面板高频重绘时的临时 `SKPath` 分配；
+- **`SkiaHarfBuzzTextShaper` LRU 缓存与 `HarfBuzzSharp.Buffer` 对象池**：
+  - 为 `SkiaHarfBuzzTextShaper` 新增塑形结果 LRU 缓存及可复用 `HarfBuzzSharp.Buffer` 对象池，避免每帧重复创建原生 HarfBuzz 缓冲区并降低复杂多语种与连字文本塑形延迟。
+
+### 光学液态玻璃 SkSL 着色器与神灯特效零泄漏治理（Optical Liquid Glass SkSL & `MacGenieEffectRenderer`）
+- **可选 `SKRuntimeEffect` SkSL 光学液态玻璃折射边缘（`SkiaLiquidGlassShader`）**：
+  - 新增基于 Skia `SKRuntimeEffect` / SkSL 运行时着色器的光学液态玻璃折射边缘渲染器 `SkiaLiquidGlassShader`，在液态玻璃表面边缘呈现真实的菲涅耳高光与折射色散质感；
+  - 在 `MacConfig` 中开放 `LiquidGlassRefractionEnabled` 开关与 `LiquidGlassRefractionStrength` 强度调节属性，便于按硬件性能与视觉需求按需启用与微调；
+- **`MacGenieEffectRenderer` 消除 `[ThreadStatic]` 原生泄漏与每帧网格分配**：
+  - 重构神奇效果（Genie Effect）最小化/还原动画渲染器 `MacGenieEffectRenderer`，彻底移除导致非托管原生资源滞留的 `[ThreadStatic]` 缓存，并复用网格与顶点缓冲以消除动画期间的每帧托管网格/顶点数组分配。
+
+### 动态 DPI 缓存联动与真实显示器次像素几何检测（Dynamic DPI Invalidation & Subpixel Geometry）
+- **动态 DPI 变更全缓存失效联动（`MacConfig.DpiScaleChanged` → `SkiaResourceCaches.OnDpiScaleChanged`）**：
+  - 打通 `MacConfig.DpiScaleChanged` 与 `SkiaResourceCaches.OnDpiScaleChanged` 联动通知，当窗口跨不同缩放比显示器拖拽或系统 DPI 动态调整时自动失效并重建受缩放比影响的位图、字体度量与渲染缓存，确保跨屏切换始终锐利清晰；
+- **真实显示器次像素几何排列检测（Win32 ClearType & Linux `Xft.rgba`）**：
+  - 接入真实操作系统级显示器次像素几何排列探测：Windows 端读取 Win32 ClearType 像素排列方向（RGB / BGR），Linux 端解析 `Xft.rgba` 配置，为 Skia 渲染API 提供精确的 `SKPixelGeometry` 以消除次像素抗锯齿彩边。
+
+### 大文档编辑器与 Markdown 布局缓存及视口裁剪（`MacTextArea` & `MacMarkdownView`）
+- **折行 / 块级布局缓存与视口裁剪（Viewport Culling）**：
+  - 为多行文本编辑器 `MacTextArea` 引入缓存折行布局模型与可见视口裁剪，仅渲染当前滚动窗口内的可见文本行，大幅提升万行级大文本编辑与滚动流畅度；
+  - 为 `MacMarkdownView` 引入块级（Block）布局缓存与视口裁剪机制，滚动浏览长篇技术文档时跳过不可见块的重复排版与绘制，保持稳定高帧率。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.6.0-rc.3`。
+
+---
+
 ## [V0.6-RC2] (0.6.0-rc.2) - 2026-12-15
 
 **MacUI.Sharp** V0.6 系列矢量图形、SVG、图像解码与多格式导出候选版（对应 NuGet 包版本 `0.6.0-rc.2` / Series 0.6 Vector Graphics, SVG, Image Decoding & Multi-Format Export）：全面升级 Skia 矢量渲染API、SVG 解析与渲染能力、图像解码缓存及多格式导出体系，带来完整 `IMacVectorCanvas` 矢量渲染API 与零分配路径/图标几何缓存、`MacSvgDocument` 进阶特性与全新 `MacDrawingSurface` 自定义矢量控件、按字节预算管理的 LRU `SkiaImageCache`、EXIF 自动方向矫正、降采样解码、流式 O(1) 缓冲动图与 APNG 支持、异步 `MacImage` 加载（含协作取消与淡入过渡），以及支持 PNG / WebP / JPEG / 矢量 SVG / 多页矢量 PDF 的多格式 `SkiaSnapshotExporter`。

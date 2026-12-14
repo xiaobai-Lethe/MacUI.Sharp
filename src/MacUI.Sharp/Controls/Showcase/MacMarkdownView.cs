@@ -1,9 +1,11 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Text;
 using MacUI.Sharp.Theme;
 
 namespace MacUI.Sharp.Controls;
@@ -1075,12 +1077,15 @@ public sealed class MacMarkdownView : MacElement
     private const float TableCellPadX = 12f;
     private const float TableCellPadY = 8f;
     private const float InlineCodePadX = 5f;
+    private const float ViewportCullSafetyMargin = 2f;
+    private const float LinkHitInflate = 1.5f;
 
     private readonly MacScrollBar _scrollBar;
-    private readonly List<LinkHitRegion> _linkRegions = new();
 
     private string _markdown = string.Empty;
     private IReadOnlyList<MacMarkdownBlock> _blocks = Array.Empty<MacMarkdownBlock>();
+    private long _documentVersion;
+    private DocumentLayoutCache? _layoutCache;
     private float _scrollOffsetY;
     private float _maxScrollOffsetY;
     private float _contentExtentHeight;
@@ -1121,9 +1126,10 @@ public sealed class MacMarkdownView : MacElement
 
             _markdown = next;
             _blocks = MacMarkdownParser.Parse(_markdown);
+            _documentVersion++;
+            _layoutCache = null;
             _scrollOffsetY = 0f;
             _scrollBar.Offset = 0f;
-            _linkRegions.Clear();
             _hoveredLinkUrl = null;
             _pressedLinkUrl = null;
 
@@ -1136,6 +1142,14 @@ public sealed class MacMarkdownView : MacElement
     /// Parsed structural Markdown blocks currently rendered by this view.
     /// </summary>
     public IReadOnlyList<MacMarkdownBlock> Blocks => _blocks;
+
+    /// <summary>
+    /// Total number of times the cached block and wrapped-line document layout has been rebuilt.
+    /// Repeated measure, arrange, render, scroll, hover, and pointer hit-test passes reuse the cached
+    /// layout in O(1) without incrementing this counter while the document, quantized width, font size,
+    /// theme mode, and active <see cref="IMacTextMeasurer"/> remain unchanged.
+    /// </summary>
+    public long LayoutRebuildCount { get; private set; }
 
     /// <summary>
     /// Current vertical scroll offset in DIPs, clamped to <c>[0, MaxScrollOffsetY]</c>.
@@ -1328,7 +1342,8 @@ public sealed class MacMarkdownView : MacElement
         MacSize inner = availableSize.Deflate(Padding);
         float availW = float.IsInfinity(inner.Width) ? 560f : Math.Max(120f, inner.Width);
 
-        _contentExtentHeight = MeasureDocumentHeight(theme, canvas: null, availW, recordLinks: false, contentOrigin: MacPoint.Zero);
+        DocumentLayoutCache cache = EnsureLayoutCache(theme, availW);
+        _contentExtentHeight = cache.ExtentHeight;
 
         float desiredW = float.IsInfinity(inner.Width) ? availW : inner.Width;
         float desiredH = float.IsInfinity(inner.Height) ? _contentExtentHeight : inner.Height;
@@ -1369,10 +1384,10 @@ public sealed class MacMarkdownView : MacElement
         MacRect inner = bounds.Deflate(Padding);
         MacTheme theme = EffectiveTheme;
 
-        _linkRegions.Clear();
-        _contentExtentHeight = inner.Width > 1f
-            ? MeasureDocumentHeight(theme, canvas: null, inner.Width, recordLinks: true, contentOrigin: inner.Location)
-            : 0f;
+        DocumentLayoutCache cache = inner.Width > 1f
+            ? EnsureLayoutCache(theme, inner.Width)
+            : DocumentLayoutCache.Empty;
+        _contentExtentHeight = cache.ExtentHeight;
 
         _maxScrollOffsetY = Math.Max(0f, _contentExtentHeight - inner.Height);
         _scrollOffsetY = MathHelper.Clamp(_scrollOffsetY, 0f, _maxScrollOffsetY);
@@ -1409,34 +1424,41 @@ public sealed class MacMarkdownView : MacElement
         if (inner.IsEmpty)
             return;
 
-        _linkRegions.Clear();
+        DocumentLayoutCache cache = EnsureLayoutCache(theme, inner.Width);
+
+        // Keep scroll range accurately synced if theme mode or active text measurer changed
+        // since ArrangeOverride without mutating scrollbar visibility or arranging during OnRender.
+        if (!MathHelper.Approximately(_contentExtentHeight, cache.ExtentHeight))
+        {
+            _contentExtentHeight = cache.ExtentHeight;
+            _maxScrollOffsetY = Math.Max(0f, _contentExtentHeight - inner.Height);
+            _scrollOffsetY = MathHelper.Clamp(_scrollOffsetY, 0f, _maxScrollOffsetY);
+
+            _suppressChildLayoutInvalidation = true;
+            try
+            {
+                _scrollBar.ViewportSize = inner.Height;
+                _scrollBar.ExtentSize = _contentExtentHeight;
+                _scrollBar.Offset = _scrollOffsetY;
+            }
+            finally
+            {
+                _suppressChildLayoutInvalidation = false;
+            }
+        }
+
+        if (cache.Blocks.Length == 0)
+            return;
+
+        MacRect visibleClip = ResolveVisibleClipRect();
+        if (visibleClip.IsEmpty)
+            return;
 
         canvas.Save();
         try
         {
             canvas.ClipRect(Bounds);
-            float renderedExtent = RenderDocument(canvas, theme, inner);
-
-            // Keep scroll range accurately synced with actual renderer text metrics
-            // without mutating scrollbar visibility or arranging during OnRender.
-            if (!MathHelper.Approximately(_contentExtentHeight, renderedExtent))
-            {
-                _contentExtentHeight = renderedExtent;
-                _maxScrollOffsetY = Math.Max(0f, _contentExtentHeight - inner.Height);
-                _scrollOffsetY = MathHelper.Clamp(_scrollOffsetY, 0f, _maxScrollOffsetY);
-
-                _suppressChildLayoutInvalidation = true;
-                try
-                {
-                    _scrollBar.ViewportSize = inner.Height;
-                    _scrollBar.ExtentSize = _contentExtentHeight;
-                    _scrollBar.Offset = _scrollOffsetY;
-                }
-                finally
-                {
-                    _suppressChildLayoutInvalidation = false;
-                }
-            }
+            RenderCachedDocument(canvas, theme, inner, visibleClip, cache);
         }
         finally
         {
@@ -1452,15 +1474,62 @@ public sealed class MacMarkdownView : MacElement
         }
     }
 
-    private float MeasureDocumentHeight(
-        MacTheme theme,
-        IMacCanvas? canvas,
-        float contentWidth,
-        bool recordLinks,
-        MacPoint contentOrigin)
+    private MacRect ResolveVisibleClipRect()
     {
+        MacRect? activeClip = MacRenderCullContext.ActiveClipRect;
+        return activeClip.HasValue ? Bounds.Intersect(activeClip.Value) : Bounds;
+    }
+
+    private DocumentLayoutCache EnsureLayoutCache(MacTheme theme, float availableWidth)
+    {
+        if (_blocks.Count == 0 || float.IsNaN(availableWidth) || availableWidth <= 1f)
+            return DocumentLayoutCache.Empty;
+
+        float safeWidth = float.IsInfinity(availableWidth) ? 560f : availableWidth;
+        int quantizedWidthHalfDips = QuantizeHalfDip(safeWidth);
+        if (quantizedWidthHalfDips <= 2)
+            return DocumentLayoutCache.Empty;
+
+        float baseFontSize = theme.Typography.Body.FontSize > 0f ? theme.Typography.Body.FontSize : 13f;
+        LayoutCacheKey key = new(
+            _documentVersion,
+            quantizedWidthHalfDips,
+            QuantizeTenths(baseFontSize),
+            theme.Mode,
+            MacTextMetrics.CustomMeasurer,
+            MacFontRegistry.Revision);
+
+        DocumentLayoutCache? cached = _layoutCache;
+        if (cached != null && cached.Key.Equals(key))
+            return cached;
+
+        float layoutWidth = quantizedWidthHalfDips * 0.5f;
+        DocumentLayoutCache rebuilt = BuildDocumentLayout(key, theme, layoutWidth);
+        _layoutCache = rebuilt;
+        LayoutRebuildCount++;
+        return rebuilt;
+    }
+
+    private DocumentLayoutCache BuildDocumentLayout(LayoutCacheKey key, MacTheme theme, float contentWidth)
+    {
+        int blockCount = _blocks.Count;
+        if (blockCount == 0)
+            return DocumentLayoutCache.Empty;
+
+        var cachedBlocks = new CachedBlockLayout[blockCount];
+        var measureContext = new LayoutMeasureContext();
+        MacTextStyle bodyStyle = CreateBodyStyle(theme, theme.LabelColor, applyOpacity: false);
+        MacTextStyle? quoteStyle = null;
+        MacTextStyle? codeStyle = null;
+        MacTextStyle? codeLangStyle = null;
+        MacTextStyle? taskCompletedStyle = null;
+        MacTextStyle? tableHeaderStyle = null;
+        MacTextStyle? tableCellStyle = null;
+
         float y = 0f;
-        for (int i = 0; i < _blocks.Count; i++)
+        bool hasLinks = false;
+
+        for (int i = 0; i < blockCount; i++)
         {
             MacMarkdownBlock block = _blocks[i];
             if (i > 0)
@@ -1470,73 +1539,49 @@ public sealed class MacMarkdownView : MacElement
                     y += GetHeadingTopSpacing(block.Kind);
             }
 
-            float blockH = LayoutOrRenderBlock(
-                canvas,
+            CachedBlockLayout cachedBlock = LayoutBlock(
                 theme,
                 block,
-                contentOrigin.X,
-                contentOrigin.Y + y,
+                y,
                 contentWidth,
-                viewportTop: float.NegativeInfinity,
-                viewportBottom: float.PositiveInfinity,
-                draw: false,
-                recordLinks: recordLinks,
-                linkBaseY: contentOrigin.Y + y);
+                bodyStyle,
+                ref quoteStyle,
+                ref codeStyle,
+                ref codeLangStyle,
+                ref taskCompletedStyle,
+                ref tableHeaderStyle,
+                ref tableCellStyle,
+                ref measureContext);
 
-            y += blockH;
+            cachedBlocks[i] = cachedBlock;
+            if (cachedBlock.LinkRegions.Length > 0)
+                hasLinks = true;
+
+            y += cachedBlock.Height;
         }
 
-        return (float)Math.Ceiling(y);
+        return new DocumentLayoutCache(
+            key,
+            theme,
+            _strikethroughCompletedTasks,
+            cachedBlocks,
+            (float)Math.Ceiling(y),
+            hasLinks);
     }
 
-    private float RenderDocument(IMacCanvas canvas, MacTheme theme, MacRect inner)
-    {
-        float y = 0f;
-        float viewportTop = Bounds.Top - 24f;
-        float viewportBottom = Bounds.Bottom + 24f;
-
-        for (int i = 0; i < _blocks.Count; i++)
-        {
-            MacMarkdownBlock block = _blocks[i];
-            if (i > 0)
-            {
-                y += BlockSpacing;
-                if (IsHeading(block.Kind))
-                    y += GetHeadingTopSpacing(block.Kind);
-            }
-
-            float drawY = inner.Y + y - _scrollOffsetY;
-            float blockH = LayoutOrRenderBlock(
-                canvas,
-                theme,
-                block,
-                inner.X,
-                drawY,
-                inner.Width,
-                viewportTop,
-                viewportBottom,
-                draw: true,
-                recordLinks: true,
-                linkBaseY: inner.Y + y);
-
-            y += blockH;
-        }
-
-        return (float)Math.Ceiling(y);
-    }
-
-    private float LayoutOrRenderBlock(
-        IMacCanvas? canvas,
+    private CachedBlockLayout LayoutBlock(
         MacTheme theme,
         MacMarkdownBlock block,
-        float x,
-        float drawY,
+        float blockY,
         float width,
-        float viewportTop,
-        float viewportBottom,
-        bool draw,
-        bool recordLinks,
-        float linkBaseY)
+        MacTextStyle bodyStyle,
+        ref MacTextStyle? quoteStyle,
+        ref MacTextStyle? codeStyle,
+        ref MacTextStyle? codeLangStyle,
+        ref MacTextStyle? taskCompletedStyle,
+        ref MacTextStyle? tableHeaderStyle,
+        ref MacTextStyle? tableCellStyle,
+        ref LayoutMeasureContext measureContext)
     {
         switch (block.Kind)
         {
@@ -1546,67 +1591,407 @@ public sealed class MacMarkdownView : MacElement
             case MacMarkdownBlockKind.Heading4:
             case MacMarkdownBlockKind.Heading5:
             case MacMarkdownBlockKind.Heading6:
-                return ProcessHeading(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
+                return LayoutHeadingBlock(theme, block, blockY, width, ref measureContext);
 
             case MacMarkdownBlockKind.Paragraph:
-                return ProcessParagraph(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
+                return LayoutParagraphBlock(theme, block, blockY, width, bodyStyle, ref measureContext);
 
             case MacMarkdownBlockKind.CodeBlock:
-                return ProcessCodeBlock(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw);
+                codeStyle ??= CreateCodeStyle(theme, applyOpacity: false);
+                return LayoutCodeBlock(theme, block, blockY, codeStyle, ref codeLangStyle);
 
             case MacMarkdownBlockKind.BlockQuote:
-                return ProcessBlockQuote(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
+                quoteStyle ??= CreateBodyStyle(theme, GetBlockQuoteTextColor(theme), applyOpacity: false);
+                return LayoutBlockQuoteBlock(theme, block, blockY, width, quoteStyle, ref measureContext);
 
             case MacMarkdownBlockKind.TaskList:
-                return ProcessTaskList(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
+                taskCompletedStyle ??= CreateTaskCompletedStyle(theme, bodyStyle, applyOpacity: false);
+                return LayoutTaskListBlock(theme, block, blockY, width, bodyStyle, taskCompletedStyle, ref measureContext);
 
             case MacMarkdownBlockKind.BulletList:
-                return ProcessList(canvas, theme, block, x, drawY, width, ordered: false, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
+                return LayoutListBlock(theme, block, blockY, width, ordered: false, bodyStyle, ref measureContext);
 
             case MacMarkdownBlockKind.NumberedList:
-                return ProcessList(canvas, theme, block, x, drawY, width, ordered: true, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
+                return LayoutListBlock(theme, block, blockY, width, ordered: true, bodyStyle, ref measureContext);
 
             case MacMarkdownBlockKind.HorizontalRule:
-                return ProcessHorizontalRule(canvas, theme, x, drawY, width, viewportTop, viewportBottom, draw);
+                return new CachedBlockLayout(block, blockY, height: 12f);
 
             case MacMarkdownBlockKind.Table:
-                return ProcessTable(canvas, theme, block, x, drawY, width, viewportTop, viewportBottom, draw, recordLinks, linkBaseY);
+                tableHeaderStyle ??= CreateTableHeaderStyle(theme, applyOpacity: false);
+                tableCellStyle ??= CreateTableCellStyle(theme, applyOpacity: false);
+                return LayoutTableBlock(theme, block, blockY, width, tableHeaderStyle, tableCellStyle, ref measureContext);
 
             default:
-                return 0f;
+                return new CachedBlockLayout(block, blockY, height: 0f);
         }
     }
 
-    private float ProcessHeading(
-        IMacCanvas? canvas,
+    private CachedBlockLayout LayoutHeadingBlock(
         MacTheme theme,
         MacMarkdownBlock block,
-        float x,
-        float drawY,
+        float blockY,
         float width,
-        float viewportTop,
-        float viewportBottom,
-        bool draw,
-        bool recordLinks,
-        float linkBaseY)
+        ref LayoutMeasureContext measureContext)
     {
-        MacTextStyle style = CreateHeadingStyle(theme, block.Kind);
-        RichTextLayout layout = LayoutRichText(canvas, theme, block.Text, style, width);
+        MacTextStyle style = CreateHeadingStyle(theme, block.Kind, applyOpacity: false);
+        RichTextLayout layout = LayoutRichText(theme, block.Text, style, width, ref measureContext);
         float extraRuleH = block.Kind == MacMarkdownBlockKind.Heading1 ? 10f : 0f;
         float totalH = layout.Height + extraRuleH;
 
-        if (recordLinks)
+        List<LinkHitRegion>? links = null;
+        CollectLayoutLinks(layout, originX: 0f, originY: blockY, ref links);
+        return new CachedBlockLayout(block, blockY, totalH, richText: layout, linkRegions: links?.ToArray());
+    }
+
+    private CachedBlockLayout LayoutParagraphBlock(
+        MacTheme theme,
+        MacMarkdownBlock block,
+        float blockY,
+        float width,
+        MacTextStyle bodyStyle,
+        ref LayoutMeasureContext measureContext)
+    {
+        RichTextLayout layout = LayoutRichText(theme, block.Text, bodyStyle, width, ref measureContext);
+
+        List<LinkHitRegion>? links = null;
+        CollectLayoutLinks(layout, originX: 0f, originY: blockY, ref links);
+        return new CachedBlockLayout(block, blockY, layout.Height, richText: layout, linkRegions: links?.ToArray());
+    }
+
+    private CachedBlockLayout LayoutCodeBlock(
+        MacTheme theme,
+        MacMarkdownBlock block,
+        float blockY,
+        MacTextStyle codeStyle,
+        ref MacTextStyle? codeLangStyle)
+    {
+        bool hasLanguage = !string.IsNullOrWhiteSpace(block.Language);
+        float headerH = hasLanguage ? CodeHeaderHeight : 0f;
+        string[] codeLines = string.IsNullOrEmpty(block.Text)
+            ? new[] { string.Empty }
+            : block.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+
+        float lineH = codeStyle.LineHeight;
+        float codeBodyH = Math.Max(lineH, codeLines.Length * lineH);
+        float totalH = headerH + codeBodyH + CodePadY * 2f;
+
+        string? langLabel = null;
+        float pillW = 0f;
+        MacTextStyle? langStyle = null;
+        if (hasLanguage)
         {
-            RecordLayoutLinks(layout, x, linkBaseY);
+            langLabel = block.Language!.Trim().ToUpperInvariant();
+            codeLangStyle ??= CreateCodeLanguageStyle(theme, applyOpacity: false);
+            langStyle = codeLangStyle;
+            float pillTextW = MeasureSpanWidth(langLabel, langStyle);
+            pillW = Math.Max(34f, (float)Math.Ceiling(pillTextW) + 14f);
         }
 
-        if (draw && canvas != null && drawY + totalH >= viewportTop && drawY <= viewportBottom)
-        {
-            DrawRichText(canvas, theme, layout, x, drawY);
+        var codePayload = new CachedCodeBlockLayout(
+            codeLines,
+            lineH,
+            codeStyle,
+            langLabel,
+            headerH,
+            pillW,
+            langStyle);
 
-            if (block.Kind == MacMarkdownBlockKind.Heading1)
+        return new CachedBlockLayout(block, blockY, totalH, codeBlock: codePayload);
+    }
+
+    private CachedBlockLayout LayoutBlockQuoteBlock(
+        MacTheme theme,
+        MacMarkdownBlock block,
+        float blockY,
+        float width,
+        MacTextStyle quoteStyle,
+        ref LayoutMeasureContext measureContext)
+    {
+        float innerOffsetX = BlockQuoteBarWidth + BlockQuotePadX;
+        float textW = Math.Max(40f, width - BlockQuoteBarWidth - BlockQuotePadX * 2f);
+        RichTextLayout layout = LayoutRichText(theme, block.Text, quoteStyle, textW, ref measureContext);
+        float totalH = layout.Height + BlockQuotePadY * 2f;
+
+        List<LinkHitRegion>? links = null;
+        CollectLayoutLinks(layout, originX: innerOffsetX, originY: blockY + BlockQuotePadY, ref links);
+        return new CachedBlockLayout(block, blockY, totalH, richText: layout, linkRegions: links?.ToArray());
+    }
+
+    private CachedBlockLayout LayoutListBlock(
+        MacTheme theme,
+        MacMarkdownBlock block,
+        float blockY,
+        float width,
+        bool ordered,
+        MacTextStyle bodyStyle,
+        ref LayoutMeasureContext measureContext)
+    {
+        IReadOnlyList<string> items = block.Items ?? Array.Empty<string>();
+        if (items.Count == 0)
+            return new CachedBlockLayout(block, blockY, height: 0f);
+
+        float gutterW = ordered ? NumberGutterWidth : BulletGutterWidth;
+        float textW = Math.Max(40f, width - gutterW);
+
+        var cachedItems = new CachedListItemLayout[items.Count];
+        List<LinkHitRegion>? links = null;
+        float cursorY = 0f;
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            RichTextLayout itemLayout = LayoutRichText(theme, items[i], bodyStyle, textW, ref measureContext);
+            string? marker = ordered ? (i + 1).ToString(CultureInfo.InvariantCulture) + "." : null;
+            cachedItems[i] = new CachedListItemLayout(cursorY, itemLayout, isChecked: false, marker: marker);
+            CollectLayoutLinks(itemLayout, originX: gutterW, originY: blockY + cursorY, ref links);
+
+            cursorY += itemLayout.Height;
+            if (i < items.Count - 1)
+                cursorY += ListItemGap;
+        }
+
+        return new CachedBlockLayout(block, blockY, cursorY, listItems: cachedItems, linkRegions: links?.ToArray());
+    }
+
+    private CachedBlockLayout LayoutTaskListBlock(
+        MacTheme theme,
+        MacMarkdownBlock block,
+        float blockY,
+        float width,
+        MacTextStyle pendingStyle,
+        MacTextStyle completedStyle,
+        ref LayoutMeasureContext measureContext)
+    {
+        IReadOnlyList<MacMarkdownTaskItem>? taskItems = block.TaskItems;
+        IReadOnlyList<string>? fallbackItems = block.Items;
+        int itemCount = taskItems?.Count ?? fallbackItems?.Count ?? 0;
+        if (itemCount == 0)
+            return new CachedBlockLayout(block, blockY, height: 0f);
+
+        float textW = Math.Max(40f, width - TaskGutterWidth);
+        var cachedItems = new CachedListItemLayout[itemCount];
+        List<LinkHitRegion>? links = null;
+        float cursorY = 0f;
+
+        for (int i = 0; i < itemCount; i++)
+        {
+            MacMarkdownTaskItem item;
+            if (taskItems != null)
             {
-                float ruleY = drawY + layout.Height + 6f;
+                item = taskItems[i];
+            }
+            else
+            {
+                string raw = fallbackItems![i];
+                if (MacMarkdownParser.TryParseTaskPrefix(raw, out bool parsedChecked, out string parsedText))
+                    item = new MacMarkdownTaskItem(parsedText, parsedChecked);
+                else
+                    item = new MacMarkdownTaskItem(raw, IsChecked: false);
+            }
+
+            MacTextStyle itemStyle = item.IsChecked ? completedStyle : pendingStyle;
+            RichTextLayout itemLayout = LayoutRichText(theme, item.Text, itemStyle, textW, ref measureContext);
+            cachedItems[i] = new CachedListItemLayout(cursorY, itemLayout, isChecked: item.IsChecked);
+            CollectLayoutLinks(itemLayout, originX: TaskGutterWidth, originY: blockY + cursorY, ref links);
+
+            cursorY += itemLayout.Height;
+            if (i < itemCount - 1)
+                cursorY += ListItemGap;
+        }
+
+        return new CachedBlockLayout(block, blockY, cursorY, listItems: cachedItems, linkRegions: links?.ToArray());
+    }
+
+    private CachedBlockLayout LayoutTableBlock(
+        MacTheme theme,
+        MacMarkdownBlock block,
+        float blockY,
+        float width,
+        MacTextStyle headerStyle,
+        MacTextStyle cellStyle,
+        ref LayoutMeasureContext measureContext)
+    {
+        IReadOnlyList<IReadOnlyList<string>> rows = block.TableRows ?? Array.Empty<IReadOnlyList<string>>();
+        if (rows.Count == 0)
+            return new CachedBlockLayout(block, blockY, height: 0f);
+
+        int colCount = 0;
+        for (int r = 0; r < rows.Count; r++)
+        {
+            if (rows[r].Count > colCount)
+                colCount = rows[r].Count;
+        }
+
+        if (colCount <= 0)
+            return new CachedBlockLayout(block, blockY, height: 0f);
+
+        float colW = width / colCount;
+        float cellTextW = Math.Max(28f, colW - TableCellPadX * 2f);
+
+        var rowOffsets = new float[rows.Count];
+        var rowHeights = new float[rows.Count];
+        var cellLayouts = new RichTextLayout[rows.Count][];
+        List<LinkHitRegion>? links = null;
+        float totalH = 0f;
+
+        for (int r = 0; r < rows.Count; r++)
+        {
+            IReadOnlyList<string> row = rows[r];
+            cellLayouts[r] = new RichTextLayout[colCount];
+            MacTextStyle style = r == 0 ? headerStyle : cellStyle;
+            float maxCellH = 18f;
+
+            for (int c = 0; c < colCount; c++)
+            {
+                string cellText = c < row.Count ? row[c] : string.Empty;
+                RichTextLayout cellLayout = LayoutRichText(theme, cellText, style, cellTextW, ref measureContext);
+                cellLayouts[r][c] = cellLayout;
+                if (cellLayout.Height > maxCellH)
+                    maxCellH = cellLayout.Height;
+            }
+
+            float rh = (float)Math.Ceiling(maxCellH + TableCellPadY * 2f);
+            rowOffsets[r] = totalH;
+            rowHeights[r] = rh;
+
+            for (int c = 0; c < colCount; c++)
+            {
+                RichTextLayout cellLayout = cellLayouts[r][c];
+                float cellX = c * colW + TableCellPadX;
+                float textY = blockY + totalH + Math.Max(TableCellPadY, (rh - cellLayout.Height) * 0.5f);
+                CollectLayoutLinks(cellLayout, originX: cellX, originY: textY, ref links);
+            }
+
+            totalH += rh;
+        }
+
+        var tablePayload = new CachedTableLayout(colCount, rowOffsets, rowHeights, cellLayouts);
+        return new CachedBlockLayout(block, blockY, totalH, table: tablePayload, linkRegions: links?.ToArray());
+    }
+
+    private void RenderCachedDocument(
+        IMacCanvas canvas,
+        MacTheme theme,
+        MacRect inner,
+        MacRect visibleClip,
+        DocumentLayoutCache cache)
+    {
+        float cullTop = visibleClip.Top - ViewportCullSafetyMargin;
+        float cullBottom = visibleClip.Bottom + ViewportCullSafetyMargin;
+
+        float visibleContentTop = cullTop - inner.Y + _scrollOffsetY;
+        float visibleContentBottom = cullBottom - inner.Y + _scrollOffsetY;
+
+        CachedBlockLayout[] blocks = cache.Blocks;
+        int startIndex = FindFirstBlockEndingAtOrAfter(blocks, visibleContentTop);
+        if (startIndex >= blocks.Length)
+            return;
+
+        bool needsStyleOverride = EffectiveOpacity < 0.999f || !ReferenceEquals(cache.Theme, theme);
+
+        for (int i = startIndex; i < blocks.Length; i++)
+        {
+            CachedBlockLayout cachedBlock = blocks[i];
+            if (cachedBlock.Y > visibleContentBottom)
+                break;
+
+            float drawY = inner.Y + cachedBlock.Y - _scrollOffsetY;
+            RenderCachedBlock(
+                canvas,
+                theme,
+                cache,
+                cachedBlock,
+                inner.X,
+                drawY,
+                inner.Width,
+                cullTop,
+                cullBottom,
+                needsStyleOverride);
+        }
+    }
+
+    private void RenderCachedBlock(
+        IMacCanvas canvas,
+        MacTheme theme,
+        DocumentLayoutCache cache,
+        CachedBlockLayout cachedBlock,
+        float x,
+        float drawY,
+        float width,
+        float cullTop,
+        float cullBottom,
+        bool needsStyleOverride)
+    {
+        switch (cachedBlock.Block.Kind)
+        {
+            case MacMarkdownBlockKind.Heading1:
+            case MacMarkdownBlockKind.Heading2:
+            case MacMarkdownBlockKind.Heading3:
+            case MacMarkdownBlockKind.Heading4:
+            case MacMarkdownBlockKind.Heading5:
+            case MacMarkdownBlockKind.Heading6:
+                DrawHeading(canvas, theme, cachedBlock, x, drawY, width, cullTop, cullBottom, needsStyleOverride);
+                break;
+
+            case MacMarkdownBlockKind.Paragraph:
+                DrawParagraph(canvas, theme, cachedBlock, x, drawY, cullTop, cullBottom, needsStyleOverride);
+                break;
+
+            case MacMarkdownBlockKind.CodeBlock:
+                DrawCodeBlock(canvas, theme, cachedBlock, x, drawY, width, cullTop, cullBottom, needsStyleOverride);
+                break;
+
+            case MacMarkdownBlockKind.BlockQuote:
+                DrawBlockQuote(canvas, theme, cachedBlock, x, drawY, width, cullTop, cullBottom, needsStyleOverride);
+                break;
+
+            case MacMarkdownBlockKind.TaskList:
+                DrawTaskList(canvas, theme, cache, cachedBlock, x, drawY, cullTop, cullBottom, needsStyleOverride);
+                break;
+
+            case MacMarkdownBlockKind.BulletList:
+                DrawList(canvas, theme, cachedBlock, x, drawY, ordered: false, cullTop, cullBottom, needsStyleOverride);
+                break;
+
+            case MacMarkdownBlockKind.NumberedList:
+                DrawList(canvas, theme, cachedBlock, x, drawY, ordered: true, cullTop, cullBottom, needsStyleOverride);
+                break;
+
+            case MacMarkdownBlockKind.HorizontalRule:
+                DrawHorizontalRule(canvas, theme, x, drawY, width, cachedBlock.Height);
+                break;
+
+            case MacMarkdownBlockKind.Table:
+                DrawTable(canvas, theme, cachedBlock, x, drawY, width, cullTop, cullBottom, needsStyleOverride);
+                break;
+        }
+    }
+
+    private void DrawHeading(
+        IMacCanvas canvas,
+        MacTheme theme,
+        CachedBlockLayout cachedBlock,
+        float x,
+        float drawY,
+        float width,
+        float cullTop,
+        float cullBottom,
+        bool needsStyleOverride)
+    {
+        RichTextLayout? layout = cachedBlock.RichText;
+        if (layout == null)
+            return;
+
+        MacTextStyle? overrideBase = needsStyleOverride
+            ? CreateHeadingStyle(theme, cachedBlock.Block.Kind, applyOpacity: true)
+            : null;
+        DrawRichText(canvas, theme, layout, x, drawY, cullTop, cullBottom, overrideBase);
+
+        if (cachedBlock.Block.Kind == MacMarkdownBlockKind.Heading1)
+        {
+            float ruleY = drawY + layout.Height + 6f;
+            if (ruleY >= cullTop && ruleY <= cullBottom)
+            {
                 canvas.DrawLine(
                     new MacPoint(x, ruleY),
                     new MacPoint(x + width, ruleY),
@@ -1615,64 +2000,44 @@ public sealed class MacMarkdownView : MacElement
                     roundCap: false);
             }
         }
-
-        return totalH;
     }
 
-    private float ProcessParagraph(
-        IMacCanvas? canvas,
+    private void DrawParagraph(
+        IMacCanvas canvas,
         MacTheme theme,
-        MacMarkdownBlock block,
+        CachedBlockLayout cachedBlock,
+        float x,
+        float drawY,
+        float cullTop,
+        float cullBottom,
+        bool needsStyleOverride)
+    {
+        RichTextLayout? layout = cachedBlock.RichText;
+        if (layout == null)
+            return;
+
+        MacTextStyle? overrideBase = needsStyleOverride
+            ? CreateBodyStyle(theme, theme.LabelColor, applyOpacity: true)
+            : null;
+        DrawRichText(canvas, theme, layout, x, drawY, cullTop, cullBottom, overrideBase);
+    }
+
+    private void DrawCodeBlock(
+        IMacCanvas canvas,
+        MacTheme theme,
+        CachedBlockLayout cachedBlock,
         float x,
         float drawY,
         float width,
-        float viewportTop,
-        float viewportBottom,
-        bool draw,
-        bool recordLinks,
-        float linkBaseY)
+        float cullTop,
+        float cullBottom,
+        bool needsStyleOverride)
     {
-        MacTextStyle style = CreateBodyStyle(theme, theme.LabelColor);
-        RichTextLayout layout = LayoutRichText(canvas, theme, block.Text, style, width);
+        CachedCodeBlockLayout? code = cachedBlock.CodeBlock;
+        if (code == null)
+            return;
 
-        if (recordLinks)
-        {
-            RecordLayoutLinks(layout, x, linkBaseY);
-        }
-
-        if (draw && canvas != null && drawY + layout.Height >= viewportTop && drawY <= viewportBottom)
-        {
-            DrawRichText(canvas, theme, layout, x, drawY);
-        }
-
-        return layout.Height;
-    }
-
-    private float ProcessCodeBlock(
-        IMacCanvas? canvas,
-        MacTheme theme,
-        MacMarkdownBlock block,
-        float x,
-        float drawY,
-        float width,
-        float viewportTop,
-        float viewportBottom,
-        bool draw)
-    {
-        bool hasLanguage = !string.IsNullOrWhiteSpace(block.Language);
-        float headerH = hasLanguage ? CodeHeaderHeight : 0f;
-        string[] codeLines = string.IsNullOrEmpty(block.Text)
-            ? new[] { string.Empty }
-            : block.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-
-        MacTextStyle codeStyle = CreateCodeStyle(theme);
-        float lineH = codeStyle.LineHeight;
-        float codeBodyH = Math.Max(lineH, codeLines.Length * lineH);
-        float totalH = headerH + codeBodyH + CodePadY * 2f;
-
-        if (!draw || canvas == null || drawY + totalH < viewportTop || drawY > viewportBottom)
-            return totalH;
-
+        float totalH = cachedBlock.Height;
         MacRect cardRect = new(x, drawY, width, totalH);
         float radius = theme.IsLiquidGlass ? 12f : 9f;
         MacCornerRadius corner = new(radius);
@@ -1703,7 +2068,8 @@ public sealed class MacMarkdownView : MacElement
         {
             canvas.ClipRoundRect(cardRect, corner, squircle: true);
 
-            if (hasLanguage)
+            float headerH = code.HeaderHeight;
+            if (code.LanguageLabel != null && drawY + headerH >= cullTop && drawY <= cullBottom)
             {
                 MacColor headerTint = theme.IsDark
                     ? MacColor.FromRgba(255, 255, 255, 0.035)
@@ -1711,22 +2077,11 @@ public sealed class MacMarkdownView : MacElement
                 canvas.DrawRect(new MacRect(x, drawY, width, headerH), new MacSolidBrush(ApplyElementOpacity(headerTint)));
 
                 // Language pill badge in top-left of header strip
-                string langLabel = block.Language!.Trim().ToUpperInvariant();
-                MacTextStyle langStyle = theme.Typography.Caption2 with
-                {
-                    FontFamily = "SF Mono",
-                    FontSize = 10f,
-                    Weight = MacFontWeight.SemiBold,
-                    LetterSpacing = 0.35f,
-                    Color = ApplyElementOpacity(theme.SecondaryLabelColor),
-                    Alignment = MacTextAlignment.Center,
-                    VerticalAlignment = MacVerticalAlignment.Center,
-                    Trimming = MacTextTrimming.None
-                };
+                MacTextStyle langStyle = needsStyleOverride || code.LanguageStyle == null
+                    ? CreateCodeLanguageStyle(theme, applyOpacity: true)
+                    : code.LanguageStyle;
 
-                float pillTextW = MeasureSpanWidth(canvas, langLabel, langStyle);
-                float pillW = Math.Max(34f, (float)Math.Ceiling(pillTextW) + 14f);
-                MacRect langPill = new(x + CodePadX, drawY + (headerH - 18f) * 0.5f, pillW, 18f);
+                MacRect langPill = new(x + CodePadX, drawY + (headerH - 18f) * 0.5f, code.LanguagePillWidth, 18f);
                 MacColor pillFill = theme.IsDark
                     ? MacColor.FromRgba(255, 255, 255, 0.08)
                     : MacColor.FromRgba(0, 0, 0, 0.055);
@@ -1737,7 +2092,7 @@ public sealed class MacMarkdownView : MacElement
                     stroke: ApplyElementOpacity(theme.BorderLow),
                     strokeWidth: 0.65f,
                     squircle: false);
-                canvas.DrawText(langLabel, langPill, langStyle);
+                canvas.DrawText(code.LanguageLabel, langPill, langStyle);
 
                 // Subtle macOS traffic-dot accents on top-right of code card header
                 float dotY = drawY + headerH * 0.5f - 3f;
@@ -1763,57 +2118,56 @@ public sealed class MacMarkdownView : MacElement
 
             float textX = x + CodePadX;
             float textW = Math.Max(20f, width - CodePadX * 2f);
-            float lineY = drawY + headerH + CodePadY;
+            float codeStartY = drawY + headerH + CodePadY;
+            float lineH = code.LineHeight;
+            string[] codeLines = code.Lines;
 
-            for (int l = 0; l < codeLines.Length; l++)
+            int firstLine = lineH > 0f
+                ? Math.Max(0, (int)Math.Floor((cullTop - codeStartY) / lineH))
+                : 0;
+            int lastLine = lineH > 0f
+                ? Math.Min(codeLines.Length - 1, (int)Math.Floor((cullBottom - codeStartY) / lineH))
+                : codeLines.Length - 1;
+
+            if (firstLine <= lastLine)
             {
-                if (lineY + lineH >= viewportTop && lineY <= viewportBottom)
-                {
-                    canvas.DrawText(codeLines[l], new MacRect(textX, lineY, textW, lineH + 1f), codeStyle);
-                }
+                MacTextStyle drawCodeStyle = needsStyleOverride
+                    ? CreateCodeStyle(theme, applyOpacity: true)
+                    : code.CodeStyle;
 
-                lineY += lineH;
+                for (int l = firstLine; l <= lastLine; l++)
+                {
+                    float lineY = codeStartY + l * lineH;
+                    if (lineY + lineH >= cullTop && lineY <= cullBottom)
+                    {
+                        canvas.DrawText(codeLines[l], new MacRect(textX, lineY, textW, lineH + 1f), drawCodeStyle);
+                    }
+                }
             }
         }
         finally
         {
             canvas.Restore();
         }
-
-        return totalH;
     }
 
-    private float ProcessBlockQuote(
-        IMacCanvas? canvas,
+    private void DrawBlockQuote(
+        IMacCanvas canvas,
         MacTheme theme,
-        MacMarkdownBlock block,
+        CachedBlockLayout cachedBlock,
         float x,
         float drawY,
         float width,
-        float viewportTop,
-        float viewportBottom,
-        bool draw,
-        bool recordLinks,
-        float linkBaseY)
+        float cullTop,
+        float cullBottom,
+        bool needsStyleOverride)
     {
+        RichTextLayout? layout = cachedBlock.RichText;
+        if (layout == null)
+            return;
+
+        float totalH = cachedBlock.Height;
         float innerLeft = x + BlockQuoteBarWidth + BlockQuotePadX;
-        float textW = Math.Max(40f, width - BlockQuoteBarWidth - BlockQuotePadX * 2f);
-
-        MacColor quoteColor = theme.IsDark
-            ? theme.LabelColor.MultiplyOpacity(0.84)
-            : theme.LabelColor.MultiplyOpacity(0.76);
-        MacTextStyle quoteStyle = CreateBodyStyle(theme, quoteColor);
-        RichTextLayout layout = LayoutRichText(canvas, theme, block.Text, quoteStyle, textW);
-        float totalH = layout.Height + BlockQuotePadY * 2f;
-
-        if (recordLinks)
-        {
-            RecordLayoutLinks(layout, innerLeft, linkBaseY + BlockQuotePadY);
-        }
-
-        if (!draw || canvas == null || drawY + totalH < viewportTop || drawY > viewportBottom)
-            return totalH;
-
         MacRect quoteRect = new(x, drawY, width, totalH);
         float radius = theme.IsLiquidGlass ? 11f : 8f;
         MacCornerRadius corner = new(radius);
@@ -1861,163 +2215,128 @@ public sealed class MacMarkdownView : MacElement
             new MacSolidBrush(ApplyElementOpacity(theme.AccentColor)),
             squircle: false);
 
-        DrawRichText(canvas, theme, layout, innerLeft, drawY + BlockQuotePadY);
-        return totalH;
+        MacTextStyle? overrideBase = needsStyleOverride
+            ? CreateBodyStyle(theme, GetBlockQuoteTextColor(theme), applyOpacity: true)
+            : null;
+        DrawRichText(canvas, theme, layout, innerLeft, drawY + BlockQuotePadY, cullTop, cullBottom, overrideBase);
     }
 
-    private float ProcessList(
-        IMacCanvas? canvas,
+    private void DrawList(
+        IMacCanvas canvas,
         MacTheme theme,
-        MacMarkdownBlock block,
+        CachedBlockLayout cachedBlock,
         float x,
         float drawY,
-        float width,
         bool ordered,
-        float viewportTop,
-        float viewportBottom,
-        bool draw,
-        bool recordLinks,
-        float linkBaseY)
+        float cullTop,
+        float cullBottom,
+        bool needsStyleOverride)
     {
-        IReadOnlyList<string> items = block.Items ?? Array.Empty<string>();
-        if (items.Count == 0)
-            return 0f;
+        CachedListItemLayout[]? items = cachedBlock.ListItems;
+        if (items == null || items.Length == 0)
+            return;
+
+        float localCullTop = cullTop - drawY;
+        float localCullBottom = cullBottom - drawY;
+        int startIndex = FindFirstVisibleListItemIndex(items, localCullTop);
+        if (startIndex >= items.Length)
+            return;
 
         float gutterW = ordered ? NumberGutterWidth : BulletGutterWidth;
         float textX = x + gutterW;
-        float textW = Math.Max(40f, width - gutterW);
-
-        MacTextStyle bodyStyle = CreateBodyStyle(theme, theme.LabelColor);
-        MacTextStyle numberStyle = theme.Typography.Subheadline with
-        {
-            FontFamily = "SF Mono",
-            FontSize = 11.5f,
-            Weight = MacFontWeight.SemiBold,
-            Color = ApplyElementOpacity(theme.SecondaryLabelColor),
-            Alignment = MacTextAlignment.End,
-            VerticalAlignment = MacVerticalAlignment.Center,
-            Trimming = MacTextTrimming.None
-        };
-
-        float cursorY = 0f;
-        for (int i = 0; i < items.Count; i++)
-        {
-            RichTextLayout layout = LayoutRichText(canvas, theme, items[i], bodyStyle, textW);
-            float itemDrawY = drawY + cursorY;
-            float itemLinkY = linkBaseY + cursorY;
-
-            if (recordLinks)
+        MacTextStyle? overrideBase = needsStyleOverride
+            ? CreateBodyStyle(theme, theme.LabelColor, applyOpacity: true)
+            : null;
+        MacTextStyle? numberStyle = ordered
+            ? theme.Typography.Subheadline with
             {
-                RecordLayoutLinks(layout, textX, itemLinkY);
+                FontFamily = "SF Mono",
+                FontSize = 11.5f,
+                Weight = MacFontWeight.SemiBold,
+                Color = ApplyElementOpacity(theme.SecondaryLabelColor),
+                Alignment = MacTextAlignment.End,
+                VerticalAlignment = MacVerticalAlignment.Center,
+                Trimming = MacTextTrimming.None
             }
+            : null;
+        MacSolidBrush? bulletBrush = ordered
+            ? null
+            : new MacSolidBrush(ApplyElementOpacity(theme.AccentColor.WithOpacity(0.88)));
 
-            if (draw && canvas != null && itemDrawY + layout.Height >= viewportTop && itemDrawY <= viewportBottom)
-            {
-                float firstLineH = layout.Lines.Count > 0 ? layout.Lines[0].Height : bodyStyle.LineHeight;
-                if (ordered)
-                {
-                    string marker = (i + 1).ToString(CultureInfo.InvariantCulture) + ".";
-                    canvas.DrawText(marker, new MacRect(x, itemDrawY, gutterW - 6f, firstLineH), numberStyle);
-                }
-                else
-                {
-                    float dotSize = 5f;
-                    float dotX = x + (gutterW - dotSize) * 0.5f - 1f;
-                    float dotY = itemDrawY + (firstLineH - dotSize) * 0.5f;
-                    canvas.DrawEllipse(
-                        new MacRect(dotX, dotY, dotSize, dotSize),
-                        new MacSolidBrush(ApplyElementOpacity(theme.AccentColor.WithOpacity(0.88))));
-                }
-
-                DrawRichText(canvas, theme, layout, textX, itemDrawY);
-            }
-
-            cursorY += layout.Height;
-            if (i < items.Count - 1)
-                cursorY += ListItemGap;
-        }
-
-        return cursorY;
-    }
-
-    private float ProcessTaskList(
-        IMacCanvas? canvas,
-        MacTheme theme,
-        MacMarkdownBlock block,
-        float x,
-        float drawY,
-        float width,
-        float viewportTop,
-        float viewportBottom,
-        bool draw,
-        bool recordLinks,
-        float linkBaseY)
-    {
-        IReadOnlyList<MacMarkdownTaskItem>? taskItems = block.TaskItems;
-        IReadOnlyList<string>? fallbackItems = block.Items;
-        int itemCount = taskItems?.Count ?? fallbackItems?.Count ?? 0;
-        if (itemCount == 0)
-            return 0f;
-
-        float textX = x + TaskGutterWidth;
-        float textW = Math.Max(40f, width - TaskGutterWidth);
-
-        MacTextStyle pendingStyle = CreateBodyStyle(theme, theme.LabelColor);
-        MacTextStyle completedStyle = _strikethroughCompletedTasks
-            ? CreateBodyStyle(theme, theme.SecondaryLabelColor) with
-            {
-                Decorations = MacTextDecorations.Strikethrough,
-                DecorationColor = ApplyElementOpacity(theme.SecondaryLabelColor.WithOpacity(0.75))
-            }
-            : pendingStyle;
-
-        float cursorY = 0f;
-        for (int i = 0; i < itemCount; i++)
+        for (int i = startIndex; i < items.Length; i++)
         {
-            MacMarkdownTaskItem item;
-            if (taskItems != null)
+            CachedListItemLayout item = items[i];
+            if (item.LocalY > localCullBottom)
+                break;
+
+            float itemDrawY = drawY + item.LocalY;
+            float firstLineH = item.Layout.Lines.Count > 0 ? item.Layout.Lines[0].Height : 20f;
+            if (ordered)
             {
-                item = taskItems[i];
+                string marker = item.Marker ?? ((i + 1).ToString(CultureInfo.InvariantCulture) + ".");
+                canvas.DrawText(marker, new MacRect(x, itemDrawY, gutterW - 6f, firstLineH), numberStyle!);
             }
             else
             {
-                string raw = fallbackItems![i];
-                if (MacMarkdownParser.TryParseTaskPrefix(raw, out bool parsedChecked, out string parsedText))
-                    item = new MacMarkdownTaskItem(parsedText, parsedChecked);
-                else
-                    item = new MacMarkdownTaskItem(raw, IsChecked: false);
+                float dotSize = 5f;
+                float dotX = x + (gutterW - dotSize) * 0.5f - 1f;
+                float dotY = itemDrawY + (firstLineH - dotSize) * 0.5f;
+                canvas.DrawEllipse(new MacRect(dotX, dotY, dotSize, dotSize), bulletBrush);
             }
 
-            MacTextStyle itemStyle = item.IsChecked ? completedStyle : pendingStyle;
-            RichTextLayout layout = LayoutRichText(canvas, theme, item.Text, itemStyle, textW);
-            float itemDrawY = drawY + cursorY;
-            float itemLinkY = linkBaseY + cursorY;
-
-            if (recordLinks)
-            {
-                RecordLayoutLinks(layout, textX, itemLinkY);
-            }
-
-            if (draw && canvas != null && itemDrawY + layout.Height >= viewportTop && itemDrawY <= viewportBottom)
-            {
-                const float boxSize = 14.5f;
-                float firstLineH = layout.Lines.Count > 0 ? layout.Lines[0].Height : itemStyle.LineHeight;
-                float boxX = x + 1f;
-                float boxY = itemDrawY + (firstLineH - boxSize) * 0.5f;
-                DrawTaskCheckbox(canvas, theme, new MacRect(boxX, boxY, boxSize, boxSize), item.IsChecked);
-
-                if (layout.Lines.Count > 0)
-                {
-                    DrawRichText(canvas, theme, layout, textX, itemDrawY);
-                }
-            }
-
-            cursorY += layout.Height;
-            if (i < itemCount - 1)
-                cursorY += ListItemGap;
+            DrawRichText(canvas, theme, item.Layout, textX, itemDrawY, cullTop, cullBottom, overrideBase);
         }
+    }
 
-        return cursorY;
+    private void DrawTaskList(
+        IMacCanvas canvas,
+        MacTheme theme,
+        DocumentLayoutCache cache,
+        CachedBlockLayout cachedBlock,
+        float x,
+        float drawY,
+        float cullTop,
+        float cullBottom,
+        bool needsStyleOverride)
+    {
+        CachedListItemLayout[]? items = cachedBlock.ListItems;
+        if (items == null || items.Length == 0)
+            return;
+
+        float localCullTop = cullTop - drawY;
+        float localCullBottom = cullBottom - drawY;
+        int startIndex = FindFirstVisibleListItemIndex(items, localCullTop);
+        if (startIndex >= items.Length)
+            return;
+
+        float textX = x + TaskGutterWidth;
+        bool strikeChanged = _strikethroughCompletedTasks != cache.StrikethroughCompletedTasks;
+        MacTextStyle? pendingOverride = needsStyleOverride
+            ? CreateBodyStyle(theme, theme.LabelColor, applyOpacity: true)
+            : null;
+        MacTextStyle? completedOverride = (needsStyleOverride || strikeChanged)
+            ? CreateTaskCompletedStyle(theme, CreateBodyStyle(theme, theme.LabelColor, applyOpacity: true), applyOpacity: true)
+            : null;
+
+        for (int i = startIndex; i < items.Length; i++)
+        {
+            CachedListItemLayout item = items[i];
+            if (item.LocalY > localCullBottom)
+                break;
+
+            float itemDrawY = drawY + item.LocalY;
+            const float boxSize = 14.5f;
+            float firstLineH = item.Layout.Lines.Count > 0 ? item.Layout.Lines[0].Height : 20f;
+            float boxX = x + 1f;
+            float boxY = itemDrawY + (firstLineH - boxSize) * 0.5f;
+            DrawTaskCheckbox(canvas, theme, new MacRect(boxX, boxY, boxSize, boxSize), item.IsChecked);
+
+            if (item.Layout.Lines.Count > 0)
+            {
+                MacTextStyle? itemOverride = item.IsChecked ? completedOverride : pendingOverride;
+                DrawRichText(canvas, theme, item.Layout, textX, itemDrawY, cullTop, cullBottom, itemOverride);
+            }
+        }
     }
 
     private void DrawTaskCheckbox(IMacCanvas canvas, MacTheme theme, MacRect boxRect, bool isChecked)
@@ -2077,115 +2396,39 @@ public sealed class MacMarkdownView : MacElement
         }
     }
 
-    private float ProcessHorizontalRule(
-        IMacCanvas? canvas,
+    private void DrawHorizontalRule(
+        IMacCanvas canvas,
         MacTheme theme,
         float x,
         float drawY,
         float width,
-        float viewportTop,
-        float viewportBottom,
-        bool draw)
+        float ruleH)
     {
-        const float ruleH = 12f;
-        if (draw && canvas != null && drawY + ruleH >= viewportTop && drawY <= viewportBottom)
-        {
-            float midY = drawY + ruleH * 0.5f;
-            canvas.DrawLine(
-                new MacPoint(x, midY),
-                new MacPoint(x + width, midY),
-                ApplyElementOpacity(theme.SeparatorColor),
-                1f,
-                roundCap: false);
-        }
-
-        return ruleH;
+        float midY = drawY + ruleH * 0.5f;
+        canvas.DrawLine(
+            new MacPoint(x, midY),
+            new MacPoint(x + width, midY),
+            ApplyElementOpacity(theme.SeparatorColor),
+            1f,
+            roundCap: false);
     }
 
-    private float ProcessTable(
-        IMacCanvas? canvas,
+    private void DrawTable(
+        IMacCanvas canvas,
         MacTheme theme,
-        MacMarkdownBlock block,
+        CachedBlockLayout cachedBlock,
         float x,
         float drawY,
         float width,
-        float viewportTop,
-        float viewportBottom,
-        bool draw,
-        bool recordLinks,
-        float linkBaseY)
+        float cullTop,
+        float cullBottom,
+        bool needsStyleOverride)
     {
-        IReadOnlyList<IReadOnlyList<string>> rows = block.TableRows ?? Array.Empty<IReadOnlyList<string>>();
-        if (rows.Count == 0)
-            return 0f;
+        CachedTableLayout? table = cachedBlock.Table;
+        if (table == null || table.ColumnCount <= 0 || table.RowHeights.Length == 0)
+            return;
 
-        int colCount = 0;
-        for (int r = 0; r < rows.Count; r++)
-        {
-            if (rows[r].Count > colCount)
-                colCount = rows[r].Count;
-        }
-
-        if (colCount <= 0)
-            return 0f;
-
-        float colW = width / colCount;
-        float cellTextW = Math.Max(28f, colW - TableCellPadX * 2f);
-
-        MacTextStyle headerStyle = CreateBodyStyle(theme, theme.LabelColor) with
-        {
-            FontSize = 12f,
-            Weight = MacFontWeight.SemiBold,
-            LineHeight = 17f
-        };
-        MacTextStyle cellStyle = CreateBodyStyle(theme, theme.LabelColor) with
-        {
-            FontSize = 12.5f,
-            LineHeight = 18f
-        };
-
-        var rowHeights = new float[rows.Count];
-        var cellLayouts = new RichTextLayout[rows.Count][];
-        float totalH = 0f;
-
-        for (int r = 0; r < rows.Count; r++)
-        {
-            IReadOnlyList<string> row = rows[r];
-            cellLayouts[r] = new RichTextLayout[colCount];
-            MacTextStyle style = r == 0 ? headerStyle : cellStyle;
-            float maxCellH = 18f;
-
-            for (int c = 0; c < colCount; c++)
-            {
-                string cellText = c < row.Count ? row[c] : string.Empty;
-                RichTextLayout cellLayout = LayoutRichText(canvas, theme, cellText, style, cellTextW);
-                cellLayouts[r][c] = cellLayout;
-                if (cellLayout.Height > maxCellH)
-                    maxCellH = cellLayout.Height;
-            }
-
-            rowHeights[r] = (float)Math.Ceiling(maxCellH + TableCellPadY * 2f);
-            totalH += rowHeights[r];
-        }
-
-        if (recordLinks)
-        {
-            float ly = linkBaseY;
-            for (int r = 0; r < rows.Count; r++)
-            {
-                for (int c = 0; c < colCount; c++)
-                {
-                    float cellX = x + c * colW + TableCellPadX;
-                    float textY = ly + Math.Max(TableCellPadY, (rowHeights[r] - cellLayouts[r][c].Height) * 0.5f);
-                    RecordLayoutLinks(cellLayouts[r][c], cellX, textY);
-                }
-                ly += rowHeights[r];
-            }
-        }
-
-        if (!draw || canvas == null || drawY + totalH < viewportTop || drawY > viewportBottom)
-            return totalH;
-
+        float totalH = cachedBlock.Height;
         MacRect tableRect = new(x, drawY, width, totalH);
         float radius = theme.IsLiquidGlass ? 11f : 8f;
         MacCornerRadius corner = new(radius);
@@ -2217,10 +2460,23 @@ public sealed class MacMarkdownView : MacElement
                     : MacColor.FromRgba(0, 0, 0, 0.018));
             MacColor divider = ApplyElementOpacity(theme.SeparatorColor);
 
-            float ry = drawY;
-            for (int r = 0; r < rows.Count; r++)
+            float colW = width / table.ColumnCount;
+            float localCullTop = cullTop - drawY;
+            float localCullBottom = cullBottom - drawY;
+            int firstRow = FindFirstVisibleTableRowIndex(table.RowOffsets, table.RowHeights, localCullTop);
+
+            MacTextStyle? headerOverride = needsStyleOverride ? CreateTableHeaderStyle(theme, applyOpacity: true) : null;
+            MacTextStyle? cellOverride = needsStyleOverride ? CreateTableCellStyle(theme, applyOpacity: true) : null;
+
+            for (int r = firstRow; r < table.RowHeights.Length; r++)
             {
-                float rh = rowHeights[r];
+                float rowOffset = table.RowOffsets[r];
+                if (rowOffset > localCullBottom)
+                    break;
+
+                float ry = drawY + rowOffset;
+                float rh = table.RowHeights[r];
+
                 if (r == 0)
                 {
                     canvas.DrawRect(new MacRect(x, ry, width, rh), new MacSolidBrush(headerBg));
@@ -2235,7 +2491,9 @@ public sealed class MacMarkdownView : MacElement
                     canvas.DrawLine(new MacPoint(x, ry), new MacPoint(x + width, ry), divider, 1f, roundCap: false);
                 }
 
-                for (int c = 0; c < colCount; c++)
+                RichTextLayout[] rowCells = table.CellLayouts[r];
+                MacTextStyle? rowOverride = r == 0 ? headerOverride : cellOverride;
+                for (int c = 0; c < table.ColumnCount; c++)
                 {
                     float cellX = x + c * colW;
                     if (c > 0)
@@ -2243,12 +2501,10 @@ public sealed class MacMarkdownView : MacElement
                         canvas.DrawLine(new MacPoint(cellX, ry), new MacPoint(cellX, ry + rh), divider, 1f, roundCap: false);
                     }
 
-                    RichTextLayout cellLayout = cellLayouts[r][c];
+                    RichTextLayout cellLayout = rowCells[c];
                     float textY = ry + Math.Max(TableCellPadY, (rh - cellLayout.Height) * 0.5f);
-                    DrawRichText(canvas, theme, cellLayout, cellX + TableCellPadX, textY);
+                    DrawRichText(canvas, theme, cellLayout, cellX + TableCellPadX, textY, cullTop, cullBottom, rowOverride);
                 }
-
-                ry += rh;
             }
         }
         finally
@@ -2267,16 +2523,14 @@ public sealed class MacMarkdownView : MacElement
             stroke: ApplyElementOpacity(tableStroke),
             strokeWidth: 1f,
             squircle: true);
-
-        return totalH;
     }
 
     private RichTextLayout LayoutRichText(
-        IMacCanvas? canvas,
         MacTheme theme,
         string text,
         MacTextStyle baseStyle,
-        float maxWidth)
+        float maxWidth,
+        ref LayoutMeasureContext measureContext)
     {
         float lineHeight = baseStyle.LineHeight > 0f ? baseStyle.LineHeight : baseStyle.FontSize * 1.45f;
         var lines = new List<RichLine>();
@@ -2311,11 +2565,11 @@ public sealed class MacMarkdownView : MacElement
             for (int s = 0; s < spans.Count; s++)
             {
                 MacMarkdownInlineSpan span = spans[s];
-                MacTextStyle spanStyle = ResolveInlineStyle(theme, baseStyle, span.Kind);
+                MacTextStyle spanStyle = ResolveInlineStyle(theme, baseStyle, span.Kind, applyOpacity: false);
 
                 if (span.Kind == MacMarkdownInlineKind.Code)
                 {
-                    float innerW = MeasureSpanWidth(canvas, span.Text, spanStyle);
+                    float innerW = MeasureSpanWidth(span.Text, spanStyle);
                     float pillW = innerW + InlineCodePadX * 2f;
 
                     if (cursorX > 0f && cursorX + pillW > safeMaxW)
@@ -2336,7 +2590,7 @@ public sealed class MacMarkdownView : MacElement
 
                 // Split non-code runs into word and whitespace tokens for natural line wrapping
                 List<string> tokens = TokenizeWordsAndSpaces(span.Text);
-                float spaceAdvance = MeasureSpaceAdvance(canvas, spanStyle);
+                float spaceAdvance = measureContext.MeasureSpaceAdvance(spanStyle);
 
                 for (int t = 0; t < tokens.Count; t++)
                 {
@@ -2360,7 +2614,7 @@ public sealed class MacMarkdownView : MacElement
                         continue;
                     }
 
-                    float tokenW = MeasureSpanWidth(canvas, token, spanStyle);
+                    float tokenW = MeasureSpanWidth(token, spanStyle);
                     if (cursorX > 0f && cursorX + tokenW > safeMaxW)
                     {
                         TrimTrailingSpace(currentLine);
@@ -2389,24 +2643,44 @@ public sealed class MacMarkdownView : MacElement
         return new RichTextLayout(lines, totalH);
     }
 
-    private void DrawRichText(IMacCanvas canvas, MacTheme theme, RichTextLayout layout, float originX, float originY)
+    private void DrawRichText(
+        IMacCanvas canvas,
+        MacTheme theme,
+        RichTextLayout layout,
+        float originX,
+        float originY,
+        float cullTop,
+        float cullBottom,
+        MacTextStyle? overrideBaseStyle)
     {
         float y = originY;
+        List<RichLine> lines = layout.Lines;
 
-        for (int l = 0; l < layout.Lines.Count; l++)
+        for (int l = 0; l < lines.Count; l++)
         {
-            RichLine line = layout.Lines[l];
-            for (int s = 0; s < line.Segments.Count; s++)
+            RichLine line = lines[l];
+            float lineH = line.Height;
+            if (y + lineH < cullTop)
             {
-                RichSegment seg = line.Segments[s];
+                y += lineH;
+                continue;
+            }
+
+            if (y > cullBottom)
+                break;
+
+            List<RichSegment> segments = line.Segments;
+            for (int s = 0; s < segments.Count; s++)
+            {
+                RichSegment seg = segments[s];
                 float sx = originX + seg.X;
                 float overhang = seg.Style.Slant != MacFontSlant.Upright ? 3f : 2f;
-                MacRect segRect = new(sx, y, Math.Max(1f, seg.Width + overhang), line.Height);
+                MacRect segRect = new(sx, y, Math.Max(1f, seg.Width + overhang), lineH);
 
                 if (seg.Kind == MacMarkdownInlineKind.Code)
                 {
-                    float pillH = Math.Min(line.Height - 2f, seg.Style.FontSize + 6f);
-                    float pillY = y + (line.Height - pillH) * 0.5f;
+                    float pillH = Math.Min(lineH - 2f, seg.Style.FontSize + 6f);
+                    float pillY = y + (lineH - pillH) * 0.5f;
                     MacRect pillRect = new(sx, pillY, seg.Width, pillH);
 
                     MacColor pillBg = theme.IsDark
@@ -2424,69 +2698,114 @@ public sealed class MacMarkdownView : MacElement
                         strokeWidth: 0.7f,
                         squircle: true);
 
-                    MacRect codeTextRect = new(sx + InlineCodePadX, y, Math.Max(1f, seg.Width - InlineCodePadX * 2f + 2f), line.Height);
-                    canvas.DrawText(seg.Text, codeTextRect, seg.Style);
+                    MacTextStyle codeStyle = overrideBaseStyle != null
+                        ? ResolveInlineStyle(theme, overrideBaseStyle, MacMarkdownInlineKind.Code, applyOpacity: true)
+                        : seg.Style;
+                    MacRect codeTextRect = new(sx + InlineCodePadX, y, Math.Max(1f, seg.Width - InlineCodePadX * 2f + 2f), lineH);
+                    canvas.DrawText(seg.Text, codeTextRect, codeStyle);
                     continue;
                 }
 
-                MacTextStyle drawStyle = seg.Style;
                 if (seg.Kind == MacMarkdownInlineKind.Link && seg.Url != null)
                 {
                     bool isHovered = string.Equals(_hoveredLinkUrl, seg.Url, StringComparison.Ordinal);
                     bool isPressed = string.Equals(_pressedLinkUrl, seg.Url, StringComparison.Ordinal);
-                    MacColor linkColor = isPressed
-                        ? theme.LinkColor.Darken(18)
-                        : isHovered
-                            ? theme.LinkColor.Lighten(10)
-                            : theme.LinkColor;
-
-                    drawStyle = drawStyle with
+                    MacTextStyle linkStyle;
+                    if (overrideBaseStyle == null && !isHovered && !isPressed)
                     {
-                        Color = ApplyElementOpacity(linkColor),
-                        Decorations = drawStyle.Decorations | MacTextDecorations.Underline,
-                        DecorationColor = ApplyElementOpacity(linkColor.WithOpacity(isHovered || isPressed ? 0.94 : 0.52))
-                    };
-                    canvas.DrawText(seg.Text, segRect, drawStyle);
+                        linkStyle = seg.Style;
+                    }
+                    else
+                    {
+                        MacTextStyle baseForLink = overrideBaseStyle != null
+                            ? ResolveInlineStyle(theme, overrideBaseStyle, MacMarkdownInlineKind.Link, applyOpacity: true)
+                            : seg.Style;
+                        MacColor linkColor = isPressed
+                            ? theme.LinkColor.Darken(18)
+                            : isHovered
+                                ? theme.LinkColor.Lighten(10)
+                                : theme.LinkColor;
+
+                        linkStyle = baseForLink with
+                        {
+                            Color = ApplyElementOpacity(linkColor),
+                            Decorations = baseForLink.Decorations | MacTextDecorations.Underline,
+                            DecorationColor = ApplyElementOpacity(linkColor.WithOpacity(isHovered || isPressed ? 0.94 : 0.52))
+                        };
+                    }
+
+                    canvas.DrawText(seg.Text, segRect, linkStyle);
                     continue;
                 }
 
+                MacTextStyle drawStyle = overrideBaseStyle != null
+                    ? ResolveInlineStyle(theme, overrideBaseStyle, seg.Kind, applyOpacity: true)
+                    : seg.Style;
                 canvas.DrawText(seg.Text, segRect, drawStyle);
             }
 
-            y += line.Height;
+            y += lineH;
         }
     }
 
-    private void RecordLayoutLinks(RichTextLayout layout, float originX, float originY)
+    private static void CollectLayoutLinks(
+        RichTextLayout layout,
+        float originX,
+        float originY,
+        ref List<LinkHitRegion>? target)
     {
         float y = originY;
-        for (int l = 0; l < layout.Lines.Count; l++)
+        List<RichLine> lines = layout.Lines;
+        for (int l = 0; l < lines.Count; l++)
         {
-            RichLine line = layout.Lines[l];
-            for (int s = 0; s < line.Segments.Count; s++)
+            RichLine line = lines[l];
+            List<RichSegment> segments = line.Segments;
+            for (int s = 0; s < segments.Count; s++)
             {
-                RichSegment seg = line.Segments[s];
+                RichSegment seg = segments[s];
                 if (seg.Kind == MacMarkdownInlineKind.Link && !string.IsNullOrEmpty(seg.Url))
                 {
-                    _linkRegions.Add(new LinkHitRegion(
+                    target ??= new List<LinkHitRegion>();
+                    target.Add(new LinkHitRegion(
                         new MacRect(originX + seg.X, y, seg.Width, line.Height),
                         seg.Url!));
                 }
             }
+
             y += line.Height;
         }
     }
 
     private string? HitTestLink(MacPoint windowPoint)
     {
-        if (_linkRegions.Count == 0 || Bounds.IsEmpty || !Bounds.Contains(windowPoint))
+        if (Bounds.IsEmpty || !Bounds.Contains(windowPoint) || _blocks.Count == 0)
             return null;
 
-        MacPoint contentPoint = new(windowPoint.X, windowPoint.Y + _scrollOffsetY);
-        for (int i = 0; i < _linkRegions.Count; i++)
+        MacRect inner = Bounds.Deflate(Padding);
+        if (inner.Width <= 1f)
+            return null;
+
+        DocumentLayoutCache cache = EnsureLayoutCache(EffectiveTheme, inner.Width);
+        if (!cache.HasLinks || cache.Blocks.Length == 0)
+            return null;
+
+        MacPoint contentPoint = new(windowPoint.X - inner.X, windowPoint.Y - inner.Y + _scrollOffsetY);
+        float queryY = contentPoint.Y;
+        CachedBlockLayout[] blocks = cache.Blocks;
+        int startIndex = FindFirstBlockEndingAtOrAfter(blocks, queryY - LinkHitInflate);
+
+        for (int i = startIndex; i < blocks.Length; i++)
         {
-            if (_linkRegions[i].Bounds.Inflate(1.5f, 1.5f).Contains(contentPoint))
-                return _linkRegions[i].Url;
+            CachedBlockLayout block = blocks[i];
+            if (block.Y - LinkHitInflate > queryY)
+                break;
+
+            LinkHitRegion[] regions = block.LinkRegions;
+            for (int r = 0; r < regions.Length; r++)
+            {
+                if (regions[r].Bounds.Inflate(LinkHitInflate, LinkHitInflate).Contains(contentPoint))
+                    return regions[r].Url;
+            }
         }
 
         return null;
@@ -2502,7 +2821,19 @@ public sealed class MacMarkdownView : MacElement
         InvalidateVisual();
     }
 
-    private MacTextStyle ResolveInlineStyle(MacTheme theme, MacTextStyle baseStyle, MacMarkdownInlineKind kind)
+    private MacColor ResolveColor(MacColor color, bool applyOpacity) =>
+        applyOpacity ? ApplyElementOpacity(color) : color;
+
+    private static MacColor GetBlockQuoteTextColor(MacTheme theme) =>
+        theme.IsDark
+            ? theme.LabelColor.MultiplyOpacity(0.84)
+            : theme.LabelColor.MultiplyOpacity(0.76);
+
+    private MacTextStyle ResolveInlineStyle(
+        MacTheme theme,
+        MacTextStyle baseStyle,
+        MacMarkdownInlineKind kind,
+        bool applyOpacity)
     {
         switch (kind)
         {
@@ -2529,10 +2860,10 @@ public sealed class MacMarkdownView : MacElement
             {
                 bool alreadyStruck = (baseStyle.Decorations & MacTextDecorations.Strikethrough) != 0;
                 MacColor strikeForeground = alreadyStruck
-                    ? (baseStyle.Color ?? ApplyElementOpacity(theme.SecondaryLabelColor))
+                    ? (baseStyle.Color ?? ResolveColor(theme.SecondaryLabelColor, applyOpacity))
                     : (baseStyle.Color.HasValue
                         ? baseStyle.Color.Value.MultiplyOpacity(0.62)
-                        : ApplyElementOpacity(theme.SecondaryLabelColor));
+                        : ResolveColor(theme.SecondaryLabelColor, applyOpacity));
 
                 return baseStyle with
                 {
@@ -2549,16 +2880,16 @@ public sealed class MacMarkdownView : MacElement
                     FontSize = Math.Max(10.5f, baseStyle.FontSize - 1.2f),
                     Weight = MacFontWeight.Medium,
                     LetterSpacing = 0f,
-                    Color = ApplyElementOpacity(theme.IsDark ? MacColor.FromHex("#FF7AB2") : MacColor.FromHex("#C41A16"))
+                    Color = ResolveColor(theme.IsDark ? MacColor.FromHex("#FF7AB2") : MacColor.FromHex("#C41A16"), applyOpacity)
                 };
 
             case MacMarkdownInlineKind.Link:
                 return baseStyle with
                 {
                     Weight = MacFontWeight.Medium,
-                    Color = ApplyElementOpacity(theme.LinkColor),
+                    Color = ResolveColor(theme.LinkColor, applyOpacity),
                     Decorations = baseStyle.Decorations | MacTextDecorations.Underline,
-                    DecorationColor = ApplyElementOpacity(theme.LinkColor.WithOpacity(0.52))
+                    DecorationColor = ResolveColor(theme.LinkColor.WithOpacity(0.52), applyOpacity)
                 };
 
             default:
@@ -2566,7 +2897,7 @@ public sealed class MacMarkdownView : MacElement
         }
     }
 
-    private MacTextStyle CreateHeadingStyle(MacTheme theme, MacMarkdownBlockKind kind) =>
+    private MacTextStyle CreateHeadingStyle(MacTheme theme, MacMarkdownBlockKind kind, bool applyOpacity) =>
         kind switch
         {
             MacMarkdownBlockKind.Heading1 => theme.Typography.Title1 with
@@ -2576,7 +2907,7 @@ public sealed class MacMarkdownView : MacElement
                 Weight = MacFontWeight.Bold,
                 LetterSpacing = -0.35f,
                 LineHeight = 28f,
-                Color = ApplyElementOpacity(theme.LabelColor),
+                Color = ResolveColor(theme.LabelColor, applyOpacity),
                 Alignment = MacTextAlignment.Start,
                 VerticalAlignment = MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.None
@@ -2588,7 +2919,7 @@ public sealed class MacMarkdownView : MacElement
                 Weight = MacFontWeight.SemiBold,
                 LetterSpacing = -0.25f,
                 LineHeight = 23f,
-                Color = ApplyElementOpacity(theme.LabelColor),
+                Color = ResolveColor(theme.LabelColor, applyOpacity),
                 Alignment = MacTextAlignment.Start,
                 VerticalAlignment = MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.None
@@ -2599,7 +2930,7 @@ public sealed class MacMarkdownView : MacElement
                 Weight = MacFontWeight.SemiBold,
                 LetterSpacing = -0.10f,
                 LineHeight = 20f,
-                Color = ApplyElementOpacity(theme.LabelColor),
+                Color = ResolveColor(theme.LabelColor, applyOpacity),
                 Alignment = MacTextAlignment.Start,
                 VerticalAlignment = MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.None
@@ -2610,7 +2941,7 @@ public sealed class MacMarkdownView : MacElement
                 Weight = MacFontWeight.SemiBold,
                 LetterSpacing = -0.05f,
                 LineHeight = 19f,
-                Color = ApplyElementOpacity(theme.LabelColor),
+                Color = ResolveColor(theme.LabelColor, applyOpacity),
                 Alignment = MacTextAlignment.Start,
                 VerticalAlignment = MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.None
@@ -2621,7 +2952,7 @@ public sealed class MacMarkdownView : MacElement
                 Weight = MacFontWeight.SemiBold,
                 LetterSpacing = 0.04f,
                 LineHeight = 18f,
-                Color = ApplyElementOpacity(theme.LabelColor.MultiplyOpacity(0.84)),
+                Color = ResolveColor(theme.LabelColor.MultiplyOpacity(0.84), applyOpacity),
                 Alignment = MacTextAlignment.Start,
                 VerticalAlignment = MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.None
@@ -2632,27 +2963,51 @@ public sealed class MacMarkdownView : MacElement
                 Weight = MacFontWeight.SemiBold,
                 LetterSpacing = 0.16f,
                 LineHeight = 16.5f,
-                Color = ApplyElementOpacity(theme.SecondaryLabelColor),
+                Color = ResolveColor(theme.SecondaryLabelColor, applyOpacity),
                 Alignment = MacTextAlignment.Start,
                 VerticalAlignment = MacVerticalAlignment.Center,
                 Trimming = MacTextTrimming.None
             }
         };
 
-    private MacTextStyle CreateBodyStyle(MacTheme theme, MacColor color) =>
+    private MacTextStyle CreateBodyStyle(MacTheme theme, MacColor color, bool applyOpacity) =>
         theme.Typography.Body with
         {
             FontSize = 13f,
             Weight = MacFontWeight.Regular,
             LetterSpacing = 0.02f,
             LineHeight = 20f,
-            Color = ApplyElementOpacity(color),
+            Color = ResolveColor(color, applyOpacity),
             Alignment = MacTextAlignment.Start,
             VerticalAlignment = MacVerticalAlignment.Center,
             Trimming = MacTextTrimming.None
         };
 
-    private MacTextStyle CreateCodeStyle(MacTheme theme) =>
+    private MacTextStyle CreateTaskCompletedStyle(MacTheme theme, MacTextStyle pendingStyle, bool applyOpacity) =>
+        _strikethroughCompletedTasks
+            ? CreateBodyStyle(theme, theme.SecondaryLabelColor, applyOpacity) with
+            {
+                Decorations = MacTextDecorations.Strikethrough,
+                DecorationColor = ResolveColor(theme.SecondaryLabelColor.WithOpacity(0.75), applyOpacity)
+            }
+            : pendingStyle;
+
+    private MacTextStyle CreateTableHeaderStyle(MacTheme theme, bool applyOpacity) =>
+        CreateBodyStyle(theme, theme.LabelColor, applyOpacity) with
+        {
+            FontSize = 12f,
+            Weight = MacFontWeight.SemiBold,
+            LineHeight = 17f
+        };
+
+    private MacTextStyle CreateTableCellStyle(MacTheme theme, bool applyOpacity) =>
+        CreateBodyStyle(theme, theme.LabelColor, applyOpacity) with
+        {
+            FontSize = 12.5f,
+            LineHeight = 18f
+        };
+
+    private MacTextStyle CreateCodeStyle(MacTheme theme, bool applyOpacity) =>
         theme.Typography.Body with
         {
             FontFamily = "SF Mono",
@@ -2660,38 +3015,120 @@ public sealed class MacMarkdownView : MacElement
             Weight = MacFontWeight.Regular,
             LetterSpacing = 0f,
             LineHeight = 18f,
-            Color = ApplyElementOpacity(theme.IsDark ? MacColor.FromHex("#E6EDF3") : MacColor.FromHex("#1F2328")),
+            Color = ResolveColor(theme.IsDark ? MacColor.FromHex("#E6EDF3") : MacColor.FromHex("#1F2328"), applyOpacity),
             Alignment = MacTextAlignment.Start,
             VerticalAlignment = MacVerticalAlignment.Center,
             Trimming = MacTextTrimming.None
         };
 
-    private static float MeasureSpanWidth(IMacCanvas? canvas, string text, MacTextStyle style)
+    private MacTextStyle CreateCodeLanguageStyle(MacTheme theme, bool applyOpacity) =>
+        theme.Typography.Caption2 with
+        {
+            FontFamily = "SF Mono",
+            FontSize = 10f,
+            Weight = MacFontWeight.SemiBold,
+            LetterSpacing = 0.35f,
+            Color = ResolveColor(theme.SecondaryLabelColor, applyOpacity),
+            Alignment = MacTextAlignment.Center,
+            VerticalAlignment = MacVerticalAlignment.Center,
+            Trimming = MacTextTrimming.None
+        };
+
+    private static float MeasureSpanWidth(string text, MacTextStyle style)
     {
         if (string.IsNullOrEmpty(text))
             return 0f;
 
-        if (canvas != null)
-        {
-            MacTextStyle singleLine = style with { WordWrap = false, Trimming = MacTextTrimming.None };
-            return canvas.MeasureText(text, singleLine, float.PositiveInfinity).Width;
-        }
-
-        return MacTextMetrics.MeasureSingleLineWidth(text, style);
+        MacTextStyle singleLine = (!style.WordWrap && style.Trimming == MacTextTrimming.None)
+            ? style
+            : style with { WordWrap = false, Trimming = MacTextTrimming.None };
+        return MacTextMetrics.MeasureSingleLineWidth(text, singleLine);
     }
 
-    private static float MeasureSpaceAdvance(IMacCanvas? canvas, MacTextStyle style)
+    private static float MeasureSpaceAdvance(MacTextStyle style)
     {
-        if (canvas != null)
+        if (MacTextMetrics.CustomMeasurer != null)
         {
-            float ab = MeasureSpanWidth(canvas, "ab", style);
-            float aSpaceB = MeasureSpanWidth(canvas, "a b", style);
+            float ab = MeasureSpanWidth("ab", style);
+            float aSpaceB = MeasureSpanWidth("a b", style);
             float diff = aSpaceB - ab;
             if (diff > 0.5f)
                 return diff;
         }
 
         return MacTextMetrics.EstimateCharWidth(' ', style.FontSize, style.Weight) + style.LetterSpacing;
+    }
+
+    private static int QuantizeHalfDip(float value)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value) || value <= 0f)
+            return 0;
+
+        double scaled = value * 2.0;
+        if (scaled >= int.MaxValue)
+            return int.MaxValue;
+
+        return (int)Math.Round(scaled, MidpointRounding.AwayFromZero);
+    }
+
+    private static int QuantizeTenths(float value)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value) || value <= 0f)
+            return 0;
+
+        double scaled = value * 10.0;
+        if (scaled >= int.MaxValue)
+            return int.MaxValue;
+
+        return (int)Math.Round(scaled, MidpointRounding.AwayFromZero);
+    }
+
+    private static int FindFirstBlockEndingAtOrAfter(CachedBlockLayout[] blocks, float yThreshold)
+    {
+        int lo = 0;
+        int hi = blocks.Length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (blocks[mid].Bottom < yThreshold)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+
+        return lo;
+    }
+
+    private static int FindFirstVisibleListItemIndex(CachedListItemLayout[] items, float localCullTop)
+    {
+        int lo = 0;
+        int hi = items.Length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (items[mid].LocalY + items[mid].Layout.Height < localCullTop)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+
+        return lo;
+    }
+
+    private static int FindFirstVisibleTableRowIndex(float[] rowOffsets, float[] rowHeights, float localCullTop)
+    {
+        int lo = 0;
+        int hi = rowOffsets.Length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (rowOffsets[mid] + rowHeights[mid] < localCullTop)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+
+        return lo;
     }
 
     private static List<string> TokenizeWordsAndSpaces(string text)
@@ -2785,6 +3222,206 @@ public sealed class MacMarkdownView : MacElement
         kind == MacMarkdownBlockKind.Heading3
             ? HeadingTopSpacing
             : MinorHeadingTopSpacing;
+
+    private struct LayoutMeasureContext
+    {
+        private MacTextStyle? _lastSpaceStyle;
+        private float _lastSpaceAdvance;
+
+        public float MeasureSpaceAdvance(MacTextStyle style)
+        {
+            if (ReferenceEquals(_lastSpaceStyle, style))
+                return _lastSpaceAdvance;
+
+            float advance = MacMarkdownView.MeasureSpaceAdvance(style);
+            _lastSpaceStyle = style;
+            _lastSpaceAdvance = advance;
+            return advance;
+        }
+    }
+
+    private readonly struct LayoutCacheKey : IEquatable<LayoutCacheKey>
+    {
+        public LayoutCacheKey(
+            long documentVersion,
+            int quantizedWidthHalfDips,
+            int quantizedBaseFontSizeTenths,
+            MacThemeMode themeMode,
+            IMacTextMeasurer? measurer,
+            int fontRegistryRevision)
+        {
+            DocumentVersion = documentVersion;
+            QuantizedWidthHalfDips = quantizedWidthHalfDips;
+            QuantizedBaseFontSizeTenths = quantizedBaseFontSizeTenths;
+            ThemeMode = themeMode;
+            Measurer = measurer;
+            FontRegistryRevision = fontRegistryRevision;
+        }
+
+        public long DocumentVersion { get; }
+        public int QuantizedWidthHalfDips { get; }
+        public int QuantizedBaseFontSizeTenths { get; }
+        public MacThemeMode ThemeMode { get; }
+        public IMacTextMeasurer? Measurer { get; }
+        public int FontRegistryRevision { get; }
+
+        public bool Equals(LayoutCacheKey other) =>
+            DocumentVersion == other.DocumentVersion &&
+            QuantizedWidthHalfDips == other.QuantizedWidthHalfDips &&
+            QuantizedBaseFontSizeTenths == other.QuantizedBaseFontSizeTenths &&
+            ThemeMode == other.ThemeMode &&
+            ReferenceEquals(Measurer, other.Measurer) &&
+            FontRegistryRevision == other.FontRegistryRevision;
+
+        public override bool Equals(object? obj) => obj is LayoutCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = hash * 31 + DocumentVersion.GetHashCode();
+                hash = hash * 31 + QuantizedWidthHalfDips;
+                hash = hash * 31 + QuantizedBaseFontSizeTenths;
+                hash = hash * 31 + (int)ThemeMode;
+                hash = hash * 31 + (Measurer != null ? RuntimeHelpers.GetHashCode(Measurer) : 0);
+                hash = hash * 31 + FontRegistryRevision;
+                return hash;
+            }
+        }
+    }
+
+    private sealed class DocumentLayoutCache
+    {
+        public static readonly DocumentLayoutCache Empty = new(
+            default,
+            theme: null,
+            strikethroughCompletedTasks: true,
+            blocks: Array.Empty<CachedBlockLayout>(),
+            extentHeight: 0f,
+            hasLinks: false);
+
+        public DocumentLayoutCache(
+            LayoutCacheKey key,
+            MacTheme? theme,
+            bool strikethroughCompletedTasks,
+            CachedBlockLayout[] blocks,
+            float extentHeight,
+            bool hasLinks)
+        {
+            Key = key;
+            Theme = theme;
+            StrikethroughCompletedTasks = strikethroughCompletedTasks;
+            Blocks = blocks;
+            ExtentHeight = extentHeight;
+            HasLinks = hasLinks;
+        }
+
+        public LayoutCacheKey Key { get; }
+        public MacTheme? Theme { get; }
+        public bool StrikethroughCompletedTasks { get; }
+        public CachedBlockLayout[] Blocks { get; }
+        public float ExtentHeight { get; }
+        public bool HasLinks { get; }
+    }
+
+    private sealed class CachedBlockLayout
+    {
+        public CachedBlockLayout(
+            MacMarkdownBlock block,
+            float y,
+            float height,
+            RichTextLayout? richText = null,
+            CachedCodeBlockLayout? codeBlock = null,
+            CachedListItemLayout[]? listItems = null,
+            CachedTableLayout? table = null,
+            LinkHitRegion[]? linkRegions = null)
+        {
+            Block = block;
+            Y = y;
+            Height = height;
+            RichText = richText;
+            CodeBlock = codeBlock;
+            ListItems = listItems;
+            Table = table;
+            LinkRegions = linkRegions ?? Array.Empty<LinkHitRegion>();
+        }
+
+        public MacMarkdownBlock Block { get; }
+        public float Y { get; }
+        public float Height { get; }
+        public float Bottom => Y + Height;
+        public RichTextLayout? RichText { get; }
+        public CachedCodeBlockLayout? CodeBlock { get; }
+        public CachedListItemLayout[]? ListItems { get; }
+        public CachedTableLayout? Table { get; }
+        public LinkHitRegion[] LinkRegions { get; }
+    }
+
+    private sealed class CachedCodeBlockLayout
+    {
+        public CachedCodeBlockLayout(
+            string[] lines,
+            float lineHeight,
+            MacTextStyle codeStyle,
+            string? languageLabel,
+            float headerHeight,
+            float languagePillWidth,
+            MacTextStyle? languageStyle)
+        {
+            Lines = lines;
+            LineHeight = lineHeight;
+            CodeStyle = codeStyle;
+            LanguageLabel = languageLabel;
+            HeaderHeight = headerHeight;
+            LanguagePillWidth = languagePillWidth;
+            LanguageStyle = languageStyle;
+        }
+
+        public string[] Lines { get; }
+        public float LineHeight { get; }
+        public MacTextStyle CodeStyle { get; }
+        public string? LanguageLabel { get; }
+        public float HeaderHeight { get; }
+        public float LanguagePillWidth { get; }
+        public MacTextStyle? LanguageStyle { get; }
+    }
+
+    private readonly struct CachedListItemLayout
+    {
+        public CachedListItemLayout(float localY, RichTextLayout layout, bool isChecked = false, string? marker = null)
+        {
+            LocalY = localY;
+            Layout = layout;
+            IsChecked = isChecked;
+            Marker = marker;
+        }
+
+        public float LocalY { get; }
+        public RichTextLayout Layout { get; }
+        public bool IsChecked { get; }
+        public string? Marker { get; }
+    }
+
+    private sealed class CachedTableLayout
+    {
+        public CachedTableLayout(
+            int columnCount,
+            float[] rowOffsets,
+            float[] rowHeights,
+            RichTextLayout[][] cellLayouts)
+        {
+            ColumnCount = columnCount;
+            RowOffsets = rowOffsets;
+            RowHeights = rowHeights;
+            CellLayouts = cellLayouts;
+        }
+
+        public int ColumnCount { get; }
+        public float[] RowOffsets { get; }
+        public float[] RowHeights { get; }
+        public RichTextLayout[][] CellLayouts { get; }
+    }
 
     private readonly struct LinkHitRegion
     {
