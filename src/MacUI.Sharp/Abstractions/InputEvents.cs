@@ -7,7 +7,17 @@ public enum MacPointerButton
     None = 0,
     Left = 1,
     Right = 2,
-    Middle = 3
+    Middle = 3,
+
+    /// <summary>
+    /// First auxiliary mouse side button (typically Back navigation).
+    /// </summary>
+    XButton1 = 4,
+
+    /// <summary>
+    /// Second auxiliary mouse side button (typically Forward navigation).
+    /// </summary>
+    XButton2 = 5
 }
 
 [Flags]
@@ -42,7 +52,56 @@ public enum MacKey
     D0, D1, D2, D3, D4, D5, D6, D7, D8, D9,
     F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
     Minus, Equal, LeftBracket, RightBracket, Backslash,
-    Semicolon, Quote, Comma, Period, Slash, Grave
+    Semicolon, Quote, Comma, Period, Slash, Grave,
+
+    // Extended function keys (F13-F24)
+    F13 = 74,
+    F14 = 75,
+    F15 = 76,
+    F16 = 77,
+    F17 = 78,
+    F18 = 79,
+    F19 = 80,
+    F20 = 81,
+    F21 = 82,
+    F22 = 83,
+    F23 = 84,
+    F24 = 85,
+
+    // System & lock keys
+    PrintScreen = 86,
+    Pause = 87,
+    CapsLock = 88,
+    NumLock = 89,
+    ScrollLock = 90,
+    ContextMenu = 91,
+
+    // Numpad keys
+    Numpad0 = 92,
+    Numpad1 = 93,
+    Numpad2 = 94,
+    Numpad3 = 95,
+    Numpad4 = 96,
+    Numpad5 = 97,
+    Numpad6 = 98,
+    Numpad7 = 99,
+    Numpad8 = 100,
+    Numpad9 = 101,
+    NumpadAdd = 102,
+    NumpadSubtract = 103,
+    NumpadMultiply = 104,
+    NumpadDivide = 105,
+    NumpadDecimal = 106,
+    NumpadEnter = 107,
+
+    // Media & volume keys
+    VolumeMute = 108,
+    VolumeDown = 109,
+    VolumeUp = 110,
+    MediaPlayPause = 111,
+    MediaStop = 112,
+    MediaNext = 113,
+    MediaPrevious = 114
 }
 
 public sealed class MacPointerEventArgs

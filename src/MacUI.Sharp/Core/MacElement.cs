@@ -15,11 +15,33 @@ public abstract class MacElement
 {
     private const float RenderCullSafetyMargin = 36f;
 
+    private readonly struct RoutedEventHandlerEntry
+    {
+        public RoutedEventHandlerEntry(
+            Delegate originalHandler,
+            Action<object, MacRoutedEventArgs> invoker,
+            bool handledEventsToo)
+        {
+            OriginalHandler = originalHandler;
+            Invoker = invoker;
+            HandledEventsToo = handledEventsToo;
+        }
+
+        public Delegate OriginalHandler { get; }
+        public Action<object, MacRoutedEventArgs> Invoker { get; }
+        public bool HandledEventsToo { get; }
+    }
+
     private readonly List<MacElement> _children = new();
     private float _opacity = 1f;
+    private int _opacityLayerThreadId;
     private bool _isVisible = true;
     private bool _isEnabled = true;
     private MacTheme? _localTheme;
+    private MacStyleSheet? _styleSheet;
+    private List<string>? _classes;
+    private List<MacInputBinding>? _inputBindings;
+    private Dictionary<MacRoutedEvent, List<RoutedEventHandlerEntry>>? _routedEventHandlers;
 
     private MacThickness _margin = MacThickness.Zero;
     private MacThickness _padding = MacThickness.Zero;
@@ -417,7 +439,23 @@ public abstract class MacElement
     }
 
     /// <summary>
+    /// Gets a value indicating whether this element currently owns an active group-opacity
+    /// <see cref="IMacCanvas.SaveLayer"/> pass on the calling thread.
+    /// </summary>
+    internal bool IsInOpacityLayer
+    {
+        get
+        {
+            int layerThreadId = Volatile.Read(ref _opacityLayerThreadId);
+            return layerThreadId != 0 && layerThreadId == Environment.CurrentManagedThreadId;
+        }
+    }
+
+    /// <summary>
     /// Effective opacity including ancestor opacities and disabled dimming (applied once when self or any ancestor is disabled).
+    /// While rendering inside a composite element's group <see cref="IMacCanvas.SaveLayer"/> pass on the current thread,
+    /// that element's own <see cref="Opacity"/> is already applied by the compositing layer and is excluded
+    /// so group opacity is never double-multiplied on the container or its descendants.
     /// </summary>
     public float EffectiveOpacity
     {
@@ -425,11 +463,22 @@ public abstract class MacElement
         {
             float opacity = 1f;
             bool anyDisabled = false;
+            int currentThreadId = 0;
 
             MacElement? current = this;
             while (current != null)
             {
-                opacity *= current._opacity;
+                bool inOpacityLayer = false;
+                int layerThreadId = Volatile.Read(ref current._opacityLayerThreadId);
+                if (layerThreadId != 0)
+                {
+                    if (currentThreadId == 0)
+                        currentThreadId = Environment.CurrentManagedThreadId;
+                    inOpacityLayer = layerThreadId == currentThreadId;
+                }
+
+                if (!inOpacityLayer)
+                    opacity *= current._opacity;
                 if (!current._isEnabled)
                     anyDisabled = true;
                 current = current.Parent;
@@ -480,6 +529,296 @@ public abstract class MacElement
     }
 
     /// <summary>
+    /// Gets the ordered list of style classes currently attached to this element.
+    /// </summary>
+    public IReadOnlyList<string> Classes => _classes != null ? _classes : Array.Empty<string>();
+
+    /// <summary>
+    /// Optional scoped <see cref="MacStyleSheet"/> applied automatically to this element and its subtree.
+    /// Assigning a non-null stylesheet immediately applies matching rules across this subtree.
+    /// </summary>
+    public MacStyleSheet? StyleSheet
+    {
+        get => _styleSheet;
+        set
+        {
+            if (ReferenceEquals(_styleSheet, value))
+                return;
+            _styleSheet = value;
+            if (_styleSheet != null)
+                _styleSheet.ApplyToSubtree(this);
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether this element has one or more registered <see cref="MacInputBinding"/> entries
+    /// without forcing allocation of <see cref="InputBindings"/>.
+    /// </summary>
+    public bool HasInputBindings => _inputBindings != null && _inputBindings.Count > 0;
+
+    /// <summary>
+    /// Gets the lazily allocated list of element-scoped <see cref="MacInputBinding"/> entries.
+    /// </summary>
+    public IList<MacInputBinding> InputBindings => _inputBindings ??= new List<MacInputBinding>();
+
+    /// <summary>
+    /// Attaches <paramref name="className"/> to this element using case-insensitive ordinal matching
+    /// (no-op if null/whitespace or already present), re-applying any scoped ancestor <see cref="StyleSheet"/> on change.
+    /// </summary>
+    public MacElement AddClass(string className)
+    {
+        if (string.IsNullOrWhiteSpace(className))
+            return this;
+
+        string normalized = className.Trim();
+        if (HasClassCore(normalized))
+            return this;
+
+        _classes ??= new List<string>(2);
+        _classes.Add(normalized);
+        ApplyAncestorStyleSheets();
+        InvalidateVisual();
+        return this;
+    }
+
+    /// <summary>
+    /// Removes <paramref name="className"/> from this element using case-insensitive ordinal matching,
+    /// re-applying any scoped ancestor <see cref="StyleSheet"/> on change.
+    /// </summary>
+    public bool RemoveClass(string className)
+    {
+        if (string.IsNullOrWhiteSpace(className) || _classes == null || _classes.Count == 0)
+            return false;
+
+        string normalized = className.Trim();
+        for (int i = 0; i < _classes.Count; i++)
+        {
+            if (string.Equals(_classes[i], normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                _classes.RemoveAt(i);
+                ApplyAncestorStyleSheets();
+                InvalidateVisual();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Adds <paramref name="className"/> when <paramref name="enabled"/> is <see langword="true"/>,
+    /// or removes it when <paramref name="enabled"/> is <see langword="false"/>.
+    /// </summary>
+    public void ToggleClass(string className, bool enabled)
+    {
+        if (enabled)
+            AddClass(className);
+        else
+            RemoveClass(className);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> if this element currently carries <paramref name="className"/>
+    /// (case-insensitive ordinal matching).
+    /// </summary>
+    public bool HasClass(string className)
+    {
+        if (string.IsNullOrWhiteSpace(className) || _classes == null || _classes.Count == 0)
+            return false;
+
+        return HasClassCore(className.Trim());
+    }
+
+    private bool HasClassCore(string normalizedClassName)
+    {
+        if (_classes == null)
+            return false;
+
+        for (int i = 0; i < _classes.Count; i++)
+        {
+            if (string.Equals(_classes[i], normalizedClassName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private void ApplyAncestorStyleSheets()
+    {
+        List<MacStyleSheet>? sheets = null;
+        for (MacElement? current = this; current != null; current = current.Parent)
+        {
+            if (current._styleSheet != null)
+            {
+                sheets ??= new List<MacStyleSheet>(2);
+                sheets.Add(current._styleSheet);
+            }
+        }
+
+        if (sheets == null)
+            return;
+
+        for (int i = sheets.Count - 1; i >= 0; i--)
+        {
+            sheets[i].ApplyTo(this);
+        }
+    }
+
+    private void ApplyOuterStyleSheetsToSubtree(MacElement subtreeRoot)
+    {
+        bool hasOuterSheet = false;
+        for (MacElement? current = this; current != null; current = current.Parent)
+        {
+            if (current._styleSheet != null)
+            {
+                hasOuterSheet = true;
+                break;
+            }
+        }
+
+        if (!hasOuterSheet)
+            return;
+
+        foreach (MacElement node in subtreeRoot.WalkVisualTree())
+        {
+            node.ApplyAncestorStyleSheets();
+        }
+    }
+
+    /// <summary>
+    /// Registers a strongly typed routed event handler for <paramref name="routedEvent"/> on this element.
+    /// </summary>
+    public void AddHandler<TArgs>(
+        MacRoutedEvent<TArgs> routedEvent,
+        Action<object, TArgs> handler,
+        bool handledEventsToo = false)
+        where TArgs : MacRoutedEventArgs
+    {
+        if (routedEvent == null)
+            throw new ArgumentNullException(nameof(routedEvent));
+        if (handler == null)
+            throw new ArgumentNullException(nameof(handler));
+
+        _routedEventHandlers ??= new Dictionary<MacRoutedEvent, List<RoutedEventHandlerEntry>>();
+        if (!_routedEventHandlers.TryGetValue(routedEvent, out List<RoutedEventHandlerEntry>? handlers) ||
+            handlers == null)
+        {
+            handlers = new List<RoutedEventHandlerEntry>(2);
+            _routedEventHandlers[routedEvent] = handlers;
+        }
+
+        handlers.Add(new RoutedEventHandlerEntry(
+            handler,
+            (sender, e) =>
+            {
+                if (e is TArgs typedArgs)
+                    handler(sender, typedArgs);
+            },
+            handledEventsToo));
+    }
+
+    /// <summary>
+    /// Unregisters the most recently registered matching handler for <paramref name="routedEvent"/> on this element.
+    /// </summary>
+    public bool RemoveHandler<TArgs>(
+        MacRoutedEvent<TArgs> routedEvent,
+        Action<object, TArgs> handler)
+        where TArgs : MacRoutedEventArgs
+    {
+        if (routedEvent == null)
+            throw new ArgumentNullException(nameof(routedEvent));
+        if (handler == null)
+            throw new ArgumentNullException(nameof(handler));
+
+        if (_routedEventHandlers == null ||
+            !_routedEventHandlers.TryGetValue(routedEvent, out List<RoutedEventHandlerEntry>? handlers) ||
+            handlers == null)
+        {
+            return false;
+        }
+
+        for (int i = handlers.Count - 1; i >= 0; i--)
+        {
+            if (object.Equals(handlers[i].OriginalHandler, handler))
+            {
+                handlers.RemoveAt(i);
+                if (handlers.Count == 0)
+                    _routedEventHandlers.Remove(routedEvent);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Dispatches a routed event through the visual tree according to <see cref="MacRoutedEvent.RoutingStrategy"/>
+    /// (<see cref="MacRoutingStrategy.Tunnel"/>, <see cref="MacRoutingStrategy.Direct"/>, or <see cref="MacRoutingStrategy.Bubble"/>).
+    /// </summary>
+    public void RaiseEvent(MacRoutedEventArgs args)
+    {
+        if (args == null)
+            throw new ArgumentNullException(nameof(args));
+
+        MacRoutedEvent? routedEvent = args.RoutedEvent;
+        if (routedEvent == null)
+            throw new InvalidOperationException("Cannot raise a routed event when args.RoutedEvent is null.");
+
+        args.OriginalSource ??= this;
+        args.Source = this;
+        args.Route = routedEvent.RoutingStrategy;
+
+        if (routedEvent.RoutingStrategy == MacRoutingStrategy.Direct)
+        {
+            InvokeRoutedEventHandlers(routedEvent, args);
+            return;
+        }
+
+        var route = new List<MacElement>(8);
+        for (MacElement? current = this; current != null; current = current.Parent)
+        {
+            route.Add(current);
+        }
+
+        if (routedEvent.RoutingStrategy == MacRoutingStrategy.Tunnel)
+        {
+            for (int i = route.Count - 1; i >= 0; i--)
+            {
+                route[i].InvokeRoutedEventHandlers(routedEvent, args);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < route.Count; i++)
+            {
+                route[i].InvokeRoutedEventHandlers(routedEvent, args);
+            }
+        }
+    }
+
+    private void InvokeRoutedEventHandlers(MacRoutedEvent routedEvent, MacRoutedEventArgs args)
+    {
+        if (_routedEventHandlers == null ||
+            !_routedEventHandlers.TryGetValue(routedEvent, out List<RoutedEventHandlerEntry>? handlers) ||
+            handlers == null ||
+            handlers.Count == 0)
+        {
+            return;
+        }
+
+        RoutedEventHandlerEntry[] snapshot = handlers.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            RoutedEventHandlerEntry entry = snapshot[i];
+            if (args.Handled && !entry.HandledEventsToo)
+                continue;
+
+            entry.Invoker(this, args);
+        }
+    }
+
+    /// <summary>
     /// Adds a child element to the visual tree.
     /// </summary>
     public void AddChild(MacElement child)
@@ -499,6 +838,8 @@ public abstract class MacElement
         _children.Add(child);
         if (IsAttachedToVisualTree)
             child.SetVisualTreeAttached(true);
+        else
+            ApplyOuterStyleSheetsToSubtree(child);
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -524,6 +865,8 @@ public abstract class MacElement
         _children.Insert(clampedIndex, child);
         if (IsAttachedToVisualTree)
             child.SetVisualTreeAttached(true);
+        else
+            ApplyOuterStyleSheetsToSubtree(child);
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -634,9 +977,11 @@ public abstract class MacElement
 
     /// <summary>
     /// Called immediately after this element becomes attached to a live visual tree rooted at a <c>MacWindowRoot</c>.
+    /// Walks ancestor <see cref="StyleSheet"/> definitions and applies matching styles to this element.
     /// </summary>
     protected virtual void OnAttachedToVisualTree()
     {
+        ApplyAncestorStyleSheets();
     }
 
     /// <summary>
@@ -1095,10 +1440,14 @@ public abstract class MacElement
 
     /// <summary>
     /// Renders this element and its subtree onto the provided canvas.
+    /// Composite containers (<see cref="Children"/> count &gt; 0) with <see cref="Opacity"/> &lt; <c>0.999</c>
+    /// composite via a single group <see cref="IMacCanvas.SaveLayer"/> pass so overlapping children blend cleanly
+    /// without double-applying ancestor opacity, while leaf controls retain the zero-layer fast path.
     /// </summary>
     public void Render(IMacCanvas canvas)
     {
-        if (canvas == null || !IsVisible || Opacity <= 0.001f || Bounds.IsEmpty)
+        float layerOpacity = _opacity;
+        if (canvas == null || !IsVisible || layerOpacity <= 0.001f || Bounds.IsEmpty)
             return;
 
         bool hasTransform = !_renderTransform.IsIdentity;
@@ -1123,7 +1472,10 @@ public abstract class MacElement
             }
         }
 
+        bool useOpacityLayer = layerOpacity < 0.999f && _children.Count > 0;
         bool saved = false;
+        bool opacityLayerSaved = false;
+        int previousOpacityLayerThreadId = 0;
         MacRenderCullScope transformCullScope = default;
         MacRenderCullScope clipCullScope = default;
         try
@@ -1147,12 +1499,26 @@ public abstract class MacElement
                 clipCullScope = MacRenderCullContext.PushClipRect(Bounds);
             }
 
+            if (useOpacityLayer)
+            {
+                canvas.SaveLayer(layerOpacity, Bounds);
+                opacityLayerSaved = true;
+                previousOpacityLayerThreadId = Volatile.Read(ref _opacityLayerThreadId);
+                Volatile.Write(ref _opacityLayerThreadId, Environment.CurrentManagedThreadId);
+            }
+
             OnRender(canvas);
 
             RenderChildren(canvas);
         }
         finally
         {
+            if (opacityLayerSaved)
+            {
+                Volatile.Write(ref _opacityLayerThreadId, previousOpacityLayerThreadId);
+                canvas.Restore();
+            }
+
             clipCullScope.Dispose();
             if (saved)
                 canvas.Restore();

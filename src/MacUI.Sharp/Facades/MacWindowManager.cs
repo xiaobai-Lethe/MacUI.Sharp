@@ -1,4 +1,5 @@
 using System.Threading;
+using System.Threading.Tasks;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
@@ -169,8 +170,30 @@ public sealed class MacManagedWindow : IDisposable
 }
 
 /// <summary>
+/// Specifies when closing desktop windows triggers application shutdown and
+/// <see cref="MacWindowManager.ShutdownRequested"/>.
+/// </summary>
+public enum MacShutdownMode
+{
+    /// <summary>
+    /// Requests application shutdown when the last open desktop window closes (default).
+    /// </summary>
+    OnLastWindowClose = 0,
+
+    /// <summary>
+    /// Requests application shutdown when <see cref="MacWindowManager.MainWindow"/> closes.
+    /// </summary>
+    OnMainWindowClose = 1,
+
+    /// <summary>
+    /// Never automatically shuts down on window close; shutdown occurs only when requested explicitly.
+    /// </summary>
+    OnExplicitShutdown = 2
+}
+
+/// <summary>
 /// Centralized multi-window coordinator managing secondary tool windows, modal dialogs,
-/// lifecycle cleanup, and automatic <see cref="MacUIContext"/> switching when windows gain focus.
+/// lifecycle cleanup, shutdown policies, and automatic <see cref="MacUIContext"/> switching when windows gain focus.
 /// </summary>
 public static class MacWindowManager
 {
@@ -180,6 +203,8 @@ public static class MacWindowManager
     private static IPlatformHost? _host;
     private static MacManagedWindow? _activeWindow;
     private static MacPlatformOptions? _defaultPlatformOptions;
+    private static MacShutdownMode _shutdownMode = MacShutdownMode.OnLastWindowClose;
+    private static IPlatformWindow? _mainWindow;
 
     /// <summary>
     /// Raised whenever a managed window is registered or opened.
@@ -190,6 +215,48 @@ public static class MacWindowManager
     /// Raised whenever a managed window closes or is disposed.
     /// </summary>
     public static event Action<MacManagedWindow>? WindowClosed;
+
+    /// <summary>
+    /// Raised when a window close satisfies <see cref="ShutdownMode"/> or when
+    /// <see cref="RequestShutdown"/> is invoked explicitly.
+    /// </summary>
+    public static event Action? ShutdownRequested;
+
+    /// <summary>
+    /// Gets or sets the application shutdown policy evaluated when windows close
+    /// (defaults to <see cref="MacShutdownMode.OnLastWindowClose"/>).
+    /// </summary>
+    public static MacShutdownMode ShutdownMode
+    {
+        get
+        {
+            lock (Sync)
+                return _shutdownMode;
+        }
+        set
+        {
+            lock (Sync)
+                _shutdownMode = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the designated main <see cref="IPlatformWindow"/> monitored when
+    /// <see cref="ShutdownMode"/> is <see cref="MacShutdownMode.OnMainWindowClose"/>.
+    /// </summary>
+    public static IPlatformWindow? MainWindow
+    {
+        get
+        {
+            lock (Sync)
+                return _mainWindow;
+        }
+        set
+        {
+            lock (Sync)
+                _mainWindow = value;
+        }
+    }
 
     /// <summary>
     /// Gets the currently bound <see cref="IPlatformHost"/> used to spawn new native windows, if any.
@@ -248,7 +315,40 @@ public static class MacWindowManager
         {
             _host = null;
             _defaultPlatformOptions = null;
+            _mainWindow = null;
         }
+    }
+
+    /// <summary>
+    /// Evaluates whether closing <paramref name="closedWindow"/> with
+    /// <paramref name="remainingOpenWindowCount"/> remaining open windows should trigger
+    /// application shutdown under the current <see cref="ShutdownMode"/>.
+    /// </summary>
+    public static bool ShouldShutdownOnWindowClosed(IPlatformWindow closedWindow, int remainingOpenWindowCount)
+    {
+        MacShutdownMode mode;
+        IPlatformWindow? mainWindow;
+        lock (Sync)
+        {
+            mode = _shutdownMode;
+            mainWindow = _mainWindow;
+        }
+
+        return EvaluateShutdown(mode, mainWindow, closedWindow, remainingOpenWindowCount);
+    }
+
+    /// <summary>
+    /// Explicitly raises <see cref="ShutdownRequested"/> and asks the currently bound
+    /// <see cref="IPlatformHost"/> (if any) to exit its event loop.
+    /// </summary>
+    public static void RequestShutdown()
+    {
+        IPlatformHost? currentHost;
+        lock (Sync)
+            currentHost = _host ?? MacUIContext.Host;
+
+        ShutdownRequested?.Invoke();
+        currentHost?.RequestExit();
     }
 
     /// <summary>
@@ -288,6 +388,27 @@ public static class MacWindowManager
         bool isModal = false,
         MacWindowRoot? owner = null,
         bool ownsWindow = false)
+    {
+        return RegisterExistingWindowInternal(
+            root,
+            window,
+            feedbackHost,
+            binding,
+            isModal,
+            owner,
+            ownsWindow,
+            explicitHost: null);
+    }
+
+    private static MacManagedWindow RegisterExistingWindowInternal(
+        MacWindowRoot root,
+        IPlatformWindow window,
+        MacFeedbackHost? feedbackHost,
+        IDisposable? binding,
+        bool isModal,
+        MacWindowRoot? owner,
+        bool ownsWindow,
+        IPlatformHost? explicitHost)
     {
         if (root == null)
             throw new ArgumentNullException(nameof(root));
@@ -329,7 +450,7 @@ public static class MacWindowManager
             shouldSwitchContext = _activeWindow == null || window.IsActive;
             if (shouldSwitchContext)
                 _activeWindow = managed;
-            currentHost = _host ?? MacUIContext.Host;
+            currentHost = explicitHost ?? _host ?? MacUIContext.Host;
         }
 
         if (shouldSwitchContext)
@@ -353,12 +474,23 @@ public static class MacWindowManager
         bool modal = false,
         Action<MacWindowRoot, IPlatformWindow>? configure = null)
     {
+        return OpenCore(explicitHost: null, options, contentFactory, owner, modal, configure);
+    }
+
+    private static MacManagedWindow OpenCore(
+        IPlatformHost? explicitHost,
+        MacWindowOptions options,
+        Func<MacWindowRoot, MacElement> contentFactory,
+        MacWindowRoot? owner,
+        bool modal,
+        Action<MacWindowRoot, IPlatformWindow>? configure)
+    {
         if (options == null)
             throw new ArgumentNullException(nameof(options));
         if (contentFactory == null)
             throw new ArgumentNullException(nameof(contentFactory));
 
-        IPlatformHost? host = Host ?? MacUIContext.Host;
+        IPlatformHost? host = explicitHost ?? Host ?? MacUIContext.Host;
         if (host == null)
         {
             throw new InvalidOperationException(
@@ -492,14 +624,15 @@ public static class MacWindowManager
 
             // Register BEFORE invoking configure so any window.Closed handler subscribed by configure
             // executes AFTER MacWindowManager removes the closed window from Windows.
-            managed = RegisterExistingWindow(
+            managed = RegisterExistingWindowInternal(
                 root,
                 window,
                 feedbackHost,
                 binding: configBinding,
                 isModal: effectiveOptions.IsModal,
                 owner: owner,
-                ownsWindow: true);
+                ownsWindow: true,
+                explicitHost: explicitHost);
 
             configure?.Invoke(root, window);
 
@@ -514,7 +647,7 @@ public static class MacWindowManager
             {
                 try
                 {
-                    UnregisterWindow(managed, raiseClosedEvent: true);
+                    UnregisterWindow(managed, raiseClosedEvent: true, evaluateShutdown: false);
                 }
                 catch
                 {
@@ -579,6 +712,158 @@ public static class MacWindowManager
         };
 
         return OpenDialog(options, contentFactory, owner, configure);
+    }
+
+    /// <summary>
+    /// Opens a modal dialog window using the currently bound <see cref="IPlatformHost"/> and
+    /// asynchronously awaits a typed result supplied via the thread-safe completion callback passed to
+    /// <paramref name="contentFactory"/>. Closing the dialog without invoking the completion callback
+    /// resolves with <see langword="default"/>; cancelling <paramref name="cancellationToken"/> closes
+    /// the dialog and cancels the returned task.
+    /// </summary>
+    public static Task<TResult?> ShowDialogAsync<TResult>(
+        MacWindowOptions options,
+        Func<MacWindowRoot, Action<TResult?>, MacElement> contentFactory,
+        CancellationToken cancellationToken = default)
+    {
+        return ShowDialogCoreAsync(
+            explicitHost: null,
+            options,
+            contentFactory,
+            owner: null,
+            configure: null,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Opens a modal dialog window hosted by an explicit <paramref name="host"/> (without modifying
+    /// the globally bound <see cref="Host"/>) and asynchronously awaits a typed result.
+    /// Ideal for deterministic headless unit testing and isolated multi-host scenarios.
+    /// </summary>
+    public static Task<TResult?> ShowDialogAsync<TResult>(
+        IPlatformHost host,
+        MacWindowOptions options,
+        Func<MacWindowRoot, Action<TResult?>, MacElement> contentFactory,
+        CancellationToken cancellationToken = default)
+    {
+        if (host == null)
+            throw new ArgumentNullException(nameof(host));
+
+        return ShowDialogCoreAsync(
+            explicitHost: host,
+            options,
+            contentFactory,
+            owner: null,
+            configure: null,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Opens a modal dialog window with an explicit <paramref name="owner"/>, optional custom
+    /// <paramref name="host"/>, and optional <paramref name="configure"/> callback, asynchronously
+    /// awaiting a typed result.
+    /// </summary>
+    public static Task<TResult?> ShowDialogAsync<TResult>(
+        MacWindowOptions options,
+        Func<MacWindowRoot, Action<TResult?>, MacElement> contentFactory,
+        MacWindowRoot? owner,
+        IPlatformHost? host = null,
+        Action<MacWindowRoot, IPlatformWindow>? configure = null,
+        CancellationToken cancellationToken = default)
+    {
+        return ShowDialogCoreAsync(
+            explicitHost: host,
+            options,
+            contentFactory,
+            owner: owner,
+            configure: configure,
+            cancellationToken);
+    }
+
+    private static Task<TResult?> ShowDialogCoreAsync<TResult>(
+        IPlatformHost? explicitHost,
+        MacWindowOptions options,
+        Func<MacWindowRoot, Action<TResult?>, MacElement> contentFactory,
+        MacWindowRoot? owner,
+        Action<MacWindowRoot, IPlatformWindow>? configure,
+        CancellationToken cancellationToken)
+    {
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+        if (contentFactory == null)
+            throw new ArgumentNullException(nameof(contentFactory));
+
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<TResult?>(cancellationToken);
+
+        IPlatformHost? resolvedHost = explicitHost ?? Host ?? MacUIContext.Host;
+        if (resolvedHost == null)
+        {
+            throw new InvalidOperationException(
+                "MacWindowManager is not bound to an IPlatformHost. Call MacWindowManager.BindHost(host) or launch via MacApp.Create().Run().");
+        }
+
+        MacWindowRoot? effectiveOwner = owner ?? ActiveWindow?.Root ?? MacUIContext.Root;
+        bool hasOwner = effectiveOwner != null || options.OwnerHandle != IntPtr.Zero;
+        bool modal = hasOwner || options.IsModal;
+
+        var session = new DialogSession<TResult>(Thread.CurrentThread.ManagedThreadId);
+        session.RegisterCancellation(cancellationToken);
+
+        Action? detachClosed = null;
+        MacManagedWindow managed;
+        try
+        {
+            managed = OpenCore(
+                explicitHost: resolvedHost,
+                options: options,
+                contentFactory: root => contentFactory(root, session.Complete),
+                owner: effectiveOwner,
+                modal: modal,
+                configure: (root, window) =>
+                {
+                    Action? onDialogClosed = null;
+                    onDialogClosed = () =>
+                    {
+                        Action? handler = Interlocked.Exchange(ref onDialogClosed, null);
+                        if (handler != null)
+                            window.Closed -= handler;
+                        session.OnWindowClosed();
+                    };
+
+                    detachClosed = () =>
+                    {
+                        Action? handler = Interlocked.Exchange(ref onDialogClosed, null);
+                        if (handler != null)
+                            window.Closed -= handler;
+                    };
+
+                    window.Closed += onDialogClosed;
+                    session.AttachWindow(window, resolvedHost);
+                    configure?.Invoke(root, window);
+                });
+        }
+        catch
+        {
+            detachClosed?.Invoke();
+            session.DisposeRegistration();
+            throw;
+        }
+
+        managed.AddBinding(new CallbackDisposable(() =>
+        {
+            detachClosed?.Invoke();
+            session.OnWindowClosed();
+        }));
+
+        session.AttachManaged(managed, resolvedHost);
+        if (managed.IsClosed)
+        {
+            detachClosed?.Invoke();
+            session.OnWindowClosed();
+        }
+
+        return session.Task;
     }
 
     /// <summary>
@@ -802,19 +1087,28 @@ public static class MacWindowManager
 
     private static void HandleManagedWindowClosed(MacManagedWindow managed)
     {
-        UnregisterWindow(managed, raiseClosedEvent: true);
+        UnregisterWindow(managed, raiseClosedEvent: true, evaluateShutdown: true);
     }
 
-    private static void UnregisterWindow(MacManagedWindow managed, bool raiseClosedEvent)
+    private static void UnregisterWindow(
+        MacManagedWindow managed,
+        bool raiseClosedEvent,
+        bool evaluateShutdown = true)
     {
         bool wasRemoved;
         MacManagedWindow? fallbackActive = null;
         IPlatformHost? currentHost;
+        bool shouldTriggerShutdown = false;
 
         lock (Sync)
         {
             wasRemoved = ManagedWindows.Remove(managed);
             currentHost = _host ?? MacUIContext.Host;
+
+            if (wasRemoved && evaluateShutdown)
+            {
+                shouldTriggerShutdown = EvaluateShutdown(_shutdownMode, _mainWindow, managed.Window, ManagedWindows.Count);
+            }
 
             if (ReferenceEquals(_activeWindow, managed))
             {
@@ -840,6 +1134,29 @@ public static class MacWindowManager
         if (raiseClosedEvent && (wasRemoved || firstClose))
         {
             WindowClosed?.Invoke(managed);
+        }
+
+        if (raiseClosedEvent && shouldTriggerShutdown)
+        {
+            ShutdownRequested?.Invoke();
+        }
+    }
+
+    private static bool EvaluateShutdown(
+        MacShutdownMode mode,
+        IPlatformWindow? mainWindow,
+        IPlatformWindow? closedWindow,
+        int remainingOpenWindowCount)
+    {
+        switch (mode)
+        {
+            case MacShutdownMode.OnExplicitShutdown:
+                return false;
+            case MacShutdownMode.OnMainWindowClose:
+                return closedWindow != null && ReferenceEquals(closedWindow, mainWindow);
+            case MacShutdownMode.OnLastWindowClose:
+            default:
+                return remainingOpenWindowCount <= 0;
         }
     }
 
@@ -914,5 +1231,351 @@ public static class MacWindowManager
             drawer: managed.FeedbackHost?.Drawer,
             window: managed.Window,
             host: host);
+    }
+
+    private sealed class CallbackDisposable : IDisposable
+    {
+        private Action? _onDispose;
+
+        public CallbackDisposable(Action onDispose)
+        {
+            _onDispose = onDispose;
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref _onDispose, null)?.Invoke();
+        }
+    }
+
+    private sealed class DialogSession<TResult>
+    {
+        private readonly object _sync = new();
+        private readonly TaskCompletionSource<TResult?> _tcs =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly int _ownerThreadId;
+        private IPlatformWindow? _window;
+        private MacManagedWindow? _managed;
+        private IPlatformHost? _dispatchHost;
+        private CancellationTokenRegistration _cancellationRegistration;
+        private bool _hasCancellationRegistration;
+        private bool _closeRequested;
+        private bool _closeDispatched;
+        private bool _isSettled;
+
+        public DialogSession(int ownerThreadId)
+        {
+            _ownerThreadId = ownerThreadId;
+        }
+
+        public Task<TResult?> Task => _tcs.Task;
+
+        public void RegisterCancellation(CancellationToken cancellationToken)
+        {
+            if (!cancellationToken.CanBeCanceled)
+                return;
+
+            CancellationTokenRegistration registration = cancellationToken.Register(
+                static state =>
+                {
+                    var cancellationState = (CancellationState)state!;
+                    cancellationState.Session.Cancel(cancellationState.Token);
+                },
+                new CancellationState(this, cancellationToken),
+                useSynchronizationContext: false);
+
+            bool disposeNow;
+            lock (_sync)
+            {
+                if (_isSettled)
+                {
+                    disposeNow = true;
+                }
+                else
+                {
+                    _cancellationRegistration = registration;
+                    _hasCancellationRegistration = true;
+                    disposeNow = false;
+                }
+            }
+
+            if (disposeNow)
+            {
+                registration.Dispose();
+            }
+        }
+
+        public void AttachWindow(IPlatformWindow window, IPlatformHost? dispatchHost)
+        {
+            bool shouldCloseNow = false;
+            MacManagedWindow? managed;
+            lock (_sync)
+            {
+                _window = window;
+                _dispatchHost = dispatchHost;
+                managed = _managed;
+                if (_closeRequested && !_closeDispatched)
+                {
+                    _closeDispatched = true;
+                    shouldCloseNow = true;
+                }
+            }
+
+            if (shouldCloseNow)
+            {
+                RequestCloseWindow(window, managed, dispatchHost);
+            }
+        }
+
+        public void AttachManaged(MacManagedWindow managed, IPlatformHost? dispatchHost)
+        {
+            bool shouldCloseNow = false;
+            IPlatformWindow window;
+            lock (_sync)
+            {
+                _managed = managed;
+                _window ??= managed.Window;
+                _dispatchHost ??= dispatchHost;
+                window = _window;
+                if (_closeRequested && !_closeDispatched)
+                {
+                    _closeDispatched = true;
+                    shouldCloseNow = true;
+                }
+            }
+
+            if (shouldCloseNow)
+            {
+                RequestCloseWindow(window, managed, dispatchHost);
+            }
+        }
+
+        public void Complete(TResult? result)
+        {
+            IPlatformWindow? windowToClose = null;
+            MacManagedWindow? managedToClose = null;
+            IPlatformHost? host = null;
+            CancellationTokenRegistration registrationToDispose = default;
+            bool shouldDisposeRegistration = false;
+            bool shouldCloseNow = false;
+            bool firstSettle;
+
+            lock (_sync)
+            {
+                firstSettle = !_isSettled;
+                _isSettled = true;
+                _closeRequested = true;
+
+                if (_hasCancellationRegistration)
+                {
+                    registrationToDispose = _cancellationRegistration;
+                    _cancellationRegistration = default;
+                    _hasCancellationRegistration = false;
+                    shouldDisposeRegistration = true;
+                }
+
+                if (!_closeDispatched && (_window != null || _managed != null))
+                {
+                    _closeDispatched = true;
+                    shouldCloseNow = true;
+                    windowToClose = _window;
+                    managedToClose = _managed;
+                    host = _dispatchHost;
+                }
+            }
+
+            if (shouldDisposeRegistration)
+            {
+                registrationToDispose.Dispose();
+            }
+
+            if (shouldCloseNow)
+            {
+                RequestCloseWindow(windowToClose, managedToClose, host);
+            }
+
+            if (firstSettle)
+            {
+                _tcs.TrySetResult(result);
+            }
+        }
+
+        public void Cancel(CancellationToken cancellationToken)
+        {
+            IPlatformWindow? windowToClose = null;
+            MacManagedWindow? managedToClose = null;
+            IPlatformHost? host = null;
+            CancellationTokenRegistration registrationToDispose = default;
+            bool shouldDisposeRegistration = false;
+            bool shouldCloseNow = false;
+            bool firstSettle;
+
+            lock (_sync)
+            {
+                firstSettle = !_isSettled;
+                _isSettled = true;
+                _closeRequested = true;
+
+                if (_hasCancellationRegistration)
+                {
+                    registrationToDispose = _cancellationRegistration;
+                    _cancellationRegistration = default;
+                    _hasCancellationRegistration = false;
+                    shouldDisposeRegistration = true;
+                }
+
+                if (!_closeDispatched && (_window != null || _managed != null))
+                {
+                    _closeDispatched = true;
+                    shouldCloseNow = true;
+                    windowToClose = _window;
+                    managedToClose = _managed;
+                    host = _dispatchHost;
+                }
+            }
+
+            if (shouldDisposeRegistration)
+            {
+                registrationToDispose.Dispose();
+            }
+
+            if (shouldCloseNow)
+            {
+                RequestCloseWindow(windowToClose, managedToClose, host);
+            }
+
+            if (firstSettle)
+            {
+                _tcs.TrySetCanceled(cancellationToken);
+            }
+        }
+
+        public void OnWindowClosed()
+        {
+            CancellationTokenRegistration registrationToDispose = default;
+            bool shouldDisposeRegistration = false;
+            bool firstSettle;
+
+            lock (_sync)
+            {
+                firstSettle = !_isSettled;
+                _isSettled = true;
+                _closeDispatched = true;
+
+                if (_hasCancellationRegistration)
+                {
+                    registrationToDispose = _cancellationRegistration;
+                    _cancellationRegistration = default;
+                    _hasCancellationRegistration = false;
+                    shouldDisposeRegistration = true;
+                }
+            }
+
+            if (shouldDisposeRegistration)
+            {
+                registrationToDispose.Dispose();
+            }
+
+            if (firstSettle)
+            {
+                TResult? defaultResult = default;
+                _tcs.TrySetResult(defaultResult);
+            }
+        }
+
+        public void DisposeRegistration()
+        {
+            CancellationTokenRegistration registrationToDispose = default;
+            bool shouldDisposeRegistration = false;
+
+            lock (_sync)
+            {
+                _isSettled = true;
+                if (_hasCancellationRegistration)
+                {
+                    registrationToDispose = _cancellationRegistration;
+                    _cancellationRegistration = default;
+                    _hasCancellationRegistration = false;
+                    shouldDisposeRegistration = true;
+                }
+            }
+
+            if (shouldDisposeRegistration)
+            {
+                registrationToDispose.Dispose();
+            }
+        }
+
+        private void RequestCloseWindow(
+            IPlatformWindow? window,
+            MacManagedWindow? managed,
+            IPlatformHost? dispatchHost)
+        {
+            if (window == null && managed == null)
+                return;
+
+            bool canCloseDirectly = MacDispatcher.CheckAccess() ||
+                (dispatchHost != null &&
+                 !ReferenceEquals(dispatchHost, MacDispatcher.CurrentHost) &&
+                 Thread.CurrentThread.ManagedThreadId == _ownerThreadId);
+
+            if (canCloseDirectly)
+            {
+                CloseWindowSafe(window, managed);
+                return;
+            }
+
+            try
+            {
+                if (dispatchHost != null)
+                {
+                    dispatchHost.PostToUiThread(() => CloseWindowSafe(window, managed));
+                }
+                else
+                {
+                    MacDispatcher.Post(() => CloseWindowSafe(window, managed));
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // Host already disposed during shutdown.
+            }
+            catch
+            {
+                // Best-effort cross-thread dialog dismissal.
+            }
+        }
+
+        private static void CloseWindowSafe(IPlatformWindow? window, MacManagedWindow? managed)
+        {
+            try
+            {
+                if (managed != null)
+                {
+                    if (!managed.IsClosed)
+                        managed.Close();
+                }
+                else if (window != null)
+                {
+                    window.Close();
+                }
+            }
+            catch
+            {
+                // Best-effort dialog dismissal when already closed or disposed.
+            }
+        }
+
+        private sealed class CancellationState
+        {
+            public CancellationState(DialogSession<TResult> session, CancellationToken token)
+            {
+                Session = session;
+                Token = token;
+            }
+
+            public DialogSession<TResult> Session { get; }
+            public CancellationToken Token { get; }
+        }
     }
 }

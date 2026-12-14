@@ -292,7 +292,16 @@ public enum MacCursorType
     ResizeHorizontal = 3,
     ResizeVertical = 4,
     ResizeNwSe = 5,
-    ResizeNeSw = 6
+    ResizeNeSw = 6,
+    Crosshair = 7,
+    Wait = 8,
+    NotAllowed = 9,
+    Grab = 10,
+    Grabbing = 11,
+    Move = 12,
+    Help = 13,
+    ZoomIn = 14,
+    ZoomOut = 15
 }
 
 public enum MacPathFillRule

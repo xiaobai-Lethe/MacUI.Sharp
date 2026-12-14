@@ -4,6 +4,57 @@
 
 ---
 
+## [V0.8-RC1] (0.8.0-rc.1) - 2026-12-15
+
+**MacUI.Sharp** V0.8 系列核心引擎 V1.0 架构完善候选版（对应 NuGet 包版本 `0.8.0-rc.1` / Series 0.8 Core Engine V1.0 Architecture Completion）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 全面补齐核心 UI 引擎能力，带来统一路由事件系统 `MacRoutedEvent<TArgs>` 与 `MacElement` 组合 `Opacity` 的 `SaveLayer` 合成、声明式属性/关键帧动画与 `MacStoryboard` 编排引擎、自定义品牌 OKLCH 主题与代码优先样式表体系、全新 `MacCanvas` / `MacGridSplitter` 与可观察 `MacGrid` 轨道，以及输入绑定与和弦手势路由、命令式事务撤销重做、强类型异步模态对话框、应用关闭策略、调度器定时器与 NativeAOT 增强本地化体系。
+
+### 统一路由事件与组合不透明度合成（Unified Routed Events & Group `Opacity` Compositing）
+- **统一路由事件系统（`MacRoutedEvent<TArgs>`）**：
+  - 引入强类型 `MacRoutedEvent<TArgs>`，完整支持 `Tunnel`（隧道预览）、`Bubble`（冒泡传播）与 `Direct`（直达目标）三种路由策略；
+  - 在 `MacElement` 上提供统一的 `AddHandler`、`RemoveHandler` 与 `RaiseEvent` 接口，使复合控件与自定义元素能够一致地拦截、处理并冒泡交互事件；
+- **组合 `Opacity` 离屏合成（Group `Opacity` `SaveLayer` Compositing）**：
+  - 在 `MacElement` 的 Skia 渲染API 绘制路径中为非不透明子树接入 `SaveLayer` 离屏合成，消除半透明容器内子元素相互透叠的伪影，实现准确的整组不透明度混合效果。
+
+### 声明式动画与故事板编排引擎（Declarative Animations & `MacStoryboard`）
+- **声明式属性动画与关键帧（`MacPropertyAnimation<T>` & `MacKeyFrame<T>`）**：
+  - 新增泛型声明式属性动画 `MacPropertyAnimation<T>` 与多段关键帧模型 `MacKeyFrame<T>`，支持丰富的缓动曲线与连续值过渡；
+- **零反射插值器（`MacInterpolators`）**：
+  - 提供完全无反射、NativeAOT 与裁剪安全的 `MacInterpolators` 强类型插值集合，覆盖数值、颜色、尺寸、矩形与变换等常用 UI 属性类型；
+- **故事板编排与减弱动态效果（`MacStoryboard`）**：
+  - 新增 `MacStoryboard` 时间轴编排引擎，支持 `Parallel`（并行）与 `Sequential`（顺序）组合调度，并原生遵循无障碍 `ReduceMotion` 设置自动收敛或瞬时完成动效。
+
+### 自定义品牌 OKLCH 主题与代码优先样式系统（Custom Brand OKLCH Themes & Code-First Styling）
+- **品牌级 OKLCH 主题派生（`MacTheme`）**：
+  - 新增 `MacTheme.CreateCustom` 与 `MacTheme.CreateFromHex` 工厂方法，基于感知均匀的 OKLCH 色彩空间从任意品牌主色自动推导协调的深浅色语义色板；
+  - 新增不可变链式定制方法 `WithFontFamily`、`WithFontScale` 与 `WithOverrides`，支持快速微调全局字体族、字号缩放比例及特定令牌覆盖；
+- **代码优先样式与样式表（`MacStyle` / `MacStyleSheet` / `MacElement.Classes`）**：
+  - 引入 `MacStyle`、`MacStyleSheet` 与 `MacElement.Classes` 类名集合，支持在 C# 中以类型安全、零反射的方式声明和复用控件样式规则、状态变体与作用域层叠。
+
+### 布局增强：`MacCanvas`、`MacGridSplitter` 与可观察 `MacGrid` 轨道（Layout Primitives）
+- **绝对定位容器（`MacCanvas`）**：
+  - 新增 `MacCanvas` 自由定位画布容器，支持子元素绝对坐标定位与显式 `Z-index` 层级排序绘制和命中测试；
+- **网格分割条（`MacGridSplitter`）**：
+  - 新增 `MacGridSplitter` 交互式分隔控件，原生支持指针拖拽调整相邻行列尺寸以及焦点下的键盘方向键精确微调；
+- **可观察 `MacGrid` 轨道（Observable `MacGrid` Tracks）**：
+  - 将 `MacGrid` 行列轨道集合升级为可观察模式，动态增删或调整轨道定义时自动触发布局失效与重排。
+
+### 输入手势、事务撤销、应用生命周期与增强本地化（Input, Undo, Lifecycle & Enhanced Localization）
+- **快捷键、鼠标绑定与和弦手势（Input Bindings & Chords）**：
+  - 新增 `MacKeyBinding`、`MacMouseBinding`、`MacKeyChord` 与 `MacChordGestureRouter`，支持多步组合键和弦路由与统一命令绑定；
+  - 全面扩展 `MacKey`、`MacPointerButton` 与 `MacCursorType` 枚举覆盖范围，满足专业级桌面工具的键鼠交互与光标反馈需求；
+- **命令式事务撤销重做（`MacUndoHistory`）**：
+  - 引入命令式 `MacUndoHistory`，支持将多项变更合并为原子事务（Atomic Transactions）执行统一撤销与重做；
+- **窗口对话框、关闭模式与调度定时器（Lifecycle Primitives）**：
+  - 新增强类型异步模态对话框返回值接口 `ShowDialogAsync<TResult>`，简化带结果确认窗体的异步工作流；
+  - 新增应用级关闭策略 `MacShutdownMode` 与 UI 线程安全的 `MacDispatcherTimer` 周期调度定时器；
+- **增强型 `MacLocalization`**：
+  - 全面升级 `MacLocalization`，支持 NativeAOT 安全的 JSON 语言词典加载、CLDR 复数规则（Plural Rules）格式化、规范区域文化回退链（Culture Fallback）以及开箱即用的框架内置本地化键。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.8.0-rc.1`。
+
+---
+
 ## [V0.7-RC4] (0.7.0-rc.4) - 2026-12-15
 
 **MacUI.Sharp** V0.7 系列冻结候选版（对应 NuGet 包版本 `0.7.0-rc.4` / Series 0.7 Freeze）：在 Windows（Win32）与 Linux（X11 / 原生 Wayland）双平台能力全面齐平的基础上完成 V0.7 系列功能冻结与全链路质量收敛，引入自动化 Linux 真实合成器（`xvfb-run` X11 与无头 `weston` 原生 Wayland）实机窗口冒烟门禁（`--live-smoke-ms`）及 BenchmarkDotNet `--smoke` 基准校验，新增统一跨平台 `MacWindowManager` 辅助方法与 `MacDesktopApp` V0.7 流式启动配置选项，扩展 `MacUI.Sharp.AotSmoke` 对 V0.7 系列能力与 Skia 渲染API 的 NativeAOT 校验覆盖，升级 Demo `WorkspacePage` 交互式平台控制面板，完成 VitePress 文档站与 README 全量同步，并确立 V0.7 系列 Windows↔Linux 平台能力对称性回归门禁。
