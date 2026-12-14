@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using MacUI.Sharp.Abstractions;
@@ -12,6 +13,23 @@ using MacUI.Sharp.Theme;
 namespace MacUI.Sharp.Controls;
 
 /// <summary>
+/// Controls how labels and inputs are arranged within a <see cref="MacForm"/> or <see cref="MacFormField"/>.
+/// </summary>
+public enum MacFormLayoutMode
+{
+    /// <summary>
+    /// Places the field label row above the input control (default).
+    /// </summary>
+    Vertical = 0,
+
+    /// <summary>
+    /// Places the field label in a fixed-width column to the left of the input control and aligns
+    /// helper hints and validation messages directly beneath the input column.
+    /// </summary>
+    Horizontal = 1
+}
+
+/// <summary>
 /// Declarative form field wrapper combining a semantic macOS label, optional required indicator (<c>*</c>),
 /// any input <see cref="MacElement"/>, optional helper hint text, and an inline validation message bar.
 /// Implements <see cref="IMacValidatable"/> for direct integration with <see cref="MacForm"/> and
@@ -22,14 +40,24 @@ public sealed class MacFormField : MacElement, IMacValidatable
     private const float RequiredAsteriskGap = 3f;
     private const float StatusDotRadius = 2.25f;
     private const float StatusDotTextGap = 6f;
+    private const float DefaultHorizontalLabelWidth = 120f;
+    private const float DefaultHorizontalLabelGap = 12f;
 
     private readonly MacElement _input;
+    private MacForm? _ownerForm;
     private string _label;
     private bool _isRequired;
     private string? _hint;
     private string? _requiredErrorMessage;
     private float _labelSpacing = 5f;
     private float _messageSpacing = 4f;
+    private MacFormLayoutMode? _layoutModeOverride;
+    private float? _labelWidthOverride;
+    private float? _labelGapOverride;
+    private MacTextAlignment? _labelAlignmentOverride;
+    private object? _initialValue;
+    private bool _hasInitialValue;
+    private bool _suppressInputChanged;
     private MacValidationResult _validationState = MacValidationResult.Success;
     private MacValidationResult? _lastSyncedBorderValidation;
     private bool _syncingInputValidation;
@@ -48,6 +76,8 @@ public sealed class MacFormField : MacElement, IMacValidatable
     /// Raised whenever the wrapped <see cref="Input"/> control notifies a value or text change.
     /// </summary>
     public event Action? InputChanged;
+
+    internal event Action? InputSubmitted;
 
     /// <summary>
     /// Initializes a new <see cref="MacFormField"/> wrapping <paramref name="input"/>.
@@ -186,6 +216,119 @@ public sealed class MacFormField : MacElement, IMacValidatable
         }
     }
 
+    /// <summary>
+    /// Controls whether this field places <see cref="Label"/> above (<see cref="MacFormLayoutMode.Vertical"/>)
+    /// or to the left of (<see cref="MacFormLayoutMode.Horizontal"/>) <see cref="Input"/>.
+    /// When not explicitly assigned on this field, inherits from the owning <see cref="MacForm"/>
+    /// (default <see cref="MacFormLayoutMode.Vertical"/>).
+    /// </summary>
+    public MacFormLayoutMode LayoutMode
+    {
+        get => _layoutModeOverride ?? ResolveOwnerForm()?.LayoutMode ?? MacFormLayoutMode.Vertical;
+        set
+        {
+            if (_layoutModeOverride.HasValue && _layoutModeOverride.Value == value)
+                return;
+
+            _layoutModeOverride = value;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Fixed label column width in DIP used when <see cref="LayoutMode"/> is
+    /// <see cref="MacFormLayoutMode.Horizontal"/>. Inherits from the owning <see cref="MacForm"/>
+    /// when not explicitly assigned on this field (default <c>120</c>).
+    /// </summary>
+    public float LabelWidth
+    {
+        get => _labelWidthOverride ?? ResolveOwnerForm()?.LabelWidth ?? DefaultHorizontalLabelWidth;
+        set
+        {
+            float clamped = Math.Max(0f, value);
+            if (_labelWidthOverride.HasValue && MathHelper.Approximately(_labelWidthOverride.Value, clamped))
+                return;
+
+            _labelWidthOverride = clamped;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Horizontal gap in DIP between the label column and <see cref="Input"/> when
+    /// <see cref="LayoutMode"/> is <see cref="MacFormLayoutMode.Horizontal"/>.
+    /// Inherits from the owning <see cref="MacForm"/> when not explicitly assigned on this field (default <c>12</c>).
+    /// </summary>
+    public float LabelGap
+    {
+        get => _labelGapOverride ?? ResolveOwnerForm()?.LabelGap ?? DefaultHorizontalLabelGap;
+        set
+        {
+            float clamped = Math.Max(0f, value);
+            if (_labelGapOverride.HasValue && MathHelper.Approximately(_labelGapOverride.Value, clamped))
+                return;
+
+            _labelGapOverride = clamped;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Horizontal text alignment for <see cref="Label"/>. Inherits from the owning <see cref="MacForm"/>
+    /// when explicitly configured there; otherwise defaults to <see cref="MacTextAlignment.End"/> in
+    /// <see cref="MacFormLayoutMode.Horizontal"/> mode and <see cref="MacTextAlignment.Start"/> in
+    /// <see cref="MacFormLayoutMode.Vertical"/> mode.
+    /// </summary>
+    public MacTextAlignment LabelAlignment
+    {
+        get
+        {
+            if (_labelAlignmentOverride.HasValue)
+                return _labelAlignmentOverride.Value;
+
+            MacForm? owner = ResolveOwnerForm();
+            if (owner != null && owner.HasExplicitLabelAlignment)
+                return owner.LabelAlignment;
+
+            return LayoutMode == MacFormLayoutMode.Horizontal
+                ? MacTextAlignment.End
+                : MacTextAlignment.Start;
+        }
+        set
+        {
+            if (_labelAlignmentOverride.HasValue && _labelAlignmentOverride.Value == value)
+                return;
+
+            _labelAlignmentOverride = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Optional initial value restored onto supported built-in <see cref="Input"/> controls when
+    /// <see cref="Reset"/> is called (for example, a <see cref="string"/> for <see cref="MacTextField"/>,
+    /// a <see cref="bool"/> for <see cref="MacCheckBox"/> / <see cref="MacSwitch"/>, or a numeric value
+    /// for <see cref="MacNumericUpDown"/> / <see cref="MacSlider"/>).
+    /// </summary>
+    public object? InitialValue
+    {
+        get => _initialValue;
+        set
+        {
+            _initialValue = value;
+            _hasInitialValue = true;
+        }
+    }
+
+    /// <summary>
+    /// Optional custom reset callback invoked by <see cref="Reset"/> to restore <see cref="Input"/>
+    /// or associated state.
+    /// </summary>
+    public Action? OnReset { get; set; }
+
     /// <inheritdoc />
     public MacValidationResult ValidationState
     {
@@ -269,6 +412,47 @@ public sealed class MacFormField : MacElement, IMacValidatable
         ApplyValidationState(MacValidationResult.Success, syncBorderToInput: false);
     }
 
+    /// <summary>
+    /// Restores <see cref="Input"/> to <see cref="InitialValue"/> (when configured), invokes
+    /// <see cref="OnReset"/> (when configured), and clears all validation errors and mirrored
+    /// error borders via <see cref="ClearValidation"/>.
+    /// </summary>
+    public void Reset()
+    {
+        _suppressInputChanged = true;
+        try
+        {
+            if (_hasInitialValue)
+                ApplyInitialValue(_input, _initialValue);
+
+            OnReset?.Invoke();
+        }
+        finally
+        {
+            _suppressInputChanged = false;
+        }
+
+        ClearValidation();
+    }
+
+    internal void SetOwnerForm(MacForm? owner)
+    {
+        if (ReferenceEquals(_ownerForm, owner))
+            return;
+
+        _ownerForm = owner;
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    internal void NotifyFormLayoutChanged()
+    {
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    private MacForm? ResolveOwnerForm() => _ownerForm ?? (Parent as MacForm);
+
     protected override void OnAttachedToVisualTree()
     {
         base.OnAttachedToVisualTree();
@@ -299,12 +483,70 @@ public sealed class MacFormField : MacElement, IMacValidatable
         MacTheme theme = EffectiveTheme;
         MacSize inner = availableSize.Deflate(Padding);
         float innerW = inner.Width;
+
+        if (LayoutMode == MacFormLayoutMode.Horizontal)
+        {
+            float configuredLabelW = LabelWidth;
+            float configuredGap = LabelGap;
+            float effectiveLabelW = float.IsInfinity(innerW)
+                ? configuredLabelW
+                : Math.Min(configuredLabelW, Math.Max(0f, innerW));
+            float effectiveGap = effectiveLabelW > 0f
+                ? (float.IsInfinity(innerW)
+                    ? configuredGap
+                    : Math.Min(configuredGap, Math.Max(0f, innerW - effectiveLabelW)))
+                : 0f;
+            float inputAvailW = float.IsInfinity(innerW)
+                ? float.PositiveInfinity
+                : Math.Max(0f, innerW - effectiveLabelW - effectiveGap);
+
+            float labelH = 0f;
+            if (HasLabelRow())
+            {
+                MacTextStyle labelStyle = BuildLabelStyle(theme, LabelAlignment);
+                labelH = Math.Max(16f, labelStyle.LineHeight);
+            }
+
+            float inputW = 0f;
+            float inputH = 0f;
+            if (_input.IsVisible)
+            {
+                MacSize inputSize = _input.Measure(new MacSize(inputAvailW, float.PositiveInfinity));
+                inputW = inputSize.Width;
+                inputH = inputSize.Height;
+            }
+
+            float rowH = Math.Max(labelH, inputH);
+            float totalHorizontalH = rowH;
+            float footerW = 0f;
+
+            if (TryGetFooterContent(out string horizontalFooterText, out bool horizontalIsValidation))
+            {
+                MacTextStyle footerStyle = BuildFooterStyle(theme, horizontalIsValidation);
+                float dotReserve = horizontalIsValidation ? StatusDotRadius * 2f + StatusDotTextGap : 0f;
+                float textAvailW = float.IsInfinity(inputAvailW)
+                    ? float.PositiveInfinity
+                    : Math.Max(0f, inputAvailW - dotReserve);
+                MacSize footerSize = MacTextMetrics.Measure(horizontalFooterText, footerStyle, textAvailW);
+                footerW = footerSize.Width + dotReserve;
+                totalHorizontalH += _messageSpacing + Math.Max(14f, footerSize.Height);
+            }
+
+            float rightColW = Math.Max(inputW, footerW);
+            float contentW = effectiveLabelW + effectiveGap + rightColW;
+            float desiredHorizontalW = float.IsInfinity(availableSize.Width)
+                ? contentW + Padding.Horizontal
+                : Math.Max(contentW + Padding.Horizontal, availableSize.Width);
+
+            return new MacSize(desiredHorizontalW, totalHorizontalH + Padding.Vertical);
+        }
+
         float maxW = 0f;
         float totalH = 0f;
 
         if (HasLabelRow())
         {
-            MacTextStyle labelStyle = BuildLabelStyle(theme);
+            MacTextStyle labelStyle = BuildLabelStyle(theme, LabelAlignment);
             float labelW = MeasureLabelRowWidth(labelStyle);
             float labelH = Math.Max(16f, labelStyle.LineHeight);
             if (labelW > maxW) maxW = labelW;
@@ -341,11 +583,69 @@ public sealed class MacFormField : MacElement, IMacValidatable
     {
         MacTheme theme = EffectiveTheme;
         MacRect inner = bounds.Deflate(Padding);
+
+        if (LayoutMode == MacFormLayoutMode.Horizontal)
+        {
+            float configuredLabelW = LabelWidth;
+            float configuredGap = LabelGap;
+            float effectiveLabelW = Math.Min(configuredLabelW, Math.Max(0f, inner.Width));
+            float effectiveGap = effectiveLabelW > 0f
+                ? Math.Min(configuredGap, Math.Max(0f, inner.Width - effectiveLabelW))
+                : 0f;
+            float inputColX = inner.X + effectiveLabelW + effectiveGap;
+            float inputColW = Math.Max(0f, inner.Width - effectiveLabelW - effectiveGap);
+
+            float labelH = 0f;
+            if (HasLabelRow())
+            {
+                MacTextStyle labelStyle = BuildLabelStyle(theme, LabelAlignment);
+                labelH = Math.Max(16f, labelStyle.LineHeight);
+            }
+
+            float inputH = _input.IsVisible ? _input.DesiredSize.Height : 0f;
+            float rowH = Math.Max(labelH, inputH);
+
+            if (HasLabelRow() && effectiveLabelW > 0f)
+            {
+                float labelOffsetY = inputH > 44f
+                    ? Math.Min(Math.Max(0f, (rowH - labelH) * 0.5f), 8f)
+                    : Math.Max(0f, (rowH - labelH) * 0.5f);
+                _labelRect = new MacRect(inner.X, inner.Y + labelOffsetY, effectiveLabelW, labelH);
+            }
+            else
+            {
+                _labelRect = MacRect.Empty;
+            }
+
+            if (_input.IsVisible)
+            {
+                float inputOffsetY = Math.Max(0f, (rowH - inputH) * 0.5f);
+                _input.Arrange(new MacRect(inputColX, inner.Y + inputOffsetY, inputColW, inputH));
+            }
+
+            if (TryGetFooterContent(out string horizontalFooterText, out bool horizontalIsValidation))
+            {
+                float footerY = inner.Y + rowH + _messageSpacing;
+                MacTextStyle footerStyle = BuildFooterStyle(theme, horizontalIsValidation);
+                float dotReserve = horizontalIsValidation ? StatusDotRadius * 2f + StatusDotTextGap : 0f;
+                float textAvailW = Math.Max(0f, inputColW - dotReserve);
+                MacSize footerSize = MacTextMetrics.Measure(horizontalFooterText, footerStyle, textAvailW);
+                float footerH = Math.Max(14f, footerSize.Height);
+                _footerRect = new MacRect(inputColX, footerY, inputColW, footerH);
+            }
+            else
+            {
+                _footerRect = MacRect.Empty;
+            }
+
+            return;
+        }
+
         float cursorY = inner.Y;
 
         if (HasLabelRow())
         {
-            MacTextStyle labelStyle = BuildLabelStyle(theme);
+            MacTextStyle labelStyle = BuildLabelStyle(theme, LabelAlignment);
             float labelH = Math.Max(16f, labelStyle.LineHeight);
             _labelRect = new MacRect(inner.X, cursorY, inner.Width, labelH);
             cursorY += labelH + _labelSpacing;
@@ -386,37 +686,95 @@ public sealed class MacFormField : MacElement, IMacValidatable
 
         if (HasLabelRow() && !_labelRect.IsEmpty)
         {
-            MacTextStyle labelStyle = BuildLabelStyle(theme);
-            float labelTextWidth = 0f;
+            MacTextAlignment alignment = LabelAlignment;
+            MacTextStyle labelStyle = BuildLabelStyle(theme, alignment);
+            bool hasLabelText = !string.IsNullOrEmpty(_label);
 
-            if (!string.IsNullOrEmpty(_label))
+            if (!_isRequired)
             {
-                labelTextWidth = MacTextMetrics.MeasureSingleLineWidth(_label, labelStyle);
-                float drawW = _isRequired
-                    ? Math.Max(0f, Math.Min(labelTextWidth + 2f, _labelRect.Width - 10f))
-                    : _labelRect.Width;
-                canvas.DrawText(
-                    _label,
-                    new MacRect(_labelRect.X, _labelRect.Y, drawW, _labelRect.Height),
-                    labelStyle);
+                if (hasLabelText)
+                    canvas.DrawText(_label, _labelRect, labelStyle);
             }
-
-            if (_isRequired)
+            else
             {
                 MacTextStyle asteriskStyle = labelStyle with
                 {
                     Color = ApplyElementOpacity(MacInputHelpers.ResolveValidationErrorColor(theme)),
                     Weight = MacFontWeight.SemiBold,
+                    Alignment = alignment,
                     Trimming = MacTextTrimming.None
                 };
 
-                float starX = !string.IsNullOrEmpty(_label)
-                    ? Math.Min(_labelRect.Right - 8f, _labelRect.X + labelTextWidth + RequiredAsteriskGap)
-                    : _labelRect.X;
-                canvas.DrawText(
-                    "*",
-                    new MacRect(starX, _labelRect.Y, Math.Max(8f, _labelRect.Right - starX), _labelRect.Height),
-                    asteriskStyle);
+                if (!hasLabelText)
+                {
+                    canvas.DrawText("*", _labelRect, asteriskStyle);
+                }
+                else
+                {
+                    float starW = Math.Max(7f, Math.Min(10f, MacTextMetrics.MeasureSingleLineWidth("*", asteriskStyle) + 1f));
+                    float labelTextWidth = MacTextMetrics.MeasureSingleLineWidth(_label, labelStyle);
+                    float maxLabelW = Math.Max(0f, _labelRect.Width - RequiredAsteriskGap - starW);
+
+                    if (alignment == MacTextAlignment.End)
+                    {
+                        float starX = Math.Max(_labelRect.X, _labelRect.Right - starW);
+                        float labelAvailW = Math.Max(0f, starX - RequiredAsteriskGap - _labelRect.X);
+                        if (labelAvailW > 0f)
+                        {
+                            canvas.DrawText(
+                                _label,
+                                new MacRect(_labelRect.X, _labelRect.Y, labelAvailW, _labelRect.Height),
+                                labelStyle with { Alignment = MacTextAlignment.End });
+                        }
+
+                        canvas.DrawText(
+                            "*",
+                            new MacRect(starX, _labelRect.Y, Math.Max(0f, _labelRect.Right - starX), _labelRect.Height),
+                            asteriskStyle with { Alignment = MacTextAlignment.End });
+                    }
+                    else if (alignment == MacTextAlignment.Center)
+                    {
+                        float clampedLabelW = Math.Min(labelTextWidth, maxLabelW);
+                        float groupW = Math.Min(_labelRect.Width, clampedLabelW + RequiredAsteriskGap + starW);
+                        float groupX = _labelRect.X + Math.Max(0f, (_labelRect.Width - groupW) * 0.5f);
+                        float drawW = labelTextWidth <= maxLabelW
+                            ? Math.Min(clampedLabelW + 2f, Math.Max(0f, _labelRect.Right - groupX - starW))
+                            : maxLabelW;
+                        if (drawW > 0f)
+                        {
+                            canvas.DrawText(
+                                _label,
+                                new MacRect(groupX, _labelRect.Y, drawW, _labelRect.Height),
+                                labelStyle with { Alignment = MacTextAlignment.Start });
+                        }
+
+                        float starX = Math.Max(_labelRect.X, Math.Min(_labelRect.Right - starW, groupX + clampedLabelW + RequiredAsteriskGap));
+                        canvas.DrawText(
+                            "*",
+                            new MacRect(starX, _labelRect.Y, Math.Max(0f, _labelRect.Right - starX), _labelRect.Height),
+                            asteriskStyle with { Alignment = MacTextAlignment.Start });
+                    }
+                    else
+                    {
+                        float clampedLabelW = Math.Min(labelTextWidth, maxLabelW);
+                        float drawW = labelTextWidth <= maxLabelW
+                            ? Math.Min(labelTextWidth + 2f, Math.Max(0f, _labelRect.Width - starW))
+                            : maxLabelW;
+                        if (drawW > 0f)
+                        {
+                            canvas.DrawText(
+                                _label,
+                                new MacRect(_labelRect.X, _labelRect.Y, drawW, _labelRect.Height),
+                                labelStyle with { Alignment = MacTextAlignment.Start });
+                        }
+
+                        float starX = Math.Max(_labelRect.X, Math.Min(_labelRect.Right - starW, _labelRect.X + clampedLabelW + RequiredAsteriskGap));
+                        canvas.DrawText(
+                            "*",
+                            new MacRect(starX, _labelRect.Y, Math.Max(0f, _labelRect.Right - starX), _labelRect.Height),
+                            asteriskStyle with { Alignment = MacTextAlignment.Start });
+                    }
+                }
             }
         }
 
@@ -632,8 +990,14 @@ public sealed class MacFormField : MacElement, IMacValidatable
         if (input is MacTextField tf)
         {
             Action<string> handler = _ => NotifyInputChanged();
+            Action<string> submittedHandler = _ => NotifyInputSubmitted();
             tf.TextChanged += handler;
-            unhook += () => tf.TextChanged -= handler;
+            tf.Submitted += submittedHandler;
+            unhook += () =>
+            {
+                tf.TextChanged -= handler;
+                tf.Submitted -= submittedHandler;
+            };
         }
         else if (input is MacTextArea ta)
         {
@@ -711,12 +1075,15 @@ public sealed class MacFormField : MacElement, IMacValidatable
         {
             Action<string> textHandler = _ => NotifyInputChanged();
             Action<MacSelectOption?> selectionHandler = _ => NotifyInputChanged();
+            Action<string> submittedHandler = _ => NotifyInputSubmitted();
             ecb.TextChanged += textHandler;
             ecb.SelectionChanged += selectionHandler;
+            ecb.Submitted += submittedHandler;
             unhook += () =>
             {
                 ecb.TextChanged -= textHandler;
                 ecb.SelectionChanged -= selectionHandler;
+                ecb.Submitted -= submittedHandler;
             };
         }
         else if (input is MacAutoCompleteBox acb)
@@ -842,7 +1209,18 @@ public sealed class MacFormField : MacElement, IMacValidatable
 
     private void NotifyInputChanged()
     {
+        if (_suppressInputChanged)
+            return;
+
         InputChanged?.Invoke();
+    }
+
+    private void NotifyInputSubmitted()
+    {
+        if (_suppressInputChanged)
+            return;
+
+        InputSubmitted?.Invoke();
     }
 
     private bool HasLabelRow() => !string.IsNullOrEmpty(_label) || _isRequired;
@@ -873,11 +1251,11 @@ public sealed class MacFormField : MacElement, IMacValidatable
         return false;
     }
 
-    private MacTextStyle BuildLabelStyle(MacTheme theme) =>
+    private MacTextStyle BuildLabelStyle(MacTheme theme, MacTextAlignment alignment) =>
         theme.Typography.GetStyle(
             MacTypographyRole.Subheadline,
             ApplyElementOpacity(theme.LabelColor),
-            MacTextAlignment.Start) with
+            alignment) with
         {
             FontSize = 12f,
             LineHeight = 16f,
@@ -968,6 +1346,304 @@ public sealed class MacFormField : MacElement, IMacValidatable
             _ => false
         };
 
+    private static void ApplyInitialValue(MacElement input, object? value)
+    {
+        switch (input)
+        {
+            case MacTextField tf:
+                tf.Text = ConvertToString(value);
+                break;
+
+            case MacTextArea ta:
+                ta.Text = ConvertToString(value);
+                break;
+
+            case MacCodeEditor ce:
+                ce.Text = ConvertToString(value);
+                break;
+
+            case MacAutoCompleteBox acb:
+                acb.Text = ConvertToString(value);
+                break;
+
+            case MacEditableComboBox ecb:
+                if (value == null)
+                {
+                    ecb.SelectedIndex = -1;
+                    ecb.Text = string.Empty;
+                }
+                else if (value is string comboText)
+                {
+                    ecb.Text = comboText;
+                }
+                else if (TryConvertToInt(value, out int comboIndex))
+                {
+                    ecb.SelectedIndex = comboIndex;
+                }
+                else
+                {
+                    ecb.Text = ConvertToString(value);
+                }
+                break;
+
+            case MacOtpInput otp:
+                if (value == null)
+                {
+                    otp.Clear();
+                }
+                else
+                {
+                    string code = ConvertToString(value);
+                    if (code.Length == 0)
+                        otp.Clear();
+                    else
+                        otp.Code = code;
+                }
+                break;
+
+            case MacNumericUpDown num:
+                if (TryConvertToDouble(value, out double numValue))
+                    num.Value = numValue;
+                else if (value == null)
+                    num.Value = num.Minimum;
+                break;
+
+            case MacSlider sl:
+                if (TryConvertToDouble(value, out double sliderValue))
+                    sl.Value = sliderValue;
+                else if (value == null)
+                    sl.Value = sl.Minimum;
+                break;
+
+            case MacRangeSlider rs:
+                if (value is ValueTuple<double, double> rangePair)
+                    rs.SetRange(rangePair.Item1, rangePair.Item2);
+                else if (value == null)
+                    rs.SetRange(rs.Minimum, rs.Maximum);
+                break;
+
+            case MacRatingIndicator ri:
+                if (TryConvertToDouble(value, out double ratingValue))
+                    ri.Value = ratingValue;
+                else if (value == null)
+                    ri.Value = 0d;
+                break;
+
+            case MacCheckBox cb:
+                cb.IsChecked = ConvertToBool(value);
+                break;
+
+            case MacSwitch sw:
+                sw.IsOn = ConvertToBool(value);
+                break;
+
+            case MacRadioButton rb:
+                rb.IsSelected = ConvertToBool(value);
+                break;
+
+            case MacToggleButton tb:
+                tb.IsChecked = ConvertToBool(value);
+                break;
+
+            case MacSegmentedControl sc:
+                if (TryConvertToInt(value, out int segIndex))
+                    sc.SelectedIndex = segIndex;
+                else if (value == null)
+                    sc.SelectedIndex = 0;
+                break;
+
+            case MacPopUpButton pop:
+                if (value == null)
+                    pop.SelectedIndex = -1;
+                else if (value is string popValue)
+                    pop.SelectedValue = popValue;
+                else if (TryConvertToInt(value, out int popIndex))
+                    pop.SelectedIndex = popIndex;
+                break;
+
+            case MacMultiSelect ms:
+                ms.ClearSelection();
+                if (value is IEnumerable<string> multiValues)
+                {
+                    foreach (string item in multiValues)
+                    {
+                        if (!ms.IsValueSelected(item))
+                            ms.ToggleValue(item);
+                    }
+                }
+                break;
+
+            case MacTagInput ti:
+                if (value == null)
+                {
+                    ti.ClearTags();
+                    ti.InputText = string.Empty;
+                }
+                else if (value is IReadOnlyList<string> tagList)
+                {
+                    ti.Tags = tagList;
+                    ti.InputText = string.Empty;
+                }
+                else if (value is IEnumerable<string> tagEnum)
+                {
+                    ti.Tags = new List<string>(tagEnum);
+                    ti.InputText = string.Empty;
+                }
+                break;
+
+            case MacCascader cas:
+                if (value == null)
+                    cas.ClearSelection();
+                break;
+
+            case MacTreeSelect ts:
+                if (value is MacTreeNode node)
+                    ts.SelectNode(node);
+                else if (value == null)
+                    ts.SelectNode(null);
+                break;
+
+            case MacCheckBoxList cbl:
+                cbl.ClearAll();
+                if (value is IEnumerable<string> checkedValues)
+                {
+                    foreach (string item in checkedValues)
+                    {
+                        if (!cbl.IsChecked(item))
+                            cbl.ToggleItem(item);
+                    }
+                }
+                break;
+
+            case MacDatePicker dp:
+                if (value is DateTime dt)
+                    dp.SelectedDate = dt;
+                break;
+
+            case MacDateRangePicker drp:
+                if (value == null)
+                    drp.Clear();
+                else if (value is ValueTuple<DateTime?, DateTime?> nullableRange)
+                    drp.SetRange(nullableRange.Item1, nullableRange.Item2);
+                else if (value is ValueTuple<DateTime, DateTime> concreteRange)
+                    drp.SetRange(concreteRange.Item1, concreteRange.Item2);
+                break;
+
+            case MacTimePicker tp:
+                if (value is TimeSpan time)
+                    tp.SelectedTime = time;
+                break;
+
+            case MacColorWell cw:
+                if (value is MacColor color)
+                    cw.Color = color;
+                break;
+
+            case MacFileUploadDragger fud:
+                if (value == null)
+                    fud.ClearFiles();
+                break;
+        }
+    }
+
+    private static string ConvertToString(object? value) =>
+        value switch
+        {
+            null => string.Empty,
+            string s => s,
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? string.Empty
+        };
+
+    private static bool ConvertToBool(object? value)
+    {
+        if (value == null)
+            return false;
+        if (value is bool b)
+            return b;
+        if (value is string s)
+        {
+            if (bool.TryParse(s, out bool parsed))
+                return parsed;
+            if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int intParsed))
+                return intParsed != 0;
+            return false;
+        }
+
+        if (TryConvertToDouble(value, out double numeric))
+            return Math.Abs(numeric) > double.Epsilon;
+
+        return false;
+    }
+
+    private static bool TryConvertToDouble(object? value, out double result)
+    {
+        switch (value)
+        {
+            case double d:
+                result = d;
+                return true;
+            case float f:
+                result = f;
+                return true;
+            case int i:
+                result = i;
+                return true;
+            case long l:
+                result = l;
+                return true;
+            case decimal m:
+                result = (double)m;
+                return true;
+            case short s:
+                result = s;
+                return true;
+            case byte b:
+                result = b;
+                return true;
+            case string str when double.TryParse(str, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out double parsed):
+                result = parsed;
+                return true;
+            default:
+                result = 0d;
+                return false;
+        }
+    }
+
+    private static bool TryConvertToInt(object? value, out int result)
+    {
+        switch (value)
+        {
+            case int i:
+                result = i;
+                return true;
+            case short s:
+                result = s;
+                return true;
+            case byte b:
+                result = b;
+                return true;
+            case long l when l >= int.MinValue && l <= int.MaxValue:
+                result = (int)l;
+                return true;
+            case double d when !double.IsNaN(d) && !double.IsInfinity(d) && d >= int.MinValue && d <= int.MaxValue:
+                result = (int)Math.Round(d);
+                return true;
+            case float f when !float.IsNaN(f) && !float.IsInfinity(f) && f >= int.MinValue && f <= int.MaxValue:
+                result = (int)Math.Round(f);
+                return true;
+            case decimal m when m >= int.MinValue && m <= int.MaxValue:
+                result = (int)Math.Round(m);
+                return true;
+            case string str when int.TryParse(str, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed):
+                result = parsed;
+                return true;
+            default:
+                result = 0;
+                return false;
+        }
+    }
+
     internal static MacValidationResult SelectMoreSevere(MacValidationResult? current, MacValidationResult candidate)
     {
         if (current == null)
@@ -984,9 +1660,10 @@ public sealed class MacFormField : MacElement, IMacValidatable
 }
 
 /// <summary>
-/// Declarative vertical form and validation coordinator managing a collection of <see cref="MacFormField"/>
-/// entries, synchronous and asynchronous batch validation, dirty-state tracking, submit-button gating,
-/// and automatic focus + scroll-into-view on the first invalid field.
+/// Declarative form and validation coordinator supporting vertical and horizontal label layouts,
+/// synchronous and asynchronous batch validation, dirty-state tracking, <see cref="MacKey.Enter"/>
+/// form submission, state reset via <see cref="Reset"/>, submit-button gating, and automatic
+/// focus + scroll-into-view on the first invalid field.
 /// </summary>
 public sealed class MacForm : MacElement
 {
@@ -994,18 +1671,24 @@ public sealed class MacForm : MacElement
     private readonly Dictionary<MacFormField, FieldHandlers> _fieldHandlers = new();
 
     private float _spacing = 12f;
+    private MacFormLayoutMode _layoutMode = MacFormLayoutMode.Vertical;
+    private float _labelWidth = 120f;
+    private float _labelGap = 12f;
+    private MacTextAlignment? _labelAlignmentOverride;
     private bool _isDirty;
     private bool _validateOnChange;
     private bool _disableSubmitWhenInvalid = true;
     private bool _suppressFieldNotifications;
-    private bool _isSubmittingAsync;
+    private bool _isSubmitting;
+    private int _resetGeneration;
     private CancellationTokenSource? _submitCts;
     private MacElement? _submitButton;
     private Action? _detachSubmitButton;
 
     /// <summary>
     /// Raised whenever form-level validation state updates via <see cref="ValidateAll"/>,
-    /// <see cref="ValidateAllAsync"/>, <see cref="ClearValidation"/>, or an individual field change.
+    /// <see cref="ValidateAllAsync"/>, <see cref="ClearValidation"/>, <see cref="Reset"/>,
+    /// or an individual field change.
     /// </summary>
     public event Action<MacValidationResult>? ValidationChanged;
 
@@ -1015,9 +1698,15 @@ public sealed class MacForm : MacElement
     public event Action<bool>? DirtyChanged;
 
     /// <summary>
-    /// Raised by <see cref="TrySubmit"/> or <see cref="TrySubmitAsync"/> only when every field passes validation.
+    /// Raised by <see cref="TrySubmit"/>, <see cref="Submit"/>, <see cref="TrySubmitAsync"/>,
+    /// or <see cref="SubmitAsync"/> only when every field passes validation.
     /// </summary>
     public event Action? Submitted;
+
+    /// <summary>
+    /// Raised after <see cref="Reset"/> restores fields and clears validation, dirty, and submitting state.
+    /// </summary>
+    public event Action? FormReset;
 
     /// <summary>
     /// Initializes a new <see cref="MacForm"/> with optional vertical field <paramref name="spacing"/>.
@@ -1049,6 +1738,97 @@ public sealed class MacForm : MacElement
             InvalidateVisual();
         }
     }
+
+    /// <summary>
+    /// Controls whether child <see cref="MacFormField"/> entries render their labels above
+    /// (<see cref="MacFormLayoutMode.Vertical"/>, default) or in a left-hand column beside
+    /// their inputs (<see cref="MacFormLayoutMode.Horizontal"/>).
+    /// </summary>
+    public MacFormLayoutMode LayoutMode
+    {
+        get => _layoutMode;
+        set
+        {
+            if (_layoutMode == value)
+                return;
+
+            _layoutMode = value;
+            SyncFieldLayoutSettings();
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Fixed label column width in DIP used when <see cref="LayoutMode"/> is
+    /// <see cref="MacFormLayoutMode.Horizontal"/> (default <c>120</c>).
+    /// </summary>
+    public float LabelWidth
+    {
+        get => _labelWidth;
+        set
+        {
+            float clamped = Math.Max(0f, value);
+            if (MathHelper.Approximately(_labelWidth, clamped))
+                return;
+
+            _labelWidth = clamped;
+            SyncFieldLayoutSettings();
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Horizontal gap in DIP between the label column and the input column when
+    /// <see cref="LayoutMode"/> is <see cref="MacFormLayoutMode.Horizontal"/> (default <c>12</c>).
+    /// </summary>
+    public float LabelGap
+    {
+        get => _labelGap;
+        set
+        {
+            float clamped = Math.Max(0f, value);
+            if (MathHelper.Approximately(_labelGap, clamped))
+                return;
+
+            _labelGap = clamped;
+            SyncFieldLayoutSettings();
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Horizontal alignment of field labels across the form. Defaults to
+    /// <see cref="MacTextAlignment.End"/> when <see cref="LayoutMode"/> is
+    /// <see cref="MacFormLayoutMode.Horizontal"/> and <see cref="MacTextAlignment.Start"/>
+    /// when <see cref="MacFormLayoutMode.Vertical"/>, unless explicitly set.
+    /// </summary>
+    public MacTextAlignment LabelAlignment
+    {
+        get => _labelAlignmentOverride ?? (_layoutMode == MacFormLayoutMode.Horizontal
+            ? MacTextAlignment.End
+            : MacTextAlignment.Start);
+        set
+        {
+            if (_labelAlignmentOverride.HasValue && _labelAlignmentOverride.Value == value)
+                return;
+
+            _labelAlignmentOverride = value;
+            SyncFieldLayoutSettings();
+            InvalidateVisual();
+        }
+    }
+
+    internal bool HasExplicitLabelAlignment => _labelAlignmentOverride.HasValue;
+
+    /// <summary>
+    /// When <see langword="true"/> (default), pressing <see cref="MacKey.Enter"/> inside a single-line
+    /// input descendant submits the form automatically (multi-line editors such as
+    /// <see cref="MacTextArea"/> and <see cref="MacCodeEditor"/> are excluded).
+    /// </summary>
+    public bool SubmitOnEnter { get; set; } = true;
 
     /// <summary>
     /// When <see langword="true"/>, every input change immediately re-validates its owning field.
@@ -1097,9 +1877,15 @@ public sealed class MacForm : MacElement
     }
 
     /// <summary>
-    /// Indicates whether any field has been modified since creation or the last <see cref="ResetDirty"/> call.
+    /// Indicates whether any field has been modified since creation or the last <see cref="ResetDirty"/> or
+    /// <see cref="Reset"/> call.
     /// </summary>
     public bool IsDirty => _isDirty;
+
+    /// <summary>
+    /// Indicates whether an asynchronous form submission is currently in progress.
+    /// </summary>
+    public bool IsSubmitting => _isSubmitting;
 
     /// <summary>
     /// Snapshot of all invalid <see cref="MacValidationResult"/> outcomes currently recorded across <see cref="Fields"/>.
@@ -1149,6 +1935,7 @@ public sealed class MacForm : MacElement
         if (!_fields.Contains(field))
         {
             _fields.Add(field);
+            field.SetOwnerForm(this);
             AttachFieldHandlers(field);
         }
 
@@ -1350,6 +2137,48 @@ public sealed class MacForm : MacElement
     }
 
     /// <summary>
+    /// Resets the entire form: cancels any pending async submission and clears <see cref="IsSubmitting"/>,
+    /// invokes <see cref="MacFormField.Reset"/> on every registered field (restoring configured
+    /// <see cref="MacFormField.InitialValue"/> values, running <see cref="MacFormField.OnReset"/> callbacks,
+    /// and clearing validation errors and error borders), clears <see cref="IsDirty"/>, refreshes
+    /// <see cref="SubmitButton"/>, and raises <see cref="FormReset"/>.
+    /// </summary>
+    public void Reset()
+    {
+        _resetGeneration++;
+        CancelPendingAsyncSubmit();
+        _isSubmitting = false;
+
+        _suppressFieldNotifications = true;
+        try
+        {
+            for (int i = 0; i < _fields.Count; i++)
+            {
+                _fields[i].Reset();
+            }
+        }
+        finally
+        {
+            _suppressFieldNotifications = false;
+        }
+
+        ResetDirty();
+        SyncSubmitButtonState();
+        ValidationChanged?.Invoke(MacValidationResult.Success);
+        FormReset?.Invoke();
+    }
+
+    /// <summary>
+    /// Synchronously validates and submits the form. Equivalent to <see cref="TrySubmit"/>.
+    /// </summary>
+    public bool Submit() => TrySubmit();
+
+    /// <summary>
+    /// Asynchronously validates and submits the form. Equivalent to <see cref="TrySubmitAsync"/>.
+    /// </summary>
+    public Task<bool> SubmitAsync(CancellationToken ct = default) => TrySubmitAsync(ct);
+
+    /// <summary>
     /// Validates every field synchronously. When valid, raises <see cref="Submitted"/> and returns
     /// <see langword="true"/>; when invalid, focuses and scrolls the first invalid field into view
     /// and returns <see langword="false"/>.
@@ -1374,15 +2203,105 @@ public sealed class MacForm : MacElement
     /// </summary>
     public async Task<bool> TrySubmitAsync(CancellationToken ct = default)
     {
-        MacValidationResult result = await ValidateAllAsync(ct);
-        if (!result.IsValid)
+        ct.ThrowIfCancellationRequested();
+
+        int submitGeneration = _resetGeneration;
+        bool ownsState = !_isSubmitting;
+        CancellationTokenSource? localCts = null;
+        CancellationToken effectiveToken = ct;
+
+        if (ownsState)
         {
-            FocusAndScrollToFirstInvalidField();
-            return false;
+            _isSubmitting = true;
+            localCts = ct.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct, CancellationToken.None)
+                : new CancellationTokenSource();
+            _submitCts = localCts;
+            effectiveToken = localCts.Token;
+            SyncSubmitButtonState();
         }
 
-        Submitted?.Invoke();
+        try
+        {
+            MacValidationResult result = await ValidateAllAsync(effectiveToken);
+            if (submitGeneration != _resetGeneration)
+                return false;
+
+            if (!result.IsValid)
+            {
+                FocusAndScrollToFirstInvalidField();
+                return false;
+            }
+
+            Submitted?.Invoke();
+            return true;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && submitGeneration != _resetGeneration)
+        {
+            return false;
+        }
+        finally
+        {
+            if (ownsState && localCts != null)
+            {
+                if (ReferenceEquals(_submitCts, localCts))
+                {
+                    _submitCts = null;
+                    _isSubmitting = false;
+                    SyncSubmitButtonState();
+                }
+
+                localCts.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Handles an unmodified <see cref="MacKey.Enter"/> (or <see cref="MacKey.NumpadEnter"/>) key press
+    /// when <see cref="SubmitOnEnter"/> is enabled and focus is not inside a multi-line text editor
+    /// (<see cref="MacTextArea"/> or <see cref="MacCodeEditor"/>) or an open picker/dropdown.
+    /// Triggers <see cref="SubmitAsync"/> (when async validators exist) or <see cref="Submit"/>,
+    /// marks <see cref="MacKeyEventArgs.Handled"/> as <see langword="true"/>, and returns
+    /// <see langword="true"/> when handled.
+    /// </summary>
+    public bool HandleSubmitKey(MacKeyEventArgs e)
+    {
+        if (e == null || e.Handled || !SubmitOnEnter || !IsEffectivelyEnabled)
+            return false;
+
+        if (e.Key != MacKey.Enter && e.Key != MacKey.NumpadEnter)
+            return false;
+
+        if (e.Modifiers != MacKeyModifiers.None || e.IsRepeat)
+            return false;
+
+        MacElement? focused = ResolveFocusedDescendant();
+        if (focused != null && !IsEligibleEnterSubmitTarget(focused))
+            return false;
+
+        if (focused is MacNumericUpDown numericUpDown)
+        {
+            // Commit any typed edit buffer before validating and submitting.
+            numericUpDown.OnKeyDown(new MacKeyEventArgs(MacKey.Enter));
+        }
+
+        e.Handled = true;
+        TriggerSubmit();
         return true;
+    }
+
+    /// <inheritdoc />
+    public override void OnPreviewKeyDown(MacKeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        HandleSubmitKey(e);
+    }
+
+    /// <inheritdoc />
+    public override void OnKeyDown(MacKeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        HandleSubmitKey(e);
     }
 
     /// <inheritdoc />
@@ -1407,6 +2326,7 @@ public sealed class MacForm : MacElement
     protected override void OnDetachedFromVisualTree()
     {
         CancelPendingAsyncSubmit();
+        _isSubmitting = false;
         DetachAllFieldHandlers();
         _detachSubmitButton?.Invoke();
         _detachSubmitButton = null;
@@ -1504,6 +2424,9 @@ public sealed class MacForm : MacElement
 
         Action onInputChanged = () =>
         {
+            if (_suppressFieldNotifications)
+                return;
+
             MarkDirty();
             if (_validateOnChange || !field.ValidationState.IsValid)
             {
@@ -1511,18 +2434,29 @@ public sealed class MacForm : MacElement
             }
         };
 
+        Action onInputSubmitted = () =>
+        {
+            if (_suppressFieldNotifications || !SubmitOnEnter || !IsEffectivelyEnabled)
+                return;
+
+            TriggerSubmit();
+        };
+
         field.ValidationStateChanged += onValidationChanged;
         field.InputChanged += onInputChanged;
-        _fieldHandlers[field] = new FieldHandlers(onValidationChanged, onInputChanged);
+        field.InputSubmitted += onInputSubmitted;
+        _fieldHandlers[field] = new FieldHandlers(onValidationChanged, onInputChanged, onInputSubmitted);
     }
 
     private bool DetachField(MacFormField field)
     {
         bool removed = _fields.Remove(field);
+        field.SetOwnerForm(null);
         if (_fieldHandlers.TryGetValue(field, out FieldHandlers handlers))
         {
             field.ValidationStateChanged -= handlers.OnValidationChanged;
             field.InputChanged -= handlers.OnInputChanged;
+            field.InputSubmitted -= handlers.OnInputSubmitted;
             _fieldHandlers.Remove(field);
         }
 
@@ -1538,9 +2472,96 @@ public sealed class MacForm : MacElement
         {
             pair.Key.ValidationStateChanged -= pair.Value.OnValidationChanged;
             pair.Key.InputChanged -= pair.Value.OnInputChanged;
+            pair.Key.InputSubmitted -= pair.Value.OnInputSubmitted;
         }
 
         _fieldHandlers.Clear();
+    }
+
+    private void SyncFieldLayoutSettings()
+    {
+        for (int i = 0; i < _fields.Count; i++)
+            _fields[i].NotifyFormLayoutChanged();
+
+        for (int i = 0; i < Children.Count; i++)
+        {
+            if (Children[i] is MacFormField field && !_fields.Contains(field))
+                field.NotifyFormLayoutChanged();
+        }
+    }
+
+    private MacElement? ResolveFocusedDescendant()
+    {
+        MacWindowRoot? root = MacWindowRoot.FindFor(this);
+        if (root != null)
+        {
+            MacElement? rootFocused = root.FocusManager.FocusedElement;
+            if (rootFocused != null && IsSelfOrDescendant(rootFocused))
+                return rootFocused;
+        }
+
+        if (IsFocused)
+            return this;
+
+        foreach (MacElement descendant in WalkVisualTree())
+        {
+            if (descendant.IsFocused)
+                return descendant;
+        }
+
+        return null;
+    }
+
+    private bool IsSelfOrDescendant(MacElement element)
+    {
+        MacElement? cursor = element;
+        while (cursor != null)
+        {
+            if (ReferenceEquals(cursor, this))
+                return true;
+
+            cursor = cursor.Parent;
+        }
+
+        return false;
+    }
+
+    private bool IsEligibleEnterSubmitTarget(MacElement target)
+    {
+        MacElement? cursor = target;
+        while (cursor != null && !ReferenceEquals(cursor, this))
+        {
+            if (cursor is MacTextArea or MacCodeEditor)
+                return false;
+
+            cursor = cursor.Parent;
+        }
+
+        return target switch
+        {
+            MacTextArea => false,
+            MacCodeEditor => false,
+            MacPushButton => false,
+            MacIconButton => false,
+            MacToggleButton => false,
+            MacCheckBox => false,
+            MacSwitch => false,
+            MacRadioButton => false,
+            MacPopUpButton => false,
+            MacMultiSelect => false,
+            MacCascader => false,
+            MacTreeSelect => false,
+            MacDateRangePicker => false,
+            MacColorWell => false,
+            MacFileUploadDragger => false,
+            MacTextField tf => !tf.IsImeComposing,
+            MacAutoCompleteBox acb => !acb.IsDropDownOpen,
+            MacEditableComboBox ecb => !ecb.IsOpen,
+            MacDatePicker dp => !dp.IsCalendarOpen,
+            MacTimePicker tp => !tp.IsClockOpen,
+            MacTagInput ti => string.IsNullOrWhiteSpace(ti.InputText),
+            _ => true
+        };
     }
 
     private void BindSubmitButtonCore(MacElement? submitButton)
@@ -1592,21 +2613,26 @@ public sealed class MacForm : MacElement
 
     private void OnSubmitButtonClicked()
     {
+        TriggerSubmit();
+    }
+
+    private void TriggerSubmit()
+    {
         if (!HasAsyncValidators())
         {
             TrySubmit();
             return;
         }
 
-        _ = SubmitFromButtonAsync();
+        _ = SubmitFromTriggerAsync();
     }
 
-    private async Task SubmitFromButtonAsync()
+    private async Task SubmitFromTriggerAsync()
     {
-        if (_isSubmittingAsync)
+        if (_isSubmitting)
             return;
 
-        _isSubmittingAsync = true;
+        _isSubmitting = true;
         var cts = new CancellationTokenSource();
         _submitCts = cts;
         SyncSubmitButtonState();
@@ -1616,15 +2642,18 @@ public sealed class MacForm : MacElement
         }
         catch (OperationCanceledException)
         {
-            // Form detached or submission canceled cleanly.
+            // Form detached, reset, or submission canceled cleanly.
         }
         finally
         {
             if (ReferenceEquals(_submitCts, cts))
+            {
                 _submitCts = null;
+                _isSubmitting = false;
+                SyncSubmitButtonState();
+            }
+
             cts.Dispose();
-            _isSubmittingAsync = false;
-            SyncSubmitButtonState();
         }
     }
 
@@ -1634,6 +2663,7 @@ public sealed class MacForm : MacElement
         if (cts == null)
             return;
 
+        _submitCts = null;
         try
         {
             if (!cts.IsCancellationRequested)
@@ -1649,7 +2679,7 @@ public sealed class MacForm : MacElement
     {
         if (_submitButton != null && _disableSubmitWhenInvalid)
         {
-            _submitButton.IsEnabled = !_isSubmittingAsync && IsValid;
+            _submitButton.IsEnabled = !_isSubmitting && IsValid;
         }
     }
 
@@ -1768,13 +2798,18 @@ public sealed class MacForm : MacElement
 
     private readonly struct FieldHandlers
     {
-        public FieldHandlers(Action<MacValidationResult> onValidationChanged, Action onInputChanged)
+        public FieldHandlers(
+            Action<MacValidationResult> onValidationChanged,
+            Action onInputChanged,
+            Action onInputSubmitted)
         {
             OnValidationChanged = onValidationChanged;
             OnInputChanged = onInputChanged;
+            OnInputSubmitted = onInputSubmitted;
         }
 
         public Action<MacValidationResult> OnValidationChanged { get; }
         public Action OnInputChanged { get; }
+        public Action OnInputSubmitted { get; }
     }
 }

@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Layout;
 using MacUI.Sharp.Localization;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Text;
@@ -1231,22 +1233,29 @@ public class MacCodeEditor : MacElement
     private const float VerticalPadding = 8f;
     private const float ScrollWheelStep = 42f;
     private const float ScrollBarInsetRight = 2f;
+    private const float ScrollBarInsetBottom = 2f;
+    private const float HorizontalExtentTrailingPadding = 24f;
     private const int MaxBracketScanDistance = 20000;
     private const int MaxCachedTokenLines = 512;
 
     private readonly MacUndoRedoStack<CodeSnapshot> _undoStack = new(120);
     private readonly IMacClipboard _fallbackClipboard = new InMemoryClipboard();
     private readonly MacScrollBar _scrollBar;
+    private readonly MacScrollBar _horizontalScrollBar;
     private readonly List<LineRecord> _lines = new();
+    private readonly List<VisualLineRecord> _visualLines = new();
+    private readonly List<FindMatchSpan> _findMatches = new();
     private readonly Dictionary<int, IReadOnlyList<MacCodeToken>> _tokenCache = new();
 
     private string _text = string.Empty;
+    private long _textVersion;
     private string? _placeholder;
     private MacCodeLanguage _language = MacCodeLanguage.CSharp;
     private bool _showLineNumbers = true;
     private bool _highlightCurrentLine = true;
     private bool _highlightMatchingBrackets = true;
     private bool _enableLigatures = true;
+    private bool _wordWrap;
     private bool _isReadOnly;
     private int _tabSize = 4;
     private string? _highlightQuery;
@@ -1259,12 +1268,46 @@ public class MacCodeEditor : MacElement
     private int _caretColumn;
     private int _preferredColumn = -1;
     private float _scrollOffsetY;
+    private float _scrollOffsetX;
     private bool _syncingScrollBar;
+    private bool _syncingHorizontalScrollBar;
     private bool _isSelectingWithPointer;
     private double _caretTimer;
     private bool _caretVisible = true;
     private string _imeCompositionText = string.Empty;
     private int _imeCursorIndex;
+
+    // Horizontal extent & soft-wrap layout caches
+    private bool _maxLineWidthDirty = true;
+    private float _cachedMaxLineWidth;
+    private float _cachedMaxLineFontSize = float.NaN;
+    private string? _cachedMaxLineFontFamily;
+    private int _cachedMaxLineTabSize = -1;
+    private bool _cachedMaxLineLigatures;
+    private IMacTextMeasurer? _cachedMaxLineMeasurer;
+
+    private long _wrappedTextVersion = -1;
+    private float _wrappedViewportWidth = float.NaN;
+    private float _wrappedFontSize = float.NaN;
+    private string? _wrappedFontFamily;
+    private int _wrappedTabSize = -1;
+    private bool _wrappedLigatures;
+    private IMacTextMeasurer? _wrappedMeasurer;
+
+    // Built-in Find & Replace state
+    private bool _isFindBarOpen;
+    private bool _isReplaceMode;
+    private string _findQuery = string.Empty;
+    private string _replaceQuery = string.Empty;
+    private bool _findMatchCase;
+    private bool _findWholeWord;
+    private int _activeFindMatchIndex = -1;
+    private FindBarFocusField _findBarFocusField = FindBarFocusField.None;
+    private int _findQueryCaret;
+    private int _replaceQueryCaret;
+    private bool _findQuerySelectAll;
+    private bool _replaceQuerySelectAll;
+    private FindBarButtonKind _hoveredFindButton = FindBarButtonKind.None;
 
     public event Action<string>? TextChanged;
     public event Action<int, int>? CaretMoved;
@@ -1283,6 +1326,15 @@ public class MacCodeEditor : MacElement
         _scrollBar.OffsetChanged += OnScrollBarOffsetChanged;
         AddChild(_scrollBar);
 
+        _horizontalScrollBar = new MacScrollBar
+        {
+            Orientation = MacOrientation.Horizontal,
+            AutoHide = true,
+            IsHitTestVisible = false
+        };
+        _horizontalScrollBar.OffsetChanged += OnHorizontalScrollBarOffsetChanged;
+        AddChild(_horizontalScrollBar);
+
         RebuildLineIndex();
     }
 
@@ -1296,13 +1348,16 @@ public class MacCodeEditor : MacElement
                 return;
 
             _text = next;
+            _textVersion++;
             _undoStack.Clear();
             ClearImeCompositionState();
+            InvalidateLayoutCaches();
             RebuildLineIndex();
             _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
             _selection = MacTextSelection.CaretAt(_caretIndex);
             _preferredColumn = -1;
             UpdateCaretLineColumn(raiseEvent: true);
+            RebuildFindMatches();
             SyncScrollMetrics();
             ResetCaretBlink();
             InvalidateVisual();
@@ -1344,6 +1399,9 @@ public class MacCodeEditor : MacElement
             if (_showLineNumbers == value)
                 return;
             _showLineNumbers = value;
+            InvalidateWrappedLinesCache();
+            SyncScrollMetrics();
+            EnsureCaretVisible();
             InvalidateVisual();
         }
     }
@@ -1384,6 +1442,40 @@ public class MacCodeEditor : MacElement
             if (_enableLigatures == value)
                 return;
             _enableLigatures = value;
+            InvalidateLayoutCaches();
+            SyncScrollMetrics();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Controls soft word-wrapping of long source lines to the viewport width.
+    /// Defaults to <see langword="false"/> for code editors so long lines scroll horizontally.
+    /// </summary>
+    public bool WordWrap
+    {
+        get => _wordWrap;
+        set
+        {
+            if (_wordWrap == value)
+                return;
+            _wordWrap = value;
+            if (_wordWrap)
+            {
+                _scrollOffsetX = 0f;
+                _syncingHorizontalScrollBar = true;
+                try
+                {
+                    _horizontalScrollBar.Offset = 0f;
+                }
+                finally
+                {
+                    _syncingHorizontalScrollBar = false;
+                }
+            }
+            InvalidateWrappedLinesCache();
+            SyncScrollMetrics();
+            EnsureCaretVisible();
             InvalidateVisual();
         }
     }
@@ -1397,11 +1489,19 @@ public class MacCodeEditor : MacElement
                 return;
             _isReadOnly = value;
             if (_isReadOnly)
+            {
                 ClearImeCompositionState();
+                if (_findBarFocusField == FindBarFocusField.Replace)
+                    _findBarFocusField = FindBarFocusField.Find;
+            }
             InvalidateVisual();
         }
     }
 
+    /// <summary>
+    /// Number of spaces per tab stop (clamped to <c>[1, 16]</c>, default <c>4</c>) used for
+    /// visual <c>\t</c> column alignment, <c>Tab</c> indentation, and <c>Shift+Tab</c> unindentation.
+    /// </summary>
     public int TabSize
     {
         get => _tabSize;
@@ -1411,6 +1511,9 @@ public class MacCodeEditor : MacElement
             if (_tabSize == clamped)
                 return;
             _tabSize = clamped;
+            InvalidateLayoutCaches();
+            SyncScrollMetrics();
+            EnsureCaretVisible();
             InvalidateVisual();
         }
     }
@@ -1437,7 +1540,9 @@ public class MacCodeEditor : MacElement
             if (MathHelper.Approximately(_fontSize, clamped))
                 return;
             _fontSize = clamped;
+            InvalidateLayoutCaches();
             SyncScrollMetrics();
+            EnsureCaretVisible();
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -1457,6 +1562,8 @@ public class MacCodeEditor : MacElement
             if (string.Equals(_fontFamily, next, StringComparison.Ordinal))
                 return;
             _fontFamily = next;
+            InvalidateLayoutCaches();
+            SyncScrollMetrics();
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -1512,7 +1619,8 @@ public class MacCodeEditor : MacElement
         get => _scrollOffsetY;
         set
         {
-            float clamped = MathHelper.Clamp(value, 0f, ComputeMaxScrollOffsetY());
+            float safe = float.IsNaN(value) || float.IsInfinity(value) ? 0f : value;
+            float clamped = MathHelper.Clamp(safe, 0f, ComputeMaxScrollOffsetY());
             if (MathHelper.Approximately(_scrollOffsetY, clamped))
                 return;
 
@@ -1527,6 +1635,43 @@ public class MacCodeEditor : MacElement
                 finally
                 {
                     _syncingScrollBar = false;
+                }
+            }
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Horizontal scroll offset in DIPs when <see cref="WordWrap"/> is <see langword="false"/>.
+    /// Always clamped to <c>0</c> when <see cref="WordWrap"/> is <see langword="true"/>.
+    /// </summary>
+    public float ScrollOffsetX
+    {
+        get => _scrollOffsetX;
+        set
+        {
+            float safe = float.IsNaN(value) || float.IsInfinity(value) ? 0f : value;
+            float viewportW = GetViewportWidthFallback(GetGutterWidth());
+            float extentW = _wordWrap ? viewportW : Math.Max(viewportW, GetMaxLinePixelWidth());
+            float maxScrollX = _wordWrap ? 0f : Math.Max(0f, extentW - viewportW);
+            float clamped = _wordWrap ? 0f : MathHelper.Clamp(safe, 0f, maxScrollX);
+            if (MathHelper.Approximately(_scrollOffsetX, clamped))
+                return;
+
+            _scrollOffsetX = clamped;
+            if (!_syncingHorizontalScrollBar)
+            {
+                _syncingHorizontalScrollBar = true;
+                try
+                {
+                    _horizontalScrollBar.ViewportSize = viewportW;
+                    _horizontalScrollBar.ExtentSize = extentW;
+                    _horizontalScrollBar.Offset = _scrollOffsetX;
+                    _horizontalScrollBar.IsHitTestVisible = !_wordWrap && _horizontalScrollBar.CanScroll;
+                }
+                finally
+                {
+                    _syncingHorizontalScrollBar = false;
                 }
             }
             InvalidateVisual();
@@ -1557,6 +1702,304 @@ public class MacCodeEditor : MacElement
     public override bool IsAcceptingTextInput => IsEnabled;
 
     public MacScrollBar ScrollBar => _scrollBar;
+
+    public MacScrollBar HorizontalScrollBar => _horizontalScrollBar;
+
+    /// <summary>
+    /// Indicates whether the built-in Find / Replace overlay bar is currently open.
+    /// </summary>
+    public bool IsFindBarOpen
+    {
+        get => _isFindBarOpen;
+        set
+        {
+            if (value)
+            {
+                if (!_isFindBarOpen)
+                    OpenFind();
+            }
+            else
+            {
+                CloseFindReplace();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Indicates whether the Find overlay bar is expanded to show Replace controls.
+    /// </summary>
+    public bool IsReplaceMode
+    {
+        get => _isReplaceMode;
+        set
+        {
+            if (_isReplaceMode == value)
+                return;
+            _isReplaceMode = value;
+            if (!_isReplaceMode && _findBarFocusField == FindBarFocusField.Replace)
+                _findBarFocusField = FindBarFocusField.Find;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Active search query used by the built-in Find &amp; Replace bar.
+    /// </summary>
+    public string FindQuery
+    {
+        get => _findQuery;
+        set
+        {
+            string next = SanitizeFindReplaceQuery(value);
+            if (string.Equals(_findQuery, next, StringComparison.Ordinal))
+                return;
+            _findQuery = next;
+            _findQueryCaret = _findQuery.Length;
+            _findQuerySelectAll = false;
+            RebuildFindMatches();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Active replacement string used by <see cref="ReplaceCurrent"/> and <see cref="ReplaceAll"/>.
+    /// </summary>
+    public string ReplaceQuery
+    {
+        get => _replaceQuery;
+        set
+        {
+            string next = value ?? string.Empty;
+            if (string.Equals(_replaceQuery, next, StringComparison.Ordinal))
+                return;
+            _replaceQuery = next;
+            _replaceQueryCaret = _replaceQuery.Length;
+            _replaceQuerySelectAll = false;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// When <see langword="true"/>, Find &amp; Replace performs case-sensitive ordinal matching.
+    /// </summary>
+    public bool FindMatchCase
+    {
+        get => _findMatchCase;
+        set
+        {
+            if (_findMatchCase == value)
+                return;
+            _findMatchCase = value;
+            RebuildFindMatches();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// When <see langword="true"/>, Find &amp; Replace matches whole identifier words only.
+    /// </summary>
+    public bool FindWholeWord
+    {
+        get => _findWholeWord;
+        set
+        {
+            if (_findWholeWord == value)
+                return;
+            _findWholeWord = value;
+            RebuildFindMatches();
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Total number of matches for <see cref="FindQuery"/> across the document.
+    /// </summary>
+    public int FindMatchCount => _findMatches.Count;
+
+    /// <summary>
+    /// Zero-based index of the currently active Find match, or <c>-1</c> when no matches exist.
+    /// </summary>
+    public int ActiveFindMatchIndex => _activeFindMatchIndex;
+
+    /// <summary>
+    /// Opens the built-in Find overlay bar (Ctrl+F), optionally initializing <see cref="FindQuery"/>.
+    /// When <paramref name="initialQuery"/> is <see langword="null"/> and the active selection is non-empty
+    /// and single-line, <see cref="FindQuery"/> is automatically populated from <see cref="SelectedText"/>.
+    /// </summary>
+    public void OpenFind(string? initialQuery = null)
+    {
+        bool wasOpen = _isFindBarOpen;
+        _isFindBarOpen = true;
+        _isReplaceMode = false;
+        ApplyInitialFindQuery(initialQuery, preserveExistingWhenAlreadyOpen: wasOpen);
+        _findBarFocusField = FindBarFocusField.Find;
+        _findQueryCaret = _findQuery.Length;
+        RebuildFindMatches();
+        if (_activeFindMatchIndex >= 0 && _activeFindMatchIndex < _findMatches.Count)
+        {
+            SelectFindMatch(_activeFindMatchIndex);
+        }
+        ResetCaretBlink();
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Opens the built-in Find &amp; Replace overlay bar (Ctrl+H), optionally initializing <see cref="FindQuery"/>.
+    /// When <paramref name="initialQuery"/> is <see langword="null"/> and the active selection is non-empty
+    /// and single-line, <see cref="FindQuery"/> is automatically populated from <see cref="SelectedText"/>.
+    /// </summary>
+    public void OpenReplace(string? initialQuery = null)
+    {
+        bool wasOpen = _isFindBarOpen;
+        _isFindBarOpen = true;
+        _isReplaceMode = true;
+        ApplyInitialFindQuery(initialQuery, preserveExistingWhenAlreadyOpen: wasOpen);
+        _findBarFocusField = (!_isReadOnly && _findQuery.Length > 0)
+            ? FindBarFocusField.Replace
+            : FindBarFocusField.Find;
+        _findQueryCaret = _findQuery.Length;
+        _replaceQueryCaret = _replaceQuery.Length;
+        RebuildFindMatches();
+        if (_activeFindMatchIndex >= 0 && _activeFindMatchIndex < _findMatches.Count)
+        {
+            SelectFindMatch(_activeFindMatchIndex);
+        }
+        ResetCaretBlink();
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Closes the built-in Find &amp; Replace overlay bar and restores keyboard focus to the code surface.
+    /// </summary>
+    public void CloseFindReplace()
+    {
+        if (!_isFindBarOpen && !_isReplaceMode && _findBarFocusField == FindBarFocusField.None)
+            return;
+
+        _isFindBarOpen = false;
+        _isReplaceMode = false;
+        _findBarFocusField = FindBarFocusField.None;
+        _hoveredFindButton = FindBarButtonKind.None;
+        ResetCaretBlink();
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Selects and scrolls to the next match for <see cref="FindQuery"/>, wrapping around to the start.
+    /// </summary>
+    public bool FindNext()
+    {
+        if (_findQuery.Length == 0 || _findMatches.Count == 0)
+        {
+            _activeFindMatchIndex = -1;
+            return false;
+        }
+
+        int nextIndex;
+        if (_activeFindMatchIndex >= 0 && _activeFindMatchIndex < _findMatches.Count)
+        {
+            nextIndex = (_activeFindMatchIndex + 1) % _findMatches.Count;
+        }
+        else
+        {
+            nextIndex = FindFirstMatchIndexAtOrAfter(_selection.End);
+        }
+
+        _activeFindMatchIndex = nextIndex;
+        SelectFindMatch(nextIndex);
+        InvalidateVisual();
+        return true;
+    }
+
+    /// <summary>
+    /// Selects and scrolls to the previous match for <see cref="FindQuery"/>, wrapping around to the end.
+    /// </summary>
+    public bool FindPrevious()
+    {
+        if (_findQuery.Length == 0 || _findMatches.Count == 0)
+        {
+            _activeFindMatchIndex = -1;
+            return false;
+        }
+
+        int prevIndex;
+        if (_activeFindMatchIndex >= 0 && _activeFindMatchIndex < _findMatches.Count)
+        {
+            prevIndex = (_activeFindMatchIndex - 1 + _findMatches.Count) % _findMatches.Count;
+        }
+        else
+        {
+            prevIndex = FindLastMatchIndexBefore(_selection.Start);
+        }
+
+        _activeFindMatchIndex = prevIndex;
+        SelectFindMatch(prevIndex);
+        InvalidateVisual();
+        return true;
+    }
+
+    /// <summary>
+    /// Replaces the active Find match with <see cref="ReplaceQuery"/> as a single undoable edit
+    /// and advances to the next remaining match.
+    /// </summary>
+    public bool ReplaceCurrent()
+    {
+        if (!IsEnabled || _isReadOnly || _findQuery.Length == 0 || _findMatches.Count == 0)
+            return false;
+
+        int targetIdx = (_activeFindMatchIndex >= 0 && _activeFindMatchIndex < _findMatches.Count)
+            ? _activeFindMatchIndex
+            : 0;
+        FindMatchSpan match = _findMatches[targetIdx];
+        string replacement = MacInputHelpers.NormalizeLineEndings(_replaceQuery);
+        string nextText = _text.Substring(0, match.Start) + replacement + _text.Substring(match.End);
+        int newCaret = match.Start + replacement.Length;
+
+        CommitEdit(nextText, newCaret);
+
+        if (_findMatches.Count > 0)
+        {
+            _activeFindMatchIndex = FindFirstMatchIndexAtOrAfter(newCaret);
+            SelectFindMatch(_activeFindMatchIndex);
+            InvalidateVisual();
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Replaces all occurrences matching <see cref="FindQuery"/> with <see cref="ReplaceQuery"/>
+    /// in a single atomic undo step, returning the number of replacements performed.
+    /// </summary>
+    public int ReplaceAll()
+    {
+        if (!IsEnabled || _isReadOnly || _findQuery.Length == 0 || _findMatches.Count == 0)
+            return 0;
+
+        int count = _findMatches.Count;
+        string replacement = MacInputHelpers.NormalizeLineEndings(_replaceQuery);
+        int estimatedCapacity = Math.Max(0, _text.Length + count * (replacement.Length - _findQuery.Length));
+        var sb = new StringBuilder(estimatedCapacity);
+
+        int lastPos = 0;
+        int lastReplacedEnd = 0;
+        for (int i = 0; i < count; i++)
+        {
+            FindMatchSpan match = _findMatches[i];
+            if (match.Start > lastPos)
+                sb.Append(_text, lastPos, match.Start - lastPos);
+            sb.Append(replacement);
+            lastReplacedEnd = sb.Length;
+            lastPos = match.End;
+        }
+
+        if (lastPos < _text.Length)
+            sb.Append(_text, lastPos, _text.Length - lastPos);
+
+        string nextText = sb.ToString();
+        CommitEdit(nextText, lastReplacedEnd);
+        return count;
+    }
 
     /// <summary>
     /// Counts all case-insensitive occurrences of <see cref="HighlightQuery"/> across the document.
@@ -1676,7 +2119,7 @@ public class MacCodeEditor : MacElement
 
         bool hadComposition = _imeCompositionText.Length > 0;
         ClearImeCompositionState();
-        if (!_undoStack.TryUndo(new CodeSnapshot(_text, _caretIndex), out CodeSnapshot previous))
+        if (!_undoStack.TryUndo(new CodeSnapshot(_text, _caretIndex, _selection), out CodeSnapshot previous))
         {
             if (hadComposition)
                 InvalidateVisual();
@@ -1694,7 +2137,7 @@ public class MacCodeEditor : MacElement
 
         bool hadComposition = _imeCompositionText.Length > 0;
         ClearImeCompositionState();
-        if (!_undoStack.TryRedo(new CodeSnapshot(_text, _caretIndex), out CodeSnapshot next))
+        if (!_undoStack.TryRedo(new CodeSnapshot(_text, _caretIndex, _selection), out CodeSnapshot next))
         {
             if (hadComposition)
                 InvalidateVisual();
@@ -1772,11 +2215,21 @@ public class MacCodeEditor : MacElement
         if (!IsVisible || !IsHitTestVisible || Bounds.IsEmpty || !Bounds.Contains(localPoint))
             return null;
 
+        if (_isFindBarOpen && TryComputeFindBarLayout(out FindBarLayout findLayout) && findLayout.PanelRect.Contains(localPoint))
+            return this;
+
         if (_scrollBar.IsVisible && _scrollBar.CanScroll)
         {
             MacElement? barHit = _scrollBar.HitTest(localPoint);
             if (barHit != null)
                 return barHit;
+        }
+
+        if (!_wordWrap && _horizontalScrollBar.IsVisible && _horizontalScrollBar.CanScroll)
+        {
+            MacElement? hBarHit = _horizontalScrollBar.HitTest(localPoint);
+            if (hBarHit != null)
+                return hBarHit;
         }
 
         return this;
@@ -1786,6 +2239,21 @@ public class MacCodeEditor : MacElement
     {
         if (e == null || !IsEnabled)
             return;
+
+        if (_isFindBarOpen && TryComputeFindBarLayout(out FindBarLayout findLayout) && findLayout.PanelRect.Contains(e.Position))
+        {
+            if (e.Button == MacPointerButton.Left)
+            {
+                HandleFindBarPointerPressed(e.Position, findLayout);
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (_findBarFocusField != FindBarFocusField.None)
+        {
+            _findBarFocusField = FindBarFocusField.None;
+        }
 
         if (e.Button == MacPointerButton.Right)
         {
@@ -1855,14 +2323,37 @@ public class MacCodeEditor : MacElement
 
     public override void OnPointerMoved(MacPointerEventArgs e)
     {
-        if (!_isSelectingWithPointer || !IsEnabled)
+        if (e == null || !IsEnabled)
             return;
 
-        int hitIndex = HitTestCharacterIndex(e.Position);
-        Selection = _selection.ExtendTo(hitIndex);
-        _preferredColumn = -1;
-        EnsureCaretVisible();
-        e.Handled = true;
+        if (_isSelectingWithPointer)
+        {
+            int hitIndex = HitTestCharacterIndex(e.Position);
+            Selection = _selection.ExtendTo(hitIndex);
+            _preferredColumn = -1;
+            EnsureCaretVisible();
+            e.Handled = true;
+            return;
+        }
+
+        if (_isFindBarOpen)
+        {
+            FindBarButtonKind nextHover = HitTestFindBarButton(e.Position);
+            if (_hoveredFindButton != nextHover)
+            {
+                _hoveredFindButton = nextHover;
+                InvalidateVisual();
+            }
+        }
+    }
+
+    public override void OnPointerExited(MacPointerEventArgs e)
+    {
+        if (_hoveredFindButton != FindBarButtonKind.None)
+        {
+            _hoveredFindButton = FindBarButtonKind.None;
+            InvalidateVisual();
+        }
     }
 
     public override void OnPointerReleased(MacPointerEventArgs e)
@@ -1886,25 +2377,69 @@ public class MacCodeEditor : MacElement
 
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
-        if (!IsEnabled || Math.Abs(e.DeltaY) < 0.001f)
+        if (e == null || !IsEnabled)
             return;
 
-        float maxScroll = ComputeMaxScrollOffsetY();
-        if (maxScroll <= 0.5f)
-            return;
+        float deltaX = e.DeltaX;
+        float deltaY = e.DeltaY;
+        bool shiftHeld = MacInputHelpers.HasShiftModifier(e.Modifiers);
 
-        float before = _scrollOffsetY;
-        ScrollOffsetY = _scrollOffsetY - e.DeltaY * ScrollWheelStep;
-        if (!MathHelper.Approximately(before, _scrollOffsetY))
+        // Shift + vertical mouse wheel scrolls horizontally when WordWrap is disabled
+        if (shiftHeld && !_wordWrap && Math.Abs(deltaX) < 0.001f && Math.Abs(deltaY) > 0.001f)
         {
-            _scrollBar.WakeOverlay();
-            e.Handled = true;
+            deltaX = deltaY;
+            deltaY = 0f;
         }
+
+        bool handled = false;
+
+        if (!_wordWrap && Math.Abs(deltaX) > 0.001f)
+        {
+            float maxScrollX = ComputeMaxScrollOffsetX();
+            if (maxScrollX > 0.5f)
+            {
+                float beforeX = _scrollOffsetX;
+                ScrollOffsetX = _scrollOffsetX - deltaX * ScrollWheelStep;
+                if (!MathHelper.Approximately(beforeX, _scrollOffsetX))
+                {
+                    _horizontalScrollBar.WakeOverlay();
+                    handled = true;
+                }
+            }
+        }
+
+        if (Math.Abs(deltaY) > 0.001f)
+        {
+            float maxScrollY = ComputeMaxScrollOffsetY();
+            if (maxScrollY > 0.5f)
+            {
+                float beforeY = _scrollOffsetY;
+                ScrollOffsetY = _scrollOffsetY - deltaY * ScrollWheelStep;
+                if (!MathHelper.Approximately(beforeY, _scrollOffsetY))
+                {
+                    _scrollBar.WakeOverlay();
+                    handled = true;
+                }
+            }
+        }
+
+        if (handled)
+            e.Handled = true;
     }
 
     public override void OnTextInput(MacTextInputEventArgs e)
     {
-        if (!IsEnabled || _isReadOnly || string.IsNullOrEmpty(e.Text))
+        if (e == null || !IsEnabled || string.IsNullOrEmpty(e.Text))
+            return;
+
+        if (_isFindBarOpen && _findBarFocusField != FindBarFocusField.None)
+        {
+            HandleFindBarTextInput(e.Text);
+            e.Handled = true;
+            return;
+        }
+
+        if (_isReadOnly)
             return;
 
         ClearImeCompositionState();
@@ -1977,22 +2512,25 @@ public class MacCodeEditor : MacElement
         if (codeViewport.IsEmpty)
             return null;
 
+        if (_wordWrap)
+            EnsureVisualLinesBuilt(codeViewport.Width);
+
         bool hasComposition = _imeCompositionText.Length > 0;
         int anchorIndex = hasComposition && !_selection.IsEmpty
             ? MathHelper.Clamp(_selection.Start, 0, _text.Length)
             : MathHelper.Clamp(_caretIndex, 0, _text.Length);
 
-        int activeLine = FindLineForIndex(anchorIndex);
-        LineRecord rec = _lines[activeLine];
-        string lineText = rec.Length > 0 ? _text.Substring(rec.Start, rec.Length) : string.Empty;
+        int activeVisLine = FindVisualLineForIndex(anchorIndex);
+        VisualLineRecord vis = GetVisualLine(activeVisLine);
+        string lineText = vis.Length > 0 ? _text.Substring(vis.Start, vis.Length) : string.Empty;
 
         string measuredLine;
         int visualCol;
         if (hasComposition)
         {
-            int insertStart = MathHelper.Clamp(anchorIndex - rec.Start, 0, lineText.Length);
+            int insertStart = MathHelper.Clamp(anchorIndex - vis.Start, 0, lineText.Length);
             int insertEnd = !_selection.IsEmpty
-                ? MathHelper.Clamp(Math.Min(_selection.End, rec.End) - rec.Start, insertStart, lineText.Length)
+                ? MathHelper.Clamp(Math.Min(_selection.End, vis.End) - vis.Start, insertStart, lineText.Length)
                 : insertStart;
             measuredLine = lineText.Substring(0, insertStart) + _imeCompositionText + lineText.Substring(insertEnd);
             visualCol = insertStart + MathHelper.Clamp(_imeCursorIndex, 0, _imeCompositionText.Length);
@@ -2000,14 +2538,15 @@ public class MacCodeEditor : MacElement
         else
         {
             measuredLine = lineText;
-            visualCol = MathHelper.Clamp(_caretIndex - rec.Start, 0, lineText.Length);
+            visualCol = MathHelper.Clamp(_caretIndex - vis.Start, 0, lineText.Length);
         }
 
         MacTheme theme = EffectiveTheme;
         MacTextStyle baseStyle = BuildCodeTextStyle(theme, theme.LabelColor);
-        float caretOffsetX = MacTextMetrics.MeasurePrefixWidth(measuredLine, visualCol, baseStyle);
-        float caretX = MathHelper.Clamp(codeViewport.X + caretOffsetX, codeViewport.Left, codeViewport.Right);
-        float lineY = codeViewport.Y + activeLine * lineHeight - _scrollOffsetY;
+        float caretOffsetX = MeasurePrefixWithTabs(measuredLine, visualCol, baseStyle);
+        float contentOriginX = codeViewport.X - (_wordWrap ? 0f : _scrollOffsetX);
+        float caretX = MathHelper.Clamp(contentOriginX + caretOffsetX, codeViewport.Left, codeViewport.Right);
+        float lineY = codeViewport.Y + activeVisLine * lineHeight - _scrollOffsetY;
         float caretH = Math.Min(lineHeight - 2f, _fontSize * 1.28f);
         float caretY = lineY + (lineHeight - caretH) * 0.5f;
         float clampedY = MathHelper.Clamp(caretY, codeViewport.Top, Math.Max(codeViewport.Top, codeViewport.Bottom - caretH));
@@ -2028,6 +2567,42 @@ public class MacCodeEditor : MacElement
 
         bool primary = MacInputHelpers.HasPrimaryShortcutModifier(e.Modifiers);
         bool shift = MacInputHelpers.HasShiftModifier(e.Modifiers);
+
+        // Global Find & Replace shortcuts work regardless of whether the Find bar input or code surface is focused
+        if (primary && e.Key == MacKey.F)
+        {
+            OpenFind();
+            e.Handled = true;
+            return;
+        }
+
+        if (primary && e.Key == MacKey.H)
+        {
+            OpenReplace();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == MacKey.F3)
+        {
+            if (shift) FindPrevious();
+            else FindNext();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == MacKey.Escape && _isFindBarOpen)
+        {
+            CloseFindReplace();
+            e.Handled = true;
+            return;
+        }
+
+        if (_isFindBarOpen && _findBarFocusField != FindBarFocusField.None)
+        {
+            if (HandleFindBarKeyDown(e, primary, shift))
+                return;
+        }
 
         if (primary)
         {
@@ -2137,8 +2712,15 @@ public class MacCodeEditor : MacElement
             case MacKey.Tab:
                 if (!_isReadOnly)
                 {
-                    string spaces = new(' ', _tabSize);
-                    CommitEdit(_selection.ReplaceSelection(_text, spaces, out int newCaret), newCaret);
+                    if (shift)
+                    {
+                        UnindentSelectionOrCurrentLine();
+                    }
+                    else
+                    {
+                        string spaces = new(' ', _tabSize);
+                        CommitEdit(_selection.ReplaceSelection(_text, spaces, out int newCaret), newCaret);
+                    }
                     e.Handled = true;
                 }
                 break;
@@ -2278,14 +2860,17 @@ public class MacCodeEditor : MacElement
         InvalidateVisual();
     }
 
-    public override bool HasActiveAnimation => (IsFocused && IsEnabled && !_isReadOnly) || base.HasActiveAnimation;
+    private bool HasActiveCaretBlink =>
+        IsFocused && IsEnabled && (!_isReadOnly || (_isFindBarOpen && _findBarFocusField == FindBarFocusField.Find));
+
+    public override bool HasActiveAnimation => HasActiveCaretBlink || base.HasActiveAnimation;
 
     public override double? GetNextAnimationWakeDelaySeconds() =>
-        (IsFocused && IsEnabled && !_isReadOnly) ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
+        HasActiveCaretBlink ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
 
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!IsFocused || !IsEnabled || _isReadOnly || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
+        if (!HasActiveCaretBlink || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
         bool prevVisible = _caretVisible;
@@ -2297,7 +2882,12 @@ public class MacCodeEditor : MacElement
         }
 
         if (prevVisible != _caretVisible)
-            InvalidateCaretVisual();
+        {
+            if (_isFindBarOpen && _findBarFocusField != FindBarFocusField.None)
+                InvalidateVisual();
+            else
+                InvalidateCaretVisual();
+        }
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)
@@ -2305,19 +2895,14 @@ public class MacCodeEditor : MacElement
         float w = float.IsInfinity(availableSize.Width) ? 460f : availableSize.Width;
         float h = float.IsInfinity(availableSize.Height) ? 240f : Math.Max(72f, availableSize.Height);
         _scrollBar.Measure(new MacSize(10f, Math.Max(0f, h - 6f)));
+        _horizontalScrollBar.Measure(new MacSize(Math.Max(0f, w - GetGutterWidth() - 6f), 10f));
         return new MacSize(w, h);
     }
 
     protected override void ArrangeOverride(MacRect bounds)
     {
-        float sbH = Math.Max(0f, bounds.Height - 6f);
-        _scrollBar.Arrange(new MacRect(
-            bounds.Right - 10f - ScrollBarInsetRight,
-            bounds.Top + 3f,
-            10f,
-            sbH));
-
         SyncScrollMetrics();
+        ArrangeScrollBars(bounds);
     }
 
     protected override void OnRender(IMacCanvas canvas)
@@ -2369,16 +2954,17 @@ public class MacCodeEditor : MacElement
             canvas.DrawShadow(Bounds, corner, theme.ControlRecessedShadow, squircle: true);
         }
 
-        // 3. Clipped virtualized code area
+        // 2. Sync metrics, visual line layout (when WordWrap is enabled), and scrollbars
         float lineHeight = ResolveLineHeight();
         float gutterW = GetGutterWidth();
+        SyncScrollMetrics();
         MacRect codeViewport = GetCodeViewportRect(gutterW);
-        SyncScrollMetrics(codeViewport.Height, lineHeight);
+        if (_wordWrap)
+            EnsureVisualLinesBuilt(codeViewport.Width);
 
         MacTextStyle baseStyle = BuildCodeTextStyle(theme, theme.LabelColor);
         bool hasBracketMatch = TryFindMatchingBracket(out int bracketA, out int bracketB);
-        int bracketLineA = hasBracketMatch ? FindLineForIndex(bracketA) : -1;
-        int bracketLineB = hasBracketMatch ? FindLineForIndex(bracketB) : -1;
+        float contentOriginX = codeViewport.X - (_wordWrap ? 0f : _scrollOffsetX);
 
         canvas.Save();
         try
@@ -2401,164 +2987,258 @@ public class MacCodeEditor : MacElement
                     roundCap: false);
             }
 
-            if (!codeViewport.IsEmpty)
+            // 3. Clipped virtualized code & gutter rows
+            canvas.Save();
+            try
             {
-                canvas.ClipRect(new MacRect(
-                    Bounds.X + 1f,
+                if (!codeViewport.IsEmpty)
+                {
+                    canvas.ClipRect(new MacRect(
+                        Bounds.X + 1f,
+                        codeViewport.Y,
+                        Math.Max(0f, Bounds.Width - 2f),
+                        codeViewport.Height));
+                }
+
+                int totalVisualLines = VisualLineCount;
+                int firstVisible = Math.Max(0, (int)Math.Floor(_scrollOffsetY / lineHeight));
+                int visibleBudget = (int)Math.Ceiling(Math.Max(lineHeight, codeViewport.Height) / lineHeight) + 1;
+                int lastVisible = Math.Min(totalVisualLines - 1, firstVisible + visibleBudget);
+
+                MacColor activeLineFill = ApplyElementOpacity(
+                    theme.IsDark
+                        ? theme.AccentColor.WithOpacity(0.11)
+                        : theme.AccentColor.WithOpacity(0.065));
+                MacColor selectionFill = ApplyElementOpacity(MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused));
+                MacColor queryFill = ApplyElementOpacity(
+                    theme.IsDark
+                        ? MacColor.FromRgba(255, 196, 0, 0.34)
+                        : MacColor.FromRgba(255, 196, 0, 0.38));
+                MacColor queryBorder = ApplyElementOpacity(MacColor.FromRgba(255, 159, 10, 0.78));
+                MacColor findMatchFill = ApplyElementOpacity(
+                    theme.IsDark
+                        ? MacColor.FromRgba(255, 214, 10, 0.30)
+                        : MacColor.FromRgba(255, 214, 10, 0.44));
+                MacColor findMatchBorder = ApplyElementOpacity(MacColor.FromRgba(255, 196, 0, 0.68));
+                MacColor activeFindFill = ApplyElementOpacity(
+                    theme.IsDark
+                        ? MacColor.FromRgba(255, 149, 0, 0.64)
+                        : MacColor.FromRgba(255, 149, 0, 0.58));
+                MacColor activeFindBorder = ApplyElementOpacity(MacColor.FromRgba(255, 122, 0, 0.96));
+                MacColor bracketFill = ApplyElementOpacity(
+                    theme.IsDark
+                        ? theme.AccentColor.WithOpacity(0.22)
+                        : theme.AccentColor.WithOpacity(0.16));
+                MacColor bracketStroke = ApplyElementOpacity(theme.AccentColor.WithOpacity(0.75));
+
+                bool hasComposition = IsFocused && IsEnabled && !_isReadOnly && _imeCompositionText.Length > 0;
+                int compositionAnchor = hasComposition && !_selection.IsEmpty
+                    ? MathHelper.Clamp(_selection.Start, 0, _text.Length)
+                    : MathHelper.Clamp(_caretIndex, 0, _text.Length);
+                int compositionVisLine = hasComposition ? FindVisualLineForIndex(compositionAnchor) : -1;
+                int compositionLogicalLine = hasComposition ? FindLineForIndex(compositionAnchor) : -1;
+                int activeCaretVisLine = FindVisualLineForIndex(_caretIndex);
+                bool showCodeCaret = IsFocused && _caretVisible && IsEnabled && !_isReadOnly &&
+                                     (!_isFindBarOpen || _findBarFocusField == FindBarFocusField.None);
+
+                float codeClipLeft = Bounds.X + gutterW + 1f;
+                float codeClipRight = Bounds.Right - 1f;
+                MacRect codeClipRect = new(
+                    codeClipLeft,
                     codeViewport.Y,
-                    Math.Max(0f, Bounds.Width - 2f),
-                    codeViewport.Height));
-            }
+                    Math.Max(0f, codeClipRight - codeClipLeft),
+                    codeViewport.Height);
 
-            int firstVisible = Math.Max(0, (int)Math.Floor(_scrollOffsetY / lineHeight));
-            int visibleBudget = (int)Math.Ceiling(Math.Max(lineHeight, codeViewport.Height) / lineHeight) + 1;
-            int lastVisible = Math.Min(_lines.Count - 1, firstVisible + visibleBudget);
-
-            MacColor activeLineFill = ApplyElementOpacity(
-                theme.IsDark
-                    ? theme.AccentColor.WithOpacity(0.11)
-                    : theme.AccentColor.WithOpacity(0.065));
-            MacColor selectionFill = ApplyElementOpacity(MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused));
-            MacColor queryFill = ApplyElementOpacity(
-                theme.IsDark
-                    ? MacColor.FromRgba(255, 196, 0, 0.34)
-                    : MacColor.FromRgba(255, 196, 0, 0.38));
-            MacColor queryBorder = ApplyElementOpacity(MacColor.FromRgba(255, 159, 10, 0.78));
-            MacColor bracketFill = ApplyElementOpacity(
-                theme.IsDark
-                    ? theme.AccentColor.WithOpacity(0.22)
-                    : theme.AccentColor.WithOpacity(0.16));
-            MacColor bracketStroke = ApplyElementOpacity(theme.AccentColor.WithOpacity(0.75));
-
-            bool hasComposition = IsFocused && IsEnabled && !_isReadOnly && _imeCompositionText.Length > 0;
-            int compositionAnchor = hasComposition && !_selection.IsEmpty
-                ? MathHelper.Clamp(_selection.Start, 0, _text.Length)
-                : MathHelper.Clamp(_caretIndex, 0, _text.Length);
-            int compositionLine = hasComposition ? FindLineForIndex(compositionAnchor) : -1;
-
-            if (_text.Length == 0 && !hasComposition)
-            {
-                if (_highlightCurrentLine)
+                if (_text.Length == 0 && !hasComposition)
                 {
-                    canvas.DrawRect(
-                        new MacRect(Bounds.X + 1f, codeViewport.Y, Math.Max(0f, Bounds.Width - 2f), lineHeight),
-                        new MacSolidBrush(activeLineFill));
-                }
-
-                if (_showLineNumbers && gutterW > 0f)
-                    DrawGutterNumber(canvas, gutterW, codeViewport.Y, lineHeight, 1, isActive: true, theme);
-
-                string ph = Placeholder;
-                if (!string.IsNullOrEmpty(ph))
-                {
-                    MacTextStyle phStyle = BuildCodeTextStyle(theme, theme.TertiaryLabelColor);
-                    canvas.DrawText(ph, new MacRect(codeViewport.X, codeViewport.Y, codeViewport.Width, lineHeight), phStyle);
-                }
-
-                if (IsFocused && _caretVisible && IsEnabled && !_isReadOnly)
-                    DrawCaret(canvas, codeViewport.X + 0.5f, codeViewport.Y, lineHeight, theme.AccentColor);
-            }
-            else
-            {
-                for (int lineIdx = firstVisible; lineIdx <= lastVisible; lineIdx++)
-                {
-                    LineRecord rec = _lines[lineIdx];
-                    float y = codeViewport.Y + lineIdx * lineHeight - _scrollOffsetY;
-
-                    if (y + lineHeight < Bounds.Top - lineHeight || y > Bounds.Bottom + lineHeight)
-                        continue;
-
-                    bool isActiveLine = hasComposition ? (lineIdx == compositionLine) : (lineIdx == _caretLine);
-                    if (_highlightCurrentLine && isActiveLine)
+                    if (_highlightCurrentLine)
                     {
                         canvas.DrawRect(
-                            new MacRect(Bounds.X + 1f, y, Math.Max(0f, Bounds.Width - 2f), lineHeight),
+                            new MacRect(Bounds.X + 1f, codeViewport.Y, Math.Max(0f, Bounds.Width - 2f), lineHeight),
                             new MacSolidBrush(activeLineFill));
                     }
 
                     if (_showLineNumbers && gutterW > 0f)
+                        DrawGutterNumber(canvas, gutterW, codeViewport.Y, lineHeight, 1, isActive: true, theme);
+
+                    canvas.Save();
+                    try
                     {
-                        DrawGutterNumber(canvas, gutterW, y, lineHeight, lineIdx + 1, isActive: isActiveLine, theme);
-                    }
+                        if (!codeClipRect.IsEmpty)
+                            canvas.ClipRect(codeClipRect);
 
-                    string lineText = rec.Length > 0 ? _text.Substring(rec.Start, rec.Length) : string.Empty;
-                    bool isCompositionLine = hasComposition && lineIdx == compositionLine;
-
-                    if (isCompositionLine)
-                    {
-                        int insertStart = MathHelper.Clamp(compositionAnchor - rec.Start, 0, lineText.Length);
-                        int insertEnd = !_selection.IsEmpty
-                            ? MathHelper.Clamp(Math.Min(_selection.End, rec.End) - rec.Start, insertStart, lineText.Length)
-                            : insertStart;
-
-                        string composedLine = lineText.Substring(0, insertStart) + _imeCompositionText + lineText.Substring(insertEnd);
-                        if (composedLine.Length > 0)
+                        string ph = Placeholder;
+                        if (!string.IsNullOrEmpty(ph))
                         {
-                            IReadOnlyList<MacCodeToken> composedTokens = MacCodeSyntaxTokenizer.TokenizeLine(
-                                composedLine,
-                                _language,
-                                rec.StartsInMultiLineState,
-                                out _);
-                            DrawTokenList(canvas, composedLine, composedTokens, codeViewport, y, lineHeight, baseStyle, theme);
+                            MacTextStyle phStyle = BuildCodeTextStyle(theme, theme.TertiaryLabelColor);
+                            canvas.DrawText(ph, new MacRect(codeViewport.X, codeViewport.Y, codeViewport.Width, lineHeight), phStyle);
                         }
 
-                        // Crisp macOS IME pre-edit underline under the active composition span
-                        float u0 = MeasurePrefix(canvas, composedLine, insertStart, baseStyle);
-                        float u1 = Math.Max(u0 + 2f, MeasurePrefix(canvas, composedLine, insertStart + _imeCompositionText.Length, baseStyle));
-                        float underlineY = y + lineHeight - 2.5f;
-                        MacColor underlineColor = theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
-                        canvas.DrawLine(
-                            new MacPoint(codeViewport.X + u0, underlineY),
-                            new MacPoint(codeViewport.X + u1, underlineY),
-                            ApplyElementOpacity(underlineColor),
-                            1.5f,
-                            roundCap: true);
-
-                        if (_caretVisible)
-                        {
-                            int visualCol = insertStart + MathHelper.Clamp(_imeCursorIndex, 0, _imeCompositionText.Length);
-                            float caretX = codeViewport.X + MeasurePrefix(canvas, composedLine, visualCol, baseStyle);
-                            DrawCaret(canvas, caretX, y, lineHeight, theme.AccentColor);
-                        }
-
-                        continue;
+                        if (showCodeCaret)
+                            DrawCaret(canvas, codeViewport.X + 0.5f, codeViewport.Y, lineHeight, theme.AccentColor);
                     }
-
-                    // Search query amber highlights
-                    if (!string.IsNullOrEmpty(_highlightQuery) && lineText.Length > 0)
+                    finally
                     {
-                        DrawQueryHighlights(canvas, lineText, _highlightQuery!, codeViewport, y, lineHeight, baseStyle, queryFill, queryBorder);
-                    }
-
-                    // Selection highlight
-                    if (!hasComposition && !_selection.IsEmpty)
-                    {
-                        DrawLineSelection(canvas, rec, lineText, codeViewport, y, lineHeight, baseStyle, selectionFill);
-                    }
-
-                    // Matching bracket highlights
-                    if (hasBracketMatch)
-                    {
-                        if (lineIdx == bracketLineA)
-                            DrawBracketHighlight(canvas, lineText, bracketA - rec.Start, codeViewport.X, y, lineHeight, baseStyle, bracketFill, bracketStroke);
-                        if (lineIdx == bracketLineB)
-                            DrawBracketHighlight(canvas, lineText, bracketB - rec.Start, codeViewport.X, y, lineHeight, baseStyle, bracketFill, bracketStroke);
-                    }
-
-                    // Syntax-highlighted tokens
-                    if (lineText.Length > 0)
-                    {
-                        DrawSyntaxTokens(canvas, lineIdx, rec, lineText, codeViewport, y, lineHeight, baseStyle, theme);
-                    }
-
-                    // Active caret
-                    if (IsFocused && _caretVisible && IsEnabled && !_isReadOnly && _selection.IsEmpty && isActiveLine)
-                    {
-                        int col = MathHelper.Clamp(_caretIndex - rec.Start, 0, lineText.Length);
-                        float caretX = codeViewport.X + MeasurePrefix(canvas, lineText, col, baseStyle);
-                        DrawCaret(canvas, caretX, y, lineHeight, theme.AccentColor);
+                        canvas.Restore();
                     }
                 }
+                else
+                {
+                    // Pass 1: active-line highlight bands & fixed line-number gutter
+                    for (int visIdx = firstVisible; visIdx <= lastVisible; visIdx++)
+                    {
+                        VisualLineRecord vis = GetVisualLine(visIdx);
+                        float y = codeViewport.Y + visIdx * lineHeight - _scrollOffsetY;
+                        if (y + lineHeight < Bounds.Top - lineHeight || y > Bounds.Bottom + lineHeight)
+                            continue;
+
+                        bool isActiveLogicalLine = hasComposition
+                            ? (vis.LogicalLineIndex == compositionLogicalLine)
+                            : (vis.LogicalLineIndex == _caretLine);
+
+                        if (_highlightCurrentLine && isActiveLogicalLine)
+                        {
+                            canvas.DrawRect(
+                                new MacRect(Bounds.X + 1f, y, Math.Max(0f, Bounds.Width - 2f), lineHeight),
+                                new MacSolidBrush(activeLineFill));
+                        }
+
+                        if (_showLineNumbers && gutterW > 0f && vis.IsFirstOfLogical)
+                        {
+                            DrawGutterNumber(canvas, gutterW, y, lineHeight, vis.LogicalLineIndex + 1, isActive: isActiveLogicalLine, theme);
+                        }
+                    }
+
+                    // Pass 2: horizontally clipped code surface (highlights, selection, brackets, tokens, caret)
+                    bool drawFindHighlights = _isFindBarOpen && _findMatches.Count > 0;
+                    bool drawLegacyQuery = !string.IsNullOrEmpty(_highlightQuery) &&
+                                           (!drawFindHighlights || !string.Equals(_highlightQuery, _findQuery, StringComparison.OrdinalIgnoreCase));
+
+                    canvas.Save();
+                    try
+                    {
+                        if (!codeClipRect.IsEmpty)
+                            canvas.ClipRect(codeClipRect);
+
+                        for (int visIdx = firstVisible; visIdx <= lastVisible; visIdx++)
+                        {
+                            VisualLineRecord vis = GetVisualLine(visIdx);
+                            float y = codeViewport.Y + visIdx * lineHeight - _scrollOffsetY;
+                            if (y + lineHeight < Bounds.Top - lineHeight || y > Bounds.Bottom + lineHeight)
+                                continue;
+
+                            LineRecord logicalRec = _lines[vis.LogicalLineIndex];
+                            string sliceText = vis.Length > 0 ? _text.Substring(vis.Start, vis.Length) : string.Empty;
+                            bool isCompositionRow = hasComposition && visIdx == compositionVisLine;
+
+                            if (isCompositionRow)
+                            {
+                                int insertStart = MathHelper.Clamp(compositionAnchor - vis.Start, 0, sliceText.Length);
+                                int insertEnd = !_selection.IsEmpty
+                                    ? MathHelper.Clamp(Math.Min(_selection.End, vis.End) - vis.Start, insertStart, sliceText.Length)
+                                    : insertStart;
+
+                                string composedLine = sliceText.Substring(0, insertStart) + _imeCompositionText + sliceText.Substring(insertEnd);
+                                if (composedLine.Length > 0)
+                                {
+                                    IReadOnlyList<MacCodeToken> composedTokens = MacCodeSyntaxTokenizer.TokenizeLine(
+                                        composedLine,
+                                        _language,
+                                        logicalRec.StartsInMultiLineState,
+                                        out _);
+                                    DrawTokenList(canvas, composedLine, composedTokens, contentOriginX, y, lineHeight, baseStyle, theme);
+                                }
+
+                                // Crisp macOS IME pre-edit underline under the active composition span
+                                float u0 = MeasurePrefixWithTabs(canvas, composedLine, insertStart, baseStyle);
+                                float u1 = Math.Max(u0 + 2f, MeasurePrefixWithTabs(canvas, composedLine, insertStart + _imeCompositionText.Length, baseStyle));
+                                float underlineY = y + lineHeight - 2.5f;
+                                MacColor underlineColor = theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
+                                canvas.DrawLine(
+                                    new MacPoint(contentOriginX + u0, underlineY),
+                                    new MacPoint(contentOriginX + u1, underlineY),
+                                    ApplyElementOpacity(underlineColor),
+                                    1.5f,
+                                    roundCap: true);
+
+                                if (_caretVisible)
+                                {
+                                    int visualCol = insertStart + MathHelper.Clamp(_imeCursorIndex, 0, _imeCompositionText.Length);
+                                    float caretX = contentOriginX + MeasurePrefixWithTabs(canvas, composedLine, visualCol, baseStyle);
+                                    DrawCaret(canvas, caretX, y, lineHeight, theme.AccentColor);
+                                }
+
+                                continue;
+                            }
+
+                            // Built-in Find & Replace match highlights (translucent yellow + vivid orange active match)
+                            if (drawFindHighlights && sliceText.Length > 0)
+                            {
+                                DrawFindMatchHighlights(
+                                    canvas,
+                                    vis,
+                                    sliceText,
+                                    contentOriginX,
+                                    y,
+                                    lineHeight,
+                                    baseStyle,
+                                    findMatchFill,
+                                    findMatchBorder,
+                                    activeFindFill,
+                                    activeFindBorder);
+                            }
+
+                            // Legacy HighlightQuery amber highlights
+                            if (drawLegacyQuery && sliceText.Length > 0)
+                            {
+                                DrawQueryHighlights(canvas, sliceText, _highlightQuery!, contentOriginX, y, lineHeight, baseStyle, queryFill, queryBorder);
+                            }
+
+                            // Selection highlight
+                            if (!hasComposition && !_selection.IsEmpty)
+                            {
+                                DrawLineSelection(canvas, vis, logicalRec, sliceText, contentOriginX, y, lineHeight, baseStyle, selectionFill);
+                            }
+
+                            // Matching bracket highlights
+                            if (hasBracketMatch && sliceText.Length > 0)
+                            {
+                                if (bracketA >= vis.Start && bracketA < vis.End)
+                                    DrawBracketHighlight(canvas, sliceText, bracketA - vis.Start, contentOriginX, y, lineHeight, baseStyle, bracketFill, bracketStroke);
+                                if (bracketB >= vis.Start && bracketB < vis.End)
+                                    DrawBracketHighlight(canvas, sliceText, bracketB - vis.Start, contentOriginX, y, lineHeight, baseStyle, bracketFill, bracketStroke);
+                            }
+
+                            // Syntax-highlighted tokens (with true \t tab-stop expansion and preserved ligatures)
+                            if (sliceText.Length > 0)
+                            {
+                                DrawSyntaxTokensForVisualLine(canvas, vis, logicalRec, sliceText, contentOriginX, y, lineHeight, baseStyle, theme);
+                            }
+
+                            // Active caret
+                            if (showCodeCaret && _selection.IsEmpty && visIdx == activeCaretVisLine)
+                            {
+                                int col = MathHelper.Clamp(_caretIndex - vis.Start, 0, sliceText.Length);
+                                float caretX = contentOriginX + MeasurePrefixWithTabs(canvas, sliceText, col, baseStyle);
+                                DrawCaret(canvas, caretX, y, lineHeight, theme.AccentColor);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        canvas.Restore();
+                    }
+                }
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+
+            // 4. Built-in macOS frosted Find / Replace overlay bar at top-right
+            if (_isFindBarOpen)
+            {
+                DrawFindReplaceOverlayBar(canvas, theme);
             }
         }
         finally
@@ -2566,7 +3246,7 @@ public class MacCodeEditor : MacElement
             canvas.Restore();
         }
 
-        // 4. Inset focus ring halo drawn inside Bounds so ClipToBounds never clips it away
+        // 5. Inset focus ring halo drawn inside Bounds so ClipToBounds never clips it away
         if (IsFocused && IsEffectivelyEnabled && ShowFocusRing && IsFocusable && (IsFocusVisible || IsAcceptingTextInput))
         {
             MacRect focusRect = Bounds.Deflate(1.5f);
@@ -2583,32 +3263,43 @@ public class MacCodeEditor : MacElement
         }
     }
 
-    private void DrawSyntaxTokens(
+    private void DrawSyntaxTokensForVisualLine(
         IMacCanvas canvas,
-        int lineIndex,
-        LineRecord rec,
-        string lineText,
-        MacRect codeViewport,
+        VisualLineRecord vis,
+        LineRecord logicalRec,
+        string sliceText,
+        float contentOriginX,
         float y,
         float lineHeight,
         MacTextStyle baseStyle,
         MacTheme theme)
     {
-        IReadOnlyList<MacCodeToken> tokens = GetOrTokenizeLine(lineIndex, rec, lineText);
-        DrawTokenList(canvas, lineText, tokens, codeViewport, y, lineHeight, baseStyle, theme);
+        if (vis.Start == logicalRec.Start && vis.Length == logicalRec.Length)
+        {
+            IReadOnlyList<MacCodeToken> tokens = GetOrTokenizeLine(vis.LogicalLineIndex, logicalRec, sliceText);
+            DrawTokenList(canvas, sliceText, tokens, contentOriginX, y, lineHeight, baseStyle, theme);
+            return;
+        }
+
+        string fullLine = _text.Substring(logicalRec.Start, logicalRec.Length);
+        IReadOnlyList<MacCodeToken> fullTokens = GetOrTokenizeLine(vis.LogicalLineIndex, logicalRec, fullLine);
+        int sliceOffset = vis.Start - logicalRec.Start;
+        int sliceEnd = sliceOffset + vis.Length;
+        DrawTokenSlice(canvas, sliceText, fullTokens, sliceOffset, sliceEnd, contentOriginX, y, lineHeight, baseStyle, theme);
     }
 
     private void DrawTokenList(
         IMacCanvas canvas,
         string lineText,
         IReadOnlyList<MacCodeToken> tokens,
-        MacRect codeViewport,
+        float contentOriginX,
         float y,
         float lineHeight,
         MacTextStyle baseStyle,
         MacTheme theme)
     {
-        float cursorX = codeViewport.X;
+        float cursorX = contentOriginX;
+        int col = 0;
 
         for (int t = 0; t < tokens.Count; t++)
         {
@@ -2618,7 +3309,8 @@ public class MacCodeEditor : MacElement
 
             int safeLen = Math.Min(tok.Length, lineText.Length - tok.Start);
             string seg = lineText.Substring(tok.Start, safeLen);
-            float segW = MeasureSegment(canvas, seg, baseStyle);
+            string displaySeg = ExpandTabsSegment(seg, ref col);
+            float segW = MeasureSegment(canvas, displaySeg, baseStyle);
 
             if (!IsAllSpaces(seg))
             {
@@ -2633,10 +3325,106 @@ public class MacCodeEditor : MacElement
                     Weight = weight
                 };
 
-                canvas.DrawText(seg, new MacRect(cursorX, y, Math.Max(segW + 4f, 8f), lineHeight), tokenStyle);
+                canvas.DrawText(displaySeg, new MacRect(cursorX, y, Math.Max(segW + 4f, 8f), lineHeight), tokenStyle);
             }
 
             cursorX += segW;
+        }
+    }
+
+    private void DrawTokenSlice(
+        IMacCanvas canvas,
+        string sliceText,
+        IReadOnlyList<MacCodeToken> fullTokens,
+        int sliceOffset,
+        int sliceEnd,
+        float contentOriginX,
+        float y,
+        float lineHeight,
+        MacTextStyle baseStyle,
+        MacTheme theme)
+    {
+        float cursorX = contentOriginX;
+        int col = 0;
+
+        for (int t = 0; t < fullTokens.Count; t++)
+        {
+            MacCodeToken tok = fullTokens[t];
+            if (tok.Length <= 0 || tok.End <= sliceOffset)
+                continue;
+            if (tok.Start >= sliceEnd)
+                break;
+
+            int segStartInLogical = Math.Max(tok.Start, sliceOffset);
+            int segEndInLogical = Math.Min(tok.End, sliceEnd);
+            int localStart = segStartInLogical - sliceOffset;
+            int localLen = segEndInLogical - segStartInLogical;
+            if (localLen <= 0 || localStart >= sliceText.Length)
+                continue;
+
+            int safeLen = Math.Min(localLen, sliceText.Length - localStart);
+            string seg = sliceText.Substring(localStart, safeLen);
+            string displaySeg = ExpandTabsSegment(seg, ref col);
+            float segW = MeasureSegment(canvas, displaySeg, baseStyle);
+
+            if (!IsAllSpaces(seg))
+            {
+                MacColor color = ApplyElementOpacity(MacCodeSyntaxTokenizer.ResolveTokenColor(tok.Kind, theme));
+                MacFontWeight weight = tok.Kind == MacCodeTokenKind.Keyword || tok.Kind == MacCodeTokenKind.Heading
+                    ? MacFontWeight.SemiBold
+                    : MacFontWeight.Regular;
+
+                MacTextStyle tokenStyle = baseStyle with
+                {
+                    Color = color,
+                    Weight = weight
+                };
+
+                canvas.DrawText(displaySeg, new MacRect(cursorX, y, Math.Max(segW + 4f, 8f), lineHeight), tokenStyle);
+            }
+
+            cursorX += segW;
+        }
+    }
+
+    private void DrawFindMatchHighlights(
+        IMacCanvas canvas,
+        VisualLineRecord vis,
+        string sliceText,
+        float contentOriginX,
+        float y,
+        float lineHeight,
+        MacTextStyle baseStyle,
+        MacColor matchFill,
+        MacColor matchBorder,
+        MacColor activeFill,
+        MacColor activeBorder)
+    {
+        int mIdx = FindFirstMatchIndexOverlapping(vis.Start);
+        while (mIdx < _findMatches.Count)
+        {
+            FindMatchSpan match = _findMatches[mIdx];
+            if (match.Start >= vis.End)
+                break;
+
+            int segStart = MathHelper.Clamp(Math.Max(match.Start, vis.Start) - vis.Start, 0, sliceText.Length);
+            int segEnd = MathHelper.Clamp(Math.Min(match.End, vis.End) - vis.Start, segStart, sliceText.Length);
+            if (segEnd > segStart)
+            {
+                float x0 = contentOriginX + MeasurePrefixWithTabs(canvas, sliceText, segStart, baseStyle);
+                float x1 = contentOriginX + MeasurePrefixWithTabs(canvas, sliceText, segEnd, baseStyle);
+                bool isActive = mIdx == _activeFindMatchIndex;
+                MacRect matchRect = new(x0 - 1f, y + 1.5f, Math.Max(4f, x1 - x0 + 2f), Math.Max(4f, lineHeight - 3f));
+                canvas.DrawRoundRect(
+                    matchRect,
+                    new MacCornerRadius(3f),
+                    new MacSolidBrush(isActive ? activeFill : matchFill),
+                    stroke: isActive ? activeBorder : matchBorder,
+                    strokeWidth: isActive ? 1.25f : 0.75f,
+                    squircle: false);
+            }
+
+            mIdx++;
         }
     }
 
@@ -2644,7 +3432,7 @@ public class MacCodeEditor : MacElement
         IMacCanvas canvas,
         string lineText,
         string query,
-        MacRect codeViewport,
+        float contentOriginX,
         float y,
         float lineHeight,
         MacTextStyle baseStyle,
@@ -2658,8 +3446,8 @@ public class MacCodeEditor : MacElement
             if (found < 0)
                 break;
 
-            float x0 = codeViewport.X + MeasurePrefix(canvas, lineText, found, baseStyle);
-            float x1 = codeViewport.X + MeasurePrefix(canvas, lineText, found + query.Length, baseStyle);
+            float x0 = contentOriginX + MeasurePrefixWithTabs(canvas, lineText, found, baseStyle);
+            float x1 = contentOriginX + MeasurePrefixWithTabs(canvas, lineText, found + query.Length, baseStyle);
             MacRect matchRect = new(x0 - 1f, y + 1.5f, Math.Max(4f, x1 - x0 + 2f), Math.Max(4f, lineHeight - 3f));
             canvas.DrawRoundRect(
                 matchRect,
@@ -2675,33 +3463,36 @@ public class MacCodeEditor : MacElement
 
     private void DrawLineSelection(
         IMacCanvas canvas,
-        LineRecord rec,
-        string lineText,
-        MacRect codeViewport,
+        VisualLineRecord vis,
+        LineRecord logicalRec,
+        string sliceText,
+        float contentOriginX,
         float y,
         float lineHeight,
         MacTextStyle baseStyle,
         MacColor selectionFill)
     {
-        int lineSelStart = Math.Max(_selection.Start, rec.Start);
-        int lineSelEnd = Math.Min(_selection.End, rec.End);
-        bool includesLineBreak = _selection.Start <= rec.End &&
-                                 _selection.End > rec.End &&
-                                 rec.End < _text.Length &&
-                                 _text[rec.End] == '\n';
+        int lineSelStart = Math.Max(_selection.Start, vis.Start);
+        int lineSelEnd = Math.Min(_selection.End, vis.End);
+        bool isLastOfLogical = vis.End == logicalRec.End;
+        bool includesLineBreak = isLastOfLogical &&
+                                 _selection.Start <= logicalRec.End &&
+                                 _selection.End > logicalRec.End &&
+                                 logicalRec.End < _text.Length &&
+                                 _text[logicalRec.End] == '\n';
 
         if (lineSelEnd <= lineSelStart && !includesLineBreak)
             return;
 
-        int relStart = MathHelper.Clamp(lineSelStart - rec.Start, 0, lineText.Length);
-        int relEnd = MathHelper.Clamp(lineSelEnd - rec.Start, 0, lineText.Length);
-        float x0 = MeasurePrefix(canvas, lineText, relStart, baseStyle);
-        float x1 = MeasurePrefix(canvas, lineText, relEnd, baseStyle);
+        int relStart = MathHelper.Clamp(lineSelStart - vis.Start, 0, sliceText.Length);
+        int relEnd = MathHelper.Clamp(lineSelEnd - vis.Start, 0, sliceText.Length);
+        float x0 = MeasurePrefixWithTabs(canvas, sliceText, relStart, baseStyle);
+        float x1 = MeasurePrefixWithTabs(canvas, sliceText, relEnd, baseStyle);
         if (includesLineBreak)
             x1 += _fontSize * 0.55f;
 
         MacRect selRect = new(
-            codeViewport.X + x0,
+            contentOriginX + x0,
             y + 1f,
             Math.Max(3f, x1 - x0),
             Math.Max(4f, lineHeight - 2f));
@@ -2727,8 +3518,8 @@ public class MacCodeEditor : MacElement
         if (col < 0 || col >= lineText.Length)
             return;
 
-        float x0 = originX + MeasurePrefix(canvas, lineText, col, baseStyle);
-        float x1 = originX + MeasurePrefix(canvas, lineText, col + 1, baseStyle);
+        float x0 = originX + MeasurePrefixWithTabs(canvas, lineText, col, baseStyle);
+        float x1 = originX + MeasurePrefixWithTabs(canvas, lineText, col + 1, baseStyle);
         MacRect box = new(x0 - 1f, y + 1.5f, Math.Max(6f, x1 - x0 + 2f), Math.Max(4f, lineHeight - 3f));
         canvas.DrawRoundRect(
             box,
@@ -2821,6 +3612,93 @@ public class MacCodeEditor : MacElement
         CommitEdit(_selection.ReplaceSelection(_text, insertion, out int newCaret), newCaret);
     }
 
+    private void UnindentSelectionOrCurrentLine()
+    {
+        if (_lines.Count == 0 || _text.Length == 0)
+            return;
+
+        int firstLine;
+        int lastLine;
+        if (_selection.IsEmpty)
+        {
+            firstLine = FindLineForIndex(_caretIndex);
+            lastLine = firstLine;
+        }
+        else
+        {
+            firstLine = FindLineForIndex(_selection.Start);
+            lastLine = FindLineForIndex(_selection.End);
+            if (lastLine > firstLine && _selection.End == _lines[lastLine].Start)
+                lastLine--;
+        }
+
+        int anchorShift = 0;
+        int caretShift = 0;
+        int totalRemoved = 0;
+        int origAnchor = _selection.Anchor;
+        int origCaret = _selection.Caret;
+
+        var sb = new StringBuilder(_text.Length);
+        int cursor = 0;
+
+        for (int lineIdx = firstLine; lineIdx <= lastLine; lineIdx++)
+        {
+            LineRecord rec = _lines[lineIdx];
+            int removeCount = ComputeUnindentLength(rec);
+            if (removeCount <= 0)
+                continue;
+
+            if (rec.Start > cursor)
+                sb.Append(_text, cursor, rec.Start - cursor);
+
+            cursor = rec.Start + removeCount;
+            totalRemoved += removeCount;
+
+            anchorShift += ComputeDeletionIndexShift(origAnchor, rec.Start, removeCount);
+            caretShift += ComputeDeletionIndexShift(origCaret, rec.Start, removeCount);
+        }
+
+        if (totalRemoved == 0)
+            return;
+
+        if (cursor < _text.Length)
+            sb.Append(_text, cursor, _text.Length - cursor);
+
+        string nextText = sb.ToString();
+        int nextAnchor = MathHelper.Clamp(origAnchor + anchorShift, 0, nextText.Length);
+        int nextCaret = MathHelper.Clamp(origCaret + caretShift, 0, nextText.Length);
+        MacTextSelection nextSelection = _selection.IsEmpty
+            ? MacTextSelection.CaretAt(nextCaret)
+            : new MacTextSelection(nextAnchor, nextCaret);
+
+        CommitEditWithSelection(nextText, nextSelection);
+    }
+
+    private int ComputeUnindentLength(LineRecord rec)
+    {
+        if (rec.Length <= 0 || rec.Start >= _text.Length)
+            return 0;
+
+        if (_text[rec.Start] == '\t')
+            return 1;
+
+        int spaces = 0;
+        int maxSpaces = Math.Min(_tabSize, rec.Length);
+        while (spaces < maxSpaces && _text[rec.Start + spaces] == ' ')
+            spaces++;
+
+        return spaces;
+    }
+
+    private static int ComputeDeletionIndexShift(int index, int delStart, int delLen)
+    {
+        if (index <= delStart)
+            return 0;
+        if (index >= delStart + delLen)
+            return -delLen;
+        return -(index - delStart);
+    }
+
     private void RebuildLineIndex()
     {
         _lines.Clear();
@@ -2881,6 +3759,342 @@ public class MacCodeEditor : MacElement
         return MathHelper.Clamp(lo, 0, _lines.Count - 1);
     }
 
+    private int VisualLineCount => _wordWrap && _visualLines.Count > 0 ? _visualLines.Count : _lines.Count;
+
+    private VisualLineRecord GetVisualLine(int visualLineIndex)
+    {
+        if (_wordWrap && _visualLines.Count > 0)
+        {
+            int clamped = MathHelper.Clamp(visualLineIndex, 0, _visualLines.Count - 1);
+            return _visualLines[clamped];
+        }
+
+        int lineIdx = MathHelper.Clamp(visualLineIndex, 0, _lines.Count - 1);
+        LineRecord rec = _lines[lineIdx];
+        return new VisualLineRecord(lineIdx, rec.Start, rec.Length, IsFirstOfLogical: true);
+    }
+
+    private int FindVisualLineForIndex(int charIndex)
+    {
+        if (!_wordWrap || _visualLines.Count == 0)
+            return FindLineForIndex(charIndex);
+
+        int clamped = MathHelper.Clamp(charIndex, 0, _text.Length);
+        int count = _visualLines.Count;
+        int lo = 0;
+        int hi = count - 1;
+
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            VisualLineRecord vis = _visualLines[mid];
+            bool hasWrappedContinuation = mid + 1 < count &&
+                                          _visualLines[mid + 1].LogicalLineIndex == vis.LogicalLineIndex &&
+                                          _visualLines[mid + 1].Start == vis.End;
+
+            if (clamped < vis.Start)
+            {
+                hi = mid - 1;
+            }
+            else if (clamped > vis.End || (hasWrappedContinuation && clamped == vis.End))
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                return mid;
+            }
+        }
+
+        return MathHelper.Clamp(lo, 0, count - 1);
+    }
+
+    private void InvalidateLayoutCaches()
+    {
+        _maxLineWidthDirty = true;
+        InvalidateWrappedLinesCache();
+    }
+
+    private void InvalidateWrappedLinesCache()
+    {
+        _wrappedTextVersion = -1;
+        _wrappedViewportWidth = float.NaN;
+    }
+
+    private void EnsureVisualLinesBuilt(float viewportWidth)
+    {
+        if (!_wordWrap)
+            return;
+
+        float safeWidth = float.IsNaN(viewportWidth) || float.IsInfinity(viewportWidth)
+            ? GetViewportWidthFallback(GetGutterWidth())
+            : Math.Max(24f, viewportWidth);
+        string fontFamily = ResolveFontFamily();
+        IMacTextMeasurer? measurer = MacTextMetrics.CustomMeasurer;
+
+        if (_wrappedTextVersion == _textVersion &&
+            !float.IsNaN(_wrappedViewportWidth) &&
+            Math.Abs(_wrappedViewportWidth - safeWidth) < 0.5f &&
+            MathHelper.Approximately(_wrappedFontSize, _fontSize) &&
+            string.Equals(_wrappedFontFamily, fontFamily, StringComparison.Ordinal) &&
+            _wrappedTabSize == _tabSize &&
+            _wrappedLigatures == _enableLigatures &&
+            ReferenceEquals(_wrappedMeasurer, measurer) &&
+            _visualLines.Count > 0)
+        {
+            return;
+        }
+
+        _visualLines.Clear();
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle style = BuildCodeTextStyle(theme, theme.LabelColor);
+
+        for (int lineIdx = 0; lineIdx < _lines.Count; lineIdx++)
+        {
+            LineRecord rec = _lines[lineIdx];
+            if (rec.Length == 0)
+            {
+                _visualLines.Add(new VisualLineRecord(lineIdx, rec.Start, 0, IsFirstOfLogical: true));
+                continue;
+            }
+
+            string lineText = _text.Substring(rec.Start, rec.Length);
+            if (MeasureLineWidthWithTabs(lineText, style) <= safeWidth)
+            {
+                _visualLines.Add(new VisualLineRecord(lineIdx, rec.Start, rec.Length, IsFirstOfLogical: true));
+                continue;
+            }
+
+            WrapLogicalLine(lineIdx, rec.Start, lineText, safeWidth, style, _visualLines);
+        }
+
+        if (_visualLines.Count == 0)
+            _visualLines.Add(new VisualLineRecord(0, 0, 0, IsFirstOfLogical: true));
+
+        _wrappedTextVersion = _textVersion;
+        _wrappedViewportWidth = safeWidth;
+        _wrappedFontSize = _fontSize;
+        _wrappedFontFamily = fontFamily;
+        _wrappedTabSize = _tabSize;
+        _wrappedLigatures = _enableLigatures;
+        _wrappedMeasurer = measurer;
+    }
+
+    private void WrapLogicalLine(
+        int logicalLineIndex,
+        int logicalStart,
+        string lineText,
+        float maxWidth,
+        MacTextStyle style,
+        List<VisualLineRecord> output)
+    {
+        int cursor = 0;
+        int len = lineText.Length;
+        bool isFirst = true;
+
+        while (cursor < len)
+        {
+            string remaining = cursor == 0 ? lineText : lineText.Substring(cursor);
+            if (MeasureLineWidthWithTabs(remaining, style) <= maxWidth)
+            {
+                output.Add(new VisualLineRecord(logicalLineIndex, logicalStart + cursor, len - cursor, isFirst));
+                break;
+            }
+
+            int firstEnd = MacGraphemeCluster.GetNextClusterEnd(lineText, cursor);
+            if (firstEnd <= cursor)
+                firstEnd = Math.Min(len, cursor + 1);
+
+            int splitAt;
+            if (firstEnd >= len || MeasureLineWidthWithTabs(lineText.Substring(cursor, firstEnd - cursor), style) > maxWidth)
+            {
+                splitAt = firstEnd;
+            }
+            else
+            {
+                int lo = firstEnd;
+                int hi = len;
+
+                while (lo < hi)
+                {
+                    int mid = lo + ((hi - lo + 1) >> 1);
+                    if (mid < len)
+                    {
+                        int prevStart = MacGraphemeCluster.GetPreviousClusterStart(lineText, mid);
+                        int prevEnd = MacGraphemeCluster.GetNextClusterEnd(lineText, prevStart);
+                        if (prevEnd > mid)
+                            mid = prevStart;
+                    }
+
+                    if (mid <= lo)
+                    {
+                        mid = MacGraphemeCluster.GetNextClusterEnd(lineText, lo);
+                        if (mid <= lo || mid > hi)
+                            break;
+                    }
+
+                    if (MeasureLineWidthWithTabs(lineText.Substring(cursor, mid - cursor), style) <= maxWidth)
+                    {
+                        lo = mid;
+                    }
+                    else
+                    {
+                        int shrunk = MacGraphemeCluster.GetPreviousClusterStart(lineText, mid);
+                        hi = shrunk < mid ? Math.Max(lo, shrunk) : Math.Max(lo, mid - 1);
+                    }
+                }
+
+                int fitEnd = lo;
+                int breakPos = FindCodeWrapBreakPosition(lineText, cursor, fitEnd);
+                splitAt = breakPos > cursor ? breakPos : fitEnd;
+            }
+
+            output.Add(new VisualLineRecord(logicalLineIndex, logicalStart + cursor, splitAt - cursor, isFirst));
+            cursor = splitAt;
+            isFirst = false;
+        }
+    }
+
+    private static int FindCodeWrapBreakPosition(string lineText, int start, int fitEnd)
+    {
+        // Prefer breaking immediately after horizontal whitespace
+        for (int k = fitEnd; k > start; k--)
+        {
+            char prev = lineText[k - 1];
+            if (prev == ' ' || prev == '\t')
+                return k;
+        }
+
+        // Secondary preference: break after common code punctuation delimiters
+        for (int k = fitEnd; k > start; k--)
+        {
+            char prev = lineText[k - 1];
+            if (prev == ',' || prev == ';' || prev == '/' || prev == '\\' || prev == '.' ||
+                prev == '-' || prev == '(' || prev == ')' || prev == '[' || prev == ']' ||
+                prev == '{' || prev == '}')
+            {
+                return k;
+            }
+        }
+
+        return fitEnd;
+    }
+
+    private float GetMaxLinePixelWidth()
+    {
+        if (_wordWrap)
+            return 0f;
+
+        string fontFamily = ResolveFontFamily();
+        IMacTextMeasurer? measurer = MacTextMetrics.CustomMeasurer;
+
+        if (!_maxLineWidthDirty &&
+            MathHelper.Approximately(_cachedMaxLineFontSize, _fontSize) &&
+            string.Equals(_cachedMaxLineFontFamily, fontFamily, StringComparison.Ordinal) &&
+            _cachedMaxLineTabSize == _tabSize &&
+            _cachedMaxLineLigatures == _enableLigatures &&
+            ReferenceEquals(_cachedMaxLineMeasurer, measurer))
+        {
+            return _cachedMaxLineWidth;
+        }
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle style = BuildCodeTextStyle(theme, theme.LabelColor);
+        float maxW = 0f;
+
+        if (_lines.Count <= 256)
+        {
+            for (int i = 0; i < _lines.Count; i++)
+            {
+                LineRecord rec = _lines[i];
+                if (rec.Length == 0)
+                    continue;
+
+                string lineText = _text.Substring(rec.Start, rec.Length);
+                float w = MeasureLineWidthWithTabs(lineText, style);
+                if (w > maxW)
+                    maxW = w;
+            }
+        }
+        else
+        {
+            // Fast O(N) weighted column scan for 10,000+ line documents: measure top candidate lines exactly
+            int maxWeightedCols = 0;
+            var candidates = new List<int>(64);
+
+            for (int i = 0; i < _lines.Count; i++)
+            {
+                LineRecord rec = _lines[i];
+                if (rec.Length == 0)
+                    continue;
+
+                int cols = EstimateWeightedColumns(_text, rec.Start, rec.Length, _tabSize);
+                if (cols > maxWeightedCols)
+                {
+                    maxWeightedCols = cols;
+                    candidates.Clear();
+                    candidates.Add(i);
+                }
+                else if (cols >= (maxWeightedCols * 4) / 5 && candidates.Count < 64)
+                {
+                    candidates.Add(i);
+                }
+            }
+
+            if (_caretLine >= 0 && _caretLine < _lines.Count && candidates.IndexOf(_caretLine) < 0)
+                candidates.Add(_caretLine);
+
+            for (int c = 0; c < candidates.Count; c++)
+            {
+                LineRecord rec = _lines[candidates[c]];
+                if (rec.Length == 0)
+                    continue;
+
+                string lineText = _text.Substring(rec.Start, rec.Length);
+                float w = MeasureLineWidthWithTabs(lineText, style);
+                if (w > maxW)
+                    maxW = w;
+            }
+        }
+
+        _cachedMaxLineWidth = maxW > 0f ? maxW + HorizontalExtentTrailingPadding : 0f;
+        _cachedMaxLineFontSize = _fontSize;
+        _cachedMaxLineFontFamily = fontFamily;
+        _cachedMaxLineTabSize = _tabSize;
+        _cachedMaxLineLigatures = _enableLigatures;
+        _cachedMaxLineMeasurer = measurer;
+        _maxLineWidthDirty = false;
+        return _cachedMaxLineWidth;
+    }
+
+    private static int EstimateWeightedColumns(string text, int start, int length, int tabSize)
+    {
+        int col = 0;
+        int end = start + length;
+        for (int i = start; i < end; i++)
+        {
+            char ch = text[i];
+            if (ch == '\t')
+            {
+                col += tabSize - (col % tabSize);
+            }
+            else if (char.IsHighSurrogate(ch) && i + 1 < end && char.IsLowSurrogate(text[i + 1]))
+            {
+                col += 2;
+                i++;
+            }
+            else if (ch >= 0x2E80)
+            {
+                col += 2;
+            }
+            else
+            {
+                col += 1;
+            }
+        }
+        return col;
+    }
+
     private void UpdateCaretLineColumn(bool raiseEvent)
     {
         int nextLine = FindLineForIndex(_caretIndex);
@@ -2913,34 +4127,70 @@ public class MacCodeEditor : MacElement
 
     private void MoveCaretVertically(int lineDelta, bool extend)
     {
+        if (_wordWrap)
+        {
+            EnsureVisualLinesBuilt(GetViewportWidthFallback(GetGutterWidth()));
+            int currentVis = FindVisualLineForIndex(_caretIndex);
+            VisualLineRecord currentRec = GetVisualLine(currentVis);
+            if (_preferredColumn < 0)
+                _preferredColumn = Math.Max(0, _caretIndex - currentRec.Start);
+
+            int targetVis = MathHelper.Clamp(currentVis + lineDelta, 0, VisualLineCount - 1);
+            int targetIndex;
+            if (targetVis == currentVis && lineDelta < 0)
+            {
+                targetIndex = 0;
+            }
+            else if (targetVis == currentVis && lineDelta > 0)
+            {
+                targetIndex = _text.Length;
+            }
+            else
+            {
+                VisualLineRecord targetRec = GetVisualLine(targetVis);
+                int targetCol = Math.Min(_preferredColumn, targetRec.Length);
+                targetIndex = targetRec.Start + targetCol;
+                if (targetIndex > targetRec.Start && targetIndex < targetRec.End)
+                {
+                    int prevStart = MacGraphemeCluster.GetPreviousClusterStart(_text, targetIndex);
+                    int prevEnd = MacGraphemeCluster.GetNextClusterEnd(_text, prevStart);
+                    if (prevEnd > targetIndex)
+                        targetIndex = prevStart;
+                }
+            }
+
+            MoveCaretTo(targetIndex, extend);
+            return;
+        }
+
         if (_preferredColumn < 0)
             _preferredColumn = _caretColumn;
 
         int targetLine = MathHelper.Clamp(_caretLine + lineDelta, 0, _lines.Count - 1);
-        int targetIndex;
+        int targetIdx;
         if (targetLine == _caretLine && lineDelta < 0)
         {
-            targetIndex = 0;
+            targetIdx = 0;
         }
         else if (targetLine == _caretLine && lineDelta > 0)
         {
-            targetIndex = _text.Length;
+            targetIdx = _text.Length;
         }
         else
         {
             LineRecord targetRec = _lines[targetLine];
             int targetCol = Math.Min(_preferredColumn, targetRec.Length);
-            targetIndex = targetRec.Start + targetCol;
-            if (targetIndex > targetRec.Start && targetIndex < targetRec.End)
+            targetIdx = targetRec.Start + targetCol;
+            if (targetIdx > targetRec.Start && targetIdx < targetRec.End)
             {
-                int prevStart = MacGraphemeCluster.GetPreviousClusterStart(_text, targetIndex);
+                int prevStart = MacGraphemeCluster.GetPreviousClusterStart(_text, targetIdx);
                 int prevEnd = MacGraphemeCluster.GetNextClusterEnd(_text, prevStart);
-                if (prevEnd > targetIndex)
-                    targetIndex = prevStart;
+                if (prevEnd > targetIdx)
+                    targetIdx = prevStart;
             }
         }
 
-        MoveCaretTo(targetIndex, extend);
+        MoveCaretTo(targetIdx, extend);
     }
 
     private int HitTestCharacterIndex(MacPoint point)
@@ -2948,37 +4198,45 @@ public class MacCodeEditor : MacElement
         float lineHeight = ResolveLineHeight();
         float gutterW = GetGutterWidth();
         MacRect viewport = GetCodeViewportRect(gutterW);
+        if (_wordWrap)
+            EnsureVisualLinesBuilt(viewport.Width);
 
         float relY = point.Y - viewport.Y + _scrollOffsetY;
-        int lineIdx = MathHelper.Clamp((int)Math.Floor(relY / lineHeight), 0, _lines.Count - 1);
-        LineRecord rec = _lines[lineIdx];
-        if (rec.Length == 0)
-            return rec.Start;
+        int visIdx = MathHelper.Clamp((int)Math.Floor(relY / lineHeight), 0, VisualLineCount - 1);
+        VisualLineRecord vis = GetVisualLine(visIdx);
+        if (vis.Length == 0)
+            return vis.Start;
 
-        string lineText = _text.Substring(rec.Start, rec.Length);
-        float localX = point.X - viewport.X;
+        string lineText = _text.Substring(vis.Start, vis.Length);
+        float localX = point.X - viewport.X + (_wordWrap ? 0f : _scrollOffsetX);
         MacTextStyle style = BuildCodeTextStyle(EffectiveTheme, EffectiveTheme.LabelColor);
-        int col = MacTextMetrics.HitTestCaretIndex(lineText, localX, style);
-        return rec.Start + col;
+        int col = HitTestLineWithTabs(lineText, localX, style);
+        return vis.Start + col;
     }
 
-    private void CommitEdit(string nextText, int newCaret)
+    private void CommitEdit(string nextText, int newCaret) =>
+        CommitEditWithSelection(nextText, MacTextSelection.CaretAt(newCaret));
+
+    private void CommitEditWithSelection(string nextText, MacTextSelection nextSelection)
     {
         ClearImeCompositionState();
         string normalized = MacInputHelpers.NormalizeLineEndings(nextText);
         if (string.Equals(_text, normalized, StringComparison.Ordinal))
         {
-            CaretIndex = newCaret;
+            Selection = nextSelection;
             return;
         }
 
-        _undoStack.Push(new CodeSnapshot(_text, _caretIndex));
+        _undoStack.Push(new CodeSnapshot(_text, _caretIndex, _selection));
         _text = normalized;
+        _textVersion++;
+        InvalidateLayoutCaches();
         RebuildLineIndex();
-        _caretIndex = MathHelper.Clamp(newCaret, 0, _text.Length);
-        _selection = MacTextSelection.CaretAt(_caretIndex);
+        _selection = nextSelection.Clamp(_text.Length);
+        _caretIndex = _selection.Caret;
         _preferredColumn = -1;
         UpdateCaretLineColumn(raiseEvent: true);
+        RebuildFindMatches();
         SyncScrollMetrics();
         EnsureCaretVisible();
         ResetCaretBlink();
@@ -2990,11 +4248,16 @@ public class MacCodeEditor : MacElement
     {
         ClearImeCompositionState();
         _text = MacInputHelpers.NormalizeLineEndings(snapshot.Text);
+        _textVersion++;
+        InvalidateLayoutCaches();
         RebuildLineIndex();
+        _selection = snapshot.Selection.Clamp(_text.Length);
         _caretIndex = MathHelper.Clamp(snapshot.CaretIndex, 0, _text.Length);
-        _selection = MacTextSelection.CaretAt(_caretIndex);
+        if (_selection.Caret != _caretIndex)
+            _selection = MacTextSelection.CaretAt(_caretIndex);
         _preferredColumn = -1;
         UpdateCaretLineColumn(raiseEvent: true);
+        RebuildFindMatches();
         SyncScrollMetrics();
         EnsureCaretVisible();
         ResetCaretBlink();
@@ -3041,17 +4304,28 @@ public class MacCodeEditor : MacElement
         float left = Bounds.X + gutterWidth + HorizontalPadding;
         float right = Bounds.Right - HorizontalPadding - (_scrollBar.CanScroll ? 8f : 0f);
         float top = Bounds.Y + VerticalPadding;
-        float bottom = Bounds.Bottom - VerticalPadding;
+        float bottom = Bounds.Bottom - VerticalPadding - (!_wordWrap && _horizontalScrollBar.CanScroll ? 10f : 0f);
         return new MacRect(left, top, Math.Max(0f, right - left), Math.Max(0f, bottom - top));
     }
 
     private float GetViewportHeightFallback()
     {
+        float horizontalReserve = (!_wordWrap && _horizontalScrollBar.CanScroll) ? 10f : 0f;
         if (!Bounds.IsEmpty)
-            return Math.Max(ResolveLineHeight(), Bounds.Height - VerticalPadding * 2f);
+            return Math.Max(ResolveLineHeight(), Bounds.Height - VerticalPadding * 2f - horizontalReserve);
 
         float fallbackH = Height ?? 240f;
-        return Math.Max(ResolveLineHeight(), fallbackH - VerticalPadding * 2f);
+        return Math.Max(ResolveLineHeight(), fallbackH - VerticalPadding * 2f - horizontalReserve);
+    }
+
+    private float GetViewportWidthFallback(float gutterWidth)
+    {
+        float verticalReserve = _scrollBar.CanScroll ? 8f : 0f;
+        if (!Bounds.IsEmpty)
+            return Math.Max(40f, Bounds.Width - gutterWidth - HorizontalPadding * 2f - verticalReserve);
+
+        float fallbackW = Width ?? 460f;
+        return Math.Max(40f, fallbackW - gutterWidth - HorizontalPadding * 2f - verticalReserve);
     }
 
     private int ComputeVisibleLineCount() =>
@@ -3059,51 +4333,179 @@ public class MacCodeEditor : MacElement
 
     private float ComputeMaxScrollOffsetY()
     {
-        float extent = Math.Max(ResolveLineHeight(), _lines.Count * ResolveLineHeight());
+        float lineHeight = ResolveLineHeight();
+        if (_wordWrap)
+            EnsureVisualLinesBuilt(GetViewportWidthFallback(GetGutterWidth()));
+
+        float extent = Math.Max(lineHeight, VisualLineCount * lineHeight);
         return Math.Max(0f, extent - GetViewportHeightFallback());
     }
 
-    private void SyncScrollMetrics() =>
-        SyncScrollMetrics(GetViewportHeightFallback(), ResolveLineHeight());
-
-    private void SyncScrollMetrics(float viewportHeight, float lineHeight)
+    private float ComputeMaxScrollOffsetX()
     {
-        float extentH = Math.Max(lineHeight, _lines.Count * lineHeight);
-        float maxScroll = Math.Max(0f, extentH - viewportHeight);
-        float clampedOffset = MathHelper.Clamp(_scrollOffsetY, 0f, maxScroll);
-        _scrollOffsetY = clampedOffset;
+        if (_wordWrap)
+            return 0f;
+
+        float viewportW = GetViewportWidthFallback(GetGutterWidth());
+        float extentW = GetMaxLinePixelWidth();
+        return Math.Max(0f, extentW - viewportW);
+    }
+
+    private void SyncScrollMetrics()
+    {
+        float lineHeight = ResolveLineHeight();
+        float gutterW = GetGutterWidth();
+        float rawW = !Bounds.IsEmpty ? Bounds.Width : (Width ?? 460f);
+        float rawH = !Bounds.IsEmpty ? Bounds.Height : (Height ?? 240f);
+        float baseViewportW = Math.Max(40f, rawW - gutterW - HorizontalPadding * 2f);
+        float baseViewportH = Math.Max(lineHeight, rawH - VerticalPadding * 2f);
+
+        float viewportW = baseViewportW;
+        float viewportH = baseViewportH;
+        float extentH;
+        float extentW;
+
+        if (_wordWrap)
+        {
+            EnsureVisualLinesBuilt(baseViewportW);
+            extentH = Math.Max(lineHeight, VisualLineCount * lineHeight);
+            if (extentH > baseViewportH + 0.5f)
+            {
+                viewportW = Math.Max(40f, baseViewportW - 8f);
+                EnsureVisualLinesBuilt(viewportW);
+                extentH = Math.Max(lineHeight, VisualLineCount * lineHeight);
+            }
+
+            extentW = viewportW;
+            _scrollOffsetX = 0f;
+        }
+        else
+        {
+            float maxLineW = GetMaxLinePixelWidth();
+            bool needsH = maxLineW > baseViewportW + 0.5f;
+            viewportH = Math.Max(lineHeight, baseViewportH - (needsH ? 10f : 0f));
+            extentH = Math.Max(lineHeight, _lines.Count * lineHeight);
+            bool needsV = extentH > viewportH + 0.5f;
+            viewportW = Math.Max(40f, baseViewportW - (needsV ? 8f : 0f));
+            needsH = maxLineW > viewportW + 0.5f;
+            viewportH = Math.Max(lineHeight, baseViewportH - (needsH ? 10f : 0f));
+            extentW = Math.Max(viewportW, maxLineW);
+        }
+
+        float maxScrollY = Math.Max(0f, extentH - viewportH);
+        float clampedY = MathHelper.Clamp(_scrollOffsetY, 0f, maxScrollY);
+        _scrollOffsetY = clampedY;
+
+        float maxScrollX = _wordWrap ? 0f : Math.Max(0f, extentW - viewportW);
+        float clampedX = _wordWrap ? 0f : MathHelper.Clamp(_scrollOffsetX, 0f, maxScrollX);
+        _scrollOffsetX = clampedX;
 
         _syncingScrollBar = true;
         try
         {
-            _scrollBar.ViewportSize = viewportHeight;
+            _scrollBar.ViewportSize = viewportH;
             _scrollBar.ExtentSize = extentH;
-            _scrollBar.Offset = clampedOffset;
+            _scrollBar.Offset = clampedY;
             _scrollBar.IsHitTestVisible = _scrollBar.CanScroll;
         }
         finally
         {
             _syncingScrollBar = false;
         }
+
+        _syncingHorizontalScrollBar = true;
+        try
+        {
+            if (_horizontalScrollBar.IsVisible != !_wordWrap)
+                _horizontalScrollBar.IsVisible = !_wordWrap;
+            _horizontalScrollBar.ViewportSize = viewportW;
+            _horizontalScrollBar.ExtentSize = _wordWrap ? viewportW : extentW;
+            _horizontalScrollBar.Offset = clampedX;
+            _horizontalScrollBar.IsHitTestVisible = !_wordWrap && _horizontalScrollBar.CanScroll;
+        }
+        finally
+        {
+            _syncingHorizontalScrollBar = false;
+        }
+
+        if (!Bounds.IsEmpty)
+            ArrangeScrollBars(Bounds);
     }
 
-    private void EnsureCaretVisible()
+    private void ArrangeScrollBars(MacRect bounds)
     {
-        if (Bounds.IsEmpty)
-            return;
+        float gutterW = GetGutterWidth();
+        bool hVisible = !_wordWrap && _horizontalScrollBar.IsVisible && _horizontalScrollBar.CanScroll;
+        bool vVisible = _scrollBar.IsVisible && _scrollBar.CanScroll;
 
-        float viewportH = Math.Max(0f, Bounds.Height - VerticalPadding * 2f);
-        if (viewportH <= 0f)
+        float sbH = Math.Max(0f, bounds.Height - 6f - (hVisible ? 10f : 0f));
+        _scrollBar.Arrange(new MacRect(
+            bounds.Right - 10f - ScrollBarInsetRight,
+            bounds.Top + 3f,
+            10f,
+            sbH));
+
+        float hLeft = bounds.Left + gutterW + 3f;
+        float hRight = bounds.Right - 3f - (vVisible ? 12f : 0f);
+        _horizontalScrollBar.Arrange(new MacRect(
+            hLeft,
+            bounds.Bottom - 10f - ScrollBarInsetBottom,
+            Math.Max(0f, hRight - hLeft),
+            10f));
+    }
+
+    private void EnsureCaretVisible() =>
+        EnsureIndexVisible(_caretIndex);
+
+    private void EnsureIndexVisible(int charIndex)
+    {
+        if (Bounds.IsEmpty && !Width.HasValue && !Height.HasValue)
             return;
 
         float lineHeight = ResolveLineHeight();
-        float lineTop = _caretLine * lineHeight;
+        float gutterW = GetGutterWidth();
+        float viewportW = GetViewportWidthFallback(gutterW);
+        float viewportH = GetViewportHeightFallback();
+        if (viewportH <= 0f || viewportW <= 0f)
+            return;
+
+        if (_wordWrap)
+            EnsureVisualLinesBuilt(viewportW);
+
+        int clampedIndex = MathHelper.Clamp(charIndex, 0, _text.Length);
+        int visLineIdx = FindVisualLineForIndex(clampedIndex);
+        float lineTop = visLineIdx * lineHeight;
         float lineBottom = lineTop + lineHeight;
 
         if (lineTop < _scrollOffsetY)
             ScrollOffsetY = lineTop;
         else if (lineBottom > _scrollOffsetY + viewportH)
             ScrollOffsetY = lineBottom - viewportH;
+
+        if (!_wordWrap)
+        {
+            VisualLineRecord vis = GetVisualLine(visLineIdx);
+            string lineText = vis.Length > 0 ? _text.Substring(vis.Start, vis.Length) : string.Empty;
+            int col = MathHelper.Clamp(clampedIndex - vis.Start, 0, lineText.Length);
+            MacTheme theme = EffectiveTheme;
+            MacTextStyle baseStyle = BuildCodeTextStyle(theme, theme.LabelColor);
+            float caretX = MeasurePrefixWithTabs(lineText, col, baseStyle);
+
+            float hMargin = Math.Min(24f, viewportW * 0.2f);
+            if (caretX <= 0.5f)
+            {
+                if (_scrollOffsetX > 0f)
+                    ScrollOffsetX = 0f;
+            }
+            else if (caretX < _scrollOffsetX + Math.Min(hMargin, caretX))
+            {
+                ScrollOffsetX = Math.Max(0f, caretX - hMargin);
+            }
+            else if (caretX > _scrollOffsetX + viewportW - 4f)
+            {
+                ScrollOffsetX = caretX - viewportW + hMargin;
+            }
+        }
     }
 
     private void OnScrollBarOffsetChanged(float offset)
@@ -3112,6 +4514,15 @@ public class MacCodeEditor : MacElement
             return;
 
         _scrollOffsetY = MathHelper.Clamp(offset, 0f, ComputeMaxScrollOffsetY());
+        InvalidateVisual();
+    }
+
+    private void OnHorizontalScrollBarOffsetChanged(float offset)
+    {
+        if (_syncingHorizontalScrollBar || _wordWrap)
+            return;
+
+        _scrollOffsetX = MathHelper.Clamp(offset, 0f, ComputeMaxScrollOffsetX());
         InvalidateVisual();
     }
 
@@ -3127,13 +4538,1127 @@ public class MacCodeEditor : MacElement
         _caretVisible = true;
     }
 
-    private static float MeasurePrefix(IMacCanvas canvas, string line, int charCount, MacTextStyle baseStyle)
+    // -------------------------------------------------------------------------
+    // True \t Tab-Stop Expansion, Measurement & Hit-Testing
+    // -------------------------------------------------------------------------
+
+    private string ExpandTabs(string text)
+    {
+        int col = 0;
+        return ExpandTabsSegment(text, ref col);
+    }
+
+    private string ExpandTabsSegment(string text, ref int column)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+
+        int firstTab = text.IndexOf('\t');
+        if (firstTab < 0)
+        {
+            column = AdvanceVisualColumn(text, 0, text.Length, column);
+            return text;
+        }
+
+        var sb = new StringBuilder(text.Length + _tabSize * 2);
+        int len = text.Length;
+        for (int i = 0; i < len; i++)
+        {
+            char ch = text[i];
+            if (ch == '\t')
+            {
+                int spaces = _tabSize - (column % _tabSize);
+                sb.Append(' ', spaces);
+                column += spaces;
+            }
+            else if (char.IsHighSurrogate(ch) && i + 1 < len && char.IsLowSurrogate(text[i + 1]))
+            {
+                sb.Append(ch);
+                sb.Append(text[i + 1]);
+                column++;
+                i++;
+            }
+            else
+            {
+                sb.Append(ch);
+                column++;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static int AdvanceVisualColumn(string text, int start, int length, int column)
+    {
+        int end = start + length;
+        for (int i = start; i < end; i++)
+        {
+            if (char.IsHighSurrogate(text[i]) && i + 1 < end && char.IsLowSurrogate(text[i + 1]))
+                i++;
+            column++;
+        }
+        return column;
+    }
+
+    private float MeasureLineWidthWithTabs(string lineText, MacTextStyle baseStyle)
+    {
+        if (string.IsNullOrEmpty(lineText))
+            return 0f;
+
+        string expanded = ExpandTabs(lineText);
+        return Math.Max(0f, MacTextMetrics.MeasureSingleLineWidth(expanded, baseStyle));
+    }
+
+    private float MeasurePrefixWithTabs(string line, int charCount, MacTextStyle baseStyle)
     {
         if (string.IsNullOrEmpty(line) || charCount <= 0)
             return 0f;
 
         int safe = Math.Min(charCount, line.Length);
-        return MeasureSegment(canvas, line.Substring(0, safe), baseStyle);
+        string prefix = safe == line.Length ? line : line.Substring(0, safe);
+        string expanded = ExpandTabs(prefix);
+        return Math.Max(0f, MacTextMetrics.MeasureSingleLineWidth(expanded, baseStyle));
+    }
+
+    private float MeasurePrefixWithTabs(IMacCanvas canvas, string line, int charCount, MacTextStyle baseStyle)
+    {
+        if (string.IsNullOrEmpty(line) || charCount <= 0)
+            return 0f;
+
+        int safe = Math.Min(charCount, line.Length);
+        string prefix = safe == line.Length ? line : line.Substring(0, safe);
+        string expanded = ExpandTabs(prefix);
+        return MeasureSegment(canvas, expanded, baseStyle);
+    }
+
+    private int HitTestLineWithTabs(string lineText, float localX, MacTextStyle baseStyle)
+    {
+        if (string.IsNullOrEmpty(lineText) || localX <= 0f)
+            return 0;
+
+        if (lineText.IndexOf('\t') < 0)
+            return MacTextMetrics.HitTestCaretIndex(lineText, localX, baseStyle);
+
+        string expanded = ExpandTabs(lineText);
+        int visIdx = MacTextMetrics.HitTestCaretIndex(expanded, localX, baseStyle);
+        if (visIdx <= 0)
+            return 0;
+        if (visIdx >= expanded.Length)
+            return lineText.Length;
+
+        int col = 0;
+        int visPos = 0;
+        int len = lineText.Length;
+        for (int i = 0; i < len; i++)
+        {
+            char ch = lineText[i];
+            if (ch == '\t')
+            {
+                int spaces = _tabSize - (col % _tabSize);
+                int nextVis = visPos + spaces;
+                if (visIdx <= visPos)
+                    return i;
+                if (visIdx < nextVis)
+                {
+                    float x0 = visPos > 0 ? MacTextMetrics.MeasureSingleLineWidth(expanded.Substring(0, visPos), baseStyle) : 0f;
+                    float x1 = MacTextMetrics.MeasureSingleLineWidth(expanded.Substring(0, nextVis), baseStyle);
+                    return localX < (x0 + x1) * 0.5f ? i : i + 1;
+                }
+
+                visPos = nextVis;
+                col += spaces;
+            }
+            else if (char.IsHighSurrogate(ch) && i + 1 < len && char.IsLowSurrogate(lineText[i + 1]))
+            {
+                int nextVis = visPos + 2;
+                if (visIdx <= visPos)
+                    return i;
+                if (visIdx < nextVis)
+                    return i;
+
+                visPos = nextVis;
+                col++;
+                i++;
+            }
+            else
+            {
+                int nextVis = visPos + 1;
+                if (visIdx <= visPos)
+                    return i;
+                visPos = nextVis;
+                col++;
+            }
+        }
+
+        return len;
+    }
+
+    // -------------------------------------------------------------------------
+    // Built-In Find & Replace Engine & macOS Frosted Overlay Bar
+    // -------------------------------------------------------------------------
+
+    private static string SanitizeFindReplaceQuery(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+
+        string source = value!;
+        if (source.IndexOf('\r') < 0 && source.IndexOf('\n') < 0)
+            return source;
+
+        return source.Replace("\r", string.Empty).Replace("\n", string.Empty);
+    }
+
+    private void ApplyInitialFindQuery(string? initialQuery, bool preserveExistingWhenAlreadyOpen = false)
+    {
+        if (initialQuery != null)
+        {
+            _findQuery = SanitizeFindReplaceQuery(initialQuery);
+            _findQuerySelectAll = false;
+            return;
+        }
+
+        if (preserveExistingWhenAlreadyOpen && _findQuery.Length > 0)
+            return;
+
+        if (!_selection.IsEmpty)
+        {
+            string selected = SelectedText;
+            if (selected.Length > 0 && selected.IndexOf('\n') < 0 && selected.IndexOf('\r') < 0)
+            {
+                _findQuery = selected;
+                _findQuerySelectAll = false;
+            }
+        }
+    }
+
+    private void RebuildFindMatches()
+    {
+        _findMatches.Clear();
+
+        if (_findQuery.Length == 0 || _text.Length == 0 || _findQuery.Length > _text.Length)
+        {
+            _activeFindMatchIndex = -1;
+            return;
+        }
+
+        StringComparison comparison = _findMatchCase
+            ? StringComparison.Ordinal
+            : StringComparison.OrdinalIgnoreCase;
+
+        int idx = 0;
+        int maxStart = _text.Length - _findQuery.Length;
+        while (idx <= maxStart)
+        {
+            int found = _text.IndexOf(_findQuery, idx, comparison);
+            if (found < 0)
+                break;
+
+            if (!_findWholeWord || IsWholeWordMatch(_text, found, _findQuery.Length))
+            {
+                _findMatches.Add(new FindMatchSpan(found, _findQuery.Length));
+                idx = found + _findQuery.Length;
+            }
+            else
+            {
+                idx = found + 1;
+            }
+        }
+
+        _activeFindMatchIndex = _findMatches.Count == 0
+            ? -1
+            : FindFirstMatchIndexAtOrAfter(_selection.Start);
+    }
+
+    private static bool IsWholeWordMatch(string text, int start, int length)
+    {
+        bool leftOk = start <= 0 || !IsFindWordChar(text[start - 1]);
+        int end = start + length;
+        bool rightOk = end >= text.Length || !IsFindWordChar(text[end]);
+        return leftOk && rightOk;
+    }
+
+    private static bool IsFindWordChar(char c) => c == '_' || char.IsLetterOrDigit(c);
+
+    private int FindFirstMatchIndexAtOrAfter(int charIndex)
+    {
+        int count = _findMatches.Count;
+        if (count == 0)
+            return -1;
+
+        int lo = 0;
+        int hi = count - 1;
+        int result = 0;
+
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_findMatches[mid].Start >= charIndex)
+            {
+                result = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        return result;
+    }
+
+    private int FindLastMatchIndexBefore(int charIndex)
+    {
+        int count = _findMatches.Count;
+        if (count == 0)
+            return -1;
+
+        int lo = 0;
+        int hi = count - 1;
+        int result = count - 1;
+
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_findMatches[mid].Start < charIndex)
+            {
+                result = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        return result;
+    }
+
+    private int FindFirstMatchIndexOverlapping(int rangeStart)
+    {
+        int count = _findMatches.Count;
+        int lo = 0;
+        int hi = count;
+
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_findMatches[mid].End <= rangeStart)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+
+        return lo;
+    }
+
+    private void SelectFindMatch(int matchIndex)
+    {
+        if (matchIndex < 0 || matchIndex >= _findMatches.Count)
+            return;
+
+        FindMatchSpan match = _findMatches[matchIndex];
+        _selection = new MacTextSelection(match.Start, match.End);
+        _caretIndex = match.End;
+        _preferredColumn = -1;
+        UpdateCaretLineColumn(raiseEvent: true);
+        EnsureIndexVisible(match.Start);
+        EnsureIndexVisible(match.End);
+        ResetCaretBlink();
+    }
+
+    private void HandleFindBarTextInput(string text)
+    {
+        string sanitized = SanitizeFindReplaceQuery(text);
+        if (sanitized.Length == 0)
+            return;
+
+        if (_findBarFocusField == FindBarFocusField.Find)
+        {
+            if (_findQuerySelectAll)
+            {
+                _findQuery = sanitized;
+                _findQueryCaret = _findQuery.Length;
+                _findQuerySelectAll = false;
+            }
+            else
+            {
+                int pos = MathHelper.Clamp(_findQueryCaret, 0, _findQuery.Length);
+                _findQuery = _findQuery.Insert(pos, sanitized);
+                _findQueryCaret = pos + sanitized.Length;
+            }
+
+            RebuildFindMatches();
+            if (_activeFindMatchIndex >= 0 && _activeFindMatchIndex < _findMatches.Count)
+                SelectFindMatch(_activeFindMatchIndex);
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+        else if (_findBarFocusField == FindBarFocusField.Replace && !_isReadOnly)
+        {
+            if (_replaceQuerySelectAll)
+            {
+                _replaceQuery = sanitized;
+                _replaceQueryCaret = _replaceQuery.Length;
+                _replaceQuerySelectAll = false;
+            }
+            else
+            {
+                int pos = MathHelper.Clamp(_replaceQueryCaret, 0, _replaceQuery.Length);
+                _replaceQuery = _replaceQuery.Insert(pos, sanitized);
+                _replaceQueryCaret = pos + sanitized.Length;
+            }
+
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+    }
+
+    private bool HandleFindBarKeyDown(MacKeyEventArgs e, bool primary, bool shift)
+    {
+        bool isFindField = _findBarFocusField == FindBarFocusField.Find;
+        bool isReplaceField = _findBarFocusField == FindBarFocusField.Replace;
+        if (!isFindField && !isReplaceField)
+            return false;
+
+        // Let Undo/Redo pass through to the editor so Replace/ReplaceAll can be undone immediately
+        if (primary && (e.Key == MacKey.Z || e.Key == MacKey.Y))
+            return false;
+
+        if (primary)
+        {
+            switch (e.Key)
+            {
+                case MacKey.A:
+                    if (isFindField)
+                    {
+                        _findQuerySelectAll = _findQuery.Length > 0;
+                        _findQueryCaret = _findQuery.Length;
+                    }
+                    else
+                    {
+                        _replaceQuerySelectAll = _replaceQuery.Length > 0;
+                        _replaceQueryCaret = _replaceQuery.Length;
+                    }
+                    InvalidateVisual();
+                    e.Handled = true;
+                    return true;
+
+                case MacKey.C:
+                {
+                    string src = isFindField ? _findQuery : _replaceQuery;
+                    if (src.Length > 0)
+                        ResolveClipboard().SetText(src);
+                    e.Handled = true;
+                    return true;
+                }
+
+                case MacKey.X:
+                {
+                    string src = isFindField ? _findQuery : _replaceQuery;
+                    if (src.Length > 0)
+                        ResolveClipboard().SetText(src);
+                    if (isFindField)
+                    {
+                        _findQuery = string.Empty;
+                        _findQueryCaret = 0;
+                        _findQuerySelectAll = false;
+                        RebuildFindMatches();
+                    }
+                    else if (!_isReadOnly)
+                    {
+                        _replaceQuery = string.Empty;
+                        _replaceQueryCaret = 0;
+                        _replaceQuerySelectAll = false;
+                    }
+                    InvalidateVisual();
+                    e.Handled = true;
+                    return true;
+                }
+
+                case MacKey.V:
+                {
+                    string? clip = ResolveClipboard().GetText();
+                    if (!string.IsNullOrEmpty(clip))
+                        HandleFindBarTextInput(clip!);
+                    e.Handled = true;
+                    return true;
+                }
+
+                case MacKey.Enter:
+                    if (isReplaceField && !_isReadOnly)
+                        ReplaceAll();
+                    else
+                        FindNext();
+                    e.Handled = true;
+                    return true;
+            }
+        }
+
+        switch (e.Key)
+        {
+            case MacKey.Enter:
+                if (isFindField)
+                {
+                    if (shift) FindPrevious();
+                    else FindNext();
+                }
+                else if (!_isReadOnly)
+                {
+                    ReplaceCurrent();
+                }
+                e.Handled = true;
+                return true;
+
+            case MacKey.Tab:
+                if (_isReplaceMode && !_isReadOnly)
+                {
+                    _findBarFocusField = isFindField ? FindBarFocusField.Replace : FindBarFocusField.Find;
+                    _findQuerySelectAll = false;
+                    _replaceQuerySelectAll = false;
+                }
+                else
+                {
+                    _findBarFocusField = FindBarFocusField.None;
+                }
+                ResetCaretBlink();
+                InvalidateVisual();
+                e.Handled = true;
+                return true;
+
+            case MacKey.Backspace:
+                EditActiveFindBarQuery(deleteBackward: true);
+                e.Handled = true;
+                return true;
+
+            case MacKey.Delete:
+                EditActiveFindBarQuery(deleteBackward: false);
+                e.Handled = true;
+                return true;
+
+            case MacKey.Left:
+                if (isFindField)
+                {
+                    _findQuerySelectAll = false;
+                    _findQueryCaret = MacGraphemeCluster.GetPreviousClusterStart(_findQuery, MathHelper.Clamp(_findQueryCaret, 0, _findQuery.Length));
+                }
+                else
+                {
+                    _replaceQuerySelectAll = false;
+                    _replaceQueryCaret = MacGraphemeCluster.GetPreviousClusterStart(_replaceQuery, MathHelper.Clamp(_replaceQueryCaret, 0, _replaceQuery.Length));
+                }
+                ResetCaretBlink();
+                InvalidateVisual();
+                e.Handled = true;
+                return true;
+
+            case MacKey.Right:
+                if (isFindField)
+                {
+                    _findQuerySelectAll = false;
+                    _findQueryCaret = MacGraphemeCluster.GetNextClusterEnd(_findQuery, MathHelper.Clamp(_findQueryCaret, 0, _findQuery.Length));
+                }
+                else
+                {
+                    _replaceQuerySelectAll = false;
+                    _replaceQueryCaret = MacGraphemeCluster.GetNextClusterEnd(_replaceQuery, MathHelper.Clamp(_replaceQueryCaret, 0, _replaceQuery.Length));
+                }
+                ResetCaretBlink();
+                InvalidateVisual();
+                e.Handled = true;
+                return true;
+
+            case MacKey.Home:
+                if (isFindField) { _findQueryCaret = 0; _findQuerySelectAll = false; }
+                else { _replaceQueryCaret = 0; _replaceQuerySelectAll = false; }
+                ResetCaretBlink();
+                InvalidateVisual();
+                e.Handled = true;
+                return true;
+
+            case MacKey.End:
+                if (isFindField) { _findQueryCaret = _findQuery.Length; _findQuerySelectAll = false; }
+                else { _replaceQueryCaret = _replaceQuery.Length; _replaceQuerySelectAll = false; }
+                ResetCaretBlink();
+                InvalidateVisual();
+                e.Handled = true;
+                return true;
+        }
+
+        return false;
+    }
+
+    private void EditActiveFindBarQuery(bool deleteBackward)
+    {
+        if (_findBarFocusField == FindBarFocusField.Find)
+        {
+            if (_findQuerySelectAll)
+            {
+                _findQuery = string.Empty;
+                _findQueryCaret = 0;
+                _findQuerySelectAll = false;
+            }
+            else if (deleteBackward)
+            {
+                int pos = MathHelper.Clamp(_findQueryCaret, 0, _findQuery.Length);
+                if (pos > 0)
+                {
+                    int prev = MacGraphemeCluster.GetPreviousClusterStart(_findQuery, pos);
+                    _findQuery = _findQuery.Remove(prev, pos - prev);
+                    _findQueryCaret = prev;
+                }
+            }
+            else
+            {
+                int pos = MathHelper.Clamp(_findQueryCaret, 0, _findQuery.Length);
+                if (pos < _findQuery.Length)
+                {
+                    int next = MacGraphemeCluster.GetNextClusterEnd(_findQuery, pos);
+                    _findQuery = _findQuery.Remove(pos, next - pos);
+                }
+            }
+
+            RebuildFindMatches();
+            if (_activeFindMatchIndex >= 0 && _activeFindMatchIndex < _findMatches.Count)
+                SelectFindMatch(_activeFindMatchIndex);
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+        else if (_findBarFocusField == FindBarFocusField.Replace && !_isReadOnly)
+        {
+            if (_replaceQuerySelectAll)
+            {
+                _replaceQuery = string.Empty;
+                _replaceQueryCaret = 0;
+                _replaceQuerySelectAll = false;
+            }
+            else if (deleteBackward)
+            {
+                int pos = MathHelper.Clamp(_replaceQueryCaret, 0, _replaceQuery.Length);
+                if (pos > 0)
+                {
+                    int prev = MacGraphemeCluster.GetPreviousClusterStart(_replaceQuery, pos);
+                    _replaceQuery = _replaceQuery.Remove(prev, pos - prev);
+                    _replaceQueryCaret = prev;
+                }
+            }
+            else
+            {
+                int pos = MathHelper.Clamp(_replaceQueryCaret, 0, _replaceQuery.Length);
+                if (pos < _replaceQuery.Length)
+                {
+                    int next = MacGraphemeCluster.GetNextClusterEnd(_replaceQuery, pos);
+                    _replaceQuery = _replaceQuery.Remove(pos, next - pos);
+                }
+            }
+
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+    }
+
+    private bool TryComputeFindBarLayout(out FindBarLayout layout)
+    {
+        layout = default;
+        if (Bounds.IsEmpty || Bounds.Width < 140f || Bounds.Height < 42f)
+            return false;
+
+        float rightInset = _scrollBar.CanScroll ? 14f : 8f;
+        float maxW = Math.Max(0f, Bounds.Width - rightInset - 8f);
+        if (maxW < 120f)
+            return false;
+
+        float panelW = Math.Min(344f, maxW);
+        const float padX = 6f;
+        const float padY = 5f;
+        const float rowH = 26f;
+        const float rowGap = 5f;
+        const float btnH = 22f;
+        const float gap = 3f;
+
+        bool showReplaceRow = _isReplaceMode && Bounds.Height >= 76f;
+        float panelH = showReplaceRow ? (padY * 2f + rowH * 2f + rowGap) : (padY * 2f + rowH);
+        MacRect panelRect = new(Bounds.Right - rightInset - panelW, Bounds.Top + 6f, panelW, panelH);
+
+        float row1Y = panelRect.Top + padY;
+        float btn1Y = row1Y + (rowH - btnH) * 0.5f;
+
+        MacRect toggleReplaceRect = new(panelRect.Left + padX, btn1Y, 18f, btnH);
+
+        float rightCursor = panelRect.Right - padX;
+        MacRect closeRect = new(rightCursor - 20f, btn1Y, 20f, btnH);
+        rightCursor = closeRect.Left - gap;
+        MacRect nextRect = new(rightCursor - 20f, btn1Y, 20f, btnH);
+        rightCursor = nextRect.Left - gap;
+        MacRect prevRect = new(rightCursor - 20f, btn1Y, 20f, btnH);
+        rightCursor = prevRect.Left - gap - 1f;
+        MacRect wholeWordRect = new(rightCursor - 24f, btn1Y, 24f, btnH);
+        rightCursor = wholeWordRect.Left - gap;
+        MacRect matchCaseRect = new(rightCursor - 24f, btn1Y, 24f, btnH);
+        rightCursor = matchCaseRect.Left - 5f;
+
+        float findInputX = toggleReplaceRect.Right + 4f;
+        float findInputW = Math.Max(44f, rightCursor - findInputX);
+        MacRect findInputRect = new(findInputX, row1Y, findInputW, rowH);
+
+        MacRect replaceInputRect = MacRect.Empty;
+        MacRect replaceCurrentRect = MacRect.Empty;
+        MacRect replaceAllRect = MacRect.Empty;
+
+        if (showReplaceRow)
+        {
+            float row2Y = row1Y + rowH + rowGap;
+            float btn2Y = row2Y + (rowH - btnH) * 0.5f;
+            float rCursor = panelRect.Right - padX;
+
+            replaceAllRect = new MacRect(rCursor - 42f, btn2Y, 42f, btnH);
+            rCursor = replaceAllRect.Left - gap;
+            replaceCurrentRect = new MacRect(rCursor - 56f, btn2Y, 56f, btnH);
+            rCursor = replaceCurrentRect.Left - 5f;
+
+            float repInputW = Math.Max(44f, rCursor - findInputX);
+            replaceInputRect = new MacRect(findInputX, row2Y, repInputW, rowH);
+        }
+
+        layout = new FindBarLayout(
+            panelRect,
+            toggleReplaceRect,
+            findInputRect,
+            matchCaseRect,
+            wholeWordRect,
+            prevRect,
+            nextRect,
+            closeRect,
+            replaceInputRect,
+            replaceCurrentRect,
+            replaceAllRect);
+        return true;
+    }
+
+    private FindBarButtonKind HitTestFindBarButton(MacPoint point)
+    {
+        if (!TryComputeFindBarLayout(out FindBarLayout layout) || !layout.PanelRect.Contains(point))
+            return FindBarButtonKind.None;
+
+        if (layout.ToggleReplaceRect.Contains(point)) return FindBarButtonKind.ToggleReplace;
+        if (layout.MatchCaseRect.Contains(point)) return FindBarButtonKind.MatchCase;
+        if (layout.WholeWordRect.Contains(point)) return FindBarButtonKind.WholeWord;
+        if (layout.PrevMatchRect.Contains(point)) return FindBarButtonKind.PrevMatch;
+        if (layout.NextMatchRect.Contains(point)) return FindBarButtonKind.NextMatch;
+        if (layout.CloseRect.Contains(point)) return FindBarButtonKind.Close;
+        if (!layout.ReplaceCurrentRect.IsEmpty && layout.ReplaceCurrentRect.Contains(point)) return FindBarButtonKind.ReplaceCurrent;
+        if (!layout.ReplaceAllRect.IsEmpty && layout.ReplaceAllRect.Contains(point)) return FindBarButtonKind.ReplaceAll;
+        return FindBarButtonKind.None;
+    }
+
+    private void HandleFindBarPointerPressed(MacPoint point, FindBarLayout layout)
+    {
+        if (layout.ToggleReplaceRect.Contains(point))
+        {
+            IsReplaceMode = !IsReplaceMode;
+            return;
+        }
+
+        if (layout.FindInputRect.Contains(point))
+        {
+            _findBarFocusField = FindBarFocusField.Find;
+            _findQueryCaret = _findQuery.Length;
+            _findQuerySelectAll = false;
+            ResetCaretBlink();
+            InvalidateVisual();
+            return;
+        }
+
+        if (!layout.ReplaceInputRect.IsEmpty && layout.ReplaceInputRect.Contains(point))
+        {
+            if (!_isReadOnly)
+            {
+                _findBarFocusField = FindBarFocusField.Replace;
+                _replaceQueryCaret = _replaceQuery.Length;
+                _replaceQuerySelectAll = false;
+                ResetCaretBlink();
+                InvalidateVisual();
+            }
+            return;
+        }
+
+        if (layout.MatchCaseRect.Contains(point))
+        {
+            FindMatchCase = !FindMatchCase;
+            return;
+        }
+
+        if (layout.WholeWordRect.Contains(point))
+        {
+            FindWholeWord = !FindWholeWord;
+            return;
+        }
+
+        if (layout.PrevMatchRect.Contains(point))
+        {
+            FindPrevious();
+            return;
+        }
+
+        if (layout.NextMatchRect.Contains(point))
+        {
+            FindNext();
+            return;
+        }
+
+        if (layout.CloseRect.Contains(point))
+        {
+            CloseFindReplace();
+            return;
+        }
+
+        if (!layout.ReplaceCurrentRect.IsEmpty && layout.ReplaceCurrentRect.Contains(point))
+        {
+            ReplaceCurrent();
+            return;
+        }
+
+        if (!layout.ReplaceAllRect.IsEmpty && layout.ReplaceAllRect.Contains(point))
+        {
+            ReplaceAll();
+        }
+    }
+
+    private void DrawFindReplaceOverlayBar(IMacCanvas canvas, MacTheme theme)
+    {
+        if (!TryComputeFindBarLayout(out FindBarLayout layout))
+            return;
+
+        MacCornerRadius panelCorner = new(theme.IsLiquidGlass ? 11f : 8f);
+
+        // macOS frosted glass backdrop + elevation shadow
+        canvas.DrawShadow(layout.PanelRect, panelCorner, theme.PopupShadow, squircle: true);
+        canvas.DrawBackdropBlur(layout.PanelRect, panelCorner, theme.OverlayGlass, squircle: true);
+
+        MacColor panelFill = theme.IsDark
+            ? MacColor.FromRgba(34, 36, 44, theme.IsLiquidGlass ? 0.78 : 0.90)
+            : MacColor.FromRgba(248, 249, 252, theme.IsLiquidGlass ? 0.80 : 0.94);
+        MacColor panelBorder = theme.IsDark
+            ? MacColor.FromRgba(255, 255, 255, 0.16)
+            : MacColor.FromRgba(0, 0, 0, 0.12);
+
+        canvas.DrawRoundRect(
+            layout.PanelRect,
+            panelCorner,
+            new MacSolidBrush(ApplyElementOpacity(panelFill)),
+            stroke: ApplyElementOpacity(panelBorder),
+            strokeWidth: 1f,
+            squircle: true);
+
+        // Expand/collapse Replace disclosure chevron
+        DrawFindBarIconButtonBackground(canvas, layout.ToggleReplaceRect, _hoveredFindButton == FindBarButtonKind.ToggleReplace, isActive: false, theme);
+        MacColor iconColor = ApplyElementOpacity(theme.SecondaryLabelColor);
+        if (_isReplaceMode)
+            DrawChevronDownGlyph(canvas, layout.ToggleReplaceRect.Center, 3.2f, iconColor);
+        else
+            DrawChevronRightGlyph(canvas, layout.ToggleReplaceRect.Center, 3.2f, iconColor);
+
+        // Find input field + live match count badge
+        string countBadge = _findQuery.Length == 0
+            ? string.Empty
+            : _findMatches.Count == 0
+                ? "0/0"
+                : string.Format(CultureInfo.InvariantCulture, "{0}/{1}", _activeFindMatchIndex + 1, _findMatches.Count);
+
+        DrawFindBarInputField(
+            canvas,
+            layout.FindInputRect,
+            _findQuery,
+            MacLocalization.Current.Pick("查找", "Find"),
+            countBadge,
+            noMatchesHighlight: _findQuery.Length > 0 && _findMatches.Count == 0,
+            isFocusedField: IsFocused && _findBarFocusField == FindBarFocusField.Find,
+            isSelectAll: _findQuerySelectAll,
+            caretIndex: _findQueryCaret,
+            isDisabled: false,
+            theme);
+
+        // Match Case (Aa) toggle button
+        DrawFindBarToggleChip(
+            canvas,
+            layout.MatchCaseRect,
+            "Aa",
+            isActive: _findMatchCase,
+            isHovered: _hoveredFindButton == FindBarButtonKind.MatchCase,
+            drawBottomRule: false,
+            theme);
+
+        // Whole Word (ab) toggle button
+        DrawFindBarToggleChip(
+            canvas,
+            layout.WholeWordRect,
+            "ab",
+            isActive: _findWholeWord,
+            isHovered: _hoveredFindButton == FindBarButtonKind.WholeWord,
+            drawBottomRule: true,
+            theme);
+
+        // Previous / Next / Close icon buttons
+        bool hasMatches = _findMatches.Count > 0;
+        MacColor navColor = ApplyElementOpacity(hasMatches ? theme.LabelColor : theme.QuaternaryLabelColor);
+
+        DrawFindBarIconButtonBackground(canvas, layout.PrevMatchRect, _hoveredFindButton == FindBarButtonKind.PrevMatch && hasMatches, isActive: false, theme);
+        DrawChevronUpGlyph(canvas, layout.PrevMatchRect.Center, 3.2f, navColor);
+
+        DrawFindBarIconButtonBackground(canvas, layout.NextMatchRect, _hoveredFindButton == FindBarButtonKind.NextMatch && hasMatches, isActive: false, theme);
+        DrawChevronDownGlyph(canvas, layout.NextMatchRect.Center, 3.2f, navColor);
+
+        DrawFindBarIconButtonBackground(canvas, layout.CloseRect, _hoveredFindButton == FindBarButtonKind.Close, isActive: false, theme);
+        DrawCloseXGlyph(canvas, layout.CloseRect.Center, 3.4f, ApplyElementOpacity(theme.SecondaryLabelColor));
+
+        // Replace row (when expanded)
+        if (!layout.ReplaceInputRect.IsEmpty)
+        {
+            DrawFindBarInputField(
+                canvas,
+                layout.ReplaceInputRect,
+                _replaceQuery,
+                MacLocalization.Current.Pick("替换", "Replace"),
+                badgeText: string.Empty,
+                noMatchesHighlight: false,
+                isFocusedField: IsFocused && !_isReadOnly && _findBarFocusField == FindBarFocusField.Replace,
+                isSelectAll: _replaceQuerySelectAll,
+                caretIndex: _replaceQueryCaret,
+                isDisabled: _isReadOnly,
+                theme);
+
+            bool canReplace = !_isReadOnly && hasMatches;
+            DrawFindBarActionPill(
+                canvas,
+                layout.ReplaceCurrentRect,
+                MacLocalization.Current.Pick("替换", "Replace"),
+                canReplace,
+                _hoveredFindButton == FindBarButtonKind.ReplaceCurrent && canReplace,
+                theme);
+
+            DrawFindBarActionPill(
+                canvas,
+                layout.ReplaceAllRect,
+                MacLocalization.Current.Pick("全部", "All"),
+                canReplace,
+                _hoveredFindButton == FindBarButtonKind.ReplaceAll && canReplace,
+                theme);
+        }
+    }
+
+    private void DrawFindBarInputField(
+        IMacCanvas canvas,
+        MacRect rect,
+        string value,
+        string placeholder,
+        string badgeText,
+        bool noMatchesHighlight,
+        bool isFocusedField,
+        bool isSelectAll,
+        int caretIndex,
+        bool isDisabled,
+        MacTheme theme)
+    {
+        MacCornerRadius corner = new(6f);
+        MacColor bg = theme.IsDark
+            ? MacColor.FromRgba(16, 18, 24, isDisabled ? 0.45 : 0.72)
+            : MacColor.FromRgba(255, 255, 255, isDisabled ? 0.55 : 0.92);
+        MacColor stroke = isFocusedField
+            ? theme.AccentColor.WithOpacity(0.90)
+            : noMatchesHighlight
+                ? MacColor.FromHex("#FF453A").WithOpacity(0.75)
+                : theme.BorderMid;
+
+        canvas.DrawRoundRect(
+            rect,
+            corner,
+            new MacSolidBrush(ApplyElementOpacity(bg)),
+            stroke: ApplyElementOpacity(stroke),
+            strokeWidth: isFocusedField ? 1.25f : 0.85f,
+            squircle: false);
+
+        float badgeWidth = 0f;
+        if (!string.IsNullOrEmpty(badgeText))
+        {
+            MacTextStyle badgeStyle = new(
+                theme.FontFamily,
+                10.5f,
+                MacFontWeight.Medium,
+                Color: ApplyElementOpacity(noMatchesHighlight ? theme.DestructiveColor : theme.SecondaryLabelColor),
+                Alignment: MacTextAlignment.End,
+                VerticalAlignment: MacVerticalAlignment.Center,
+                Trimming: MacTextTrimming.None,
+                WordWrap: false);
+            badgeWidth = Math.Min(rect.Width * 0.42f, Math.Max(26f, canvas.MeasureText(badgeText, badgeStyle).Width + 6f));
+            MacRect badgeRect = new(rect.Right - badgeWidth - 5f, rect.Top, badgeWidth, rect.Height);
+            canvas.DrawText(badgeText, badgeRect, badgeStyle);
+        }
+
+        MacRect textRect = new(rect.Left + 6f, rect.Top, Math.Max(0f, rect.Width - 12f - badgeWidth), rect.Height);
+        if (textRect.Width <= 4f)
+            return;
+
+        MacTextStyle textStyle = new(
+            theme.FontFamily,
+            11.5f,
+            MacFontWeight.Regular,
+            Color: ApplyElementOpacity(
+                value.Length > 0
+                    ? (isDisabled ? theme.TertiaryLabelColor : theme.LabelColor)
+                    : theme.TertiaryLabelColor),
+            Alignment: MacTextAlignment.Start,
+            VerticalAlignment: MacVerticalAlignment.Center,
+            Trimming: MacTextTrimming.CharacterEllipsis,
+            WordWrap: false);
+
+        canvas.Save();
+        try
+        {
+            canvas.ClipRect(textRect);
+
+            if (isFocusedField && isSelectAll && value.Length > 0)
+            {
+                float selW = Math.Min(textRect.Width, MeasureSegment(canvas, value, textStyle));
+                canvas.DrawRoundRect(
+                    new MacRect(textRect.X - 1f, textRect.Y + 4f, Math.Max(4f, selW + 2f), Math.Max(4f, textRect.Height - 8f)),
+                    new MacCornerRadius(2.5f),
+                    new MacSolidBrush(ApplyElementOpacity(theme.AccentSelection)),
+                    squircle: false);
+            }
+
+            string shown = value.Length > 0 ? value : placeholder;
+            canvas.DrawText(shown, textRect, textStyle);
+
+            if (isFocusedField && _caretVisible && !isDisabled)
+            {
+                int safeCaret = MathHelper.Clamp(caretIndex, 0, value.Length);
+                float caretOffset = safeCaret > 0 ? MeasureSegment(canvas, value.Substring(0, safeCaret), textStyle) : 0f;
+                float caretX = MathHelper.Clamp(textRect.X + caretOffset, textRect.Left, textRect.Right - 1f);
+                canvas.DrawLine(
+                    new MacPoint(caretX, textRect.Top + 5f),
+                    new MacPoint(caretX, textRect.Bottom - 5f),
+                    ApplyElementOpacity(theme.AccentColor),
+                    1.4f,
+                    roundCap: true);
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    private void DrawFindBarToggleChip(
+        IMacCanvas canvas,
+        MacRect rect,
+        string label,
+        bool isActive,
+        bool isHovered,
+        bool drawBottomRule,
+        MacTheme theme)
+    {
+        DrawFindBarIconButtonBackground(canvas, rect, isHovered, isActive, theme);
+        MacColor fg = isActive ? theme.AccentForegroundColor : theme.SecondaryLabelColor;
+        MacTextStyle style = new(
+            theme.FontFamily,
+            10.5f,
+            MacFontWeight.SemiBold,
+            Color: ApplyElementOpacity(fg),
+            Alignment: MacTextAlignment.Center,
+            VerticalAlignment: MacVerticalAlignment.Center,
+            Trimming: MacTextTrimming.None,
+            WordWrap: false);
+        canvas.DrawText(label, rect, style);
+
+        if (drawBottomRule)
+        {
+            float y = rect.Bottom - 4.5f;
+            canvas.DrawLine(
+                new MacPoint(rect.Left + 5f, y),
+                new MacPoint(rect.Right - 5f, y),
+                ApplyElementOpacity(fg.WithOpacity(0.85)),
+                1f,
+                roundCap: true);
+        }
+    }
+
+    private void DrawFindBarActionPill(
+        IMacCanvas canvas,
+        MacRect rect,
+        string label,
+        bool enabled,
+        bool isHovered,
+        MacTheme theme)
+    {
+        MacColor fill = isHovered
+            ? theme.ControlHoverBackground
+            : (theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.08) : MacColor.FromRgba(0, 0, 0, 0.055));
+        MacColor stroke = theme.IsDark
+            ? MacColor.FromRgba(255, 255, 255, 0.14)
+            : MacColor.FromRgba(0, 0, 0, 0.12);
+
+        canvas.DrawRoundRect(
+            rect,
+            new MacCornerRadius(5.5f),
+            new MacSolidBrush(ApplyElementOpacity(fill)),
+            stroke: ApplyElementOpacity(stroke),
+            strokeWidth: 0.75f,
+            squircle: false);
+
+        MacTextStyle style = new(
+            theme.FontFamily,
+            11f,
+            MacFontWeight.Medium,
+            Color: ApplyElementOpacity(enabled ? theme.LabelColor : theme.TertiaryLabelColor),
+            Alignment: MacTextAlignment.Center,
+            VerticalAlignment: MacVerticalAlignment.Center,
+            Trimming: MacTextTrimming.CharacterEllipsis,
+            WordWrap: false);
+        canvas.DrawText(label, rect, style);
+    }
+
+    private void DrawFindBarIconButtonBackground(
+        IMacCanvas canvas,
+        MacRect rect,
+        bool isHovered,
+        bool isActive,
+        MacTheme theme)
+    {
+        if (!isHovered && !isActive)
+            return;
+
+        MacColor fill = isActive
+            ? theme.AccentColor
+            : (theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.11) : MacColor.FromRgba(0, 0, 0, 0.075));
+        canvas.DrawRoundRect(
+            rect,
+            new MacCornerRadius(5f),
+            new MacSolidBrush(ApplyElementOpacity(fill)),
+            squircle: false);
+    }
+
+    private static void DrawChevronRightGlyph(IMacCanvas canvas, MacPoint center, float size, MacColor color)
+    {
+        canvas.DrawLine(new MacPoint(center.X - size * 0.45f, center.Y - size), new MacPoint(center.X + size * 0.55f, center.Y), color, 1.35f, roundCap: true);
+        canvas.DrawLine(new MacPoint(center.X + size * 0.55f, center.Y), new MacPoint(center.X - size * 0.45f, center.Y + size), color, 1.35f, roundCap: true);
+    }
+
+    private static void DrawChevronDownGlyph(IMacCanvas canvas, MacPoint center, float size, MacColor color)
+    {
+        canvas.DrawLine(new MacPoint(center.X - size, center.Y - size * 0.45f), new MacPoint(center.X, center.Y + size * 0.55f), color, 1.35f, roundCap: true);
+        canvas.DrawLine(new MacPoint(center.X, center.Y + size * 0.55f), new MacPoint(center.X + size, center.Y - size * 0.45f), color, 1.35f, roundCap: true);
+    }
+
+    private static void DrawChevronUpGlyph(IMacCanvas canvas, MacPoint center, float size, MacColor color)
+    {
+        canvas.DrawLine(new MacPoint(center.X - size, center.Y + size * 0.45f), new MacPoint(center.X, center.Y - size * 0.55f), color, 1.35f, roundCap: true);
+        canvas.DrawLine(new MacPoint(center.X, center.Y - size * 0.55f), new MacPoint(center.X + size, center.Y + size * 0.45f), color, 1.35f, roundCap: true);
+    }
+
+    private static void DrawCloseXGlyph(IMacCanvas canvas, MacPoint center, float size, MacColor color)
+    {
+        canvas.DrawLine(new MacPoint(center.X - size, center.Y - size), new MacPoint(center.X + size, center.Y + size), color, 1.35f, roundCap: true);
+        canvas.DrawLine(new MacPoint(center.X + size, center.Y - size), new MacPoint(center.X - size, center.Y + size), color, 1.35f, roundCap: true);
     }
 
     private static float MeasureSegment(IMacCanvas canvas, string text, MacTextStyle baseStyle)
@@ -3353,5 +5878,48 @@ public class MacCodeEditor : MacElement
         public int End => Start + Length;
     }
 
-    private readonly record struct CodeSnapshot(string Text, int CaretIndex);
+    private readonly record struct VisualLineRecord(int LogicalLineIndex, int Start, int Length, bool IsFirstOfLogical)
+    {
+        public int End => Start + Length;
+    }
+
+    private readonly record struct FindMatchSpan(int Start, int Length)
+    {
+        public int End => Start + Length;
+    }
+
+    private readonly record struct CodeSnapshot(string Text, int CaretIndex, MacTextSelection Selection);
+
+    private enum FindBarFocusField
+    {
+        None = 0,
+        Find = 1,
+        Replace = 2
+    }
+
+    private enum FindBarButtonKind
+    {
+        None = 0,
+        ToggleReplace = 1,
+        MatchCase = 2,
+        WholeWord = 3,
+        PrevMatch = 4,
+        NextMatch = 5,
+        Close = 6,
+        ReplaceCurrent = 7,
+        ReplaceAll = 8
+    }
+
+    private readonly record struct FindBarLayout(
+        MacRect PanelRect,
+        MacRect ToggleReplaceRect,
+        MacRect FindInputRect,
+        MacRect MatchCaseRect,
+        MacRect WholeWordRect,
+        MacRect PrevMatchRect,
+        MacRect NextMatchRect,
+        MacRect CloseRect,
+        MacRect ReplaceInputRect,
+        MacRect ReplaceCurrentRect,
+        MacRect ReplaceAllRect);
 }

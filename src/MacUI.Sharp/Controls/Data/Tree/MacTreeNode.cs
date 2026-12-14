@@ -1,3 +1,6 @@
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace MacUI.Sharp.Controls;
 
 /// <summary>
@@ -32,6 +35,9 @@ public sealed class MacTreeNode
     private bool _isExpanded;
     private MacCheckState _checkState;
     private bool _isEnabled = true;
+    private bool _hasUnrealizedChildren;
+    private volatile bool _isLoadingChildren;
+    private int _loadingChildrenFlag;
 
     internal event Action? TreeChanged;
 
@@ -209,6 +215,161 @@ public sealed class MacTreeNode
     public bool HasChildren => _children.Count > 0;
 
     /// <summary>
+    /// Indicates whether this node has lazily loaded children that have not yet been populated into
+    /// <see cref="Children"/>. When <see langword="true"/>, <see cref="MacTreeView"/> displays an
+    /// expand disclosure chevron even while <see cref="Children"/> is empty.
+    /// </summary>
+    public bool HasUnrealizedChildren
+    {
+        get => _hasUnrealizedChildren;
+        set
+        {
+            if (_hasUnrealizedChildren == value)
+                return;
+            _hasUnrealizedChildren = value;
+            NotifyTreeChanged();
+        }
+    }
+
+    /// <summary>
+    /// Indicates whether <see cref="LoadChildrenAsync"/> is currently executing <see cref="ChildrenLoader"/>.
+    /// </summary>
+    public bool IsLoadingChildren
+    {
+        get => _isLoadingChildren;
+        private set
+        {
+            if (_isLoadingChildren == value)
+                return;
+            _isLoadingChildren = value;
+            NotifyTreeChanged();
+        }
+    }
+
+    /// <summary>
+    /// Optional asynchronous loader delegate invoked by <see cref="LoadChildrenAsync"/> to lazily
+    /// materialize child nodes for this node.
+    /// </summary>
+    public Func<MacTreeNode, CancellationToken, Task<IReadOnlyList<MacTreeNode>>>? ChildrenLoader { get; set; }
+
+    /// <summary>
+    /// Indicates whether this node allows interactive inline renaming in <see cref="MacTreeView"/>.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool CanRename { get; set; } = true;
+
+    /// <summary>
+    /// Indicates whether this node can be dragged to reorder or reparent in <see cref="MacTreeView"/>.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool CanDrag { get; set; } = true;
+
+    /// <summary>
+    /// Indicates whether other nodes can be dropped onto or into this node in <see cref="MacTreeView"/>.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool CanDrop { get; set; } = true;
+
+    /// <summary>
+    /// Asynchronously invokes <see cref="ChildrenLoader"/> to populate <see cref="Children"/>,
+    /// guarding against concurrent duplicate invocations and clearing <see cref="HasUnrealizedChildren"/>
+    /// upon completion.
+    /// </summary>
+    /// <param name="cancellationToken">Optional cancellation token passed to <see cref="ChildrenLoader"/>.</param>
+    /// <returns>
+    /// <see langword="true"/> when <see cref="ChildrenLoader"/> completed and populated this node;
+    /// <see langword="false"/> when <see cref="ChildrenLoader"/> is <see langword="null"/> or a load
+    /// is already in progress.
+    /// </returns>
+    public async Task<bool> LoadChildrenAsync(CancellationToken cancellationToken = default)
+    {
+        Func<MacTreeNode, CancellationToken, Task<IReadOnlyList<MacTreeNode>>>? loader = ChildrenLoader;
+        if (loader == null)
+            return false;
+
+        if (Interlocked.CompareExchange(ref _loadingChildrenFlag, 1, 0) != 0)
+            return false;
+
+        IReadOnlyList<MacTreeNode>? loadedChildren = null;
+        bool loadSucceeded = false;
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            IsLoadingChildren = true;
+
+            Task<IReadOnlyList<MacTreeNode>>? loadTask = loader(this, cancellationToken);
+            if (loadTask != null)
+            {
+                loadedChildren = await loadTask;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            loadSucceeded = true;
+        }
+        finally
+        {
+            try
+            {
+                if (loadSucceeded)
+                {
+                    PopulateLoadedChildren(loadedChildren);
+                    _hasUnrealizedChildren = false;
+                }
+            }
+            finally
+            {
+                bool wasLoading = _isLoadingChildren;
+                _isLoadingChildren = false;
+                Interlocked.Exchange(ref _loadingChildrenFlag, 0);
+                if (wasLoading || loadSucceeded)
+                {
+                    NotifyTreeChanged();
+                }
+            }
+        }
+
+        return loadSucceeded;
+    }
+
+    /// <summary>
+    /// Determines whether this node is identical to <paramref name="potentialAncestor"/> or descends
+    /// from it along the <see cref="Parent"/> chain, guarded safely against ancestor cycles.
+    /// </summary>
+    public bool IsDescendantOf(MacTreeNode potentialAncestor)
+    {
+        if (potentialAncestor == null)
+            return false;
+
+        if (ReferenceEquals(this, potentialAncestor))
+            return true;
+
+        MacTreeNode? slow = Parent;
+        MacTreeNode? fast = Parent?.Parent;
+
+        while (slow != null)
+        {
+            if (ReferenceEquals(slow, potentialAncestor))
+                return true;
+
+            if (ReferenceEquals(fast, potentialAncestor) ||
+                (fast != null && ReferenceEquals(fast.Parent, potentialAncestor)))
+            {
+                return true;
+            }
+
+            if (ReferenceEquals(slow, fast))
+                return false;
+
+            slow = slow.Parent;
+            fast = fast?.Parent?.Parent;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Appends <paramref name="child"/> to this node's children, detaching it from any previous parent,
     /// and returns <paramref name="child"/> for fluent hierarchy construction.
     /// </summary>
@@ -216,17 +377,7 @@ public sealed class MacTreeNode
     {
         if (child == null)
             throw new ArgumentNullException(nameof(child));
-        if (ReferenceEquals(child, this))
-            throw new InvalidOperationException("Cannot add a tree node as a child of itself.");
-
-        // Guard against cycles by verifying child is not an ancestor of this node.
-        MacTreeNode? ancestor = Parent;
-        while (ancestor != null)
-        {
-            if (ReferenceEquals(ancestor, child))
-                throw new InvalidOperationException("Cannot add an ancestor tree node as a descendant.");
-            ancestor = ancestor.Parent;
-        }
+        ValidateChildCanBeAttached(child);
 
         if (child.Parent != null)
         {
@@ -239,6 +390,43 @@ public sealed class MacTreeNode
         _children.Add(child);
         NotifyTreeChanged();
         return child;
+    }
+
+    /// <summary>
+    /// Inserts <paramref name="child"/> into this node's direct children at <paramref name="index"/>,
+    /// detaching it from any previous parent and keeping <see cref="Parent"/> synchronized.
+    /// </summary>
+    public void InsertChild(int index, MacTreeNode child)
+    {
+        if (child == null)
+            throw new ArgumentNullException(nameof(child));
+        if (index < 0 || index > _children.Count)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        ValidateChildCanBeAttached(child);
+
+        if (ReferenceEquals(child.Parent, this))
+        {
+            int currentIndex = _children.IndexOf(child);
+            if (currentIndex >= 0)
+            {
+                int targetIndex = index > currentIndex ? index - 1 : index;
+                if (targetIndex == currentIndex)
+                    return;
+
+                _children.RemoveAt(currentIndex);
+                _children.Insert(targetIndex, child);
+                NotifyTreeChanged();
+                return;
+            }
+        }
+        else if (child.Parent != null)
+        {
+            child.Parent.RemoveChild(child);
+        }
+
+        child.Parent = this;
+        _children.Insert(index, child);
+        NotifyTreeChanged();
     }
 
     /// <summary>
@@ -331,6 +519,60 @@ public sealed class MacTreeNode
     internal void SetCheckStateSilent(MacCheckState state)
     {
         _checkState = state;
+    }
+
+    private void ValidateChildCanBeAttached(MacTreeNode child)
+    {
+        if (ReferenceEquals(child, this))
+            throw new InvalidOperationException("Cannot add a tree node as a child of itself.");
+
+        if (IsDescendantOf(child))
+            throw new InvalidOperationException("Cannot add an ancestor tree node as a descendant.");
+    }
+
+    private void PopulateLoadedChildren(IReadOnlyList<MacTreeNode>? loadedChildren)
+    {
+        if (ReferenceEquals(loadedChildren, _children))
+            return;
+
+        if (loadedChildren != null)
+        {
+            for (int i = 0; i < loadedChildren.Count; i++)
+            {
+                MacTreeNode? candidate = loadedChildren[i];
+                if (candidate == null)
+                    continue;
+                ValidateChildCanBeAttached(candidate);
+            }
+        }
+
+        for (int i = 0; i < _children.Count; i++)
+        {
+            _children[i].Parent = null;
+        }
+
+        _children.Clear();
+
+        if (loadedChildren == null || loadedChildren.Count == 0)
+            return;
+
+        for (int i = 0; i < loadedChildren.Count; i++)
+        {
+            MacTreeNode? child = loadedChildren[i];
+            if (child == null)
+                continue;
+
+            if (ReferenceEquals(child.Parent, this))
+                continue;
+
+            if (child.Parent != null)
+            {
+                child.Parent.RemoveChild(child);
+            }
+
+            child.Parent = this;
+            _children.Add(child);
+        }
     }
 
     private void NotifyTreeChanged()

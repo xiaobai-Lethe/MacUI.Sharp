@@ -1,9 +1,9 @@
-using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Text;
 using MacUI.Sharp.Theme;
 
 namespace MacUI.Sharp.Controls;
@@ -11,25 +11,28 @@ namespace MacUI.Sharp.Controls;
 /// <summary>
 /// Authentic Apple macOS Spotlight-inspired live typeahead autocomplete search box featuring
 /// a leading search glyph, circular clear (<c>×</c>) pill, ranked prefix/substring filtering,
-/// frosted <see cref="MacPopupLayer"/> suggestion menu, and full keyboard selection.
+/// frosted <see cref="MacPopupLayer"/> suggestion menu, full single-line text editing
+/// (selection, grapheme stepping, word navigation, clipboard, undo/redo, inline IME composition),
+/// and complete keyboard suggestion navigation.
 /// </summary>
 public class MacAutoCompleteBox : MacElement
 {
     private readonly List<string> _items = new();
     private readonly List<string> _filteredItems = new();
+    private readonly MacSingleLineEditCore _editCore = new();
+    private readonly IMacClipboard _fallbackClipboard = new InMemoryClipboard();
 
-    private string _text = string.Empty;
     private string _placeholder = "Search...";
     private int _maxSuggestions = 8;
     private int _minimumPrefixLength = 1;
     private bool _isDropDownOpen;
     private int _highlightedIndex = -1;
-    private int _caretIndex;
     private Theme.ControlSize _controlSize = Theme.ControlSize.Regular;
     private float _maxDropDownHeight = 250f;
     private bool _suppressAutoOpen;
 
     private bool _isClearHovered;
+    private float _scrollShift;
     private double _caretTimer;
     private bool _caretVisible = true;
 
@@ -62,7 +65,7 @@ public class MacAutoCompleteBox : MacElement
 
     public string Text
     {
-        get => _text;
+        get => _editCore.Text;
         set => SetTextInternal(value ?? string.Empty, allowAutoOpen: !_suppressAutoOpen);
     }
 
@@ -143,15 +146,113 @@ public class MacAutoCompleteBox : MacElement
 
     public int CaretIndex
     {
-        get => _caretIndex;
+        get => _editCore.CaretIndex;
         set
         {
-            int clamped = MathHelper.Clamp(value, 0, _text.Length);
-            if (_caretIndex == clamped) return;
-            _caretIndex = clamped;
+            int previousCaret = _editCore.CaretIndex;
+            bool hadSelection = _editCore.HasSelection;
+            _editCore.CaretIndex = value;
+            if (_editCore.CaretIndex == previousCaret && hadSelection == _editCore.HasSelection)
+                return;
+
+            EnsureCaretVisible(GetTextContentRect().Width);
             ResetCaretBlink();
             InvalidateVisual();
         }
+    }
+
+    public int SelectionStart => _editCore.SelectionStart;
+
+    public int SelectionLength => _editCore.SelectionLength;
+
+    public bool HasSelection => _editCore.HasSelection;
+
+    public string SelectedText => _editCore.SelectedText;
+
+    public bool IsReadOnly
+    {
+        get => _editCore.IsReadOnly;
+        set
+        {
+            if (_editCore.IsReadOnly == value) return;
+            _editCore.IsReadOnly = value;
+            if (value)
+            {
+                CancelImeCompositionIfActive();
+                CloseDropDown();
+            }
+            InvalidateVisual();
+        }
+    }
+
+    public bool IsImeComposing => _editCore.IsComposingIme;
+
+    public string ImeCompositionText => _editCore.ImePreeditText;
+
+    public void SelectAll()
+    {
+        int prevStart = _editCore.SelectionStart;
+        int prevLength = _editCore.SelectionLength;
+        int prevCaret = _editCore.CaretIndex;
+
+        _editCore.SelectAll();
+        if (_editCore.SelectionStart != prevStart
+            || _editCore.SelectionLength != prevLength
+            || _editCore.CaretIndex != prevCaret)
+        {
+            EnsureCaretVisible(GetTextContentRect().Width);
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+    }
+
+    public void ClearSelection()
+    {
+        if (!_editCore.HasSelection)
+            return;
+
+        _editCore.ClearSelection();
+        EnsureCaretVisible(GetTextContentRect().Width);
+        ResetCaretBlink();
+        InvalidateVisual();
+    }
+
+    public bool Undo()
+    {
+        if (!IsEnabled || _editCore.IsReadOnly)
+            return false;
+
+        string previousText = _editCore.Text;
+        int previousCaret = _editCore.CaretIndex;
+        _editCore.Undo();
+
+        bool textChanged = !string.Equals(previousText, _editCore.Text, StringComparison.Ordinal);
+        if (textChanged || previousCaret != _editCore.CaretIndex)
+        {
+            SyncAfterEditCoreMutation(previousText, allowAutoOpen: textChanged);
+            return textChanged;
+        }
+
+        return false;
+    }
+
+    public bool Redo()
+    {
+        if (!IsEnabled || _editCore.IsReadOnly)
+            return false;
+
+        string previousText = _editCore.Text;
+        int previousCaret = _editCore.CaretIndex;
+        _editCore.Redo();
+
+        bool textChanged = !string.Equals(previousText, _editCore.Text, StringComparison.Ordinal);
+        if (textChanged || previousCaret != _editCore.CaretIndex)
+        {
+            SyncAfterEditCoreMutation(previousText, allowAutoOpen: textChanged);
+            return textChanged;
+        }
+
+        return false;
     }
 
     public MacAutoCompleteBox AddItem(string item)
@@ -260,15 +361,14 @@ public class MacAutoCompleteBox : MacElement
     /// </summary>
     public void SelectSuggestion(int filteredIndex)
     {
-        if (filteredIndex < 0 || filteredIndex >= _filteredItems.Count)
+        if (_editCore.IsReadOnly || filteredIndex < 0 || filteredIndex >= _filteredItems.Count)
             return;
 
         string chosen = _filteredItems[filteredIndex];
         _suppressAutoOpen = true;
         try
         {
-            SetTextInternal(chosen, allowAutoOpen: false);
-            _caretIndex = _text.Length;
+            SetTextInternal(chosen, allowAutoOpen: false, moveCaretToEnd: true);
         }
         finally
         {
@@ -349,32 +449,71 @@ public class MacAutoCompleteBox : MacElement
         };
     }
 
-    private void SetTextInternal(string nextText, bool allowAutoOpen)
+    private void SetTextInternal(string nextText, bool allowAutoOpen, bool moveCaretToEnd = false)
     {
-        bool changed = !string.Equals(_text, nextText, StringComparison.Ordinal);
-        _text = nextText;
-        _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
-        ResetCaretBlink();
+        string previousText = _editCore.Text;
+        bool changed = !string.Equals(previousText, nextText, StringComparison.Ordinal);
 
+        if (changed)
+        {
+            _editCore.SetTextProgrammatic(nextText, true);
+        }
+
+        if (moveCaretToEnd)
+        {
+            _editCore.CaretIndex = _editCore.Text.Length;
+        }
+
+        if (_editCore.Text.Length == 0 && !_editCore.IsComposingIme)
+            _scrollShift = 0f;
+        else
+            EnsureCaretVisible(GetTextContentRect().Width);
+
+        ResetCaretBlink();
         RebuildFilteredItems();
         SyncPopupAfterFilter(autoOpen: allowAutoOpen);
         InvalidateVisual();
 
         if (changed)
-            TextChanged?.Invoke(_text);
+            TextChanged?.Invoke(_editCore.Text);
+    }
+
+    private void SyncAfterEditCoreMutation(string previousText, bool allowAutoOpen)
+    {
+        string current = _editCore.Text;
+        bool textChanged = !string.Equals(previousText, current, StringComparison.Ordinal);
+
+        if (current.Length == 0 && !_editCore.IsComposingIme)
+            _scrollShift = 0f;
+        else
+            EnsureCaretVisible(GetTextContentRect().Width);
+
+        ResetCaretBlink();
+
+        if (textChanged)
+        {
+            RebuildFilteredItems();
+            SyncPopupAfterFilter(autoOpen: allowAutoOpen);
+        }
+
+        InvalidateVisual();
+
+        if (textChanged)
+            TextChanged?.Invoke(current);
     }
 
     private void RebuildFilteredItems()
     {
         _filteredItems.Clear();
 
-        if (_text.Length < _minimumPrefixLength)
+        string query = _editCore.Text;
+        if (query.Length < _minimumPrefixLength)
         {
             _highlightedIndex = -1;
             return;
         }
 
-        if (_text.Length == 0)
+        if (query.Length == 0)
         {
             int count = Math.Min(_maxSuggestions, _items.Count);
             for (int i = 0; i < count; i++)
@@ -387,13 +526,13 @@ public class MacAutoCompleteBox : MacElement
             for (int i = 0; i < _items.Count; i++)
             {
                 string candidate = _items[i];
-                if (MacSelectorChrome.StartsWithIgnoreCase(candidate, _text))
+                if (MacSelectorChrome.StartsWithIgnoreCase(candidate, query))
                 {
                     _filteredItems.Add(candidate);
                     if (_filteredItems.Count >= _maxSuggestions)
                         break;
                 }
-                else if (MacSelectorChrome.ContainsIgnoreCase(candidate, _text))
+                else if (MacSelectorChrome.ContainsIgnoreCase(candidate, query))
                 {
                     containsMatches.Add(candidate);
                 }
@@ -423,7 +562,7 @@ public class MacAutoCompleteBox : MacElement
             SyncPopupPanelState();
             _attachedRoot?.PopupLayer.RepositionAll();
         }
-        else if (autoOpen && _text.Length >= _minimumPrefixLength)
+        else if (autoOpen && _editCore.Text.Length >= _minimumPrefixLength)
         {
             OpenDropDown();
         }
@@ -448,6 +587,8 @@ public class MacAutoCompleteBox : MacElement
         _popupPanel.EnsureHighlightedVisible();
     }
 
+    private bool ShowClearButton => _editCore.Text.Length > 0 && !_editCore.IsReadOnly;
+
     private MacRect GetClearButtonRect()
     {
         float size = 15f;
@@ -461,7 +602,7 @@ public class MacAutoCompleteBox : MacElement
     private MacRect GetTextContentRect()
     {
         float left = Bounds.X + 28f;
-        float right = Bounds.Right - (string.IsNullOrEmpty(_text) ? 9f : 28f);
+        float right = Bounds.Right - (ShowClearButton ? 28f : 9f);
         return new MacRect(left, Bounds.Y, Math.Max(0f, right - left), Bounds.Height);
     }
 
@@ -476,6 +617,60 @@ public class MacAutoCompleteBox : MacElement
         };
     }
 
+    private IMacClipboard ResolveClipboard() =>
+        MacInputHelpers.ResolveClipboard(this, _fallbackClipboard);
+
+    private void CancelImeCompositionIfActive()
+    {
+        if (_editCore.IsComposingIme)
+        {
+            _editCore.HandleImeComposition(new MacImeCompositionEventArgs(string.Empty, 0, isActive: false, isCommitted: false));
+        }
+    }
+
+    private void EnsureCaretVisible(float viewportWidth)
+    {
+        if (viewportWidth <= 0f || float.IsNaN(viewportWidth) || float.IsInfinity(viewportWidth))
+            return;
+
+        string display = _editCore.GetDisplayTextWithPreedit(out _, out _);
+        if (display.Length == 0)
+        {
+            _scrollShift = 0f;
+            return;
+        }
+
+        MacTheme theme = EffectiveTheme;
+        MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
+        float caretOffsetX = _editCore.MeasureCaretOffsetX(style);
+        float totalTextWidth = MacTextMetrics.MeasureSingleLineWidth(display, style);
+        EnsureCaretVisibleCore(viewportWidth, caretOffsetX, totalTextWidth);
+    }
+
+    private void EnsureCaretVisibleCore(float viewportWidth, float caretOffsetX, float totalTextWidth)
+    {
+        if (viewportWidth <= 0f || float.IsNaN(viewportWidth) || float.IsInfinity(viewportWidth))
+            return;
+
+        float usableWidth = Math.Max(0f, viewportWidth - 4f);
+        float maxScroll = Math.Max(0f, totalTextWidth - usableWidth);
+
+        float shift = float.IsNaN(_scrollShift) || float.IsInfinity(_scrollShift)
+            ? 0f
+            : MathHelper.Clamp(_scrollShift, 0f, maxScroll);
+
+        if (caretOffsetX < shift)
+        {
+            shift = caretOffsetX;
+        }
+        else if (caretOffsetX > shift + usableWidth)
+        {
+            shift = caretOffsetX - usableWidth;
+        }
+
+        _scrollShift = MathHelper.Clamp(shift, 0f, maxScroll);
+    }
+
     private void ResetCaretBlink()
     {
         _caretTimer = 0d;
@@ -484,7 +679,10 @@ public class MacAutoCompleteBox : MacElement
 
     public override void OnPointerMoved(MacPointerEventArgs e)
     {
-        bool overClear = !string.IsNullOrEmpty(_text) && GetClearButtonRect().Inflate(3f, 3f).Contains(e.Position);
+        if (e == null)
+            return;
+
+        bool overClear = ShowClearButton && GetClearButtonRect().Inflate(3f, 3f).Contains(e.Position);
         Cursor = overClear ? MacCursorType.Hand : MacCursorType.IBeam;
         if (_isClearHovered != overClear)
         {
@@ -505,27 +703,45 @@ public class MacAutoCompleteBox : MacElement
 
     public override void OnPointerPressed(MacPointerEventArgs e)
     {
-        if (e.Button != MacPointerButton.Left || !IsEnabled)
+        if (e == null || e.Button != MacPointerButton.Left || !IsEnabled)
             return;
 
-        if (!string.IsNullOrEmpty(_text) && GetClearButtonRect().Inflate(3f, 3f).Contains(e.Position))
+        if (ShowClearButton && GetClearButtonRect().Inflate(3f, 3f).Contains(e.Position))
         {
             _isClearHovered = false;
             Cursor = MacCursorType.IBeam;
-            _caretIndex = 0;
-            SetTextInternal(string.Empty, allowAutoOpen: false);
+            CancelImeCompositionIfActive();
+            SetTextInternal(string.Empty, allowAutoOpen: false, moveCaretToEnd: false);
+            _editCore.CaretIndex = 0;
             CloseDropDown();
             e.Handled = true;
             return;
         }
 
+        CancelImeCompositionIfActive();
+
         MacRect textRect = GetTextContentRect();
         MacTextStyle style = BuildTextStyle(EffectiveTheme, EffectiveTheme.LabelColor);
-        CaretIndex = MacTextMetrics.HitTestCaretIndex(_text, e.Position.X - textRect.X, style);
+        if (e.ClickCount >= 3)
+        {
+            _editCore.SelectAll();
+        }
+        else
+        {
+            float localX = Math.Max(0f, e.Position.X - textRect.X + _scrollShift);
+            _editCore.SetCaretFromPoint(localX, style);
+        }
+
+        EnsureCaretVisible(textRect.Width);
         ResetCaretBlink();
 
-        if (_text.Length >= _minimumPrefixLength && _filteredItems.Count > 0 && !_isDropDownOpen)
+        if (!_editCore.IsReadOnly
+            && _editCore.Text.Length >= _minimumPrefixLength
+            && _filteredItems.Count > 0
+            && !_isDropDownOpen)
+        {
             OpenDropDown();
+        }
 
         e.Handled = true;
         InvalidateVisual();
@@ -533,33 +749,60 @@ public class MacAutoCompleteBox : MacElement
 
     public override void OnTextInput(MacTextInputEventArgs e)
     {
-        if (!IsEnabled || string.IsNullOrEmpty(e.Text))
+        if (e == null || !IsEnabled || _editCore.IsReadOnly || string.IsNullOrEmpty(e.Text))
             return;
 
-        var sb = new StringBuilder(e.Text.Length);
-        for (int i = 0; i < e.Text.Length; i++)
+        string previousText = _editCore.Text;
+        _editCore.HandleTextInput(e);
+
+        if (!string.Equals(previousText, _editCore.Text, StringComparison.Ordinal))
         {
-            char c = e.Text[i];
-            if (!char.IsControl(c))
-                sb.Append(c);
+            e.Handled = true;
+            SyncAfterEditCoreMutation(previousText, allowAutoOpen: true);
         }
+        else if (e.Handled)
+        {
+            EnsureCaretVisible(GetTextContentRect().Width);
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+    }
 
-        if (sb.Length == 0)
+    public override void OnImeComposition(MacImeCompositionEventArgs e)
+    {
+        if (e == null || !IsEnabled || _editCore.IsReadOnly)
             return;
 
-        string insert = sb.ToString();
-        int pos = MathHelper.Clamp(_caretIndex, 0, _text.Length);
-        string next = _text.Insert(pos, insert);
-        _caretIndex = pos + insert.Length;
+        string previousText = _editCore.Text;
+        _editCore.HandleImeComposition(e);
         e.Handled = true;
 
-        SetTextInternal(next, allowAutoOpen: true);
+        bool textChanged = !string.Equals(previousText, _editCore.Text, StringComparison.Ordinal);
+        if (textChanged)
+        {
+            SyncAfterEditCoreMutation(previousText, allowAutoOpen: true);
+        }
+        else
+        {
+            EnsureCaretVisible(GetTextContentRect().Width);
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
     {
-        if (!IsEnabled)
+        if (e == null || !IsEnabled)
             return;
+
+        if (_editCore.IsComposingIme)
+        {
+            string prevImeText = _editCore.Text;
+            _editCore.HandleKeyDown(e, ResolveClipboard());
+            e.Handled = true;
+            SyncAfterEditCoreMutation(prevImeText, allowAutoOpen: false);
+            return;
+        }
 
         switch (e.Key)
         {
@@ -585,7 +828,7 @@ public class MacAutoCompleteBox : MacElement
                     InvalidateVisual();
                 }
                 e.Handled = true;
-                break;
+                return;
 
             case MacKey.Up:
                 if (_isDropDownOpen && _filteredItems.Count > 0)
@@ -598,7 +841,7 @@ public class MacAutoCompleteBox : MacElement
                     InvalidateVisual();
                 }
                 e.Handled = true;
-                break;
+                return;
 
             case MacKey.Enter:
                 if (_isDropDownOpen && _filteredItems.Count > 0)
@@ -609,7 +852,7 @@ public class MacAutoCompleteBox : MacElement
                     SelectSuggestion(targetIndex);
                 }
                 e.Handled = true;
-                break;
+                return;
 
             case MacKey.Escape:
                 if (_isDropDownOpen)
@@ -621,56 +864,28 @@ public class MacAutoCompleteBox : MacElement
                     MacInputHelpers.ClearFocusOnce(this);
                 }
                 e.Handled = true;
-                break;
+                return;
+        }
 
-            case MacKey.Backspace:
-                if (_caretIndex > 0 && _text.Length > 0)
-                {
-                    int removeAt = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
-                    int removeLen = _caretIndex - removeAt;
-                    if (removeLen > 0)
-                    {
-                        string next = _text.Remove(removeAt, removeLen);
-                        _caretIndex = removeAt;
-                        SetTextInternal(next, allowAutoOpen: true);
-                    }
-                }
-                e.Handled = true;
-                break;
+        string previousText = _editCore.Text;
+        int previousCaret = _editCore.CaretIndex;
+        int previousSelectionStart = _editCore.SelectionStart;
+        int previousSelectionLength = _editCore.SelectionLength;
+        bool wasComposing = _editCore.IsComposingIme;
 
-            case MacKey.Delete:
-                if (_caretIndex < _text.Length)
-                {
-                    int nextIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
-                    int removeLen = nextIndex - _caretIndex;
-                    if (removeLen > 0)
-                    {
-                        string next = _text.Remove(_caretIndex, removeLen);
-                        SetTextInternal(next, allowAutoOpen: true);
-                    }
-                }
-                e.Handled = true;
-                break;
+        _editCore.HandleKeyDown(e, ResolveClipboard());
 
-            case MacKey.Left:
-                CaretIndex = MacInputHelpers.StepPreviousCodePoint(_text, _caretIndex);
-                e.Handled = true;
-                break;
+        bool textChanged = !string.Equals(previousText, _editCore.Text, StringComparison.Ordinal);
+        bool stateChanged = textChanged
+            || previousCaret != _editCore.CaretIndex
+            || previousSelectionStart != _editCore.SelectionStart
+            || previousSelectionLength != _editCore.SelectionLength
+            || wasComposing != _editCore.IsComposingIme;
 
-            case MacKey.Right:
-                CaretIndex = MacInputHelpers.StepNextCodePoint(_text, _caretIndex);
-                e.Handled = true;
-                break;
-
-            case MacKey.Home:
-                CaretIndex = 0;
-                e.Handled = true;
-                break;
-
-            case MacKey.End:
-                CaretIndex = _text.Length;
-                e.Handled = true;
-                break;
+        if (stateChanged || e.Handled)
+        {
+            e.Handled = true;
+            SyncAfterEditCoreMutation(previousText, allowAutoOpen: textChanged);
         }
     }
 
@@ -678,29 +893,32 @@ public class MacAutoCompleteBox : MacElement
     {
         if (isFocused)
         {
-            _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
+            EnsureCaretVisible(GetTextContentRect().Width);
             ResetCaretBlink();
-            if (_minimumPrefixLength == 0 && _filteredItems.Count > 0 && !_isDropDownOpen)
+            if (!_editCore.IsReadOnly && _minimumPrefixLength == 0 && _filteredItems.Count > 0 && !_isDropDownOpen)
                 OpenDropDown();
         }
         else
         {
             _caretVisible = false;
+            CancelImeCompositionIfActive();
         }
 
         InvalidateVisual();
     }
 
+    public override bool SupportsInlineImeComposition => true;
+
     public override bool IsAcceptingTextInput => IsEnabled;
 
-    public override bool HasActiveAnimation => (IsFocused && IsEnabled) || base.HasActiveAnimation;
+    public override bool HasActiveAnimation => (IsFocused && IsEnabled && !_editCore.IsReadOnly) || base.HasActiveAnimation;
 
     public override double? GetNextAnimationWakeDelaySeconds() =>
-        (IsFocused && IsEnabled) ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
+        (IsFocused && IsEnabled && !_editCore.IsReadOnly) ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
 
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!IsFocused || !IsEnabled || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
+        if (!IsFocused || !IsEnabled || _editCore.IsReadOnly || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
         bool prevVisible = _caretVisible;
@@ -717,7 +935,7 @@ public class MacAutoCompleteBox : MacElement
 
     public override MacRect? GetImeCaretRect()
     {
-        if (!IsFocused || !IsEnabled || Bounds.IsEmpty)
+        if (!IsFocused || !IsEnabled || _editCore.IsReadOnly || Bounds.IsEmpty)
             return null;
 
         MacRect textRect = GetTextContentRect();
@@ -726,15 +944,16 @@ public class MacAutoCompleteBox : MacElement
 
         MacTheme theme = EffectiveTheme;
         MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
-        int clampedCaret = MathHelper.Clamp(_caretIndex, 0, _text.Length);
-        float caretOffsetX = _text.Length > 0
-            ? MacTextMetrics.MeasurePrefixWidth(_text, clampedCaret, style)
+        string display = _editCore.GetDisplayTextWithPreedit(out _, out _);
+        float caretOffsetX = display.Length > 0
+            ? _editCore.MeasureCaretOffsetX(style)
             : 0.5f;
-        float scrollShift = caretOffsetX > textRect.Width - 4f
-            ? caretOffsetX - (textRect.Width - 4f)
+        float totalTextWidth = display.Length > 0
+            ? MacTextMetrics.MeasureSingleLineWidth(display, style)
             : 0f;
+        EnsureCaretVisibleCore(textRect.Width, caretOffsetX, totalTextWidth);
 
-        float caretX = MathHelper.Clamp(textRect.X + caretOffsetX - scrollShift, textRect.Left, textRect.Right);
+        float caretX = MathHelper.Clamp(textRect.X + caretOffsetX - _scrollShift, textRect.Left, textRect.Right);
         float caretH = Math.Min(Math.Max(1f, textRect.Height - 8f), style.FontSize * 1.25f);
         float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
         return new MacRect(caretX, caretY, 1.5f, Math.Max(1f, caretH));
@@ -750,6 +969,7 @@ public class MacAutoCompleteBox : MacElement
     protected override void ArrangeOverride(MacRect bounds)
     {
         base.ArrangeOverride(bounds);
+        EnsureCaretVisible(GetTextContentRect().Width);
         if (_isDropDownOpen)
         {
             if (_popupEntry == null)
@@ -801,64 +1021,120 @@ public class MacAutoCompleteBox : MacElement
             ApplyElementOpacity(IsFocused || _isDropDownOpen ? theme.AccentColor : theme.SecondaryLabelColor),
             1.6f);
 
-        // Text / Placeholder + Caret
+        // Selection highlight, text / IME pre-edit / placeholder, and blinking caret
         MacRect textRect = GetTextContentRect();
         if (!textRect.IsEmpty)
         {
             canvas.Save();
-            canvas.ClipRect(textRect.Inflate(1f, 0f));
-
-            if (_text.Length > 0)
+            try
             {
-                MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
-                float caretOffsetX = MacTextMetrics.MeasurePrefixWidth(_text, _caretIndex, style);
-                float scrollShift = caretOffsetX > textRect.Width - 4f
-                    ? caretOffsetX - (textRect.Width - 4f)
-                    : 0f;
+                canvas.ClipRect(textRect.Inflate(1f, 0f));
 
-                MacRect shiftedRect = new(textRect.X - scrollShift, textRect.Y, textRect.Width + scrollShift + 8f, textRect.Height);
-                canvas.DrawText(_text, shiftedRect, style);
+                string display = _editCore.GetDisplayTextWithPreedit(out int preeditStart, out int preeditLength);
+                bool hasPreedit = _editCore.IsComposingIme && preeditLength > 0 && display.Length > 0;
 
-                if (IsFocused && _caretVisible && IsEnabled)
+                if (display.Length > 0)
                 {
-                    float caretX = textRect.X + caretOffsetX - scrollShift;
-                    float caretH = Math.Min(textRect.Height - 8f, style.FontSize * 1.25f);
-                    float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
-                    canvas.DrawLine(
-                        new MacPoint(caretX, caretY),
-                        new MacPoint(caretX, caretY + caretH),
-                        ApplyElementOpacity(theme.AccentColor),
-                        1.5f,
-                        roundCap: true);
+                    MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
+                    float caretOffsetX = _editCore.MeasureCaretOffsetX(style);
+                    float totalTextWidth = MacInputHelpers.MeasureLineWidth(canvas, display, style);
+                    EnsureCaretVisibleCore(textRect.Width, caretOffsetX, totalTextWidth);
+                    float scrollShift = _scrollShift;
+
+                    // Translucent macOS selection highlight behind selected characters (hidden while replacing with IME pre-edit)
+                    if (!hasPreedit && _editCore.HasSelection)
+                    {
+                        int selStart = MathHelper.Clamp(_editCore.SelectionStart, 0, display.Length);
+                        int selEnd = MathHelper.Clamp(selStart + Math.Max(0, _editCore.SelectionLength), selStart, display.Length);
+                        if (selEnd > selStart)
+                        {
+                            float selStartX = MacInputHelpers.MeasurePrefixWidth(canvas, display, selStart, style);
+                            float selEndX = MacInputHelpers.MeasurePrefixWidth(canvas, display, selEnd, style);
+                            float selLeftX = Math.Min(selStartX, selEndX);
+                            float selRightX = Math.Max(selStartX, selEndX);
+                            float selW = Math.Max(2f, selRightX - selLeftX);
+                            float selH = Math.Min(Math.Max(1f, textRect.Height - 6f), style.FontSize * 1.32f);
+                            float selY = textRect.Y + (textRect.Height - selH) * 0.5f;
+
+                            MacRect selRect = new(
+                                textRect.X + selLeftX - scrollShift,
+                                selY,
+                                selW,
+                                selH);
+
+                            MacColor selFill = MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused);
+                            canvas.DrawRoundRect(
+                                selRect,
+                                new MacCornerRadius(3f),
+                                new MacSolidBrush(ApplyElementOpacity(selFill)),
+                                squircle: false);
+                        }
+                    }
+
+                    MacRect shiftedRect = new(
+                        textRect.X - scrollShift,
+                        textRect.Y,
+                        Math.Max(textRect.Width + scrollShift, totalTextWidth) + 8f,
+                        textRect.Height);
+                    canvas.DrawText(display, shiftedRect, style);
+
+                    // Crisp inline IME pre-edit composition underline (with clause-aware emphasis when provided)
+                    if (hasPreedit)
+                    {
+                        int compStart = MathHelper.Clamp(preeditStart, 0, display.Length);
+                        int compEnd = MathHelper.Clamp(compStart + preeditLength, compStart, display.Length);
+                        if (compEnd > compStart)
+                        {
+                            float textBandH = Math.Min(Math.Max(1f, textRect.Height - 6f), style.FontSize * 1.2f);
+                            float underlineY = textRect.Y + (textRect.Height + textBandH) * 0.5f;
+                            DrawImePreeditUnderline(canvas, display, compStart, compEnd, style, textRect, scrollShift, underlineY, theme);
+                        }
+                    }
+
+                    if (IsFocused && _caretVisible && IsEnabled && !_editCore.IsReadOnly && (!_editCore.HasSelection || hasPreedit))
+                    {
+                        float caretX = textRect.X + caretOffsetX - scrollShift;
+                        float caretH = Math.Min(Math.Max(1f, textRect.Height - 8f), style.FontSize * 1.25f);
+                        float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
+                        canvas.DrawLine(
+                            new MacPoint(caretX, caretY),
+                            new MacPoint(caretX, caretY + caretH),
+                            ApplyElementOpacity(theme.AccentColor),
+                            1.5f,
+                            roundCap: true);
+                    }
+                }
+                else
+                {
+                    _scrollShift = 0f;
+                    if (!string.IsNullOrEmpty(_placeholder))
+                    {
+                        MacTextStyle phStyle = BuildTextStyle(theme, theme.TertiaryLabelColor);
+                        canvas.DrawText(_placeholder, textRect, phStyle);
+                    }
+
+                    if (IsFocused && _caretVisible && IsEnabled && !_editCore.IsReadOnly)
+                    {
+                        float fontSize = ControlSizeMetrics.GetFontSize(_controlSize);
+                        float caretH = Math.Min(Math.Max(1f, textRect.Height - 8f), fontSize * 1.25f);
+                        float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
+                        canvas.DrawLine(
+                            new MacPoint(textRect.X + 0.5f, caretY),
+                            new MacPoint(textRect.X + 0.5f, caretY + caretH),
+                            ApplyElementOpacity(theme.AccentColor),
+                            1.5f,
+                            roundCap: true);
+                    }
                 }
             }
-            else
+            finally
             {
-                if (!string.IsNullOrEmpty(_placeholder))
-                {
-                    MacTextStyle phStyle = BuildTextStyle(theme, theme.TertiaryLabelColor);
-                    canvas.DrawText(_placeholder, textRect, phStyle);
-                }
-
-                if (IsFocused && _caretVisible && IsEnabled)
-                {
-                    float fontSize = ControlSizeMetrics.GetFontSize(_controlSize);
-                    float caretH = Math.Min(textRect.Height - 8f, fontSize * 1.25f);
-                    float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
-                    canvas.DrawLine(
-                        new MacPoint(textRect.X + 0.5f, caretY),
-                        new MacPoint(textRect.X + 0.5f, caretY + caretH),
-                        ApplyElementOpacity(theme.AccentColor),
-                        1.5f,
-                        roundCap: true);
-                }
+                canvas.Restore();
             }
-
-            canvas.Restore();
         }
 
         // Trailing circular clear (×) pill button
-        if (!string.IsNullOrEmpty(_text))
+        if (ShowClearButton)
         {
             MacSelectorChrome.DrawClearPill(
                 canvas,
@@ -867,5 +1143,73 @@ public class MacAutoCompleteBox : MacElement
                 _isClearHovered,
                 ApplyElementOpacity);
         }
+    }
+
+    private void DrawImePreeditUnderline(
+        IMacCanvas canvas,
+        string display,
+        int compStart,
+        int compEnd,
+        MacTextStyle style,
+        MacRect textRect,
+        float scrollShift,
+        float underlineY,
+        MacTheme theme)
+    {
+        IReadOnlyList<MacImeClauseSpan>? clauses = _editCore.ImeClauses;
+        if (clauses != null && clauses.Count > 0)
+        {
+            bool drewAny = false;
+            for (int i = 0; i < clauses.Count; i++)
+            {
+                MacImeClauseSpan clause = clauses[i];
+                if (clause.Length <= 0)
+                    continue;
+
+                int cStart = MathHelper.Clamp(compStart + Math.Max(0, clause.StartIndex), compStart, compEnd);
+                int cEnd = MathHelper.Clamp(cStart + clause.Length, cStart, compEnd);
+                if (cEnd <= cStart)
+                    continue;
+
+                float cStartX = MacInputHelpers.MeasurePrefixWidth(canvas, display, cStart, style);
+                float cEndX = MacInputHelpers.MeasurePrefixWidth(canvas, display, cEnd, style);
+                float cLeftX = Math.Min(cStartX, cEndX);
+                float cRightX = Math.Max(cLeftX + 2f, Math.Max(cStartX, cEndX));
+
+                bool isTarget = clause.Attribute == MacImeClauseAttribute.TargetConverted
+                    || clause.Attribute == MacImeClauseAttribute.TargetNotConverted;
+
+                MacColor clauseColor = clause.Attribute == MacImeClauseAttribute.InputError
+                    ? MacInputHelpers.ResolveValidationErrorColor(theme)
+                    : isTarget
+                        ? theme.AccentColor
+                        : theme.AccentColor.WithOpacity(theme.IsDark ? 0.65 : 0.55);
+
+                float strokeWidth = isTarget ? 2.0f : 1.25f;
+                canvas.DrawLine(
+                    new MacPoint(textRect.X + cLeftX - scrollShift, underlineY),
+                    new MacPoint(textRect.X + cRightX - scrollShift, underlineY),
+                    ApplyElementOpacity(clauseColor),
+                    strokeWidth,
+                    roundCap: true);
+                drewAny = true;
+            }
+
+            if (drewAny)
+                return;
+        }
+
+        float compStartX = MacInputHelpers.MeasurePrefixWidth(canvas, display, compStart, style);
+        float compEndX = MacInputHelpers.MeasurePrefixWidth(canvas, display, compEnd, style);
+        float compLeftX = Math.Min(compStartX, compEndX);
+        float compRightX = Math.Max(compLeftX + 2f, Math.Max(compStartX, compEndX));
+        MacColor underlineColor = theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
+
+        canvas.DrawLine(
+            new MacPoint(textRect.X + compLeftX - scrollShift, underlineY),
+            new MacPoint(textRect.X + compRightX - scrollShift, underlineY),
+            ApplyElementOpacity(underlineColor),
+            1.5f,
+            roundCap: true);
     }
 }

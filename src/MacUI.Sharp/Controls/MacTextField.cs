@@ -11,18 +11,42 @@ namespace MacUI.Sharp.Controls;
 
 /// <summary>
 /// Authentic Apple macOS single-line recessed text field featuring Squircle corners,
-/// 3px translucent focus ring halo, placeholder text, blinking caret, password masking,
-/// text selection with translucent accent highlight, undo/redo history, cross-platform
-/// clipboard operations, validation error feedback, and complete keyboard editing.
+/// 3px translucent focus ring halo, placeholder text, blinking caret, password masking
+/// with optional reveal toggle, optional built-in clear (<c>×</c>) pill button,
+/// rich CJK IME clause underline rendering, text selection with translucent accent highlight,
+/// undo/redo history, cross-platform clipboard operations, validation error feedback,
+/// and complete keyboard editing.
 /// </summary>
 public class MacTextField : MacElement, IMacValidatable
 {
+    private enum TrailingAccessoryKind
+    {
+        None = 0,
+        PasswordReveal = 1,
+        Clear = 2
+    }
+
+    private readonly struct TrailingAccessoryLayout
+    {
+        public readonly MacRect PasswordButtonRect;
+        public readonly MacRect ClearButtonRect;
+
+        public TrailingAccessoryLayout(MacRect passwordButtonRect, MacRect clearButtonRect)
+        {
+            PasswordButtonRect = passwordButtonRect;
+            ClearButtonRect = clearButtonRect;
+        }
+    }
+
     private readonly MacUndoRedoStack<string> _undoStack = new(100);
     private readonly IMacClipboard _fallbackClipboard = new InMemoryClipboard();
 
     private string _text = string.Empty;
     private string _placeholder = string.Empty;
     private bool _isPassword;
+    private bool _showPasswordRevealButton = true;
+    private bool _isPasswordRevealed;
+    private bool _showClearButton;
     private bool _isReadOnly;
     private int _maxLength;
     private int _caretIndex;
@@ -32,15 +56,19 @@ public class MacTextField : MacElement, IMacValidatable
     private MacValidationResult? _validation;
 
     private bool _isSelectingWithPointer;
+    private TrailingAccessoryKind _hoveredAccessory;
     private float _scrollShift;
     private double _caretTimer;
     private bool _caretVisible = true;
     private string _imeCompositionText = string.Empty;
     private int _imeCursorIndex;
+    private IReadOnlyList<MacImeClauseSpan> _imeClauses = Array.Empty<MacImeClauseSpan>();
 
     public event Action<string>? TextChanged;
     public event Action<string>? Submitted;
     public event Action<MacValidationResult>? ValidationStateChanged;
+    public event Action? Cleared;
+    public event Action<bool>? PasswordRevealedChanged;
 
     public MacTextField(string placeholder = "")
     {
@@ -67,9 +95,14 @@ public class MacTextField : MacElement, IMacValidatable
             _caretIndex = MathHelper.Clamp(_caretIndex, 0, _text.Length);
             _selection = MacTextSelection.CaretAt(_caretIndex);
             if (_text.Length == 0)
+            {
                 _scrollShift = 0f;
+                ResetHoveredAccessoryIfHidden();
+            }
             else
+            {
                 EnsureCaretVisible(GetTextContentRect().Width);
+            }
             ResetCaretBlink();
             InvalidateVisual();
             TextChanged?.Invoke(_text);
@@ -95,9 +128,90 @@ public class MacTextField : MacElement, IMacValidatable
         {
             if (_isPassword == value) return;
             _isPassword = value;
+            bool revealedReset = false;
+            if (!_isPassword && _isPasswordRevealed)
+            {
+                _isPasswordRevealed = false;
+                revealedReset = true;
+            }
+            ResetHoveredAccessoryIfHidden();
+            EnsureCaretVisible(GetTextContentRect().Width);
+            InvalidateVisual();
+            if (revealedReset)
+                PasswordRevealedChanged?.Invoke(false);
+        }
+    }
+
+    /// <summary>
+    /// Shows a trailing eye / eye-off vector toggle button when <see cref="IsPassword"/> is <see langword="true"/>
+    /// and <see cref="IsReadOnly"/> is <see langword="false"/>. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool ShowPasswordRevealButton
+    {
+        get => _showPasswordRevealButton;
+        set
+        {
+            if (_showPasswordRevealButton == value) return;
+            _showPasswordRevealButton = value;
+            ResetHoveredAccessoryIfHidden();
+            EnsureCaretVisible(GetTextContentRect().Width);
             InvalidateVisual();
         }
     }
+
+    /// <summary>
+    /// Gets or sets whether masked password characters are currently revealed in plaintext.
+    /// Automatically resets to <see langword="false"/> when <see cref="IsPassword"/> becomes
+    /// <see langword="false"/> or when focus is lost while <see cref="HidePasswordOnBlur"/> is enabled.
+    /// </summary>
+    public bool IsPasswordRevealed
+    {
+        get => _isPasswordRevealed;
+        set
+        {
+            if (_isPasswordRevealed == value) return;
+            _isPasswordRevealed = value;
+            EnsureCaretVisible(GetTextContentRect().Width);
+            InvalidateVisual();
+            PasswordRevealedChanged?.Invoke(_isPasswordRevealed);
+        }
+    }
+
+    /// <summary>
+    /// When <see langword="true"/> (default), automatically resets <see cref="IsPasswordRevealed"/>
+    /// back to <see langword="false"/> whenever this text field loses focus.
+    /// </summary>
+    public bool HidePasswordOnBlur { get; set; } = true;
+
+    /// <summary>
+    /// Opt-in built-in trailing macOS circular clear (<c>×</c>) button shown whenever
+    /// <see cref="Text"/> is non-empty, the control is enabled, and <see cref="IsReadOnly"/> is <see langword="false"/>.
+    /// Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool ShowClearButton
+    {
+        get => _showClearButton;
+        set
+        {
+            if (_showClearButton == value) return;
+            _showClearButton = value;
+            ResetHoveredAccessoryIfHidden();
+            EnsureCaretVisible(GetTextContentRect().Width);
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Bounds of the trailing password reveal toggle button in element coordinates,
+    /// or <see cref="MacRect.Empty"/> when the button is not currently visible.
+    /// </summary>
+    public MacRect PasswordRevealButtonBounds => ComputeTrailingAccessories().PasswordButtonRect;
+
+    /// <summary>
+    /// Bounds of the built-in trailing clear (<c>×</c>) button in element coordinates,
+    /// or <see cref="MacRect.Empty"/> when the button is not currently visible.
+    /// </summary>
+    public MacRect ClearButtonBounds => ComputeTrailingAccessories().ClearButtonRect;
 
     /// <summary>
     /// When <see langword="true"/>, blocks text input, deletion, cut, paste, and undo/redo while still
@@ -112,6 +226,8 @@ public class MacTextField : MacElement, IMacValidatable
             _isReadOnly = value;
             if (_isReadOnly)
                 ClearImeCompositionState();
+            ResetHoveredAccessoryIfHidden();
+            EnsureCaretVisible(GetTextContentRect().Width);
             InvalidateVisual();
         }
     }
@@ -177,6 +293,11 @@ public class MacTextField : MacElement, IMacValidatable
     /// Current in-progress native IME pre-edit composition text, or empty when not composing.
     /// </summary>
     public string ImeCompositionText => _imeCompositionText;
+
+    /// <summary>
+    /// Current per-clause IME pre-edit composition spans, or empty when not composing or no clause metadata is active.
+    /// </summary>
+    public IReadOnlyList<MacImeClauseSpan> ImeCompositionClauses => _imeClauses;
 
     /// <summary>
     /// Indicates whether a native IME composition session is currently active in this field.
@@ -262,6 +383,45 @@ public class MacTextField : MacElement, IMacValidatable
     public void SelectAll()
     {
         Selection = MacTextSelection.SelectAll(_text);
+    }
+
+    /// <summary>
+    /// Clears the current text via an undoable edit, moves the caret to index <c>0</c>,
+    /// focuses this field, and raises <see cref="Cleared"/>.
+    /// </summary>
+    public void Clear()
+    {
+        if (!IsEnabled || _isReadOnly)
+            return;
+
+        bool hadComposition = _imeCompositionText.Length > 0;
+        bool hadText = _text.Length > 0;
+        ClearImeCompositionState();
+        _isSelectingWithPointer = false;
+        RequestFocusSelf();
+
+        if (!hadText)
+        {
+            if (hadComposition)
+            {
+                _caretIndex = 0;
+                _selection = MacTextSelection.CaretAt(0);
+                _scrollShift = 0f;
+                ResetCaretBlink();
+                ResetHoveredAccessoryIfHidden();
+                InvalidateVisual();
+                Cleared?.Invoke();
+            }
+            else
+            {
+                CaretIndex = 0;
+            }
+            return;
+        }
+
+        CommitInteractiveEdit(string.Empty, 0);
+        ResetHoveredAccessoryIfHidden();
+        Cleared?.Invoke();
     }
 
     public bool Undo()
@@ -380,8 +540,16 @@ public class MacTextField : MacElement, IMacValidatable
     protected virtual float ResolveCornerRadius(MacTheme theme) =>
         ControlSizeMetrics.GetCornerRadius(_size, theme.IsLiquidGlass);
 
+    private bool IsPasswordMasked => _isPassword && !_isPasswordRevealed;
+
+    private bool IsPasswordRevealButtonVisible =>
+        _isPassword && _showPasswordRevealButton && !_isReadOnly;
+
+    private bool IsClearButtonVisible =>
+        _showClearButton && !string.IsNullOrEmpty(_text) && IsEnabled && !_isReadOnly;
+
     protected string GetDisplayText() =>
-        _isPassword && _text.Length > 0 ? new string('\u2022', _text.Length) : _text;
+        IsPasswordMasked && _text.Length > 0 ? new string('\u2022', _text.Length) : _text;
 
     private float GetFieldBoxHeight() =>
         _size switch
@@ -410,7 +578,7 @@ public class MacTextField : MacElement, IMacValidatable
         MacRect box = GetFieldBoxRect();
         float padH = 9f;
         float left = box.X + padH + LeadingContentInset;
-        float right = box.Right - padH - TrailingContentInset;
+        float right = box.Right - padH - TrailingContentInset - GetBuiltInTrailingAccessoryInset();
         return new MacRect(left, box.Y, Math.Max(0f, right - left), box.Height);
     }
 
@@ -462,6 +630,25 @@ public class MacTextField : MacElement, IMacValidatable
         if (e.Button != MacPointerButton.Left)
             return;
 
+        TrailingAccessoryKind hitAccessory = HitTestTrailingAccessory(e.Position);
+        if (hitAccessory == TrailingAccessoryKind.PasswordReveal)
+        {
+            _isSelectingWithPointer = false;
+            _hoveredAccessory = TrailingAccessoryKind.PasswordReveal;
+            Cursor = MacCursorType.Hand;
+            RequestFocusSelf();
+            IsPasswordRevealed = !_isPasswordRevealed;
+            e.Handled = true;
+            return;
+        }
+
+        if (hitAccessory == TrailingAccessoryKind.Clear)
+        {
+            Clear();
+            e.Handled = true;
+            return;
+        }
+
         ClearImeCompositionState();
 
         MacRect textRect = GetTextContentRect();
@@ -478,7 +665,7 @@ public class MacTextField : MacElement, IMacValidatable
         else if (e.ClickCount == 2)
         {
             _isSelectingWithPointer = false;
-            Selection = _isPassword
+            Selection = IsPasswordMasked
                 ? MacTextSelection.SelectAll(_text)
                 : MacInputHelpers.SelectWordRange(_text, hitIndex);
         }
@@ -500,17 +687,63 @@ public class MacTextField : MacElement, IMacValidatable
 
     public override void OnPointerMoved(MacPointerEventArgs e)
     {
-        if (!_isSelectingWithPointer || !IsEnabled)
+        if (e == null)
             return;
 
-        MacRect textRect = GetTextContentRect();
-        string display = GetDisplayText();
-        MacTextStyle style = BuildTextStyle(EffectiveTheme, EffectiveTheme.LabelColor);
-        float localX = e.Position.X - textRect.X + _scrollShift;
-        int hitIndex = MacTextMetrics.HitTestCaretIndex(display, localX, style);
+        if (!IsEnabled)
+        {
+            ResetHoveredAccessory(forceResetCursor: false);
+            return;
+        }
 
-        Selection = _selection.ExtendTo(hitIndex);
-        e.Handled = true;
+        if (_isSelectingWithPointer)
+        {
+            if (_hoveredAccessory != TrailingAccessoryKind.None)
+            {
+                _hoveredAccessory = TrailingAccessoryKind.None;
+                Cursor = MacCursorType.IBeam;
+            }
+
+            MacRect textRect = GetTextContentRect();
+            string display = GetDisplayText();
+            MacTextStyle style = BuildTextStyle(EffectiveTheme, EffectiveTheme.LabelColor);
+            float localX = e.Position.X - textRect.X + _scrollShift;
+            int hitIndex = MacTextMetrics.HitTestCaretIndex(display, localX, style);
+
+            Selection = _selection.ExtendTo(hitIndex);
+            e.Handled = true;
+            return;
+        }
+
+        bool hasVisibleAccessory = IsPasswordRevealButtonVisible || IsClearButtonVisible;
+        if (hasVisibleAccessory || _hoveredAccessory != TrailingAccessoryKind.None)
+        {
+            TrailingAccessoryKind hit = hasVisibleAccessory
+                ? HitTestTrailingAccessory(e.Position)
+                : TrailingAccessoryKind.None;
+
+            Cursor = hit != TrailingAccessoryKind.None ? MacCursorType.Hand : MacCursorType.IBeam;
+            if (_hoveredAccessory != hit)
+            {
+                _hoveredAccessory = hit;
+                InvalidateVisual();
+            }
+        }
+    }
+
+    public override void OnPointerExited(MacPointerEventArgs e)
+    {
+        bool hadHover = _hoveredAccessory != TrailingAccessoryKind.None;
+        if (hadHover)
+        {
+            _hoveredAccessory = TrailingAccessoryKind.None;
+            InvalidateVisual();
+        }
+
+        if (hadHover || IsPasswordRevealButtonVisible || IsClearButtonVisible)
+            Cursor = MacCursorType.IBeam;
+
+        base.OnPointerExited(e);
     }
 
     public override void OnPointerReleased(MacPointerEventArgs e)
@@ -585,6 +818,9 @@ public class MacTextField : MacElement, IMacValidatable
             string composition = MacInputHelpers.SanitizeSingleLineText(e.CompositionText);
             _imeCompositionText = composition;
             _imeCursorIndex = MathHelper.Clamp(e.CursorIndex, 0, composition.Length);
+            _imeClauses = composition.Length > 0 && e.Clauses is { Count: > 0 }
+                ? NormalizeImeClauses(e.Clauses, composition.Length)
+                : Array.Empty<MacImeClauseSpan>();
             EnsureCaretVisible(GetTextContentRect().Width);
             ResetCaretBlink();
             InvalidateVisual();
@@ -592,7 +828,7 @@ public class MacTextField : MacElement, IMacValidatable
             return;
         }
 
-        if (_imeCompositionText.Length > 0)
+        if (_imeCompositionText.Length > 0 || _imeClauses.Count > 0)
         {
             ClearImeCompositionState();
             EnsureCaretVisible(GetTextContentRect().Width);
@@ -811,6 +1047,12 @@ public class MacTextField : MacElement, IMacValidatable
             _caretVisible = false;
             _isSelectingWithPointer = false;
             ClearImeCompositionState();
+            if (HidePasswordOnBlur && _isPasswordRevealed)
+            {
+                _isPasswordRevealed = false;
+                EnsureCaretVisible(GetTextContentRect().Width);
+                PasswordRevealedChanged?.Invoke(false);
+            }
         }
 
         InvalidateVisual();
@@ -976,25 +1218,20 @@ public class MacTextField : MacElement, IMacValidatable
                         textRect.Height);
                     canvas.DrawText(combined, shiftedRect, style);
 
-                    // Crisp macOS IME composition pre-edit underline
+                    // Crisp macOS / CJK IME composition pre-edit per-clause underlines
                     if (hasComposition)
                     {
-                        float compStartX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart, style);
-                        float compEndX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart + compLength, style);
-                        float compLeftX = Math.Min(compStartX, compEndX);
-                        float compRightX = Math.Max(compLeftX + 2f, Math.Max(compStartX, compEndX));
-                        float textBandH = Math.Min(textRect.Height - 6f, style.FontSize * 1.2f);
-                        float underlineY = textRect.Y + (textRect.Height + textBandH) * 0.5f;
-                        MacColor underlineColor = hasError
-                            ? errorRed
-                            : theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
-
-                        canvas.DrawLine(
-                            new MacPoint(textRect.X + compLeftX - scrollShift, underlineY),
-                            new MacPoint(textRect.X + compRightX - scrollShift, underlineY),
-                            ApplyElementOpacity(underlineColor),
-                            1.5f,
-                            roundCap: true);
+                        RenderImeCompositionUnderlines(
+                            canvas,
+                            theme,
+                            textRect,
+                            combined,
+                            compStart,
+                            compLength,
+                            style,
+                            scrollShift,
+                            hasError,
+                            errorRed);
                     }
 
                     if (IsFocused && _caretVisible && IsEnabled && !_isReadOnly && (_selection.IsEmpty || hasComposition))
@@ -1038,6 +1275,8 @@ public class MacTextField : MacElement, IMacValidatable
                 canvas.Restore();
             }
         }
+
+        RenderTrailingAccessories(canvas, theme);
 
         OnRenderDecorations(canvas, theme);
 
@@ -1115,7 +1354,7 @@ public class MacTextField : MacElement, IMacValidatable
         if (string.IsNullOrEmpty(text) || index <= 0)
             return 0;
 
-        if (_isPassword)
+        if (IsPasswordMasked)
             return 0;
 
         int pos = Math.Min(index, text.Length);
@@ -1162,7 +1401,7 @@ public class MacTextField : MacElement, IMacValidatable
         if (string.IsNullOrEmpty(text))
             return 0;
 
-        if (_isPassword)
+        if (IsPasswordMasked)
             return text.Length;
 
         int len = text.Length;
@@ -1224,6 +1463,485 @@ public class MacTextField : MacElement, IMacValidatable
     {
         _imeCompositionText = string.Empty;
         _imeCursorIndex = 0;
+        _imeClauses = Array.Empty<MacImeClauseSpan>();
+    }
+
+    private static IReadOnlyList<MacImeClauseSpan> NormalizeImeClauses(
+        IReadOnlyList<MacImeClauseSpan> clauses,
+        int compositionLength)
+    {
+        if (clauses == null || clauses.Count == 0 || compositionLength <= 0)
+            return Array.Empty<MacImeClauseSpan>();
+
+        List<MacImeClauseSpan>? normalized = null;
+        for (int i = 0; i < clauses.Count; i++)
+        {
+            MacImeClauseSpan span = clauses[i];
+            if (span.Length <= 0)
+                continue;
+
+            int start = MathHelper.Clamp(span.StartIndex, 0, compositionLength);
+            long rawEnd = (long)span.StartIndex + span.Length;
+            int end = rawEnd >= compositionLength
+                ? compositionLength
+                : (rawEnd <= start ? start : (int)rawEnd);
+            int len = end - start;
+            if (len <= 0)
+                continue;
+
+            normalized ??= new List<MacImeClauseSpan>(clauses.Count);
+            normalized.Add(new MacImeClauseSpan(start, len, span.Attribute));
+        }
+
+        return normalized is { Count: > 0 } ? normalized : Array.Empty<MacImeClauseSpan>();
+    }
+
+    private void RenderImeCompositionUnderlines(
+        IMacCanvas canvas,
+        MacTheme theme,
+        MacRect textRect,
+        string combined,
+        int compStart,
+        int compLength,
+        MacTextStyle style,
+        float scrollShift,
+        bool hasError,
+        MacColor errorRed)
+    {
+        float textBandH = Math.Min(textRect.Height - 6f, style.FontSize * 1.2f);
+        float underlineY = textRect.Y + (textRect.Height + textBandH) * 0.5f;
+
+        if (_imeClauses.Count > 0)
+        {
+            bool renderedAnyClause = false;
+            bool multiClause = _imeClauses.Count > 1;
+            float clipMinX = textRect.Left - 4f;
+            float clipMaxX = textRect.Right + 4f;
+
+            for (int i = 0; i < _imeClauses.Count; i++)
+            {
+                MacImeClauseSpan clause = _imeClauses[i];
+                if (clause.Length <= 0)
+                    continue;
+
+                int clauseStart = MathHelper.Clamp(clause.StartIndex, 0, compLength);
+                long rawEnd = (long)clause.StartIndex + clause.Length;
+                int clauseEnd = rawEnd >= compLength
+                    ? compLength
+                    : (rawEnd <= clauseStart ? clauseStart : (int)rawEnd);
+                if (clauseEnd <= clauseStart)
+                    continue;
+
+                float startX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart + clauseStart, style);
+                float endX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart + clauseEnd, style);
+                float segLeft = textRect.X + Math.Min(startX, endX) - scrollShift;
+                float segRight = textRect.X + Math.Max(startX, endX) - scrollShift;
+                if (segRight - segLeft < 2f)
+                    segRight = segLeft + 2f;
+
+                if (multiClause && segRight - segLeft >= 5f)
+                {
+                    segLeft += 0.75f;
+                    segRight -= 0.75f;
+                }
+
+                renderedAnyClause = true;
+
+                switch (clause.Attribute)
+                {
+                    case MacImeClauseAttribute.TargetConverted:
+                    {
+                        MacColor color = hasError ? errorRed : theme.AccentColor;
+                        canvas.DrawLine(
+                            new MacPoint(segLeft, underlineY),
+                            new MacPoint(segRight, underlineY),
+                            ApplyElementOpacity(color),
+                            2f,
+                            roundCap: true);
+                        break;
+                    }
+
+                    case MacImeClauseAttribute.TargetNotConverted:
+                    {
+                        MacColor color = hasError
+                            ? errorRed
+                            : theme.AccentColor.WithOpacity(theme.IsDark ? 0.90 : 0.85);
+                        canvas.DrawLine(
+                            new MacPoint(segLeft, underlineY),
+                            new MacPoint(segRight, underlineY),
+                            ApplyElementOpacity(color),
+                            2f,
+                            roundCap: true);
+                        break;
+                    }
+
+                    case MacImeClauseAttribute.Converted:
+                    {
+                        canvas.DrawLine(
+                            new MacPoint(segLeft, underlineY),
+                            new MacPoint(segRight, underlineY),
+                            ApplyElementOpacity(theme.SecondaryLabelColor),
+                            1f,
+                            roundCap: true);
+                        break;
+                    }
+
+                    case MacImeClauseAttribute.InputError:
+                    {
+                        canvas.DrawLine(
+                            new MacPoint(segLeft, underlineY),
+                            new MacPoint(segRight, underlineY),
+                            ApplyElementOpacity(errorRed),
+                            1.75f,
+                            roundCap: true);
+                        break;
+                    }
+
+                    default:
+                    {
+                        MacColor muted = theme.SecondaryLabelColor.MultiplyOpacity(0.75);
+                        DrawDottedUnderline(
+                            canvas,
+                            segLeft,
+                            segRight,
+                            underlineY,
+                            ApplyElementOpacity(muted),
+                            clipMinX,
+                            clipMaxX);
+                        break;
+                    }
+                }
+            }
+
+            if (renderedAnyClause)
+                return;
+        }
+
+        float compStartX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart, style);
+        float compEndX = MacInputHelpers.MeasurePrefixWidth(canvas, combined, compStart + compLength, style);
+        float compLeftX = Math.Min(compStartX, compEndX);
+        float compRightX = Math.Max(compLeftX + 2f, Math.Max(compStartX, compEndX));
+        MacColor underlineColor = hasError
+            ? errorRed
+            : theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
+
+        canvas.DrawLine(
+            new MacPoint(textRect.X + compLeftX - scrollShift, underlineY),
+            new MacPoint(textRect.X + compRightX - scrollShift, underlineY),
+            ApplyElementOpacity(underlineColor),
+            1.5f,
+            roundCap: true);
+    }
+
+    private static void DrawDottedUnderline(
+        IMacCanvas canvas,
+        float x0,
+        float x1,
+        float y,
+        MacColor color,
+        float clipMinX,
+        float clipMaxX)
+    {
+        float startX = Math.Max(x0, clipMinX);
+        float endX = Math.Min(x1, clipMaxX);
+        if (endX <= startX)
+            return;
+
+        const float dotLength = 1.5f;
+        const float gapLength = 2.5f;
+        const float step = dotLength + gapLength;
+
+        float offset = startX - x0;
+        if (offset > 0f)
+        {
+            float rem = offset % step;
+            if (rem > 0f)
+                startX += step - rem;
+        }
+
+        if (startX >= endX)
+        {
+            canvas.DrawLine(
+                new MacPoint(Math.Max(x0, clipMinX), y),
+                new MacPoint(endX, y),
+                color,
+                1.2f,
+                roundCap: true);
+            return;
+        }
+
+        for (float x = startX; x < endX; x += step)
+        {
+            float dotEnd = Math.Min(endX, x + dotLength);
+            canvas.DrawLine(
+                new MacPoint(x, y),
+                new MacPoint(dotEnd, y),
+                color,
+                1.2f,
+                roundCap: true);
+        }
+    }
+
+    private void GetTrailingAccessoryMetrics(
+        out float passwordSize,
+        out float clearSize,
+        out float passwordRightMargin,
+        out float clearOnlyRightMargin,
+        out float gap,
+        out float textGap)
+    {
+        switch (_size)
+        {
+            case ControlSize.Mini:
+                passwordSize = 16f;
+                clearSize = 12f;
+                passwordRightMargin = 5f;
+                clearOnlyRightMargin = 5.5f;
+                gap = 5f;
+                textGap = 4f;
+                break;
+
+            case ControlSize.Small:
+                passwordSize = 18f;
+                clearSize = 14f;
+                passwordRightMargin = 6f;
+                clearOnlyRightMargin = 6.5f;
+                gap = 5f;
+                textGap = 4f;
+                break;
+
+            case ControlSize.Large:
+                passwordSize = 22f;
+                clearSize = 16f;
+                passwordRightMargin = 7f;
+                clearOnlyRightMargin = 7.5f;
+                gap = 5f;
+                textGap = 5f;
+                break;
+
+            default:
+                passwordSize = 20f;
+                clearSize = 15f;
+                passwordRightMargin = 6f;
+                clearOnlyRightMargin = 7f;
+                gap = 5f;
+                textGap = 5f;
+                break;
+        }
+    }
+
+    private float GetBuiltInTrailingAccessoryInset()
+    {
+        bool showPassword = IsPasswordRevealButtonVisible;
+        bool showClear = IsClearButtonVisible;
+        if (!showPassword && !showClear)
+            return 0f;
+
+        GetTrailingAccessoryMetrics(
+            out float passwordSize,
+            out float clearSize,
+            out float passwordRightMargin,
+            out float clearOnlyRightMargin,
+            out float gap,
+            out float textGap);
+
+        float totalFromBoxRight;
+        if (showPassword && showClear)
+            totalFromBoxRight = passwordRightMargin + passwordSize + gap + clearSize + textGap;
+        else if (showPassword)
+            totalFromBoxRight = passwordRightMargin + passwordSize + textGap;
+        else
+            totalFromBoxRight = clearOnlyRightMargin + clearSize + textGap;
+
+        return Math.Max(0f, totalFromBoxRight - 9f);
+    }
+
+    private TrailingAccessoryLayout ComputeTrailingAccessories()
+    {
+        bool showPassword = IsPasswordRevealButtonVisible;
+        bool showClear = IsClearButtonVisible;
+        if (!showPassword && !showClear)
+            return default;
+
+        MacRect box = GetFieldBoxRect();
+        if (box.IsEmpty || box.Width <= 4f || box.Height <= 4f)
+            return default;
+
+        GetTrailingAccessoryMetrics(
+            out float passwordSize,
+            out float clearSize,
+            out float passwordRightMargin,
+            out float clearOnlyRightMargin,
+            out float gap,
+            out _);
+
+        float rightAnchor = box.Right - TrailingContentInset;
+        MacRect pwRect = MacRect.Empty;
+        MacRect clearRect = MacRect.Empty;
+
+        if (showPassword)
+        {
+            float pwH = Math.Min(passwordSize, Math.Max(0f, box.Height - 2f));
+            float pwX = rightAnchor - passwordRightMargin - passwordSize;
+            if (pwX >= box.X + 2f && pwH > 0f)
+            {
+                pwRect = new MacRect(pwX, box.Y + (box.Height - pwH) * 0.5f, passwordSize, pwH);
+                rightAnchor = pwX - gap;
+            }
+        }
+
+        if (showClear)
+        {
+            float cSize = Math.Min(clearSize, Math.Max(0f, box.Height - 4f));
+            float cX = !pwRect.IsEmpty
+                ? rightAnchor - cSize
+                : rightAnchor - clearOnlyRightMargin - cSize;
+            if (cX >= box.X + 2f && cSize > 0f)
+            {
+                clearRect = new MacRect(cX, box.Y + (box.Height - cSize) * 0.5f, cSize, cSize);
+            }
+        }
+
+        return new TrailingAccessoryLayout(pwRect, clearRect);
+    }
+
+    private TrailingAccessoryKind HitTestTrailingAccessory(MacPoint position)
+    {
+        TrailingAccessoryLayout layout = ComputeTrailingAccessories();
+
+        if (!layout.PasswordButtonRect.IsEmpty)
+        {
+            float inflateX = layout.ClearButtonRect.IsEmpty ? 2.5f : 2f;
+            if (layout.PasswordButtonRect.Inflate(inflateX, 2.5f).Contains(position))
+                return TrailingAccessoryKind.PasswordReveal;
+        }
+
+        if (!layout.ClearButtonRect.IsEmpty)
+        {
+            float inflateX = layout.PasswordButtonRect.IsEmpty ? 2.5f : 2f;
+            if (layout.ClearButtonRect.Inflate(inflateX, 2.5f).Contains(position))
+                return TrailingAccessoryKind.Clear;
+        }
+
+        return TrailingAccessoryKind.None;
+    }
+
+    private void RenderTrailingAccessories(IMacCanvas canvas, MacTheme theme)
+    {
+        TrailingAccessoryLayout layout = ComputeTrailingAccessories();
+
+        if (!layout.ClearButtonRect.IsEmpty)
+        {
+            MacRect clearRect = layout.ClearButtonRect;
+            bool clearHovered = IsEnabled && _hoveredAccessory == TrailingAccessoryKind.Clear;
+            MacColor pillBg = clearHovered
+                ? theme.SecondaryLabelColor
+                : theme.TertiaryLabelColor;
+
+            canvas.DrawEllipse(clearRect, new MacSolidBrush(ApplyElementOpacity(pillBg)));
+
+            MacColor xColor = theme.IsDark ? MacColor.FromHex("#1C1C1E") : MacColor.White;
+            float cx = clearRect.CenterX;
+            float cy = clearRect.CenterY;
+            float arm = clearRect.Width * 0.185f;
+            float xStroke = _size == ControlSize.Mini ? 1.2f : 1.4f;
+            canvas.DrawLine(
+                new MacPoint(cx - arm, cy - arm),
+                new MacPoint(cx + arm, cy + arm),
+                ApplyElementOpacity(xColor),
+                xStroke,
+                roundCap: true);
+            canvas.DrawLine(
+                new MacPoint(cx + arm, cy - arm),
+                new MacPoint(cx - arm, cy + arm),
+                ApplyElementOpacity(xColor),
+                xStroke,
+                roundCap: true);
+        }
+
+        if (!layout.PasswordButtonRect.IsEmpty)
+        {
+            MacRect pwRect = layout.PasswordButtonRect;
+            bool pwHovered = IsEnabled && _hoveredAccessory == TrailingAccessoryKind.PasswordReveal;
+            if (pwHovered)
+            {
+                MacColor hoverBg = theme.IsDark
+                    ? MacColor.FromRgba(255, 255, 255, 0.10)
+                    : MacColor.FromRgba(0, 0, 0, 0.06);
+                canvas.DrawRoundRect(
+                    pwRect,
+                    new MacCornerRadius(Math.Min(5f, pwRect.Height * 0.3f)),
+                    new MacSolidBrush(ApplyElementOpacity(hoverBg)),
+                    squircle: false);
+            }
+
+            float glyphSize = _size switch
+            {
+                ControlSize.Mini => 12f,
+                ControlSize.Small => 13.5f,
+                ControlSize.Regular => 15f,
+                ControlSize.Large => 16.5f,
+                _ => 15f
+            };
+            glyphSize = Math.Min(glyphSize, Math.Min(pwRect.Width, pwRect.Height));
+            MacRect glyphRect = new(
+                pwRect.X + (pwRect.Width - glyphSize) * 0.5f,
+                pwRect.Y + (pwRect.Height - glyphSize) * 0.5f,
+                glyphSize,
+                glyphSize);
+
+            MacColor iconColor = !IsEnabled
+                ? theme.TertiaryLabelColor
+                : _isPasswordRevealed
+                    ? theme.AccentColor
+                    : pwHovered
+                        ? theme.LabelColor
+                        : theme.SecondaryLabelColor;
+
+            float glyphStroke = _size == ControlSize.Mini ? 1.35f : 1.55f;
+            MacGlyphPaths.DrawGlyph(
+                canvas,
+                _isPasswordRevealed ? MacIconGlyph.EyeOff : MacIconGlyph.Eye,
+                glyphRect,
+                ApplyElementOpacity(iconColor),
+                glyphStroke);
+        }
+    }
+
+    private void ResetHoveredAccessoryIfHidden()
+    {
+        if (_hoveredAccessory == TrailingAccessoryKind.PasswordReveal && !IsPasswordRevealButtonVisible)
+            ResetHoveredAccessory(forceResetCursor: true);
+        else if (_hoveredAccessory == TrailingAccessoryKind.Clear && !IsClearButtonVisible)
+            ResetHoveredAccessory(forceResetCursor: true);
+    }
+
+    private void ResetHoveredAccessory(bool forceResetCursor)
+    {
+        bool hadHover = _hoveredAccessory != TrailingAccessoryKind.None;
+        _hoveredAccessory = TrailingAccessoryKind.None;
+        if (hadHover || forceResetCursor)
+            Cursor = MacCursorType.IBeam;
+    }
+
+    private void RequestFocusSelf()
+    {
+        if (!IsFocusable || !IsEnabled)
+            return;
+
+        MacWindowRoot? root = MacWindowRoot.FindFor(this);
+        if (root != null)
+        {
+            root.FocusManager.SetFocus(this, fromPointer: true);
+            return;
+        }
+
+        if (!IsFocused)
+        {
+            IsFocused = true;
+            OnFocusChanged(true);
+            InvalidateVisual();
+        }
     }
 
     private string BuildCompositionDisplay(
@@ -1240,7 +1958,7 @@ public class MacTextField : MacElement, IMacValidatable
             return displayText;
         }
 
-        string imeDisplay = _isPassword
+        string imeDisplay = IsPasswordMasked
             ? new string('\u2022', _imeCompositionText.Length)
             : _imeCompositionText;
 
@@ -1290,9 +2008,14 @@ public class MacTextField : MacElement, IMacValidatable
         _caretIndex = MathHelper.Clamp(newCaret, 0, _text.Length);
         _selection = MacTextSelection.CaretAt(_caretIndex);
         if (_text.Length == 0)
+        {
             _scrollShift = 0f;
+            ResetHoveredAccessoryIfHidden();
+        }
         else
+        {
             EnsureCaretVisible(GetTextContentRect().Width);
+        }
 
         ResetCaretBlink();
         InvalidateVisual();
@@ -1310,9 +2033,14 @@ public class MacTextField : MacElement, IMacValidatable
         _caretIndex = MacInputHelpers.ComputeRestoredCaretIndex(before, _text);
         _selection = MacTextSelection.CaretAt(_caretIndex);
         if (_text.Length == 0)
+        {
             _scrollShift = 0f;
+            ResetHoveredAccessoryIfHidden();
+        }
         else
+        {
             EnsureCaretVisible(GetTextContentRect().Width);
+        }
 
         ResetCaretBlink();
         InvalidateVisual();

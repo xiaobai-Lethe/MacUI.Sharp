@@ -4,6 +4,53 @@
 
 ---
 
+## [V0.8-RC2] (0.8.0-rc.2) - 2026-12-15
+
+**MacUI.Sharp** V0.8 系列企业级数据表格、树形视图与代码/文本编辑器候选版（对应 NuGet 包版本 `0.8.0-rc.2` / Series 0.8 Enterprise DataGrid, TreeView & Code/Text Editors）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 全面升级核心数据展示与文本编辑体验，围绕 `MacDataGrid`、`MacTreeView` / `MacTreeDataGrid`、`MacCodeEditor` / `MacTextArea`、`MacTextField`、全新共享单行编辑内核 `MacSingleLineEditCore` 及 `MacForm` 落地完整的企业级桌面交互能力。
+
+### 企业级数据表格（Enterprise `MacDataGrid`）
+- **左右冻结列与弹性列宽（Frozen Left/Right Columns & `Star`/`Auto`/`Fill` Column Widths）**：
+  - 支持左侧与右侧列冻结（Frozen Left/Right Columns），在水平滚动海量列数据时保持关键标识列与操作列固定可见；
+  - 原生支持 `Star`（权重比例分配）、`Auto`（内容自适应）与 `Fill`（剩余视口填充）列宽模式，并配备可拖拽水平滚动条（Draggable Horizontal Scrollbar）以流畅浏览宽表格；
+- **列重排、可见性管理、多列排序与按列过滤（Column Reorder, Visibility Picker, Shift Multi-Column Sort & Per-Column Filters）**：
+  - 支持表头拖拽重排（Drag-Reorder）与列可见性选择器（Visibility Picker），满足用户按需定制表格列结构；
+  - 支持按住 `Shift` 键执行多列联合排序（Shift Multi-Column Sort），并提供按列独立过滤（Per-Column Filters）；
+  - 跨排序与过滤操作按数据项标识（Item-Identity-Preserving Selection）自动保留当前选中状态，避免行序变动导致选区漂移；
+- **复选框列、`Ctrl+C` 导出、行上下文菜单与内联编辑（Checkbox Columns, TSV/CSV Copy, Row Context Menu & Inline `BeginEdit`）**：
+  - 原生支持复选框列（Checkbox Columns）与行级上下文菜单（Row Context Menu），开箱覆盖批量勾选与行快捷操作场景；
+  - 支持 `Ctrl+C` 将选中内容复制为 TSV/CSV 格式文本，便于无缝粘贴至电子表格或数据分析工具；
+  - 在 `BeginEdit` 内联单元格编辑中完整接入原生 IME 输入法组合与自动水平滚动（H-Scroll），确保长文本与多语种单元格编辑自然顺畅。
+
+### 树形视图与树形数据表格（`MacTreeView` & `MacTreeDataGrid`）
+- **多选与防循环拖拽重排/重挂（Multi-Select & Drag-Reorder / Reparent with Cycle Prevention）**：
+  - 为 `MacTreeView` 与 `MacTreeDataGrid` 新增多选（Multi-Select）能力，并支持节点拖拽重排与跨层级重挂父节点（Drag-Reorder / Reparent），内置祖先循环引用检测防护（Cycle Prevention）以杜绝非法树拓扑；
+- **异步懒加载、内联重命名与水平滚动（`LoadChildrenAsync`, `F2` Inline Rename & Horizontal Scroll）**：
+  - 新增 `LoadChildrenAsync` 异步懒加载机制，支持按需异步展开大型远程或目录层级结构而不阻塞 UI 线程；
+  - 支持按 `F2` 触发节点内联重命名（Inline Rename），并补齐宽层级节点的水平滚动（Horizontal Scroll）支持；
+- **递归层级排序与祖先保留过滤（Recursive Hierarchical Sort & Ancestor-Preserving Filtering）**：
+  - 支持对整棵树执行递归层级排序（Recursive Hierarchical Sort），并在过滤检索时自动保留命中节点的完整祖先链路（Ancestor-Preserving Filtering），清晰呈现层级归属。
+
+### 代码编辑器与多行文本编辑器（`MacCodeEditor` & `MacTextArea`）
+- **水平滚动与自动换行切换（Horizontal Scroll & `WordWrap` Toggle）**：
+  - 为 `MacCodeEditor` 与 `MacTextArea` 引入水平滚动能力与动态 `WordWrap` 自动换行切换开关，兼顾超长代码行无折行阅读与长文档自动折行编辑；
+- **查找与替换栏（`Ctrl+F` / `Ctrl+H` Find & Replace Bar）**：
+  - 内置 `Ctrl+F` 查找与 `Ctrl+H` 查找替换交互栏，提供高亮定位、逐项替换与批量替换的完整代码与文本编辑工作流；
+- **反缩进与真实 `\t` 制表位（`Shift+Tab` Unindent & True `\t` Tab Stops）**：
+  - 支持单行与多行选区的 `Shift+Tab` 反缩进（Unindent），并在文本测量、光标命中与 Skia 渲染API 绘制路径中全面实现真实 `\t` 制表位（Tab Stops）列对齐。
+
+### 单行编辑内核、`MacTextField` 与表单增强（`MacTextField`, `MacSingleLineEditCore` & `MacForm`）
+- **增强型 `MacTextField`**：
+  - 新增密码显隐眼睛按钮（Password Reveal Eye）与一键清空按钮（Clear Button），并完整支持丰富 IME 分句下划线（Rich IME Clause Underlines）以清晰呈现输入法组合态与分句焦点；
+- **全新共享单行编辑内核（`MacSingleLineEditCore`）**：
+  - 推出共享单行编辑内核 `MacSingleLineEditCore`，统一驱动 `MacAutoCompleteBox`、`MacEditableComboBox`、`MacTagInput` 与 `MacCommandPalette`，使各类复合输入控件共享一致的光标导航、选区编辑、剪贴板与 IME 交互体验；
+- **`MacForm` 表单增强**：
+  - 为 `MacForm` 新增水平标签布局（Horizontal Label Layout）、焦点内按 `Enter` 键提交表单（Enter Submission）以及一键重置表单状态的 `Reset()` 方法。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.8.0-rc.2`。
+
+---
+
 ## [V0.8-RC1] (0.8.0-rc.1) - 2026-12-15
 
 **MacUI.Sharp** V0.8 系列核心引擎 V1.0 架构完善候选版（对应 NuGet 包版本 `0.8.0-rc.1` / Series 0.8 Core Engine V1.0 Architecture Completion）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 全面补齐核心 UI 引擎能力，带来统一路由事件系统 `MacRoutedEvent<TArgs>` 与 `MacElement` 组合 `Opacity` 的 `SaveLayer` 合成、声明式属性/关键帧动画与 `MacStoryboard` 编排引擎、自定义品牌 OKLCH 主题与代码优先样式表体系、全新 `MacCanvas` / `MacGridSplitter` 与可观察 `MacGrid` 轨道，以及输入绑定与和弦手势路由、命令式事务撤销重做、强类型异步模态对话框、应用关闭策略、调度器定时器与 NativeAOT 增强本地化体系。

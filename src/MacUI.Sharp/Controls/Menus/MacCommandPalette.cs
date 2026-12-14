@@ -1,9 +1,9 @@
-using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Text;
 using MacUI.Sharp.Theme;
 
 namespace MacUI.Sharp.Controls;
@@ -37,17 +37,19 @@ public class MacCommandPalette : MacElement
 
     private readonly List<MacCommandPaletteItem> _items = new();
     private readonly List<MacCommandPaletteItem> _filteredItems = new();
+    private readonly MacSingleLineEditCore _editCore = new();
+    private readonly IMacClipboard _fallbackClipboard = new InMemoryClipboard();
 
-    private string _query = string.Empty;
     private string _placeholder = "Spotlight Search";
     private string _emptyStateText = "No matching commands";
-    private int _caretIndex;
     private int _selectedIndex = -1;
     private int _hoveredIndex = -1;
     private int _scrollOffset;
     private int _maxVisibleResults = 7;
     private bool _showFooterHints = true;
     private bool _isClearHovered;
+    private bool _isSelectingWithPointer;
+    private float _queryScrollShift;
     private double _caretTimer;
     private bool _caretVisible = true;
 
@@ -77,6 +79,9 @@ public class MacCommandPalette : MacElement
         IsFocusable = true;
         ClipToBounds = false;
 
+        _editCore.TextChanged += OnEditCoreTextChanged;
+        _editCore.StateChanged += OnEditCoreStateChanged;
+
         if (items != null)
         {
             _items.AddRange(items);
@@ -99,31 +104,54 @@ public class MacCommandPalette : MacElement
     /// </summary>
     public string Query
     {
-        get => _query;
+        get => _editCore.Text;
         set
         {
             string next = value ?? string.Empty;
-            SetQueryInternal(next, next.Length);
+            SetQueryProgrammatic(next);
         }
     }
 
-    private void SetQueryInternal(string next, int nextCaretIndex)
+    private void OnEditCoreTextChanged(string text)
     {
-        if (string.Equals(_query, next, StringComparison.Ordinal))
+        HandleQueryMutated(text);
+    }
+
+    private void OnEditCoreStateChanged()
+    {
+        ResetCaretBlink();
+        InvalidateVisual();
+    }
+
+    private void SetQueryProgrammatic(string next)
+    {
+        if (string.Equals(_editCore.Text, next, StringComparison.Ordinal))
         {
-            CaretIndex = nextCaretIndex;
+            _editCore.CaretIndex = next.Length;
+            _editCore.ClearSelection();
+            ResetCaretBlink();
+            InvalidateVisual();
             return;
         }
 
-        _query = next;
-        _caretIndex = MathHelper.Clamp(nextCaretIndex, 0, _query.Length);
+        _editCore.SetTextProgrammatic(next, resetUndo: true);
+    }
+
+    private void HandleQueryMutated(string query)
+    {
+        if (query.Length == 0)
+            _queryScrollShift = 0f;
+
         ResetCaretBlink();
         ApplyFilter();
         InvalidateMeasure();
         InvalidateVisual();
         _hostLayer?.RepositionAll();
-        QueryChanged?.Invoke(_query);
+        QueryChanged?.Invoke(query);
     }
+
+    private IMacClipboard ResolveClipboard() =>
+        MacInputHelpers.ResolveClipboard(this, _fallbackClipboard);
 
     /// <summary>
     /// Placeholder text rendered when <see cref="Query"/> is empty.
@@ -164,18 +192,60 @@ public class MacCommandPalette : MacElement
     /// </summary>
     public int CaretIndex
     {
-        get => _caretIndex;
+        get => _editCore.CaretIndex;
         set
         {
-            int clamped = MathHelper.Clamp(value, 0, _query.Length);
-            if (_caretIndex == clamped)
+            int clamped = MathHelper.Clamp(value, 0, _editCore.Text.Length);
+            if (_editCore.CaretIndex == clamped && !_editCore.HasSelection)
                 return;
 
-            _caretIndex = clamped;
+            _editCore.CaretIndex = clamped;
             ResetCaretBlink();
             InvalidateVisual();
         }
     }
+
+    /// <summary>
+    /// Start UTF-16 character index of the active query selection.
+    /// </summary>
+    public int SelectionStart => _editCore.SelectionStart;
+
+    /// <summary>
+    /// Length in UTF-16 code units of the active query selection.
+    /// </summary>
+    public int SelectionLength => _editCore.SelectionLength;
+
+    /// <summary>
+    /// Indicates whether one or more characters in <see cref="Query"/> are currently selected.
+    /// </summary>
+    public bool HasSelection => _editCore.HasSelection;
+
+    /// <summary>
+    /// Currently selected substring within <see cref="Query"/>.
+    /// </summary>
+    public string SelectedText => _editCore.SelectedText;
+
+    /// <summary>
+    /// Current in-progress native IME pre-edit composition text, or empty when not composing.
+    /// </summary>
+    public string ImeCompositionText => _editCore.ImePreeditText;
+
+    /// <summary>
+    /// Indicates whether a native IME composition session is currently active in the search box.
+    /// </summary>
+    public bool IsImeComposing => _editCore.IsComposingIme;
+
+    public bool CanUndo => _editCore.CanUndo;
+
+    public bool CanRedo => _editCore.CanRedo;
+
+    public void SelectAll() => _editCore.SelectAll();
+
+    public void ClearSelection() => _editCore.ClearSelection();
+
+    public bool Undo() => _editCore.Undo();
+
+    public bool Redo() => _editCore.Redo();
 
     /// <summary>
     /// Index of the currently selected result within <see cref="FilteredItems"/>, or <c>-1</c> if empty.
@@ -243,6 +313,8 @@ public class MacCommandPalette : MacElement
     /// Indicates whether this command palette is currently hosted open in a <see cref="MacPopupLayer"/>.
     /// </summary>
     public bool IsOpen => _isOpen;
+
+    public override bool SupportsInlineImeComposition => true;
 
     public override bool IsAcceptingTextInput => IsEnabled && (_isOpen || IsFocused);
 
@@ -319,7 +391,8 @@ public class MacCommandPalette : MacElement
 
         _hostLayer = layer;
         _isOpen = true;
-        _caretIndex = _query.Length;
+        _editCore.CaretIndex = _editCore.Text.Length;
+        _editCore.ClearSelection();
         ResetCaretBlink();
         ApplyFilter();
 
@@ -402,8 +475,11 @@ public class MacCommandPalette : MacElement
 
         MacPopupLayer? previousLayer = _hostLayer;
         _isOpen = false;
+        _isSelectingWithPointer = false;
         _activeEntry = null;
         _hostLayer = null;
+
+        _editCore.ClearImeComposition();
 
         if (previousLayer != null)
         {
@@ -420,7 +496,7 @@ public class MacCommandPalette : MacElement
     {
         _filteredItems.Clear();
 
-        string trimmed = _query.Trim();
+        string trimmed = _editCore.Text.Trim();
         if (trimmed.Length == 0)
         {
             _filteredItems.AddRange(_items);
@@ -592,7 +668,7 @@ public class MacCommandPalette : MacElement
     private MacRect GetQueryTextRect()
     {
         float left = Bounds.Left + 48f;
-        float right = Bounds.Right - (string.IsNullOrEmpty(_query) ? 56f : 44f);
+        float right = Bounds.Right - (string.IsNullOrEmpty(_editCore.Text) ? 56f : 44f);
         return new MacRect(left, Bounds.Top, Math.Max(0f, right - left), HeaderHeight);
     }
 
@@ -643,7 +719,18 @@ public class MacCommandPalette : MacElement
         if (e == null || !IsEnabled)
             return;
 
-        bool overClear = !string.IsNullOrEmpty(_query) && GetClearButtonRect().Inflate(4f, 4f).Contains(e.Position);
+        if (_isSelectingWithPointer)
+        {
+            Cursor = MacCursorType.IBeam;
+            MacRect textRect = GetQueryTextRect();
+            MacTextStyle style = BuildQueryTextStyle(EffectiveTheme, EffectiveTheme.LabelColor);
+            float localX = Math.Max(0f, e.Position.X - textRect.X + _queryScrollShift);
+            _editCore.SetCaretFromPoint(localX, style, extendSelection: true);
+            e.Handled = true;
+            return;
+        }
+
+        bool overClear = !string.IsNullOrEmpty(_editCore.Text) && GetClearButtonRect().Inflate(4f, 4f).Contains(e.Position);
         if (_isClearHovered != overClear)
         {
             _isClearHovered = overClear;
@@ -700,24 +787,45 @@ public class MacCommandPalette : MacElement
             return;
 
         // Clear button in search header
-        if (!string.IsNullOrEmpty(_query) && GetClearButtonRect().Inflate(4f, 4f).Contains(e.Position))
+        if (!string.IsNullOrEmpty(_editCore.Text) && GetClearButtonRect().Inflate(4f, 4f).Contains(e.Position))
         {
-            _caretIndex = 0;
+            _isSelectingWithPointer = false;
+            _editCore.ClearImeComposition();
             _isClearHovered = false;
             Query = string.Empty;
             e.Handled = true;
             return;
         }
 
-        // Caret positioning in search header
+        // Caret positioning / selection in search header
         if (GetHeaderRect().Contains(e.Position))
         {
             MacRect textRect = GetQueryTextRect();
             MacTextStyle style = BuildQueryTextStyle(EffectiveTheme, EffectiveTheme.LabelColor);
-            CaretIndex = MacTextMetrics.HitTestCaretIndex(_query, e.Position.X - textRect.X, style);
+            float localX = Math.Max(0f, e.Position.X - textRect.X + _queryScrollShift);
+            if (e.ClickCount >= 3)
+            {
+                _isSelectingWithPointer = false;
+                _editCore.SelectAll();
+            }
+            else if (e.ClickCount == 2)
+            {
+                _isSelectingWithPointer = false;
+                int hit = _editCore.SetCaretFromPoint(localX, style);
+                _editCore.SelectWordAt(hit);
+            }
+            else
+            {
+                _isSelectingWithPointer = true;
+                _editCore.SetCaretFromPoint(localX, style, extendSelection: MacInputHelpers.HasShiftModifier(e.Modifiers));
+            }
+            ResetCaretBlink();
             e.Handled = true;
+            InvalidateVisual();
             return;
         }
+
+        _isSelectingWithPointer = false;
 
         // Click on result row selects and executes
         int rowIdx = HitTestResultRow(e.Position);
@@ -730,6 +838,28 @@ public class MacCommandPalette : MacElement
         }
 
         e.Handled = true;
+    }
+
+    public override void OnPointerReleased(MacPointerEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        if (_isSelectingWithPointer)
+        {
+            _isSelectingWithPointer = false;
+            e.Handled = true;
+        }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_isSelectingWithPointer)
+        {
+            _isSelectingWithPointer = false;
+            InvalidateVisual();
+        }
     }
 
     public override void OnScrollWheel(MacScrollEventArgs e)
@@ -756,28 +886,28 @@ public class MacCommandPalette : MacElement
         if (e == null || !IsEnabled || string.IsNullOrEmpty(e.Text))
             return;
 
-        var filtered = new StringBuilder(e.Text.Length);
-        for (int i = 0; i < e.Text.Length; i++)
-        {
-            char c = e.Text[i];
-            if (!char.IsControl(c))
-                filtered.Append(c);
-        }
+        _editCore.HandleTextInput(e);
+    }
 
-        if (filtered.Length == 0)
+    public override void OnImeComposition(MacImeCompositionEventArgs e)
+    {
+        if (e == null || !IsEnabled)
             return;
 
-        string insert = filtered.ToString();
-        int pos = MathHelper.Clamp(_caretIndex, 0, _query.Length);
-        string updated = _query.Insert(pos, insert);
-        SetQueryInternal(updated, pos + insert.Length);
-        e.Handled = true;
+        _editCore.HandleImeComposition(e);
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (e == null || e.Handled || !IsEnabled)
             return;
+
+        if (_editCore.IsComposingIme)
+        {
+            _editCore.HandleKeyDown(e, ResolveClipboard());
+            e.Handled = true;
+            return;
+        }
 
         switch (e.Key)
         {
@@ -787,7 +917,7 @@ public class MacCommandPalette : MacElement
                     SelectedIndex = _selectedIndex < 0 ? 0 : (_selectedIndex + 1) % _filteredItems.Count;
                 }
                 e.Handled = true;
-                break;
+                return;
 
             case MacKey.Up:
                 if (_filteredItems.Count > 0)
@@ -795,7 +925,7 @@ public class MacCommandPalette : MacElement
                     SelectedIndex = _selectedIndex <= 0 ? _filteredItems.Count - 1 : _selectedIndex - 1;
                 }
                 e.Handled = true;
-                break;
+                return;
 
             case MacKey.PageDown:
                 if (_filteredItems.Count > 0)
@@ -803,7 +933,7 @@ public class MacCommandPalette : MacElement
                     SelectedIndex = Math.Min(_filteredItems.Count - 1, Math.Max(0, _selectedIndex) + _maxVisibleResults);
                 }
                 e.Handled = true;
-                break;
+                return;
 
             case MacKey.PageUp:
                 if (_filteredItems.Count > 0)
@@ -811,69 +941,23 @@ public class MacCommandPalette : MacElement
                     SelectedIndex = Math.Max(0, _selectedIndex - _maxVisibleResults);
                 }
                 e.Handled = true;
-                break;
+                return;
 
             case MacKey.Enter:
+            case MacKey.NumpadEnter:
                 if (ExecuteSelected())
                 {
                     e.Handled = true;
                 }
-                break;
+                return;
 
             case MacKey.Escape:
                 e.Handled = true;
                 RequestDismiss();
-                break;
-
-            case MacKey.Backspace:
-                if ((e.Modifiers & (MacKeyModifiers.Control | MacKeyModifiers.Meta)) != 0)
-                {
-                    if (_query.Length > 0)
-                    {
-                        SetQueryInternal(string.Empty, 0);
-                    }
-                }
-                else if (_caretIndex > 0 && _query.Length > 0)
-                {
-                    int removeAt = MacInputHelpers.StepPreviousCodePoint(_query, _caretIndex);
-                    int removeLen = _caretIndex - removeAt;
-                    if (removeLen > 0)
-                        SetQueryInternal(_query.Remove(removeAt, removeLen), removeAt);
-                }
-                e.Handled = true;
-                break;
-
-            case MacKey.Delete:
-                if (_caretIndex < _query.Length)
-                {
-                    int nextIndex = MacInputHelpers.StepNextCodePoint(_query, _caretIndex);
-                    int removeLen = nextIndex - _caretIndex;
-                    if (removeLen > 0)
-                        SetQueryInternal(_query.Remove(_caretIndex, removeLen), _caretIndex);
-                }
-                e.Handled = true;
-                break;
-
-            case MacKey.Left:
-                CaretIndex = MacInputHelpers.StepPreviousCodePoint(_query, _caretIndex);
-                e.Handled = true;
-                break;
-
-            case MacKey.Right:
-                CaretIndex = MacInputHelpers.StepNextCodePoint(_query, _caretIndex);
-                e.Handled = true;
-                break;
-
-            case MacKey.Home:
-                CaretIndex = 0;
-                e.Handled = true;
-                break;
-
-            case MacKey.End:
-                CaretIndex = _query.Length;
-                e.Handled = true;
-                break;
+                return;
         }
+
+        _editCore.HandleKeyDown(e, ResolveClipboard());
     }
 
     public override MacRect? GetImeCaretRect()
@@ -887,9 +971,9 @@ public class MacCommandPalette : MacElement
 
         MacTheme theme = EffectiveTheme;
         MacTextStyle style = BuildQueryTextStyle(theme, theme.LabelColor);
-        int clampedCaret = MathHelper.Clamp(_caretIndex, 0, _query.Length);
-        float caretOffsetX = _query.Length > 0
-            ? MacTextMetrics.MeasurePrefixWidth(_query, clampedCaret, style)
+        string displayText = _editCore.GetDisplayTextWithPreedit(out _, out _);
+        float caretOffsetX = displayText.Length > 0
+            ? _editCore.MeasureCaretOffsetX(style)
             : 0.5f;
         float scrollShift = caretOffsetX > textRect.Width - 6f
             ? caretOffsetX - (textRect.Width - 6f)
@@ -905,12 +989,13 @@ public class MacCommandPalette : MacElement
     {
         if (isFocused)
         {
-            _caretIndex = MathHelper.Clamp(_caretIndex, 0, _query.Length);
             ResetCaretBlink();
         }
         else
         {
             _caretVisible = false;
+            _isSelectingWithPointer = false;
+            _editCore.ClearImeComposition();
         }
 
         InvalidateVisual();
@@ -1040,63 +1125,135 @@ public class MacCommandPalette : MacElement
         MacColor iconColor = IsFocused ? theme.LabelColor.MultiplyOpacity(0.78) : theme.SecondaryLabelColor;
         MacGlyphPaths.DrawGlyph(canvas, MacIconGlyph.Search, searchIconRect, ApplyElementOpacity(iconColor), 1.85f);
 
-        // Query text or placeholder + blinking accent caret
+        // Query text or placeholder + selection highlight + inline IME pre-edit + blinking accent caret
         MacRect textRect = GetQueryTextRect();
         if (!textRect.IsEmpty)
         {
             canvas.Save();
-            canvas.ClipRect(textRect.Inflate(1f, 0f));
-
-            if (_query.Length > 0)
+            try
             {
-                MacTextStyle style = BuildQueryTextStyle(theme, theme.LabelColor);
-                float caretOffsetX = MacTextMetrics.MeasurePrefixWidth(_query, _caretIndex, style);
-                float scrollShift = caretOffsetX > textRect.Width - 6f
-                    ? caretOffsetX - (textRect.Width - 6f)
-                    : 0f;
+                canvas.ClipRect(textRect.Inflate(1f, 0f));
 
-                MacRect shifted = new(textRect.X - scrollShift, textRect.Y, textRect.Width + scrollShift + 12f, textRect.Height);
-                canvas.DrawText(_query, shifted, style);
+                string displayText = _editCore.GetDisplayTextWithPreedit(out int preeditStart, out int preeditLength);
+                bool hasPreedit = _editCore.IsComposingIme &&
+                                  preeditLength > 0 &&
+                                  preeditStart >= 0 &&
+                                  preeditStart <= displayText.Length;
 
-                if (IsFocused && _caretVisible && IsEnabled)
+                if (displayText.Length > 0)
                 {
-                    float caretX = textRect.X + caretOffsetX - scrollShift;
-                    const float caretH = 22f;
-                    float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
-                    canvas.DrawLine(
-                        new MacPoint(caretX, caretY),
-                        new MacPoint(caretX, caretY + caretH),
-                        ApplyElementOpacity(theme.AccentColor),
-                        1.8f,
-                        roundCap: true);
+                    MacTextStyle style = BuildQueryTextStyle(theme, theme.LabelColor);
+                    float caretOffsetX = _editCore.MeasureCaretOffsetX(style);
+                    float totalTextWidth = MacInputHelpers.MeasureLineWidth(canvas, displayText, style);
+                    float scrollShift = caretOffsetX > textRect.Width - 6f
+                        ? caretOffsetX - (textRect.Width - 6f)
+                        : 0f;
+                    _queryScrollShift = scrollShift;
+
+                    int safePreeditLength = hasPreedit
+                        ? Math.Min(displayText.Length - preeditStart, preeditLength)
+                        : 0;
+
+                    // Selection highlight (hidden during active IME pre-edit)
+                    if (!hasPreedit && _editCore.HasSelection)
+                    {
+                        int selStart = MathHelper.Clamp(_editCore.SelectionStart, 0, displayText.Length);
+                        int selEnd = MathHelper.Clamp(_editCore.SelectionStart + _editCore.SelectionLength, selStart, displayText.Length);
+                        if (selEnd > selStart)
+                        {
+                            float selStartX = MacInputHelpers.MeasurePrefixWidth(canvas, displayText, selStart, style);
+                            float selEndX = MacInputHelpers.MeasurePrefixWidth(canvas, displayText, selEnd, style);
+                            float selLeftX = Math.Min(selStartX, selEndX);
+                            float selRightX = Math.Max(selStartX, selEndX);
+                            float selW = Math.Max(2f, selRightX - selLeftX);
+                            float selH = Math.Min(Math.Max(1f, textRect.Height - 12f), style.FontSize * 1.38f);
+                            float selY = textRect.Y + (textRect.Height - selH) * 0.5f;
+
+                            MacRect selRect = new(textRect.X + selLeftX - scrollShift, selY, selW, selH);
+                            MacColor selFill = MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused || _isOpen);
+                            canvas.DrawRoundRect(
+                                selRect,
+                                new MacCornerRadius(4f),
+                                new MacSolidBrush(ApplyElementOpacity(selFill)),
+                                squircle: false);
+                        }
+                    }
+                    else if (hasPreedit && safePreeditLength > 0)
+                    {
+                        DrawImeTargetClauseHighlights(
+                            canvas,
+                            displayText,
+                            preeditStart,
+                            safePreeditLength,
+                            textRect,
+                            scrollShift,
+                            style,
+                            theme);
+                    }
+
+                    MacRect shifted = new(
+                        textRect.X - scrollShift,
+                        textRect.Y,
+                        Math.Max(textRect.Width + scrollShift, totalTextWidth) + 12f,
+                        textRect.Height);
+                    canvas.DrawText(displayText, shifted, style);
+
+                    if (hasPreedit && safePreeditLength > 0)
+                    {
+                        DrawImePreeditUnderline(
+                            canvas,
+                            displayText,
+                            preeditStart,
+                            safePreeditLength,
+                            textRect,
+                            scrollShift,
+                            style,
+                            theme);
+                    }
+
+                    if (IsFocused && _caretVisible && IsEnabled && (!_editCore.HasSelection || hasPreedit))
+                    {
+                        float caretX = textRect.X + caretOffsetX - scrollShift;
+                        const float caretH = 22f;
+                        float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
+                        canvas.DrawLine(
+                            new MacPoint(caretX, caretY),
+                            new MacPoint(caretX, caretY + caretH),
+                            ApplyElementOpacity(theme.AccentColor),
+                            1.8f,
+                            roundCap: true);
+                    }
+                }
+                else
+                {
+                    _queryScrollShift = 0f;
+                    if (!string.IsNullOrEmpty(_placeholder))
+                    {
+                        MacTextStyle phStyle = BuildQueryTextStyle(theme, theme.TertiaryLabelColor);
+                        canvas.DrawText(_placeholder, textRect, phStyle);
+                    }
+
+                    if (IsFocused && _caretVisible && IsEnabled)
+                    {
+                        const float caretH = 22f;
+                        float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
+                        canvas.DrawLine(
+                            new MacPoint(textRect.X + 0.5f, caretY),
+                            new MacPoint(textRect.X + 0.5f, caretY + caretH),
+                            ApplyElementOpacity(theme.AccentColor),
+                            1.8f,
+                            roundCap: true);
+                    }
                 }
             }
-            else
+            finally
             {
-                if (!string.IsNullOrEmpty(_placeholder))
-                {
-                    MacTextStyle phStyle = BuildQueryTextStyle(theme, theme.TertiaryLabelColor);
-                    canvas.DrawText(_placeholder, textRect, phStyle);
-                }
-
-                if (IsFocused && _caretVisible && IsEnabled)
-                {
-                    const float caretH = 22f;
-                    float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
-                    canvas.DrawLine(
-                        new MacPoint(textRect.X + 0.5f, caretY),
-                        new MacPoint(textRect.X + 0.5f, caretY + caretH),
-                        ApplyElementOpacity(theme.AccentColor),
-                        1.8f,
-                        roundCap: true);
-                }
+                canvas.Restore();
             }
-
-            canvas.Restore();
         }
 
         // Trailing clear (×) pill or subtle ⌘K keycap badge
-        if (!string.IsNullOrEmpty(_query))
+        if (!string.IsNullOrEmpty(_editCore.Text))
         {
             MacRect clearRect = GetClearButtonRect();
             MacColor pillBg = _isClearHovered ? theme.SecondaryLabelColor : theme.TertiaryLabelColor;
@@ -1146,6 +1303,131 @@ public class MacCommandPalette : MacElement
             ApplyElementOpacity(theme.SeparatorColor),
             1f,
             roundCap: false);
+    }
+
+    private void DrawImeTargetClauseHighlights(
+        IMacCanvas canvas,
+        string displayText,
+        int preeditStart,
+        int preeditLength,
+        MacRect textRect,
+        float scrollShift,
+        MacTextStyle style,
+        MacTheme theme)
+    {
+        IReadOnlyList<MacImeClauseSpan>? clauses = _editCore.ImeClauses;
+        if (clauses == null || clauses.Count == 0)
+            return;
+
+        float bandH = Math.Min(Math.Max(1f, textRect.Height - 12f), style.FontSize * 1.38f);
+        float bandY = textRect.Y + (textRect.Height - bandH) * 0.5f;
+        MacColor targetBg = theme.AccentSelection.MultiplyOpacity(0.65);
+
+        for (int i = 0; i < clauses.Count; i++)
+        {
+            MacImeClauseSpan clause = clauses[i];
+            if (clause.Attribute != MacImeClauseAttribute.TargetConverted &&
+                clause.Attribute != MacImeClauseAttribute.TargetNotConverted)
+            {
+                continue;
+            }
+
+            int cStart = preeditStart + MathHelper.Clamp(clause.StartIndex, 0, preeditLength);
+            int cEnd = preeditStart + MathHelper.Clamp(clause.StartIndex + clause.Length, 0, preeditLength);
+            if (cEnd <= cStart)
+                continue;
+
+            float x0 = MacInputHelpers.MeasurePrefixWidth(canvas, displayText, cStart, style);
+            float x1 = MacInputHelpers.MeasurePrefixWidth(canvas, displayText, cEnd, style);
+            float leftX = Math.Min(x0, x1);
+            float rightX = Math.Max(leftX + 2f, Math.Max(x0, x1));
+            MacRect pill = new(textRect.X + leftX - scrollShift, bandY, rightX - leftX, bandH);
+            canvas.DrawRoundRect(pill, new MacCornerRadius(4f), new MacSolidBrush(ApplyElementOpacity(targetBg)), squircle: false);
+        }
+    }
+
+    private void DrawImePreeditUnderline(
+        IMacCanvas canvas,
+        string displayText,
+        int preeditStart,
+        int preeditLength,
+        MacRect textRect,
+        float scrollShift,
+        MacTextStyle style,
+        MacTheme theme)
+    {
+        float textBandH = Math.Min(Math.Max(1f, textRect.Height - 10f), style.FontSize * 1.24f);
+        float underlineY = Math.Min(textRect.Bottom - 2f, textRect.Y + (textRect.Height + textBandH) * 0.5f);
+
+        IReadOnlyList<MacImeClauseSpan>? clauses = _editCore.ImeClauses;
+        bool drewClause = false;
+
+        if (clauses != null && clauses.Count > 0)
+        {
+            for (int i = 0; i < clauses.Count; i++)
+            {
+                MacImeClauseSpan clause = clauses[i];
+                int cStart = preeditStart + MathHelper.Clamp(clause.StartIndex, 0, preeditLength);
+                int cEnd = preeditStart + MathHelper.Clamp(clause.StartIndex + clause.Length, 0, preeditLength);
+                if (cEnd <= cStart)
+                    continue;
+
+                float x0 = MacInputHelpers.MeasurePrefixWidth(canvas, displayText, cStart, style);
+                float x1 = MacInputHelpers.MeasurePrefixWidth(canvas, displayText, cEnd, style);
+                float leftX = Math.Min(x0, x1);
+                float rightX = Math.Max(leftX + 2f, Math.Max(x0, x1));
+
+                MacColor lineColor;
+                float thickness;
+                switch (clause.Attribute)
+                {
+                    case MacImeClauseAttribute.TargetConverted:
+                    case MacImeClauseAttribute.TargetNotConverted:
+                        lineColor = theme.AccentColor.WithOpacity(theme.IsDark ? 0.95 : 0.90);
+                        thickness = 2.2f;
+                        break;
+
+                    case MacImeClauseAttribute.InputError:
+                        lineColor = MacInputHelpers.ResolveValidationErrorColor(theme);
+                        thickness = 1.9f;
+                        break;
+
+                    case MacImeClauseAttribute.Converted:
+                        lineColor = theme.SecondaryLabelColor.WithOpacity(0.75);
+                        thickness = 1.25f;
+                        break;
+
+                    default:
+                        lineColor = theme.AccentColor.WithOpacity(theme.IsDark ? 0.80 : 0.72);
+                        thickness = 1.6f;
+                        break;
+                }
+
+                canvas.DrawLine(
+                    new MacPoint(textRect.X + leftX - scrollShift, underlineY),
+                    new MacPoint(textRect.X + rightX - scrollShift, underlineY),
+                    ApplyElementOpacity(lineColor),
+                    thickness,
+                    roundCap: true);
+                drewClause = true;
+            }
+        }
+
+        if (!drewClause)
+        {
+            float compStartX = MacInputHelpers.MeasurePrefixWidth(canvas, displayText, preeditStart, style);
+            float compEndX = MacInputHelpers.MeasurePrefixWidth(canvas, displayText, preeditStart + preeditLength, style);
+            float compLeftX = Math.Min(compStartX, compEndX);
+            float compRightX = Math.Max(compLeftX + 2f, Math.Max(compStartX, compEndX));
+            MacColor underlineColor = theme.AccentColor.WithOpacity(theme.IsDark ? 0.85 : 0.78);
+
+            canvas.DrawLine(
+                new MacPoint(textRect.X + compLeftX - scrollShift, underlineY),
+                new MacPoint(textRect.X + compRightX - scrollShift, underlineY),
+                ApplyElementOpacity(underlineColor),
+                1.75f,
+                roundCap: true);
+        }
     }
 
     private void RenderResultsList(IMacCanvas canvas, MacTheme theme)

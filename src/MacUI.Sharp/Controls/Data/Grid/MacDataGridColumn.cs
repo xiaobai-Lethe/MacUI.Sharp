@@ -17,20 +17,82 @@ public enum MacSortDirection
 }
 
 /// <summary>
+/// Width sizing mode for a <see cref="MacDataGridColumn"/>.
+/// </summary>
+public enum MacDataGridColumnWidthMode
+{
+    /// <summary>
+    /// Fixed DIP width specified by <see cref="MacDataGridColumn.Width"/>.
+    /// </summary>
+    Pixel = 0,
+
+    /// <summary>
+    /// Proportional share of remaining viewport width weighted by <see cref="MacDataGridColumn.StarWeight"/>.
+    /// </summary>
+    Star = 1,
+
+    /// <summary>
+    /// Automatically sized to fit header and cell content within <see cref="MacDataGridColumn.MinWidth"/>
+    /// and <see cref="MacDataGridColumn.MaxWidth"/>.
+    /// </summary>
+    Auto = 2,
+
+    /// <summary>
+    /// Expands to fill remaining available viewport width.
+    /// </summary>
+    Fill = 3
+}
+
+/// <summary>
+/// Horizontal freeze pinning position for a <see cref="MacDataGridColumn"/>.
+/// </summary>
+public enum MacDataGridFreezePosition
+{
+    /// <summary>
+    /// Column scrolls horizontally with the main viewport.
+    /// </summary>
+    None = 0,
+
+    /// <summary>
+    /// Column is pinned to the leading (left) edge of the grid viewport.
+    /// </summary>
+    Left = 1,
+
+    /// <summary>
+    /// Column is pinned to the trailing (right) edge of the grid viewport.
+    /// </summary>
+    Right = 2
+}
+
+/// <summary>
 /// Declarative column definition for <see cref="MacDataGrid"/> and <see cref="MacTableView"/>,
 /// supporting custom value projection, inline editing, resizing constraints, summary aggregation,
 /// and custom macOS cell rendering.
 /// </summary>
 public sealed class MacDataGridColumn
 {
+    private const float MinStarWeight = 0.05f;
+
     private string _key = string.Empty;
     private string _header = string.Empty;
     private float _width = 140f;
     private float _minWidth = 48f;
     private float _maxWidth = 800f;
+    private MacDataGridColumnWidthMode _widthMode = MacDataGridColumnWidthMode.Pixel;
+    private float _starWeight = 1f;
+    private MacDataGridFreezePosition _freezePosition = MacDataGridFreezePosition.None;
+    private bool _isVisible = true;
+    private int _displayIndex = -1;
     private bool _isSortable = true;
     private bool _isEditable;
     private bool _isResizable = true;
+    private bool _isCheckBoxColumn;
+    private Func<object, bool>? _checkStateSelector;
+    private Action<object, bool>? _checkStateSetter;
+    private bool _isFilterable = true;
+    private string? _filterText;
+    private Func<object, bool>? _filterPredicate;
+    private float _actualWidth;
     private MacTextAlignment _alignment = MacTextAlignment.Start;
 
     internal event Action? Changed;
@@ -199,6 +261,186 @@ public sealed class MacDataGridColumn
     }
 
     /// <summary>
+    /// Sizing mode governing how <see cref="MacDataGrid"/> computes this column's <see cref="ActualWidth"/>
+    /// (default <see cref="MacDataGridColumnWidthMode.Pixel"/>).
+    /// </summary>
+    public MacDataGridColumnWidthMode WidthMode
+    {
+        get => _widthMode;
+        set
+        {
+            if (_widthMode == value)
+                return;
+            _widthMode = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Proportional weight used when <see cref="WidthMode"/> is <see cref="MacDataGridColumnWidthMode.Star"/>
+    /// (default <c>1</c>, clamped to <c>&gt;= 0.05</c>).
+    /// </summary>
+    public float StarWeight
+    {
+        get => _starWeight;
+        set
+        {
+            float sanitized = SanitizeStarWeight(value);
+            if (MathHelper.Approximately(_starWeight, sanitized))
+                return;
+            _starWeight = sanitized;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Horizontal freeze pinning position (default <see cref="MacDataGridFreezePosition.None"/>).
+    /// </summary>
+    public MacDataGridFreezePosition FreezePosition
+    {
+        get => _freezePosition;
+        set
+        {
+            if (_freezePosition == value)
+                return;
+            _freezePosition = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Controls whether this column participates in layout and rendering (default <see langword="true"/>).
+    /// </summary>
+    public bool IsVisible
+    {
+        get => _isVisible;
+        set
+        {
+            if (_isVisible == value)
+                return;
+            _isVisible = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Optional visual display order override. <c>-1</c> preserves default declaration order.
+    /// </summary>
+    public int DisplayIndex
+    {
+        get => _displayIndex;
+        set
+        {
+            int normalized = value < 0 ? -1 : value;
+            if (_displayIndex == normalized)
+                return;
+            _displayIndex = normalized;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Renders cells in this column as interactive macOS checkboxes when <see langword="true"/>.
+    /// </summary>
+    public bool IsCheckBoxColumn
+    {
+        get => _isCheckBoxColumn;
+        set
+        {
+            if (_isCheckBoxColumn == value)
+                return;
+            _isCheckBoxColumn = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Optional zero-reflection selector reading the boolean check state for a row item when
+    /// <see cref="IsCheckBoxColumn"/> is enabled.
+    /// </summary>
+    public Func<object, bool>? CheckStateSelector
+    {
+        get => _checkStateSelector;
+        set
+        {
+            if (_checkStateSelector == value)
+                return;
+            _checkStateSelector = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Optional zero-reflection writer invoked when a checkbox cell is toggled for a row item.
+    /// </summary>
+    public Action<object, bool>? CheckStateSetter
+    {
+        get => _checkStateSetter;
+        set
+        {
+            if (_checkStateSetter == value)
+                return;
+            _checkStateSetter = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Enables per-column filtering for this column (default <see langword="true"/>).
+    /// </summary>
+    public bool IsFilterable
+    {
+        get => _isFilterable;
+        set
+        {
+            if (_isFilterable == value)
+                return;
+            _isFilterable = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Optional per-column text filter query evaluated when <see cref="IsFilterable"/> is <see langword="true"/>.
+    /// </summary>
+    public string? FilterText
+    {
+        get => _filterText;
+        set
+        {
+            if (string.Equals(_filterText, value, StringComparison.Ordinal))
+                return;
+            _filterText = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Optional per-column custom filter predicate evaluated against row items when
+    /// <see cref="IsFilterable"/> is <see langword="true"/>.
+    /// </summary>
+    public Func<object, bool>? FilterPredicate
+    {
+        get => _filterPredicate;
+        set
+        {
+            if (_filterPredicate == value)
+                return;
+            _filterPredicate = value;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Resolved column width in DIP populated by <see cref="MacDataGrid"/> after Pixel/Star/Auto/Fill distribution.
+    /// </summary>
+    public float ActualWidth
+    {
+        get => _actualWidth;
+        internal set => _actualWidth = float.IsNaN(value) || float.IsInfinity(value) || value < 0f ? 0f : value;
+    }
+
+    /// <summary>
     /// Optional projection extracting a formatted display string from any row or POCO item.
     /// </summary>
     public Func<object, string?>? ValueSelector { get; set; }
@@ -233,6 +475,67 @@ public sealed class MacDataGridColumn
         if (float.IsNaN(value) || float.IsInfinity(value))
             return fallback;
         return Math.Max(1f, value);
+    }
+
+    private static float SanitizeStarWeight(float value)
+    {
+        if (float.IsNaN(value) || float.IsPositiveInfinity(value))
+            return 1f;
+        if (float.IsNegativeInfinity(value))
+            return MinStarWeight;
+        return Math.Max(MinStarWeight, value);
+    }
+}
+
+/// <summary>
+/// Describes a single sort level in a <see cref="MacDataGrid"/> multi-column sort specification.
+/// </summary>
+public sealed class MacDataGridSortDescriptor
+{
+    private int _orderIndex;
+
+    /// <summary>
+    /// Initializes a sort descriptor for the specified <paramref name="column"/>.
+    /// </summary>
+    /// <param name="column">Target column definition to sort by.</param>
+    /// <param name="ascending"><see langword="true"/> for ascending order; <see langword="false"/> for descending order.</param>
+    /// <param name="orderIndex">Zero-based priority index in multi-column sorting (clamped to non-negative values).</param>
+    public MacDataGridSortDescriptor(MacDataGridColumn column, bool ascending = true, int orderIndex = 0)
+    {
+        Column = column ?? throw new ArgumentNullException(nameof(column));
+        Ascending = ascending;
+        _orderIndex = orderIndex < 0 ? 0 : orderIndex;
+    }
+
+    /// <summary>
+    /// Target column definition participating in the sort.
+    /// </summary>
+    public MacDataGridColumn Column { get; }
+
+    /// <summary>
+    /// Sort direction flag: <see langword="true"/> for ascending, <see langword="false"/> for descending.
+    /// </summary>
+    public bool Ascending { get; set; }
+
+    /// <summary>
+    /// Zero-based sort precedence order (<c>0</c> is the primary sort key, <c>1</c> is secondary, and so on).
+    /// </summary>
+    public int OrderIndex
+    {
+        get => _orderIndex;
+        set => _orderIndex = value < 0 ? 0 : value;
+    }
+
+    /// <summary>
+    /// Equivalent <see cref="MacSortDirection"/> representation of <see cref="Ascending"/>.
+    /// </summary>
+    public MacSortDirection Direction => Ascending ? MacSortDirection.Ascending : MacSortDirection.Descending;
+
+    /// <inheritdoc />
+    public override string ToString()
+    {
+        string key = string.IsNullOrEmpty(Column.Key) ? Column.Header : Column.Key;
+        return $"{key} {(Ascending ? "ASC" : "DESC")} (#{_orderIndex})";
     }
 }
 
