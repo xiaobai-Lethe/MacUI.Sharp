@@ -36,6 +36,10 @@ coverage*.json
 *.nupkg
 *.snupkg
 packages/
+nupkgs/
+demo-publish/
+demo-zips/
+demo-nupkgs/
 *.nuget.props
 *.nuget.targets
 project.lock.json

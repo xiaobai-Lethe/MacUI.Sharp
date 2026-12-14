@@ -261,6 +261,147 @@ public static class Win32GenieMathHelper
             edge);
     }
 
+    /// <summary>
+    /// Infers the <see cref="MacDockEdge"/> from a taskbar strip's position inside <paramref name="monitorRect"/>.
+    /// </summary>
+    public static MacDockEdge InferDockEdgeFromTaskbarRect(
+        MacRect taskbarRect,
+        MacRect monitorRect,
+        MacDockEdge fallbackEdge = MacDockEdge.Bottom)
+    {
+        if (!IsFinite(taskbarRect.X) || !IsFinite(taskbarRect.Y) ||
+            taskbarRect.Width <= 0f || taskbarRect.Height <= 0f ||
+            !IsFinite(monitorRect.X) || !IsFinite(monitorRect.Y) ||
+            monitorRect.Width <= 0f || monitorRect.Height <= 0f)
+        {
+            return fallbackEdge;
+        }
+
+        bool horizontal = taskbarRect.Width >= taskbarRect.Height;
+        if (horizontal)
+        {
+            float distTop = Math.Abs(taskbarRect.Top - monitorRect.Top);
+            float distBottom = Math.Abs(monitorRect.Bottom - taskbarRect.Bottom);
+            return distTop < distBottom ? MacDockEdge.Top : MacDockEdge.Bottom;
+        }
+        else
+        {
+            float distLeft = Math.Abs(taskbarRect.Left - monitorRect.Left);
+            float distRight = Math.Abs(monitorRect.Right - taskbarRect.Right);
+            return distLeft < distRight ? MacDockEdge.Left : MacDockEdge.Right;
+        }
+    }
+
+    /// <summary>
+    /// Normalizes a located Windows taskbar button rectangle into a crisp dock target slot centered on
+    /// the application's actual taskbar icon and clamped cleanly within <paramref name="taskbarRect"/>.
+    /// </summary>
+    public static MacRect NormalizeTaskbarButtonTargetRect(
+        MacRect buttonRect,
+        MacRect taskbarRect,
+        MacDockEdge edge,
+        float dpiScale)
+    {
+        float scale = IsFinite(dpiScale) && dpiScale > 0f ? dpiScale : 1f;
+        float btnW = Math.Max(12f, Math.Abs(buttonRect.Width));
+        float btnH = Math.Max(12f, Math.Abs(buttonRect.Height));
+        float cx = buttonRect.CenterX;
+        float cy = buttonRect.CenterY;
+
+        float slotW;
+        float slotH;
+        if (edge == MacDockEdge.Left || edge == MacDockEdge.Right)
+        {
+            slotW = MathHelper.Clamp(btnW * 0.85f, 24f * scale, DefaultDockSlotThicknessDip * scale * 1.35f);
+            slotH = MathHelper.Clamp(btnH * 0.90f, 28f * scale, DefaultDockSlotLengthDip * scale * 1.6f);
+        }
+        else
+        {
+            slotW = MathHelper.Clamp(btnW * 0.90f, 28f * scale, DefaultDockSlotLengthDip * scale * 1.6f);
+            slotH = MathHelper.Clamp(btnH * 0.85f, 24f * scale, DefaultDockSlotThicknessDip * scale * 1.35f);
+        }
+
+        float x = cx - slotW * 0.5f;
+        float y = cy - slotH * 0.5f;
+
+        if (IsFinite(taskbarRect.X) && IsFinite(taskbarRect.Y) &&
+            taskbarRect.Width > 0f && taskbarRect.Height > 0f)
+        {
+            slotW = Math.Min(slotW, taskbarRect.Width);
+            slotH = Math.Min(slotH, taskbarRect.Height);
+            x = MathHelper.Clamp(cx - slotW * 0.5f, taskbarRect.Left, Math.Max(taskbarRect.Left, taskbarRect.Right - slotW));
+            y = MathHelper.Clamp(cy - slotH * 0.5f, taskbarRect.Top, Math.Max(taskbarRect.Top, taskbarRect.Bottom - slotH));
+        }
+
+        return new MacRect(x, y, slotW, slotH);
+    }
+
+    /// <summary>
+    /// When the live cursor lies inside <paramref name="taskbarRect"/> (e.g. clicking an application icon
+    /// on a taskbar or third-party dock to minimize/restore), anchors a dock slot directly around the cursor.
+    /// </summary>
+    public static bool TryComputeCursorTaskbarTargetRect(
+        MacPoint cursorScreenPos,
+        MacRect taskbarRect,
+        MacDockEdge edge,
+        float dpiScale,
+        out MacRect targetRect)
+    {
+        targetRect = MacRect.Empty;
+        if (!IsFinite(cursorScreenPos.X) || !IsFinite(cursorScreenPos.Y) ||
+            !IsFinite(taskbarRect.X) || !IsFinite(taskbarRect.Y) ||
+            taskbarRect.Width <= 0f || taskbarRect.Height <= 0f)
+        {
+            return false;
+        }
+
+        float scale = IsFinite(dpiScale) && dpiScale > 0f ? dpiScale : 1f;
+        float tolerance = 8f * scale;
+
+        if (cursorScreenPos.X < taskbarRect.Left - tolerance ||
+            cursorScreenPos.X > taskbarRect.Right + tolerance ||
+            cursorScreenPos.Y < taskbarRect.Top - tolerance ||
+            cursorScreenPos.Y > taskbarRect.Bottom + tolerance)
+        {
+            return false;
+        }
+
+        var cursorAnchor = new MacRect(cursorScreenPos.X - 1f, cursorScreenPos.Y - 1f, 2f, 2f);
+        targetRect = ComputeTaskbarTargetRect(cursorAnchor, taskbarRect, edge, scale);
+        return true;
+    }
+
+    /// <summary>
+    /// Computes effect-aware overlay margin padding in pixels so radial swirls (<see cref="MacWindowMinimizeEffect.Suck"/>),
+    /// 3D perspective tilt (<see cref="MacWindowMinimizeEffect.FlipCollapse"/>), and glides
+    /// (<see cref="MacWindowMinimizeEffect.FadeSlide"/>) are never clipped at the layered window boundary.
+    /// </summary>
+    public static float ResolveOverlayPadding(MacWindowMinimizeEffect effect, MacRect windowScreenRect)
+    {
+        switch (effect)
+        {
+            case MacWindowMinimizeEffect.Suck:
+            {
+                float span = IsFinite(windowScreenRect.Width) && IsFinite(windowScreenRect.Height)
+                    ? Math.Max(Math.Abs(windowScreenRect.Width), Math.Abs(windowScreenRect.Height))
+                    : 0f;
+                return Math.Max(DefaultOverlayPaddingPx, Math.Min(120f, span * 0.14f));
+            }
+
+            case MacWindowMinimizeEffect.FlipCollapse:
+            {
+                float height = IsFinite(windowScreenRect.Height) ? Math.Abs(windowScreenRect.Height) : 0f;
+                return Math.Max(DefaultOverlayPaddingPx, Math.Min(96f, height * 0.12f));
+            }
+
+            case MacWindowMinimizeEffect.FadeSlide:
+                return Math.Max(DefaultOverlayPaddingPx, 64f);
+
+            default:
+                return DefaultOverlayPaddingPx;
+        }
+    }
+
     private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 }
 
@@ -294,7 +435,8 @@ public static class Win32GenieAnimator
         int durationMs,
         Action? onFirstFrameShown = null,
         int meshCols = 24,
-        int meshRows = 32)
+        int meshRows = 32,
+        IntPtr sourceHwnd = default)
     {
         if (snapshot == null ||
             effect == MacWindowMinimizeEffect.None ||
@@ -316,6 +458,7 @@ public static class Win32GenieAnimator
             pauseBetweenPhasesMs: 0,
             meshCols,
             meshRows,
+            sourceHwnd,
             onFirstFrameShown,
             onCompleted: null);
     }
@@ -335,7 +478,8 @@ public static class Win32GenieAnimator
         int durationMs,
         Action? onCompleted = null,
         int meshCols = 24,
-        int meshRows = 32)
+        int meshRows = 32,
+        IntPtr sourceHwnd = default)
     {
         if (snapshot == null ||
             effect == MacWindowMinimizeEffect.None ||
@@ -357,6 +501,7 @@ public static class Win32GenieAnimator
             pauseBetweenPhasesMs: 0,
             meshCols,
             meshRows,
+            sourceHwnd,
             onFirstFrameShown: null,
             onCompleted);
     }
@@ -376,7 +521,8 @@ public static class Win32GenieAnimator
         Action? onCompleted = null,
         int pauseMs = 120,
         int meshCols = 24,
-        int meshRows = 32)
+        int meshRows = 32,
+        IntPtr sourceHwnd = default)
     {
         if (snapshot == null ||
             effect == MacWindowMinimizeEffect.None ||
@@ -397,6 +543,7 @@ public static class Win32GenieAnimator
             pauseBetweenPhasesMs: MathHelper.Clamp(pauseMs, 0, 1000),
             meshCols,
             meshRows,
+            sourceHwnd,
             onFirstFrameShown,
             onCompleted);
     }
@@ -419,7 +566,8 @@ public static class Win32GenieAnimator
         bool isMaximizing,
         float normalCornerRadius = 12f,
         Action? onFirstFrameShown = null,
-        Action? onCompleted = null)
+        Action? onCompleted = null,
+        IntPtr sourceHwnd = default)
     {
         if (fromSnapshot == null ||
             effect == MacWindowMaximizeEffect.None ||
@@ -440,6 +588,7 @@ public static class Win32GenieAnimator
             normalCornerRadius,
             playReturnPhase: false,
             pauseBetweenPhasesMs: 0,
+            sourceHwnd,
             onFirstFrameShown,
             onCompleted);
     }
@@ -462,7 +611,8 @@ public static class Win32GenieAnimator
         float normalCornerRadius = 12f,
         Action? onFirstFrameShown = null,
         Action? onCompleted = null,
-        int pauseMs = 180)
+        int pauseMs = 180,
+        IntPtr sourceHwnd = default)
     {
         if (normalSnapshot == null ||
             effect == MacWindowMaximizeEffect.None ||
@@ -482,6 +632,7 @@ public static class Win32GenieAnimator
             normalCornerRadius,
             playReturnPhase: true,
             pauseBetweenPhasesMs: MathHelper.Clamp(pauseMs, 0, 2000),
+            sourceHwnd,
             onFirstFrameShown,
             onCompleted);
     }
@@ -497,7 +648,8 @@ public static class Win32GenieAnimator
         float normalCornerRadius = 12f,
         Action? onFirstFrameShown = null,
         Action? onCompleted = null,
-        int pauseMs = 180)
+        int pauseMs = 180,
+        IntPtr sourceHwnd = default)
     {
         if (fromSnapshot == null ||
             effect == MacWindowMaximizeEffect.None ||
@@ -517,6 +669,7 @@ public static class Win32GenieAnimator
             normalCornerRadius,
             playReturnPhase: true,
             pauseBetweenPhasesMs: MathHelper.Clamp(pauseMs, 0, 2000),
+            sourceHwnd,
             onFirstFrameShown,
             onCompleted);
     }
@@ -532,6 +685,7 @@ public static class Win32GenieAnimator
         float normalCornerRadius,
         bool playReturnPhase,
         int pauseBetweenPhasesMs,
+        IntPtr sourceHwnd,
         Action? onFirstFrameShown,
         Action? onCompleted)
     {
@@ -572,6 +726,7 @@ public static class Win32GenieAnimator
 
         bool classRegistered = false;
         bool highResTimerActive = false;
+        IntPtr prevDpiContext = IntPtr.Zero;
         IntPtr overlayHwnd = IntPtr.Zero;
         IntPtr screenDc = IntPtr.Zero;
         IntPtr memDc = IntPtr.Zero;
@@ -586,6 +741,7 @@ public static class Win32GenieAnimator
 
         try
         {
+            prevDpiContext = TryEnterMatchingDpiContext(sourceHwnd);
             highResTimerActive = Win32Native.TryBeginHighResolutionTimer(1);
 
             if (effect == MacWindowMaximizeEffect.GlassBlur)
@@ -814,6 +970,8 @@ public static class Win32GenieAnimator
             if (highResTimerActive)
                 Win32Native.TryEndHighResolutionTimer(1);
 
+            RestoreDpiContext(prevDpiContext);
+
             GC.KeepAlive(overlayWndProc);
 
             if (!completedNotified && (!playReturnPhase || firstFrameNotified))
@@ -859,14 +1017,16 @@ public static class Win32GenieAnimator
         int pauseBetweenPhasesMs,
         int meshCols,
         int meshRows,
+        IntPtr sourceHwnd,
         Action? onFirstFrameShown,
         Action? onCompleted)
     {
+        float overlayPadding = Win32GenieMathHelper.ResolveOverlayPadding(effect, windowScreenRect);
         MacGenieGeometry geometry = Win32GenieMathHelper.ComputeAlignedOverlayGeometry(
             windowScreenRect,
             dockTargetRect,
             edge,
-            Win32GenieMathHelper.DefaultOverlayPaddingPx);
+            overlayPadding);
 
         int overlayX = (int)Math.Round(geometry.OverlayBounds.X);
         int overlayY = (int)Math.Round(geometry.OverlayBounds.Y);
@@ -897,6 +1057,7 @@ public static class Win32GenieAnimator
 
         bool classRegistered = false;
         bool highResTimerActive = false;
+        IntPtr prevDpiContext = IntPtr.Zero;
         IntPtr overlayHwnd = IntPtr.Zero;
         IntPtr screenDc = IntPtr.Zero;
         IntPtr memDc = IntPtr.Zero;
@@ -909,6 +1070,7 @@ public static class Win32GenieAnimator
 
         try
         {
+            prevDpiContext = TryEnterMatchingDpiContext(sourceHwnd);
             highResTimerActive = Win32Native.TryBeginHighResolutionTimer(1);
 
             var wc = new Win32Native.WNDCLASSEXW
@@ -1109,6 +1271,8 @@ public static class Win32GenieAnimator
             if (highResTimerActive)
                 Win32Native.TryEndHighResolutionTimer(1);
 
+            RestoreDpiContext(prevDpiContext);
+
             GC.KeepAlive(overlayWndProc);
 
             bool isPreview = playMinimizePhase && playRestorePhase;
@@ -1117,6 +1281,40 @@ public static class Win32GenieAnimator
 
             if (!completedNotified && (!isPreview || firstFrameNotified))
                 onCompleted?.Invoke();
+        }
+    }
+
+    private static IntPtr TryEnterMatchingDpiContext(IntPtr sourceHwnd)
+    {
+        if (sourceHwnd == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        try
+        {
+            IntPtr winCtx = Win32Native.GetWindowDpiAwarenessContext(sourceHwnd);
+            if (winCtx != IntPtr.Zero)
+                return Win32Native.SetThreadDpiAwarenessContext(winCtx);
+        }
+        catch
+        {
+            // Older Windows builds without per-window DPI awareness context APIs.
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private static void RestoreDpiContext(IntPtr prevContext)
+    {
+        if (prevContext == IntPtr.Zero)
+            return;
+
+        try
+        {
+            Win32Native.SetThreadDpiAwarenessContext(prevContext);
+        }
+        catch
+        {
+            // Ignore restore failures on legacy builds.
         }
     }
 

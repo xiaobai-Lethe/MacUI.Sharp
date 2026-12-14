@@ -2530,9 +2530,13 @@ public sealed class SkiaFontCache : IDisposable
 
     internal static bool IsLcdSubpixelSuppressed => _suppressLcdDepth > 0;
 
-    internal static LcdSuppressionScope SuppressLcdSubpixel() => new();
+    /// <summary>
+    /// Temporarily suppresses LCD RGB subpixel text edging on the current thread so transparent
+    /// offscreen snapshots render crisp grayscale glyphs with zero ClearType rainbow fringing.
+    /// </summary>
+    public static LcdSuppressionScope SuppressLcdSubpixel() => new();
 
-    internal readonly struct LcdSuppressionScope : IDisposable
+    public readonly struct LcdSuppressionScope : IDisposable
     {
         public LcdSuppressionScope()
         {

@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
   id-token: write
 
 concurrency:
@@ -155,6 +156,101 @@ jobs:
           path: ./nupkgs/*
           retention-days: 30
 
+      - name: Build & package per-.NET-version Windows x64 Demo bundles (.zip & GitHub Packages)
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          New-Item -ItemType Directory -Path "./demo-publish","./demo-zips","./demo-nupkgs" -Force | Out-Null
+
+          $targets = @(
+            @{ Tfm = "net48";   Suffix = "Net48"; Label = ".NET Framework 4.8" },
+            @{ Tfm = "net8.0";  Suffix = "Net8";  Label = ".NET 8.0" },
+            @{ Tfm = "net9.0";  Suffix = "Net9";  Label = ".NET 9.0" },
+            @{ Tfm = "net10.0"; Suffix = "Net10"; Label = ".NET 10.0" },
+            @{ Tfm = "net11.0"; Suffix = "Net11"; Label = ".NET 11.0" }
+          )
+
+          foreach ($t in $targets) {
+            $tfm = $t.Tfm
+            $suffix = $t.Suffix
+            $label = $t.Label
+            $pubDir = Join-Path (Get-Location) "demo-publish/$tfm"
+            New-Item -ItemType Directory -Path $pubDir -Force | Out-Null
+
+            Write-Host "=== Packaging Demo for $label ($tfm) ==="
+            if ($tfm -eq "net48") {
+              dotnet build samples/MacUI.Sharp.Demo/MacUI.Sharp.Demo.csproj -c Release -f net48 `
+                -p:Version=$version `
+                -p:ContinuousIntegrationBuild=true `
+                -o $pubDir
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+              # Trim non-win-x64 native runtimes, symbols, XML docs, and root x86 native DLLs.
+              Get-ChildItem $pubDir -Directory | Where-Object { $_.Name -ne "x64" } | Remove-Item -Recurse -Force
+              Get-ChildItem $pubDir -File | Where-Object {
+                $_.Extension -in @(".pdb", ".xml", ".dylib", ".so") -or
+                $_.Name -in @("av_libglesv2.dll", "libSkiaSharp.dll", "libHarfBuzzSharp.dll")
+              } | Remove-Item -Force
+              Get-ChildItem (Join-Path $pubDir "x64") -File | Where-Object { $_.Extension -ne ".dll" } | Remove-Item -Force
+
+              foreach ($required in @("MacUI.Sharp.Demo.exe", "x64\av_libglesv2.dll", "x64\libSkiaSharp.dll", "x64\libHarfBuzzSharp.dll")) {
+                if (-not (Test-Path (Join-Path $pubDir $required))) {
+                  Write-Error "Missing required net48 Demo file: $required"
+                  exit 1
+                }
+              }
+            } else {
+              dotnet publish samples/MacUI.Sharp.Demo/MacUI.Sharp.Demo.csproj -c Release -f $tfm `
+                -r win-x64 --self-contained false `
+                -p:Version=$version `
+                -p:ContinuousIntegrationBuild=true `
+                -o $pubDir
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+              Get-ChildItem $pubDir -Recurse -File | Where-Object { $_.Extension -in @(".pdb", ".xml") } | Remove-Item -Force
+
+              foreach ($required in @("MacUI.Sharp.Demo.exe", "av_libglesv2.dll", "libSkiaSharp.dll", "libHarfBuzzSharp.dll")) {
+                if (-not (Test-Path (Join-Path $pubDir $required))) {
+                  Write-Error "Missing required $tfm Demo file: $required"
+                  exit 1
+                }
+              }
+            }
+
+            # Verify the standalone Demo executable launches cleanly.
+            & (Join-Path $pubDir "MacUI.Sharp.Demo.exe") --help | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Demo smoke test failed for $tfm (exit $LASTEXITCODE)"
+              exit $LASTEXITCODE
+            }
+
+            $zipPath = Join-Path (Get-Location) "demo-zips/MacUI.Sharp.Demo-win-x64-$tfm.zip"
+            Compress-Archive -Path (Join-Path $pubDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+            dotnet pack samples/MacUI.Sharp.Demo.Package/MacUI.Sharp.Demo.Package.csproj -c Release `
+              -p:Version=$version `
+              -p:DemoTargetFramework=$tfm `
+              -p:DemoPackageSuffix=$suffix `
+              "-p:DemoRuntimeLabel=$label" `
+              "-p:DemoPublishDir=$pubDir" `
+              -o ./demo-nupkgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          Write-Host "=== Release Demo Zips ==="
+          Get-ChildItem ./demo-zips | Select-Object Name, Length
+          Write-Host "=== GitHub Packages Demo Nupkgs ==="
+          Get-ChildItem ./demo-nupkgs | Select-Object Name, Length
+
+      - name: Upload Demo bundle artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-demos-${{ steps.meta.outputs.tag }}
+          path: |
+            demo-zips/*.zip
+            demo-nupkgs/*.nupkg
+          retention-days: 30
+
       - name: Prepare release notes from CHANGELOG.md
         shell: pwsh
         run: |
@@ -206,7 +302,19 @@ jobs:
             "dotnet add package MacUI.Sharp.Win32 --version $version",
             "dotnet add package MacUI.Sharp.Linux --version $version",
             "dotnet new install MacUI.Sharp.Templates::$version",
-            $fence
+            $fence,
+            "",
+            "### 各 .NET 版本演示程序下载（GitHub Packages & Release Assets）",
+            "",
+            "| .NET 版本 | GitHub Release 绿色解压包 | GitHub Packages 包名 |",
+            "| :--- | :--- | :--- |",
+            "| `.NET Framework 4.8` | `MacUI.Sharp.Demo-win-x64-net48.zip` | `MacUI.Sharp.Demo.Net48` |",
+            "| `.NET 8.0` | `MacUI.Sharp.Demo-win-x64-net8.0.zip` | `MacUI.Sharp.Demo.Net8` |",
+            "| `.NET 9.0` | `MacUI.Sharp.Demo-win-x64-net9.0.zip` | `MacUI.Sharp.Demo.Net9` |",
+            "| `.NET 10.0` | `MacUI.Sharp.Demo-win-x64-net10.0.zip` | `MacUI.Sharp.Demo.Net10` |",
+            "| `.NET 11.0` | `MacUI.Sharp.Demo-win-x64-net11.0.zip` | `MacUI.Sharp.Demo.Net11` |",
+            "",
+            "> 解压后双击 `MacUI.Sharp.Demo.exe` 即可直接体验（含 ANGLE Direct3D 11 硬件加速、全部 125 控件与窗口动效）；亦可前往仓库 **[Packages](https://github.com/xiaobai-Lethe/MacUI.Sharp/packages)** 页面获取对应 .NET 版本的演示包。"
           )
 
           $finalNotes = "$notes`n" + ($installLines -join "`n")
@@ -225,6 +333,41 @@ jobs:
           files: |
             nupkgs/*.nupkg
             nupkgs/*.snupkg
+            demo-zips/*.zip
+
+      - name: Publish per-.NET-version Demo packages to GitHub Packages
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $owner = "${{ github.repository_owner }}"
+          $sourceUrl = "https://nuget.pkg.github.com/$owner/index.json"
+
+          dotnet nuget remove source github-macui 2>$null
+          dotnet nuget add source $sourceUrl `
+            --name github-macui `
+            --username "${{ github.actor }}" `
+            --password "$env:GITHUB_TOKEN" `
+            --store-password-in-clear-text
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $demoPackages = @(
+            "demo-nupkgs/MacUI.Sharp.Demo.Net48.$version.nupkg",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net8.$version.nupkg",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net9.$version.nupkg",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net10.$version.nupkg",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net11.$version.nupkg"
+          )
+
+          foreach ($pkg in $demoPackages) {
+            Write-Host "Publishing $pkg to GitHub Packages ($sourceUrl)..."
+            dotnet nuget push $pkg `
+              --source github-macui `
+              --api-key "$env:GITHUB_TOKEN" `
+              --skip-duplicate
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Login to NuGet.org (Trusted Publishing)
         id: nuget-login

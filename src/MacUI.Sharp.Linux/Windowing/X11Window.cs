@@ -86,6 +86,7 @@ public sealed class X11Window : IPlatformWindow, IPerformanceWindowCapability, I
     private readonly IntPtr _netWmStateModalAtom;
     private readonly IntPtr _netWmMoveResizeAtom;
     private readonly IntPtr _netWmIconAtom;
+    private readonly IntPtr _netWmIconGeometryAtom;
     private readonly IntPtr _netWorkareaAtom;
     private readonly IntPtr _kdeBlurBehindRegionAtom;
 
@@ -267,6 +268,7 @@ public sealed class X11Window : IPlatformWindow, IPerformanceWindowCapability, I
         _netWmStateModalAtom = X11Native.XInternAtom(_display, "_NET_WM_STATE_MODAL", false);
         _netWmMoveResizeAtom = X11Native.XInternAtom(_display, "_NET_WM_MOVERESIZE", false);
         _netWmIconAtom = X11Native.XInternAtom(_display, "_NET_WM_ICON", false);
+        _netWmIconGeometryAtom = X11Native.XInternAtom(_display, "_NET_WM_ICON_GEOMETRY", false);
         _netWorkareaAtom = X11Native.XInternAtom(_display, "_NET_WORKAREA", false);
         _kdeBlurBehindRegionAtom = X11Native.XInternAtom(_display, "_KDE_NET_WM_BLUR_BEHIND_REGION", false);
 
@@ -568,14 +570,7 @@ public sealed class X11Window : IPlatformWindow, IPerformanceWindowCapability, I
             return false;
 
         MacRect windowScreenRect = GetWindowScreenRect();
-        int screenW = X11Native.XDisplayWidth(_display, _screen);
-        int screenH = X11Native.XDisplayHeight(_display, _screen);
-        MacRect dockTargetRect = X11GenieAnimator.ComputeDefaultDockTarget(
-            windowScreenRect,
-            screenW,
-            screenH,
-            _dpiScale,
-            out MacDockEdge edge);
+        MacRect dockTargetRect = ResolveDockTargetRect(windowScreenRect, out MacDockEdge edge);
 
         ReplaceMinimizedSnapshot(snapshot);
         _preMinimizeScreenRect = windowScreenRect;
@@ -644,14 +639,7 @@ public sealed class X11Window : IPlatformWindow, IPerformanceWindowCapability, I
             return;
 
         MacRect windowScreenRect = GetWindowScreenRect();
-        int screenW = X11Native.XDisplayWidth(_display, _screen);
-        int screenH = X11Native.XDisplayHeight(_display, _screen);
-        MacRect dockTargetRect = X11GenieAnimator.ComputeDefaultDockTarget(
-            windowScreenRect,
-            screenW,
-            screenH,
-            _dpiScale,
-            out MacDockEdge edge);
+        MacRect dockTargetRect = ResolveDockTargetRect(windowScreenRect, out MacDockEdge edge);
 
         MacWindowMinimizeEffect previewEffect = _minimizeEffect == MacWindowMinimizeEffect.None
             ? MacWindowMinimizeEffect.Genie
@@ -1978,14 +1966,7 @@ public sealed class X11Window : IPlatformWindow, IPerformanceWindowCapability, I
             return;
         }
 
-        int screenW = X11Native.XDisplayWidth(_display, _screen);
-        int screenH = X11Native.XDisplayHeight(_display, _screen);
-        MacRect dockTargetRect = X11GenieAnimator.ComputeDefaultDockTarget(
-            _preMinimizeScreenRect,
-            screenW,
-            screenH,
-            _dpiScale,
-            out MacDockEdge edge);
+        MacRect dockTargetRect = ResolveDockTargetRect(_preMinimizeScreenRect, out MacDockEdge edge);
 
         _isPlayingTransition = true;
         try
@@ -2009,6 +1990,67 @@ public sealed class X11Window : IPlatformWindow, IPerformanceWindowCapability, I
             _isPlayingTransition = false;
             ReplaceMinimizedSnapshot(null);
         }
+    }
+
+    private MacRect ResolveDockTargetRect(MacRect windowScreenRect, out MacDockEdge edge)
+    {
+        int screenW = X11Native.XDisplayWidth(_display, _screen);
+        int screenH = X11Native.XDisplayHeight(_display, _screen);
+
+        if (PlatformInfo.IsLinux && _netWmIconGeometryAtom != IntPtr.Zero && _window != IntPtr.Zero)
+        {
+            try
+            {
+                int status = X11Native.XGetWindowProperty(
+                    _display,
+                    _window,
+                    _netWmIconGeometryAtom,
+                    IntPtr.Zero,
+                    new IntPtr(4),
+                    false,
+                    new IntPtr(X11Native.XA_CARDINAL),
+                    out _,
+                    out int actualFormat,
+                    out IntPtr nitems,
+                    out _,
+                    out IntPtr propData);
+
+                if (status == 0 && propData != IntPtr.Zero)
+                {
+                    try
+                    {
+                        if (actualFormat == 32 && nitems.ToInt64() >= 4)
+                        {
+                            int[] raw =
+                            {
+                                (int)Marshal.ReadIntPtr(propData, 0 * IntPtr.Size).ToInt64(),
+                                (int)Marshal.ReadIntPtr(propData, 1 * IntPtr.Size).ToInt64(),
+                                (int)Marshal.ReadIntPtr(propData, 2 * IntPtr.Size).ToInt64(),
+                                (int)Marshal.ReadIntPtr(propData, 3 * IntPtr.Size).ToInt64()
+                            };
+
+                            if (X11GenieAnimator.TryResolveIconGeometryTarget(raw, screenW, screenH, out edge, out MacRect iconRect))
+                                return iconRect;
+                        }
+                    }
+                    finally
+                    {
+                        X11Native.XFree(propData);
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to default bottom dock target when _NET_WM_ICON_GEOMETRY is unavailable.
+            }
+        }
+
+        return X11GenieAnimator.ComputeDefaultDockTarget(
+            windowScreenRect,
+            screenW,
+            screenH,
+            _dpiScale,
+            out edge);
     }
 
     private void ReplaceMinimizedSnapshot(SKImage? nextSnapshot)

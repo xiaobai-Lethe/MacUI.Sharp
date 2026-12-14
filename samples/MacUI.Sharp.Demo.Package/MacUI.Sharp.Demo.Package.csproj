@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <DemoTargetFramework Condition="'$(DemoTargetFramework)' == ''">net8.0</DemoTargetFramework>
+    <DemoPackageSuffix Condition="'$(DemoPackageSuffix)' == ''">Net8</DemoPackageSuffix>
+    <DemoRuntimeLabel Condition="'$(DemoRuntimeLabel)' == ''">.NET 8.0</DemoRuntimeLabel>
+    <DemoPublishDir Condition="'$(DemoPublishDir)' == ''">..\MacUI.Sharp.Demo\bin\Release\$(DemoTargetFramework)</DemoPublishDir>
+
+    <PackageId>MacUI.Sharp.Demo.$(DemoPackageSuffix)</PackageId>
+    <Title>MacUI.Sharp Studio Demo ($(DemoRuntimeLabel) · Windows x64)</Title>
+    <Description>MacUI.Sharp 官方 14 页双语 125 控件演示程序（$(DemoRuntimeLabel) / Windows x64，内置 ANGLE Direct3D 11 硬件加速、液态玻璃与经典 Sequoia 双风格、窗口最小化/全屏过渡动画与性能监控 HUD）。下载 .nupkg 后改后缀为 .zip 解压，双击运行 tools/$(DemoTargetFramework)/win-x64/MacUI.Sharp.Demo.exe 即可体验。 | Official MacUI.Sharp 14-page bilingual 125-control Studio Demo for $(DemoRuntimeLabel) (Windows x64, with ANGLE Direct3D 11 acceleration, Liquid Glass &amp; Classic Sequoia styles, window minimize/maximize transitions, and Performance HUD). Rename .nupkg to .zip, extract, and launch tools/$(DemoTargetFramework)/win-x64/MacUI.Sharp.Demo.exe.</Description>
+    <PackageTags>$(PackageTags);demo;sample;showcase;$(DemoTargetFramework)</PackageTags>
+    <PackageReadmeFile>DEMO_PACKAGE_README.md</PackageReadmeFile>
+
+    <!-- Pure runnable binary bundle package: zero NuGet dependency graph, no DLL/snupkg build output -->
+    <IncludeContentInPack>true</IncludeContentInPack>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NoBuild>true</NoBuild>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+    <NoWarn>$(NoWarn);NU5100;NU5110;NU5111;NU5128</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="DEMO_PACKAGE_README.md" Pack="true" PackagePath="\" />
+    <None Include="$(DemoPublishDir)\**\*" Exclude="$(DemoPublishDir)\**\*.pdb" Pack="true" PackagePath="tools\$(DemoTargetFramework)\win-x64\" />
+  </ItemGroup>
+
+</Project>

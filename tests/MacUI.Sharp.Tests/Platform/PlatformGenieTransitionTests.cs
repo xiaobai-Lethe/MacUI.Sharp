@@ -334,6 +334,209 @@ public sealed class PlatformGenieTransitionTests
             $"Expected collapsed frame ({minimizePixelCounts[minimizeSteps.Length - 1]} px) to be far smaller than full frame ({minimizePixelCounts[0]} px).");
     }
 
+    [Fact]
+    public void Win32TaskbarButtonMatcher_SelectsExactWin11TaskbarButton_OverShellChromeAndOtherApps()
+    {
+        var taskbar = new MacRect(0f, 1392f, 2560f, 48f);
+        var candidates = new[]
+        {
+            new Win32TaskbarButtonCandidate("开始", "StartButton", "Start", Win32TaskbarButtonMatcher.UiaButtonControlTypeId, false, new MacRect(960f, 1394f, 44f, 44f)),
+            new Win32TaskbarButtonCandidate("搜索", "SearchButton", "SearchButton", Win32TaskbarButtonMatcher.UiaButtonControlTypeId, false, new MacRect(1010f, 1394f, 44f, 44f)),
+            new Win32TaskbarButtonCandidate("Visual Studio Code - 1 个运行窗口", "Appid: Microsoft.VisualStudioCode", "Taskbar.TaskListButtonAutomationPeer", Win32TaskbarButtonMatcher.UiaButtonControlTypeId, false, new MacRect(1256f, 1394f, 48f, 44f)),
+            new Win32TaskbarButtonCandidate("MacUI.Sharp 示例 - 1 个运行窗口", @"Appid: D:\PROJECT\c#-ui\MacUI.Sharp\samples\MacUI.Sharp.Demo\bin\Release\net48\MacUI.Sharp.Demo.exe", "Taskbar.TaskListButtonAutomationPeer", Win32TaskbarButtonMatcher.UiaButtonControlTypeId, false, new MacRect(1642f, 1394f, 48f, 44f)),
+            new Win32TaskbarButtonCandidate("21:05", "ClockButton", "SystemTray.NormalButton", Win32TaskbarButtonMatcher.UiaButtonControlTypeId, false, new MacRect(2470f, 1394f, 80f, 44f))
+        };
+
+        bool found = Win32TaskbarButtonMatcher.TrySelectBestButton(
+            candidates,
+            windowTitle: "MacUI.Sharp 示例",
+            processName: "MacUI.Sharp.Demo",
+            executableFileName: "MacUI.Sharp.Demo.exe",
+            taskbarBounds: taskbar,
+            out MacRect matchedRect);
+
+        Assert.True(found);
+        Assert.Equal(1642f, matchedRect.X, precision: 2);
+        Assert.Equal(1394f, matchedRect.Y, precision: 2);
+        Assert.Equal(48f, matchedRect.Width, precision: 2);
+
+        MacRect normalized = Win32GenieMathHelper.NormalizeTaskbarButtonTargetRect(matchedRect, taskbar, MacDockEdge.Bottom, 1.0f);
+        Assert.Equal(matchedRect.CenterX, normalized.CenterX, precision: 2);
+        Assert.InRange(normalized.Left, taskbar.Left, taskbar.Right - normalized.Width);
+        Assert.InRange(normalized.Top, taskbar.Top, taskbar.Bottom - normalized.Height);
+    }
+
+    [Fact]
+    public void Win32TaskbarButtonMatcher_DisambiguatesUngroupedMultiWindowButtonsAndLocalizedTitles()
+    {
+        var taskbar = new MacRect(0f, 1032f, 1920f, 48f);
+        var candidates = new[]
+        {
+            new Win32TaskbarButtonCandidate("Settings - MacUI Studio", "Appid: MacUI.Sharp.Demo.exe", "Taskbar.TaskListButtonAutomationPeer", Win32TaskbarButtonMatcher.UiaButtonControlTypeId, false, new MacRect(220f, 1034f, 160f, 44f)),
+            new Win32TaskbarButtonCandidate("MacUI.Sharp Demo - 1 running window", "Appid: MacUI.Sharp.Demo.exe", "Taskbar.TaskListButtonAutomationPeer", Win32TaskbarButtonMatcher.UiaButtonControlTypeId, false, new MacRect(388f, 1034f, 160f, 44f)),
+            new Win32TaskbarButtonCandidate("MacUI.Sharp Demo (offscreen)", "Appid: MacUI.Sharp.Demo.exe", "Taskbar.TaskListButtonAutomationPeer", Win32TaskbarButtonMatcher.UiaButtonControlTypeId, true, new MacRect(560f, 1034f, 160f, 44f))
+        };
+
+        bool found = Win32TaskbarButtonMatcher.TrySelectBestButton(
+            candidates,
+            windowTitle: "MacUI.Sharp Demo",
+            processName: "MacUI.Sharp.Demo",
+            executableFileName: "MacUI.Sharp.Demo.exe",
+            taskbarBounds: taskbar,
+            out MacRect matchedRect);
+
+        Assert.True(found);
+        Assert.Equal(388f, matchedRect.X, precision: 2);
+
+        // Even when window title changes dynamically, AutomationId still identifies the running app button.
+        bool foundByAutoId = Win32TaskbarButtonMatcher.TrySelectBestButton(
+            candidates,
+            windowTitle: "Untitled Document 42",
+            processName: "MacUI.Sharp.Demo",
+            executableFileName: "MacUI.Sharp.Demo.exe",
+            taskbarBounds: taskbar,
+            out MacRect fallbackMatched);
+
+        Assert.True(foundByAutoId);
+        Assert.True(fallbackMatched.X == 220f || fallbackMatched.X == 388f);
+    }
+
+    [Theory]
+    [InlineData(MacWindowMinimizeEffect.Genie)]
+    [InlineData(MacWindowMinimizeEffect.Scale)]
+    [InlineData(MacWindowMinimizeEffect.FadeSlide)]
+    [InlineData(MacWindowMinimizeEffect.Suck)]
+    [InlineData(MacWindowMinimizeEffect.FlipCollapse)]
+    public void AllMinimizeEffects_StartAtExactWindowScreenPosition_AndTargetActualTaskbarIcon(MacWindowMinimizeEffect effect)
+    {
+        // Window placed off-center at top-left (85, 65) while app taskbar icon sits far right at (1642, 1396).
+        var windowScreenRect = new MacRect(85f, 65f, 920f, 610f);
+        var taskbarIconRect = new MacRect(1642f, 1396f, 48f, 40f);
+        float padding = Win32GenieMathHelper.ResolveOverlayPadding(effect, windowScreenRect);
+
+        MacGenieGeometry geometry = Win32GenieMathHelper.ComputeAlignedOverlayGeometry(
+            windowScreenRect,
+            taskbarIconRect,
+            MacDockEdge.Bottom,
+            padding);
+
+        // At progress = 0.0, every minimize effect MUST start at the exact window screen coordinates (never screen center).
+        MacGenieMeshCalculator.BuildTriangleMesh(
+            geometry,
+            effect,
+            progress: 0f,
+            cols: 12,
+            rows: 16,
+            textureWidth: windowScreenRect.Width,
+            textureHeight: windowScreenRect.Height,
+            out MacPoint[] startPos,
+            out _,
+            out _,
+            out _);
+
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        for (int i = 0; i < startPos.Length; i++)
+        {
+            float sx = geometry.OverlayBounds.X + startPos[i].X;
+            float sy = geometry.OverlayBounds.Y + startPos[i].Y;
+            if (sx < minX) minX = sx;
+            if (sy < minY) minY = sy;
+            if (sx > maxX) maxX = sx;
+            if (sy > maxY) maxY = sy;
+        }
+
+        Assert.Equal(windowScreenRect.Left, minX, precision: 2);
+        Assert.Equal(windowScreenRect.Top, minY, precision: 2);
+        Assert.Equal(windowScreenRect.Right, maxX, precision: 2);
+        Assert.Equal(windowScreenRect.Bottom, maxY, precision: 2);
+
+        // For effects that converge into the dock icon (Genie, Scale, Suck), progress = 1.0 lands on taskbarIconRect.
+        if (effect == MacWindowMinimizeEffect.Genie ||
+            effect == MacWindowMinimizeEffect.Scale ||
+            effect == MacWindowMinimizeEffect.Suck)
+        {
+            MacGenieMeshCalculator.BuildTriangleMesh(
+                geometry,
+                effect,
+                progress: 1f,
+                cols: 12,
+                rows: 16,
+                textureWidth: windowScreenRect.Width,
+                textureHeight: windowScreenRect.Height,
+                out MacPoint[] endPos,
+                out _,
+                out _,
+                out _);
+
+            float eMinX = float.MaxValue, eMinY = float.MaxValue, eMaxX = float.MinValue, eMaxY = float.MinValue;
+            for (int i = 0; i < endPos.Length; i++)
+            {
+                float sx = geometry.OverlayBounds.X + endPos[i].X;
+                float sy = geometry.OverlayBounds.Y + endPos[i].Y;
+                if (sx < eMinX) eMinX = sx;
+                if (sy < eMinY) eMinY = sy;
+                if (sx > eMaxX) eMaxX = sx;
+                if (sy > eMaxY) eMaxY = sy;
+            }
+
+            Assert.Equal(taskbarIconRect.Left, eMinX, precision: 2);
+            Assert.Equal(taskbarIconRect.Top, eMinY, precision: 2);
+            Assert.Equal(taskbarIconRect.Right, eMaxX, precision: 2);
+            Assert.Equal(taskbarIconRect.Bottom, eMaxY, precision: 2);
+        }
+    }
+
+    [Fact]
+    public void Win32GenieMathHelper_CursorTaskbarAnchorAndEdgeInference_WorkAcrossAllEdges()
+    {
+        var monitor = new MacRect(-1920f, 0f, 1920f, 1080f);
+
+        Assert.Equal(MacDockEdge.Bottom, Win32GenieMathHelper.InferDockEdgeFromTaskbarRect(new MacRect(-1920f, 1032f, 1920f, 48f), monitor));
+        Assert.Equal(MacDockEdge.Top, Win32GenieMathHelper.InferDockEdgeFromTaskbarRect(new MacRect(-1920f, 0f, 1920f, 48f), monitor));
+        Assert.Equal(MacDockEdge.Left, Win32GenieMathHelper.InferDockEdgeFromTaskbarRect(new MacRect(-1920f, 0f, 64f, 1080f), monitor));
+        Assert.Equal(MacDockEdge.Right, Win32GenieMathHelper.InferDockEdgeFromTaskbarRect(new MacRect(-64f, 0f, 64f, 1080f), monitor));
+
+        var bottomBar = new MacRect(0f, 1392f, 2560f, 48f);
+        Assert.True(Win32GenieMathHelper.TryComputeCursorTaskbarTargetRect(new MacPoint(1720f, 1415f), bottomBar, MacDockEdge.Bottom, 1f, out MacRect cursorTarget));
+        Assert.Equal(1720f, cursorTarget.CenterX, precision: 1);
+
+        Assert.False(Win32GenieMathHelper.TryComputeCursorTaskbarTargetRect(new MacPoint(500f, 400f), bottomBar, MacDockEdge.Bottom, 1f, out _));
+
+        Assert.True(Win32GenieMathHelper.ResolveOverlayPadding(MacWindowMinimizeEffect.Suck, new MacRect(0f, 0f, 1280f, 820f)) >= 96f);
+        Assert.True(Win32GenieMathHelper.ResolveOverlayPadding(MacWindowMinimizeEffect.FlipCollapse, new MacRect(0f, 0f, 1280f, 820f)) >= 64f);
+        Assert.True(Win32GenieMathHelper.ResolveOverlayPadding(MacWindowMinimizeEffect.FadeSlide, new MacRect(0f, 0f, 1280f, 820f)) >= 64f);
+    }
+
+    [Theory]
+    [InlineData(1680, 1036, 48, 40, MacDockEdge.Bottom)]
+    [InlineData(820, 4, 48, 36, MacDockEdge.Top)]
+    [InlineData(4, 480, 48, 48, MacDockEdge.Left)]
+    [InlineData(1868, 480, 48, 48, MacDockEdge.Right)]
+    public void X11GenieAnimator_TryResolveIconGeometryTarget_InfersRealPanelDockCoordinates(
+        int x,
+        int y,
+        int w,
+        int h,
+        MacDockEdge expectedEdge)
+    {
+        bool ok = X11GenieAnimator.TryResolveIconGeometryTarget(
+            new[] { x, y, w, h },
+            screenWidth: 1920,
+            screenHeight: 1080,
+            out MacDockEdge edge,
+            out MacRect targetRect);
+
+        Assert.True(ok);
+        Assert.Equal(expectedEdge, edge);
+        Assert.Equal(x, targetRect.X, precision: 2);
+        Assert.Equal(y, targetRect.Y, precision: 2);
+        Assert.Equal(w, targetRect.Width, precision: 2);
+        Assert.Equal(h, targetRect.Height, precision: 2);
+
+        Assert.False(X11GenieAnimator.TryResolveIconGeometryTarget(new[] { 0, 0, 0, 0 }, 1920, 1080, out _, out _));
+        Assert.False(X11GenieAnimator.TryResolveIconGeometryTarget(null, 1920, 1080, out _, out _));
+    }
+
     private static MacPoint EvaluateEffectCenter(MacGenieGeometry geometry, MacWindowMinimizeEffect effect, float progress)
     {
         if (effect == MacWindowMinimizeEffect.Scale)

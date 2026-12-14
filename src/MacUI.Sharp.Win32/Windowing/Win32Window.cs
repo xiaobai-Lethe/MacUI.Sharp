@@ -134,6 +134,9 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
     private bool _isPlayingTransition;
     private SKImage? _minimizedSnapshot;
     private MacRect _preMinimizeScreenRect;
+    private MacRect _preMinimizeTaskbarRect;
+    private MacDockEdge _preMinimizeDockEdge = MacDockEdge.Bottom;
+    private bool _wasMaximizedBeforeMinimize;
     private MacRect _preMaximizeScreenRect;
     private MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
     private bool _isDarkTitleBarHint;
@@ -540,9 +543,9 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             return;
         }
 
-        if (!Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT winRc) ||
-            winRc.Width <= 0 ||
-            winRc.Height <= 0)
+        if (!Win32Native.TryGetVisibleWindowScreenRect(_hwnd, _windowOptions.BorderlessCustomChrome, out MacRect windowScreenRect) ||
+            windowScreenRect.Width <= 0f ||
+            windowScreenRect.Height <= 0f)
         {
             return;
         }
@@ -551,8 +554,15 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         if (snapshot == null)
             return;
 
-        var windowScreenRect = new MacRect(winRc.Left, winRc.Top, winRc.Width, winRc.Height);
-        Win32Native.QueryTaskbarEdgeAndTarget(_hwnd, windowScreenRect, out MacDockEdge edge, out MacRect dockTargetRect);
+        Win32Native.QueryTaskbarEdgeAndTarget(
+            _hwnd,
+            windowScreenRect,
+            _preMinimizeTaskbarRect,
+            _preMinimizeDockEdge,
+            out MacDockEdge edge,
+            out MacRect dockTargetRect);
+        _preMinimizeTaskbarRect = dockTargetRect;
+        _preMinimizeDockEdge = edge;
 
         MacWindowMinimizeEffect previewEffect = _minimizeEffect == MacWindowMinimizeEffect.None
             ? MacWindowMinimizeEffect.Genie
@@ -591,7 +601,8 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 },
                 pauseMs: 120,
                 meshCols: _meshColumns,
-                meshRows: _meshRows);
+                meshRows: _meshRows,
+                sourceHwnd: _hwnd);
         }
         finally
         {
@@ -620,15 +631,14 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             return;
         }
 
-        if (!Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT winRc) ||
-            winRc.Width <= 0 ||
-            winRc.Height <= 0)
+        if (!Win32Native.TryGetVisibleWindowScreenRect(_hwnd, _windowOptions.BorderlessCustomChrome, out MacRect currentScreenRect) ||
+            currentScreenRect.Width <= 0f ||
+            currentScreenRect.Height <= 0f)
         {
             return;
         }
 
         bool currentlyMaximized = Win32Native.IsZoomed(_hwnd);
-        var currentScreenRect = new MacRect(winRc.Left, winRc.Top, winRc.Width, winRc.Height);
 
         MacRect oppositeScreenRect;
         if (currentlyMaximized)
@@ -702,7 +712,8 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                     normalCornerRadius: cornerRadiusPx,
                     onFirstFrameShown: onFirstFrameShown,
                     onCompleted: onCompleted,
-                    pauseMs: 180);
+                    pauseMs: 180,
+                    sourceHwnd: _hwnd);
             }
             else
             {
@@ -717,7 +728,8 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                     normalCornerRadius: cornerRadiusPx,
                     onFirstFrameShown: onFirstFrameShown,
                     onCompleted: onCompleted,
-                    pauseMs: 180);
+                    pauseMs: 180,
+                    sourceHwnd: _hwnd);
             }
         }
         finally
@@ -1197,11 +1209,11 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 _inSizeMove = false;
                 if (!Win32Native.IsZoomed(hWnd) &&
                     !Win32Native.IsIconic(hWnd) &&
-                    Win32Native.GetWindowRect(hWnd, out Win32Native.RECT settledRc) &&
-                    settledRc.Width > 0 &&
-                    settledRc.Height > 0)
+                    Win32Native.TryGetVisibleWindowScreenRect(hWnd, _windowOptions.BorderlessCustomChrome, out MacRect settledRect) &&
+                    settledRect.Width > 0f &&
+                    settledRect.Height > 0f)
                 {
-                    _preMaximizeScreenRect = new MacRect(settledRc.Left, settledRc.Top, settledRc.Width, settledRc.Height);
+                    _preMaximizeScreenRect = settledRect;
                 }
                 Invalidate();
                 return IntPtr.Zero;
@@ -1831,9 +1843,9 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             return false;
         }
 
-        if (!Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT winRc) ||
-            winRc.Width <= 0 ||
-            winRc.Height <= 0)
+        if (!Win32Native.TryGetVisibleWindowScreenRect(_hwnd, _windowOptions.BorderlessCustomChrome, out MacRect windowScreenRect) ||
+            windowScreenRect.Width <= 0f ||
+            windowScreenRect.Height <= 0f)
         {
             return false;
         }
@@ -1842,11 +1854,19 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         if (snapshot == null)
             return false;
 
-        var windowScreenRect = new MacRect(winRc.Left, winRc.Top, winRc.Width, winRc.Height);
         ReplaceMinimizedSnapshot(snapshot);
         _preMinimizeScreenRect = windowScreenRect;
+        _wasMaximizedBeforeMinimize = Win32Native.IsZoomed(_hwnd);
 
-        Win32Native.QueryTaskbarEdgeAndTarget(_hwnd, windowScreenRect, out MacDockEdge edge, out MacRect dockTargetRect);
+        Win32Native.QueryTaskbarEdgeAndTarget(
+            _hwnd,
+            windowScreenRect,
+            _preMinimizeTaskbarRect,
+            _preMinimizeDockEdge,
+            out MacDockEdge edge,
+            out MacRect dockTargetRect);
+        _preMinimizeTaskbarRect = dockTargetRect;
+        _preMinimizeDockEdge = edge;
 
         _isPlayingTransition = true;
         bool minimizedRealWindow = false;
@@ -1869,7 +1889,8 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                     }
                 },
                 meshCols: _meshColumns,
-                meshRows: _meshRows);
+                meshRows: _meshRows,
+                sourceHwnd: _hwnd);
 
             if (!minimizedRealWindow && !_disposed && _hwnd != IntPtr.Zero)
             {
@@ -1902,7 +1923,17 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
             return false;
         }
 
-        Win32Native.QueryTaskbarEdgeAndTarget(_hwnd, _preMinimizeScreenRect, out MacDockEdge edge, out MacRect dockTargetRect);
+        Win32Native.QueryTaskbarEdgeAndTarget(
+            _hwnd,
+            _preMinimizeScreenRect,
+            _preMinimizeTaskbarRect,
+            _preMinimizeDockEdge,
+            out MacDockEdge edge,
+            out MacRect dockTargetRect);
+
+        int restoreShowCmd = _wasMaximizedBeforeMinimize
+            ? Win32Native.SW_SHOWMAXIMIZED
+            : Win32Native.SW_RESTORE;
 
         _isPlayingTransition = true;
         bool restoredRealWindow = false;
@@ -1920,18 +1951,19 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                 {
                     if (!_disposed && _hwnd != IntPtr.Zero)
                     {
-                        Win32Native.ShowWindow(_hwnd, Win32Native.SW_RESTORE);
+                        Win32Native.ShowWindow(_hwnd, restoreShowCmd);
                         Win32Native.SetForegroundWindow(_hwnd);
                         restoredRealWindow = true;
                         RenderNow();
                     }
                 },
                 meshCols: _meshColumns,
-                meshRows: _meshRows);
+                meshRows: _meshRows,
+                sourceHwnd: _hwnd);
 
             if (!restoredRealWindow && !_disposed && _hwnd != IntPtr.Zero)
             {
-                Win32Native.ShowWindow(_hwnd, Win32Native.SW_RESTORE);
+                Win32Native.ShowWindow(_hwnd, restoreShowCmd);
                 Win32Native.SetForegroundWindow(_hwnd);
             }
         }
@@ -1939,6 +1971,7 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         {
             Win32Native.SetDwmTransitionsDisabled(_hwnd, false);
             _isPlayingTransition = false;
+            _wasMaximizedBeforeMinimize = false;
             ReplaceMinimizedSnapshot(null);
             Invalidate();
         }
@@ -1966,14 +1999,13 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
         if (targetMaximized == Win32Native.IsZoomed(_hwnd))
             return false;
 
-        if (!Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT winRc) ||
-            winRc.Width <= 0 ||
-            winRc.Height <= 0)
+        if (!Win32Native.TryGetVisibleWindowScreenRect(_hwnd, _windowOptions.BorderlessCustomChrome, out MacRect fromRect) ||
+            fromRect.Width <= 0f ||
+            fromRect.Height <= 0f)
         {
             return false;
         }
 
-        var fromRect = new MacRect(winRc.Left, winRc.Top, winRc.Width, winRc.Height);
         MacRect toRect;
 
         if (targetMaximized)
@@ -2048,7 +2080,8 @@ public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability,
                         RenderNow();
                         hiddenForTransition = false;
                     }
-                });
+                },
+                sourceHwnd: _hwnd);
         }
         finally
         {

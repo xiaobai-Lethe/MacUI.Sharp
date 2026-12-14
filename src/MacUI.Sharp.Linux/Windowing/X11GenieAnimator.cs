@@ -92,6 +92,63 @@ public static class X11GenieAnimator
     }
 
     /// <summary>
+    /// Resolves an EWMH <c>_NET_WM_ICON_GEOMETRY</c> quadruple (<c>[x, y, width, height]</c>) published by
+    /// Linux panels/docks (GNOME Dash-to-Dock, KDE Plasma, Plank, XFCE, Cinnamon) into a normalized
+    /// dock target rectangle and inferred screen <see cref="MacDockEdge"/>.
+    /// </summary>
+    public static bool TryResolveIconGeometryTarget(
+        int[]? iconGeometry,
+        int screenWidth,
+        int screenHeight,
+        out MacDockEdge edge,
+        out MacRect targetRect)
+    {
+        edge = MacDockEdge.Bottom;
+        targetRect = MacRect.Empty;
+
+        if (iconGeometry == null || iconGeometry.Length < 4)
+            return false;
+
+        int x = iconGeometry[0];
+        int y = iconGeometry[1];
+        int w = iconGeometry[2];
+        int h = iconGeometry[3];
+
+        if (w <= 0 || h <= 0 || w > 1024 || h > 512)
+            return false;
+
+        float safeScreenW = screenWidth > 0 ? screenWidth : 1920f;
+        float safeScreenH = screenHeight > 0 ? screenHeight : 1080f;
+
+        float cx = x + w * 0.5f;
+        float cy = y + h * 0.5f;
+        float distLeft = Math.Max(0f, cx);
+        float distRight = Math.Max(0f, safeScreenW - cx);
+        float distTop = Math.Max(0f, cy);
+        float distBottom = Math.Max(0f, safeScreenH - cy);
+
+        float minDist = distBottom;
+        edge = MacDockEdge.Bottom;
+        if (distTop < minDist)
+        {
+            minDist = distTop;
+            edge = MacDockEdge.Top;
+        }
+        if (distLeft < minDist)
+        {
+            minDist = distLeft;
+            edge = MacDockEdge.Left;
+        }
+        if (distRight < minDist)
+        {
+            edge = MacDockEdge.Right;
+        }
+
+        targetRect = new MacRect(x, y, w, h);
+        return true;
+    }
+
+    /// <summary>
     /// Plays a minimize transition (<c>progress: 0 -&gt; 1</c>) across all 6 <see cref="MacWindowMinimizeEffect"/>
     /// styles on a 32-bit ARGB X11 overlay window.
     /// </summary>

@@ -197,6 +197,7 @@ public static class Win32Native
 
     // DWM Attributes
     public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+    public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
@@ -839,6 +840,22 @@ public static class Win32Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetWindowTextW(IntPtr hWnd, string lpString);
 
+    [DllImport(User32, CharSet = CharSet.Unicode)]
+    public static extern int GetWindowTextLengthW(IntPtr hWnd);
+
+    [DllImport(User32, CharSet = CharSet.Unicode)]
+    public static extern int GetWindowTextW(IntPtr hWnd, [Out] char[] lpString, int nMaxCount);
+
+    [DllImport(User32, CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowW(string? lpClassName, string? lpWindowName);
+
+    [DllImport(User32, CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowExW(IntPtr hWndParent, IntPtr hWndChildAfter, string? lpszClass, string? lpszWindow);
+
+    [DllImport(User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
@@ -970,6 +987,9 @@ public static class Win32Native
     [DllImport(User32)]
     public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
+    [DllImport(User32)]
+    public static extern IntPtr MonitorFromRect(ref RECT lprc, uint dwFlags);
+
     [DllImport(User32, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
@@ -977,6 +997,12 @@ public static class Win32Native
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport(User32)]
+    public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+
+    [DllImport(User32)]
+    public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
 
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1104,6 +1130,9 @@ public static class Win32Native
     // DWMAPI
     [DllImport(DwmApi)]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+    [DllImport(DwmApi)]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
     [DllImport(DwmApi)]
     public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
@@ -1479,35 +1508,95 @@ public static class Win32Native
     }
 
     /// <summary>
-    /// Detects the active Windows taskbar edge and computes a realistic 56x36 DIP-scaled dock target
-    /// rectangle aligned along the taskbar near the window's position. Falls back safely to bottom-center
-    /// of the monitor if <see cref="SHAppBarMessage"/> fails or when running outside Windows.
+    /// Queries the exact visible screen rectangle of <paramref name="hwnd"/> in physical screen pixels,
+    /// eliminating the invisible Win10/11 resize shadow overhang and the 8 px maximized frame bleed so
+    /// layered minimize/maximize overlays start at exact 1:1 pixel alignment with the real window.
+    /// </summary>
+    public static bool TryGetVisibleWindowScreenRect(
+        IntPtr hwnd,
+        bool borderlessCustomChrome,
+        out MacRect visibleRect)
+    {
+        visibleRect = MacRect.Empty;
+        if (!PlatformInfo.IsWindows || hwnd == IntPtr.Zero || IsIconic(hwnd))
+            return false;
+
+        if (borderlessCustomChrome)
+        {
+            if (GetClientRect(hwnd, out RECT clientRc) &&
+                clientRc.Width > 0 &&
+                clientRc.Height > 0)
+            {
+                var origin = new POINT { X = 0, Y = 0 };
+                if (ClientToScreen(hwnd, ref origin) &&
+                    origin.X > -30000 &&
+                    origin.Y > -30000)
+                {
+                    visibleRect = new MacRect(origin.X, origin.Y, clientRc.Width, clientRc.Height);
+                    return true;
+                }
+            }
+        }
+        else
+        {
+            try
+            {
+                if (DwmGetWindowAttribute(
+                        hwnd,
+                        DWMWA_EXTENDED_FRAME_BOUNDS,
+                        out RECT extendedRc,
+                        Marshal.SizeOf(typeof(RECT))) == 0 &&
+                    extendedRc.Width > 0 &&
+                    extendedRc.Height > 0 &&
+                    extendedRc.Left > -30000 &&
+                    extendedRc.Top > -30000)
+                {
+                    visibleRect = new MacRect(extendedRc.Left, extendedRc.Top, extendedRc.Width, extendedRc.Height);
+                    return true;
+                }
+            }
+            catch
+            {
+                // Fall back to GetWindowRect when DWM is unavailable.
+            }
+        }
+
+        if (GetWindowRect(hwnd, out RECT winRc) &&
+            winRc.Width > 0 &&
+            winRc.Height > 0 &&
+            winRc.Left > -30000 &&
+            winRc.Top > -30000)
+        {
+            visibleRect = new MacRect(winRc.Left, winRc.Top, winRc.Width, winRc.Height);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Detects the active Windows taskbar edge and computes the target dock rectangle for
+    /// <paramref name="hwnd"/>, preferring the application's real Windows 10/11 taskbar button
+    /// via UI Automation, then the live taskbar cursor anchor (when clicked on the taskbar), and
+    /// finally falling back to a window-aligned taskbar slot on the active monitor.
     /// </summary>
     public static void QueryTaskbarEdgeAndTarget(
         IntPtr hwnd,
         out MacDockEdge edge,
         out MacRect targetScreenRect)
     {
-        MacRect windowRect = MacRect.Empty;
-        if (PlatformInfo.IsWindows &&
-            hwnd != IntPtr.Zero &&
-            !IsIconic(hwnd) &&
-            GetWindowRect(hwnd, out RECT rc) &&
-            rc.Width > 0 &&
-            rc.Height > 0 &&
-            rc.Left > -30000 &&
-            rc.Top > -30000)
+        if (!TryGetVisibleWindowScreenRect(hwnd, borderlessCustomChrome: true, out MacRect windowRect))
         {
-            windowRect = new MacRect(rc.Left, rc.Top, rc.Width, rc.Height);
+            windowRect = MacRect.Empty;
         }
 
         QueryTaskbarEdgeAndTarget(hwnd, windowRect, out edge, out targetScreenRect);
     }
 
     /// <summary>
-    /// Detects the active Windows taskbar edge and computes a realistic 56x36 DIP-scaled dock target
-    /// rectangle aligned to <paramref name="referenceWindowScreenRect"/> (useful when restoring an
-    /// already-minimized window whose current Win32 rect is off-screen).
+    /// Detects the active Windows taskbar edge and resolves the target dock rectangle for
+    /// <paramref name="hwnd"/> using <paramref name="referenceWindowScreenRect"/> as the
+    /// reference window location (useful when restoring an already-minimized window).
     /// </summary>
     public static void QueryTaskbarEdgeAndTarget(
         IntPtr hwnd,
@@ -1515,8 +1604,34 @@ public static class Win32Native
         out MacDockEdge edge,
         out MacRect targetScreenRect)
     {
+        QueryTaskbarEdgeAndTarget(
+            hwnd,
+            referenceWindowScreenRect,
+            cachedButtonRect: MacRect.Empty,
+            cachedEdge: MacDockEdge.Bottom,
+            out edge,
+            out targetScreenRect);
+    }
+
+    /// <summary>
+    /// Detects the active Windows taskbar edge and resolves the application's exact taskbar icon target:
+    /// (1) live Windows 10/11 taskbar button via UI Automation (<c>Shell_SecondaryTrayWnd</c> / <c>Shell_TrayWnd</c>),
+    /// (2) live cursor position when clicking on the taskbar strip,
+    /// (3) optional <paramref name="cachedButtonRect"/> captured before minimization,
+    /// (4) window-aligned fallback slot along the active monitor's taskbar.
+    /// </summary>
+    internal static void QueryTaskbarEdgeAndTarget(
+        IntPtr hwnd,
+        MacRect referenceWindowScreenRect,
+        MacRect cachedButtonRect,
+        MacDockEdge cachedEdge,
+        out MacDockEdge edge,
+        out MacRect targetScreenRect)
+    {
         float dpiScale = PlatformInfo.IsWindows ? QueryDpiScaleForWindow(hwnd) : 1f;
-        MacRect monitorRect = QueryMonitorBounds(hwnd, out MacRect workRect);
+        MacRect monitorRect = QueryMonitorBounds(hwnd, referenceWindowScreenRect, out MacRect workRect);
+        MacRect taskbarRect = MacRect.Empty;
+        MacDockEdge detectedEdge = MacDockEdge.Bottom;
 
         if (PlatformInfo.IsWindows)
         {
@@ -1531,11 +1646,11 @@ public static class Win32Native
                     abd.rc.Width > 0 &&
                     abd.rc.Height > 0)
                 {
-                    edge = Win32GenieMathHelper.MapAppBarEdge(abd.uEdge);
-                    var taskbarRect = new MacRect(abd.rc.Left, abd.rc.Top, abd.rc.Width, abd.rc.Height);
+                    detectedEdge = Win32GenieMathHelper.MapAppBarEdge(abd.uEdge);
+                    taskbarRect = new MacRect(abd.rc.Left, abd.rc.Top, abd.rc.Width, abd.rc.Height);
 
                     // If the window resides on a secondary monitor that has its own taskbar strip,
-                    // align to that monitor's taskbar so the Genie animation stays on the active monitor.
+                    // align to that monitor's taskbar so animations stay on the active monitor.
                     bool intersectsMonitor =
                         taskbarRect.Right > monitorRect.Left &&
                         taskbarRect.Left < monitorRect.Right &&
@@ -1543,23 +1658,93 @@ public static class Win32Native
                         taskbarRect.Top < monitorRect.Bottom;
 
                     if (!intersectsMonitor &&
-                        Win32GenieMathHelper.TryInferMonitorTaskbarStrip(monitorRect, workRect, edge, out MacRect secondaryBar))
+                        Win32GenieMathHelper.TryInferMonitorTaskbarStrip(monitorRect, workRect, detectedEdge, out MacRect secondaryBar))
                     {
                         taskbarRect = secondaryBar;
                     }
-
-                    targetScreenRect = Win32GenieMathHelper.ComputeTaskbarTargetRect(
-                        referenceWindowScreenRect,
-                        taskbarRect,
-                        edge,
-                        dpiScale);
-                    return;
                 }
             }
             catch
             {
-                // Fall back to bottom-center screen taskbar rect below.
+                // Ignore shell query errors and fall through to monitor work-area / fallback taskbar.
             }
+
+            if (taskbarRect.Width <= 0f || taskbarRect.Height <= 0f)
+            {
+                if (Win32GenieMathHelper.TryInferMonitorTaskbarStrip(monitorRect, workRect, MacDockEdge.Bottom, out MacRect inferredBottom))
+                {
+                    detectedEdge = MacDockEdge.Bottom;
+                    taskbarRect = inferredBottom;
+                }
+                else if (Win32GenieMathHelper.TryInferMonitorTaskbarStrip(monitorRect, workRect, MacDockEdge.Top, out MacRect inferredTop))
+                {
+                    detectedEdge = MacDockEdge.Top;
+                    taskbarRect = inferredTop;
+                }
+                else if (Win32GenieMathHelper.TryInferMonitorTaskbarStrip(monitorRect, workRect, MacDockEdge.Left, out MacRect inferredLeft))
+                {
+                    detectedEdge = MacDockEdge.Left;
+                    taskbarRect = inferredLeft;
+                }
+                else if (Win32GenieMathHelper.TryInferMonitorTaskbarStrip(monitorRect, workRect, MacDockEdge.Right, out MacRect inferredRight))
+                {
+                    detectedEdge = MacDockEdge.Right;
+                    taskbarRect = inferredRight;
+                }
+                else
+                {
+                    detectedEdge = MacDockEdge.Bottom;
+                    taskbarRect = Win32GenieMathHelper.ComputeFallbackTaskbarRect(monitorRect, detectedEdge, dpiScale);
+                }
+            }
+
+            // Tier 1: Locate the exact application icon on the Windows 10/11 taskbar via UI Automation.
+            if (Win32TaskbarButtonLocator.TryLocateTaskbarButtonRect(
+                    hwnd,
+                    monitorRect,
+                    detectedEdge,
+                    out MacRect uiaButtonRect,
+                    out MacRect uiaTrayRect,
+                    out MacDockEdge uiaEdge))
+            {
+                edge = uiaEdge;
+                targetScreenRect = Win32GenieMathHelper.NormalizeTaskbarButtonTargetRect(
+                    uiaButtonRect,
+                    uiaTrayRect,
+                    uiaEdge,
+                    dpiScale);
+                return;
+            }
+
+            // Tier 2: When user clicked a taskbar/dock icon to minimize or restore, anchor to the live cursor inside the taskbar.
+            if (GetCursorPos(out POINT cursorPt) &&
+                Win32GenieMathHelper.TryComputeCursorTaskbarTargetRect(
+                    new MacPoint(cursorPt.X, cursorPt.Y),
+                    taskbarRect,
+                    detectedEdge,
+                    dpiScale,
+                    out MacRect cursorTarget))
+            {
+                edge = detectedEdge;
+                targetScreenRect = cursorTarget;
+                return;
+            }
+
+            // Tier 3: Reuse the last verified taskbar icon rectangle captured before minimization (e.g. during restore).
+            if (cachedButtonRect.Width > 0f && cachedButtonRect.Height > 0f)
+            {
+                edge = cachedEdge;
+                targetScreenRect = cachedButtonRect;
+                return;
+            }
+
+            edge = detectedEdge;
+            targetScreenRect = Win32GenieMathHelper.ComputeTaskbarTargetRect(
+                referenceWindowScreenRect,
+                taskbarRect,
+                detectedEdge,
+                dpiScale);
+            return;
         }
 
         edge = MacDockEdge.Bottom;
@@ -1571,36 +1756,48 @@ public static class Win32Native
             dpiScale);
     }
 
-    private static MacRect QueryMonitorBounds(IntPtr hwnd, out MacRect workRect)
+    private static MacRect QueryMonitorBounds(IntPtr hwnd, MacRect referenceWindowScreenRect, out MacRect workRect)
     {
         if (PlatformInfo.IsWindows)
         {
             try
             {
-                if (hwnd != IntPtr.Zero)
+                IntPtr monitor = IntPtr.Zero;
+                if (referenceWindowScreenRect.Width > 0f && referenceWindowScreenRect.Height > 0f)
                 {
-                    IntPtr monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    if (monitor != IntPtr.Zero)
+                    var refRc = new RECT
                     {
-                        var info = new MONITORINFO
-                        {
-                            cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO))
-                        };
-                        if (GetMonitorInfoW(monitor, ref info) &&
-                            info.rcMonitor.Width > 0 &&
-                            info.rcMonitor.Height > 0)
-                        {
-                            workRect = new MacRect(
-                                info.rcWork.Left,
-                                info.rcWork.Top,
-                                Math.Max(0, info.rcWork.Width),
-                                Math.Max(0, info.rcWork.Height));
-                            return new MacRect(
-                                info.rcMonitor.Left,
-                                info.rcMonitor.Top,
-                                info.rcMonitor.Width,
-                                info.rcMonitor.Height);
-                        }
+                        Left = (int)Math.Floor(referenceWindowScreenRect.Left),
+                        Top = (int)Math.Floor(referenceWindowScreenRect.Top),
+                        Right = (int)Math.Ceiling(referenceWindowScreenRect.Right),
+                        Bottom = (int)Math.Ceiling(referenceWindowScreenRect.Bottom)
+                    };
+                    monitor = MonitorFromRect(ref refRc, MONITOR_DEFAULTTONEAREST);
+                }
+
+                if (monitor == IntPtr.Zero && hwnd != IntPtr.Zero)
+                    monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+
+                if (monitor != IntPtr.Zero)
+                {
+                    var info = new MONITORINFO
+                    {
+                        cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO))
+                    };
+                    if (GetMonitorInfoW(monitor, ref info) &&
+                        info.rcMonitor.Width > 0 &&
+                        info.rcMonitor.Height > 0)
+                    {
+                        workRect = new MacRect(
+                            info.rcWork.Left,
+                            info.rcWork.Top,
+                            Math.Max(0, info.rcWork.Width),
+                            Math.Max(0, info.rcWork.Height));
+                        return new MacRect(
+                            info.rcMonitor.Left,
+                            info.rcMonitor.Top,
+                            info.rcMonitor.Width,
+                            info.rcMonitor.Height);
                     }
                 }
 

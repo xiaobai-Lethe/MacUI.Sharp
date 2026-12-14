@@ -217,9 +217,7 @@ public sealed class DemoContext
             _boundWindow.MinimizeEffect = _minimizeEffect;
         }
 
-        string effectName = previewEffect == MacWindowMinimizeEffect.Scale
-            ? DemoStrings.T("缩放效果", "Scale Effect")
-            : DemoStrings.T("神奇效果", "Genie Effect");
+        string effectName = ShowcaseWindowFactory.GetMinimizeEffectDisplayName(previewEffect);
 
         ToastManager.Show(
             DemoStrings.F(

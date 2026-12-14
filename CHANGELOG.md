@@ -4,6 +4,29 @@
 
 ---
 
+## [V0.3-RC4] - 2026-12-14
+
+**MacUI.Sharp** 窗口最小化/还原坐标精准对齐修复与多 .NET 版本演示包发布版（对应 NuGet 包版本 `0.3.0-rc.4`），彻底修复神奇效果及全部最小化动画偏离应用程序位置/落向屏幕正中心的问题，并正式在 GitHub Packages 与 GitHub Releases 上线 `.NET Framework 4.8` 及 `.NET 8`–`.NET 11` 全部 5 个版本的开箱即用演示程序。
+
+### 问题修复
+- **彻底修复窗口最小化与还原动画（神奇效果 Genie、Scale、FadeSlide、Suck、FlipCollapse）坐标偏移与落向屏幕正中心问题**：
+  - **Windows 10/11 真实任务栏应用图标定位（`Win32TaskbarButtonLocator` / `Win32TaskbarButtonMatcher`）**：此前 `QueryTaskbarEdgeAndTarget` 直接取窗口水平中心投影到任务栏（窗口居中或最大化时即为屏幕正中心），现新增零外部依赖的 COM `IUIAutomation` 单次缓存查询（~2–5 ms），按当前窗口标题（兼容中英文「- 1 个运行窗口」/「- 1 running window」及多窗口未合并场景）与进程 `AutomationId` 精准定位主/副显示器任务栏上的本应用图标矩形，屏蔽开始/搜索/托盘等系统按钮；在第三方 Dock 或点击任务栏图标场景自动回退至任务栏实时鼠标锚点与最小化前缓存坐标；
+  - **窗口可见起点坐标 1:1 像素对齐（`Win32Native.TryGetVisibleWindowScreenRect`）**：无边框自定义标题栏窗体改用 `ClientToScreen(0, 0) + GetClientRect`，标准边框窗体优先采用 `DWMWA_EXTENDED_FRAME_BOUNDS`，彻底消除最大化状态下 `GetWindowRect` 产生的 `(-8, -8)` 隐形边框溢出与拉伸跳变，并记住最大化前状态使还原无缝落回原位；
+  - **分层窗口 DPI 上下文隔离与防裁切边距**：`Win32GenieAnimator` 在创建与更新分层叠加窗期间自动同步源窗口的 `GetWindowDpiAwarenessContext`，防止多屏/混合 DPI 宿主下坐标偏移；引入按效果动态扩展的 `Win32GenieMathHelper.ResolveOverlayPadding`，彻底消除 `Suck` 旋涡、`FlipCollapse` 3D 翻折与 `FadeSlide` 下滑的边缘裁切；
+  - **修复 ANGLE / WGL 窗口过渡快照次像素彩边**：`Win32AngleEglPresenter` 与 `Win32WglPresenter` 的 `TryCaptureGpuRasterSnapshot` 切换为 `SKPixelGeometry.Unknown` 并启用 `SkiaFontCache.SuppressLcdSubpixel()`，使透明圆角窗口过渡快照文字纯净无彩边；
+  - **Linux X11 真实 Dock/面板图标坐标支持**：`X11Window` 新增 EWMH `_NET_WM_ICON_GEOMETRY` 读取与 `X11GenieAnimator.TryResolveIconGeometryTarget` 边缘推导，自动对齐 GNOME / KDE Plasma / Plank / XFCE 等桌面面板图标。
+- **修复 Demo 托盘菜单预览提示文案**：`DemoContext.PlayMinimizeEffectPreview` 统一显示当前全部 5 种最小化效果名称。
+
+### 新增与发布体系更新
+- **GitHub Packages 与 Release 各 .NET 版本演示包自动化发布**：
+  - 新增 `samples/MacUI.Sharp.Demo.Package` 打包工程并升级 `.github/workflows/release.yml`（启用 `packages: write`），每次发版自动为全部 5 个目标框架构建并验证精简版 Windows x64 演示程序（含 ANGLE Direct3D 11 `av_libglesv2.dll`、SkiaSharp 与 HarfBuzz 原生库，单包仅 ~9.4 MB）；
+  - 同步推送 5 个独立版本包至 **[GitHub Packages](https://github.com/xiaobai-Lethe/MacUI.Sharp/packages)**（`MacUI.Sharp.Demo.Net48`、`MacUI.Sharp.Demo.Net8`、`MacUI.Sharp.Demo.Net9`、`MacUI.Sharp.Demo.Net10`、`MacUI.Sharp.Demo.Net11`），并在 GitHub Release 附件同步提供 5 个绿色 `.zip` 压缩包（`MacUI.Sharp.Demo-win-x64-net*.zip`），解压双击即可运行。
+
+### 测试与验证
+- 新增 12 项窗口坐标与任务栏按钮匹配单元测试（`PlatformGenieTransitionTests` 覆盖 Win11/Win10 任务栏按钮评分与多窗消歧、全部 5 种最小化动效 `p=0` 精确起点与 `p=1` 真实图标落点、负坐标多屏与鼠标锚点回退、Linux `_NET_WM_ICON_GEOMETRY` 推导），全 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）共 **2,630 / 2,630 项测试 100% 通过**，0 警告 0 错误。
+
+---
+
 ## [V0.3-RC3] - 2026-12-14
 
 **MacUI.Sharp** GPU 与 CPU 全链路深度性能优化版本（对应 NuGet 包版本 `0.3.0-rc.3`），对标 Avalonia 与 AntdUI 底层渲染架构，带来持久 GPU 离屏层局部脏矩形重绘、事件驱动 0% 空闲唤醒、自由解锁动画帧率、零拷贝 CPU 软件渲染专项加速、`.NET Framework 4.8` ANGLE D3D11 原生架构修复以及无彩边中文字体与过渡动画优化。
@@ -221,6 +244,7 @@
 
 ---
 
+[V0.3-RC4]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC4
 [V0.3-RC3]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC3
 [V0.3-RC2]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC2
 [V0.3-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC

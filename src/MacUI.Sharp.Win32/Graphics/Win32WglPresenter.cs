@@ -352,7 +352,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
         try
         {
             var info = new SKImageInfo(pixelWidth, pixelHeight, SKColorType.Rgba8888, SKAlphaType.Premul);
-            using var surfaceProps = new SKSurfaceProperties(SKPixelGeometry.RgbHorizontal);
+            using var surfaceProps = new SKSurfaceProperties(SKPixelGeometry.Unknown);
             using SKSurface? gpuSurface = SKSurface.Create(
                 (GRRecordingContext)grContext,
                 budgeted: true,
@@ -365,6 +365,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapab
                 return null;
 
             gpuSurface.Canvas.Clear(SKColors.Transparent);
+            using (SkiaFontCache.SuppressLcdSubpixel())
             using (var canvas = new SkiaMacCanvas(gpuSurface.Canvas, null, null, null, grContext) { PerformanceMode = _surfaceHost.PerformanceMode })
             {
                 renderAction(canvas);
