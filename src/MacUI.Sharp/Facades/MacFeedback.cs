@@ -61,12 +61,14 @@ public sealed class MacFeedbackHost : MacElement
 
     public MacToastManager ToastManager { get; }
 
+    protected override bool CanCullSubtreeByBounds => false;
+
     public override bool HasActiveAnimation =>
-        ToastManager.Items.Count > 0 ||
-        NotificationCenter.Items.Count > 0 ||
-        Drawer.IsOpen ||
-        !Drawer.SlideProgress.IsSettled ||
-        Drawer.SlideProgress.Value > 0.004;
+        ToastManager.HasActiveAnimation ||
+        NotificationCenter.HasActiveAnimation ||
+        Drawer.HasActiveAnimation;
+
+    public override double? GetNextAnimationWakeDelaySeconds() => null;
 
     protected override bool HitTestSelf(MacPoint point) => false;
 

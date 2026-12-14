@@ -91,7 +91,7 @@ public static class X11PresenterFactory
                 RenderBackendType.Egl => TryCreateEgl(display, window, width, height, options),
                 RenderBackendType.Glx => TryCreateGlx(display, window, visualInfo, width, height, options),
                 RenderBackendType.Vulkan => ProbeVulkan(),
-                RenderBackendType.Software => CreateSoftware(display, window, visualPtr, depth, width, height),
+                RenderBackendType.Software => CreateSoftware(display, window, visualPtr, depth, width, height, options),
                 _ => (null, string.Empty, $"Backend '{backend}' is not supported on Linux X11.")
             });
 
@@ -99,6 +99,7 @@ public static class X11PresenterFactory
             return (presenter, diagnostics);
 
         var fallback = new X11SoftwarePresenter(display, window, visualPtr, depth, width, height);
+        fallback.ApplyPerformanceMode(options.PerformanceMode);
         var attempts = new List<BackendAttemptRecord>(diagnostics.Attempts)
         {
             new BackendAttemptRecord(RenderBackendType.Software, true, fallback.RendererDescription)
@@ -144,9 +145,11 @@ public static class X11PresenterFactory
         IntPtr visual,
         int depth,
         int width,
-        int height)
+        int height,
+        MacPlatformOptions options)
     {
         var sw = new X11SoftwarePresenter(display, window, visual, depth, width, height);
+        sw.ApplyPerformanceMode(options.PerformanceMode);
         return (sw, sw.RendererDescription, null);
     }
 }

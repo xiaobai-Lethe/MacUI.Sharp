@@ -149,6 +149,22 @@ public class MacImage : MacElement
 
     public override bool HasActiveAnimation => IsAnimated && _playAnimation && !HasCompletedRepetitions();
 
+    public override double? GetNextAnimationWakeDelaySeconds()
+    {
+        if (!IsVisible || !_playAnimation || HasCompletedRepetitions())
+            return null;
+
+        EnsureAnimatedDataInitialized();
+        MacAnimatedImageData? data = _animatedData;
+        if (data == null || data.FrameCount <= 1)
+            return null;
+
+        int idx = MathHelper.Clamp(_currentFrameIndex, 0, data.FrameCount - 1);
+        int durationMs = Math.Max(16, data.Frames[idx].DurationMs);
+        double remainingSeconds = (durationMs - _frameElapsedMs) / 1000.0;
+        return MathHelper.Clamp(remainingSeconds, 0.01, durationMs / 1000.0);
+    }
+
     /// <summary>
     /// Resets animated image playback back to frame <c>0</c>.
     /// </summary>

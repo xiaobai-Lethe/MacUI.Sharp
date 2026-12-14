@@ -12,10 +12,37 @@ namespace MacUI.Sharp.Skia;
 /// </summary>
 public sealed class SkiaTextMeasurer : IMacTextMeasurer
 {
+    /// <summary>
+    /// Default maximum number of cached <see cref="Measure"/> results retained before LRU eviction.
+    /// </summary>
+    public const int DefaultMaxMeasureCacheEntries = 512;
+
+    /// <summary>
+    /// Default maximum number of cached wrapped line arrays retained before LRU eviction.
+    /// </summary>
+    public const int DefaultMaxLayoutCacheEntries = 512;
+
+    /// <summary>
+    /// Maximum string length eligible for measurement and line-layout caching (longer strings such as
+    /// large code/text editor documents bypass the cache to avoid evicting hot UI labels).
+    /// </summary>
+    public const int MaxCachedTextLength = 256;
+
     private const string Ellipsis = "\u2026";
     private const float GeometryEpsilon = 0.001f;
+    private const float HundredthsScale = 100f;
+    private const float MaxQuantizableWidth = 10_000_000f;
+    private const int StackAllocGlyphThreshold = 256;
+
+    private static readonly string[] EmptySingleLine = { string.Empty };
 
     private readonly SkiaTypefaceCache _typefaceCache;
+    private readonly object _measureCacheSync = new();
+    private readonly Dictionary<MeasureCacheKey, LinkedListNode<MeasureCacheEntry>> _measureEntries = new();
+    private readonly LinkedList<MeasureCacheEntry> _measureLru = new();
+    private readonly object _layoutCacheSync = new();
+    private readonly Dictionary<LayoutCacheKey, LinkedListNode<LayoutCacheEntry>> _layoutEntries = new();
+    private readonly LinkedList<LayoutCacheEntry> _layoutLru = new();
 
     /// <summary>
     /// Gets the process-wide shared <see cref="SkiaTextMeasurer"/> backed by
@@ -30,6 +57,52 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
     public SkiaTextMeasurer(SkiaTypefaceCache? typefaceCache = null)
     {
         _typefaceCache = typefaceCache ?? SkiaTypefaceCache.Shared;
+    }
+
+    /// <summary>
+    /// Gets the number of <see cref="Measure"/> results currently cached.
+    /// </summary>
+    public int MeasureCacheCount
+    {
+        get
+        {
+            lock (_measureCacheSync)
+            {
+                return _measureEntries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of wrapped line-layout arrays currently cached.
+    /// </summary>
+    public int LayoutCacheCount
+    {
+        get
+        {
+            lock (_layoutCacheSync)
+            {
+                return _layoutEntries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Clears all cached measurement and line-layout entries held by this measurer.
+    /// </summary>
+    public void ClearCaches()
+    {
+        lock (_measureCacheSync)
+        {
+            _measureEntries.Clear();
+            _measureLru.Clear();
+        }
+
+        lock (_layoutCacheSync)
+        {
+            _layoutEntries.Clear();
+            _layoutLru.Clear();
+        }
     }
 
     /// <summary>
@@ -54,8 +127,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return 0f;
         }
 
-        using SKFont primaryFont = CreatePrimaryFont(style, text);
-        return MeasureLineWidth(text, primaryFont, style);
+        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
+        return MeasureLineWidth(text, fontLease.Font, style);
     }
 
     /// <inheritdoc />
@@ -78,9 +151,9 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         }
 
         // Resolve typeface using the full text context so prefix metrics match SkiaMacCanvas.DrawText(text).
-        using SKFont primaryFont = CreatePrimaryFont(style, text);
+        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
         string prefix = clamped == text.Length ? text : text.Substring(0, clamped);
-        return MeasureLineWidth(prefix, primaryFont, style);
+        return MeasureLineWidth(prefix, fontLease.Font, style);
     }
 
     /// <inheritdoc />
@@ -101,7 +174,8 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return text.Length;
         }
 
-        using SKFont primaryFont = CreatePrimaryFont(style, text);
+        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, text);
+        SKFont primaryFont = fontLease.Font;
         float letterSpacing = style.LetterSpacing;
         bool hasLetterSpacing = Math.Abs(letterSpacing) >= GeometryEpsilon;
         float cursorX = 0f;
@@ -137,10 +211,10 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             TextRun run = runs[r];
             string segment = text.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SKFont? ownedRunFont = usePrimary ? null : CreateFont(run.Typeface, primaryFont.Size);
+            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
             try
             {
-                SKFont activeFont = ownedRunFont ?? primaryFont;
+                SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
                 float[] runWidths = activeFont.GetGlyphWidths(segment);
                 int segOffset = 0;
                 int localGlyphIndex = 0;
@@ -165,7 +239,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
             finally
             {
-                ownedRunFont?.Dispose();
+                runLease.Dispose();
             }
         }
 
@@ -180,18 +254,44 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             throw new ArgumentNullException(nameof(style));
         }
 
-        using SKFont primaryFont = CreatePrimaryFont(style, text);
-        float lineHeight = ResolveLineHeight(primaryFont, style);
-
         if (string.IsNullOrEmpty(text))
         {
-            return new MacSize(0f, lineHeight);
+            using SkiaFontCache.FontLease emptyFontLease = AcquirePrimaryFont(style, sampleText: null);
+            float emptyLineHeight = ResolveLineHeight(emptyFontLease.Metrics, emptyFontLease.Font.Size, style);
+            return new MacSize(0f, emptyLineHeight);
         }
 
-        List<string> lines = LayoutTextLines(text!, primaryFont, style, maxWidth);
+        string nonEmptyText = text!;
+        bool cacheable = nonEmptyText.Length <= MaxCachedTextLength;
+        MeasureCacheKey cacheKey = default;
+
+        if (cacheable)
+        {
+            cacheKey = BuildMeasureCacheKey(nonEmptyText, style, maxWidth);
+            lock (_measureCacheSync)
+            {
+                if (_measureEntries.TryGetValue(cacheKey, out LinkedListNode<MeasureCacheEntry>? cachedNode))
+                {
+                    PromoteToMostRecentLocked(_measureLru, cachedNode);
+                    return cachedNode.Value.Size;
+                }
+            }
+        }
+
+        using SkiaFontCache.FontLease fontLease = AcquirePrimaryFont(style, nonEmptyText);
+        SKFont primaryFont = fontLease.Font;
+        float lineHeight = ResolveLineHeight(fontLease.Metrics, primaryFont.Size, style);
+
+        IReadOnlyList<string> lines = LayoutTextLinesCached(nonEmptyText, primaryFont, style, maxWidth);
         if (lines.Count == 0)
         {
-            return new MacSize(0f, lineHeight);
+            var emptyResult = new MacSize(0f, lineHeight);
+            if (cacheable)
+            {
+                StoreMeasureResult(cacheKey, emptyResult);
+            }
+
+            return emptyResult;
         }
 
         bool shouldTrim = !style.WordWrap &&
@@ -216,8 +316,23 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
         }
 
-        return new MacSize(widest, lines.Count * lineHeight);
+        var result = new MacSize(widest, lines.Count * lineHeight);
+        if (cacheable)
+        {
+            StoreMeasureResult(cacheKey, result);
+        }
+
+        return result;
     }
+
+    internal SkiaFontCache.FontLease AcquirePrimaryFont(MacTextStyle style, string? sampleText)
+    {
+        SKTypeface typeface = _typefaceCache.Resolve(style.FontFamily, style.Weight, sampleText);
+        return SkiaFontCache.Shared.AcquireForCurrentRenderingMode(typeface, style.FontSize);
+    }
+
+    internal static SkiaFontCache.FontLease AcquireFont(SKTypeface typeface, float fontSize) =>
+        SkiaFontCache.Shared.AcquireForCurrentRenderingMode(typeface, fontSize);
 
     internal SKFont CreatePrimaryFont(MacTextStyle style, string? sampleText)
     {
@@ -231,31 +346,11 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             ? fontSize
             : 13f;
 
-        MacTextRenderingMode mode = MacTextMetrics.TextRenderingMode;
-        SKFontEdging edging;
-        SKFontHinting hinting;
-        bool baselineSnap;
-
-        switch (mode)
-        {
-            case MacTextRenderingMode.AntiAliasGridFit:
-                edging = SKFontEdging.Antialias;
-                hinting = SKFontHinting.Normal;
-                baselineSnap = true;
-                break;
-            case MacTextRenderingMode.SmoothAntiAlias:
-                edging = SKFontEdging.Antialias;
-                hinting = SKFontHinting.Slight;
-                baselineSnap = false;
-                break;
-            case MacTextRenderingMode.ClearTypeGridFit:
-            case MacTextRenderingMode.Auto:
-            default:
-                edging = SKFontEdging.SubpixelAntialias;
-                hinting = SKFontHinting.Normal;
-                baselineSnap = true;
-                break;
-        }
+        SkiaFontCache.ResolveFontSettings(
+            MacTextMetrics.TextRenderingMode,
+            out SKFontEdging edging,
+            out SKFontHinting hinting,
+            out bool baselineSnap);
 
         return new SKFont(typeface, safeSize)
         {
@@ -273,9 +368,18 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return style.LineHeight;
         }
 
-        SKFontMetrics metrics = font.Metrics;
+        return ResolveLineHeight(font.Metrics, font.Size, style);
+    }
+
+    internal static float ResolveLineHeight(SKFontMetrics metrics, float fontSize, MacTextStyle style)
+    {
+        if (style.LineHeight > 0f && !float.IsNaN(style.LineHeight) && !float.IsInfinity(style.LineHeight))
+        {
+            return style.LineHeight;
+        }
+
         float natural = (-metrics.Ascent) + metrics.Descent + Math.Max(0f, metrics.Leading);
-        return natural > 0f ? natural : font.Size * 1.25f;
+        return natural > 0f ? natural : fontSize * 1.25f;
     }
 
     internal float MeasureLineWidth(string line, SKFont primaryFont, MacTextStyle style)
@@ -314,10 +418,10 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             TextRun run = runs[r];
             string segment = line.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SKFont? ownedRunFont = usePrimary ? null : CreateFont(run.Typeface, primaryFont.Size);
+            SkiaFontCache.FontLease runLease = usePrimary ? default : AcquireFont(run.Typeface, primaryFont.Size);
             try
             {
-                SKFont activeFont = ownedRunFont ?? primaryFont;
+                SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
                 if (!hasLetterSpacing)
                 {
                     if (SkiaHarfBuzzTextShaper.Shared.RequiresComplexShaping(segment, style) &&
@@ -343,7 +447,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             }
             finally
             {
-                ownedRunFont?.Dispose();
+                runLease.Dispose();
             }
         }
 
@@ -379,14 +483,96 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         return true;
     }
 
-    internal List<string> LayoutTextLines(string text, SKFont primaryFont, MacTextStyle style, float maxWidth)
+    /// <summary>
+    /// Lays out <paramref name="text"/> into immutable wrapped lines, backed by a bounded thread-safe
+    /// LRU cache for strings up to <see cref="MaxCachedTextLength"/> characters.
+    /// Callers MUST NOT attempt to mutate the returned read-only line sequence.
+    /// </summary>
+    public IReadOnlyList<string> LayoutTextLinesCached(
+        string text,
+        SKFont primaryFont,
+        MacTextStyle style,
+        float maxWidth)
     {
-        var result = new List<string>();
+        if (primaryFont is null)
+        {
+            throw new ArgumentNullException(nameof(primaryFont));
+        }
+
+        if (style is null)
+        {
+            throw new ArgumentNullException(nameof(style));
+        }
+
+        if (string.IsNullOrEmpty(text))
+        {
+            return EmptySingleLine;
+        }
+
         bool shouldWrap = style.WordWrap &&
                           maxWidth > 0f &&
                           !float.IsPositiveInfinity(maxWidth) &&
                           !float.IsNaN(maxWidth);
 
+        bool cacheable = text.Length <= MaxCachedTextLength;
+        SKTypeface typeface = primaryFont.Typeface ?? SKTypeface.Default;
+        LayoutCacheKey cacheKey = default;
+
+        if (cacheable)
+        {
+            cacheKey = BuildLayoutCacheKey(text, typeface.Handle, primaryFont.Size, style, shouldWrap, maxWidth);
+            lock (_layoutCacheSync)
+            {
+                if (_layoutEntries.TryGetValue(cacheKey, out LinkedListNode<LayoutCacheEntry>? existingNode))
+                {
+                    if (ReferenceEquals(existingNode.Value.Typeface, typeface) &&
+                        existingNode.Value.Typeface.Handle == typeface.Handle)
+                    {
+                        PromoteToMostRecentLocked(_layoutLru, existingNode);
+                        return existingNode.Value.Lines;
+                    }
+
+                    _layoutEntries.Remove(cacheKey);
+                    _layoutLru.Remove(existingNode);
+                }
+            }
+        }
+
+        string[] lines = ComputeLayoutLinesArray(text, primaryFont, style, shouldWrap, maxWidth);
+        if (cacheable)
+        {
+            StoreLayoutLines(cacheKey, typeface, lines);
+        }
+
+        return lines;
+    }
+
+    internal List<string> LayoutTextLines(string text, SKFont primaryFont, MacTextStyle style, float maxWidth)
+    {
+        IReadOnlyList<string> cached = LayoutTextLinesCached(text, primaryFont, style, maxWidth);
+        var copy = new List<string>(cached.Count);
+        for (int i = 0; i < cached.Count; i++)
+        {
+            copy.Add(cached[i]);
+        }
+
+        return copy;
+    }
+
+    private string[] ComputeLayoutLinesArray(
+        string text,
+        SKFont primaryFont,
+        MacTextStyle style,
+        bool shouldWrap,
+        float maxWidth)
+    {
+        // Fast path: single unwrapped line with no newline characters avoids List<string> allocation entirely.
+        if (!shouldWrap && text.IndexOf('\n') < 0 && text.IndexOf('\r') < 0)
+        {
+            return new[] { text };
+        }
+
+        var result = new List<string>();
         int start = 0;
         for (int i = 0; i <= text.Length; i++)
         {
@@ -415,7 +601,7 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             start = i + 1;
         }
 
-        return result;
+        return result.ToArray();
     }
 
     internal string TruncateLine(
@@ -708,12 +894,33 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
             return false;
         }
 
+        if (text.Length <= StackAllocGlyphThreshold)
+        {
+            int glyphCount = primaryFont.CountGlyphs(text);
+            if (glyphCount <= 0)
+            {
+                return false;
+            }
+
+            if (glyphCount <= StackAllocGlyphThreshold)
+            {
+                Span<ushort> stackGlyphs = stackalloc ushort[glyphCount];
+                primaryFont.GetGlyphs(text, stackGlyphs);
+                return ContainsMissingGlyph(text, stackGlyphs);
+            }
+        }
+
         ushort[] glyphs = primaryFont.GetGlyphs(text);
         if (glyphs.Length == 0)
         {
             return false;
         }
 
+        return ContainsMissingGlyph(text, glyphs);
+    }
+
+    private static bool ContainsMissingGlyph(string text, ReadOnlySpan<ushort> glyphs)
+    {
         int charIndex = 0;
         int glyphIndex = 0;
         while (charIndex < text.Length && glyphIndex < glyphs.Length)
@@ -864,6 +1071,290 @@ public sealed class SkiaTextMeasurer : IMacTextMeasurer
         }
 
         return true;
+    }
+
+    private static MeasureCacheKey BuildMeasureCacheKey(string text, MacTextStyle style, float maxWidth)
+    {
+        float safeSize = style.FontSize > 0f && !float.IsNaN(style.FontSize) && !float.IsInfinity(style.FontSize)
+            ? style.FontSize
+            : 13f;
+        int sizeQ = Math.Max(1, (int)Math.Round(safeSize * HundredthsScale, MidpointRounding.AwayFromZero));
+
+        int letterSpacingQ = float.IsNaN(style.LetterSpacing) || float.IsInfinity(style.LetterSpacing)
+            ? 0
+            : (int)Math.Round(style.LetterSpacing * HundredthsScale, MidpointRounding.AwayFromZero);
+
+        int lineHeightQ = style.LineHeight > 0f && !float.IsNaN(style.LineHeight) && !float.IsInfinity(style.LineHeight)
+            ? (int)Math.Round(style.LineHeight * HundredthsScale, MidpointRounding.AwayFromZero)
+            : 0;
+
+        bool maxWidthMatters = style.WordWrap || style.Trimming != MacTextTrimming.None;
+        int maxWidthQ = !maxWidthMatters ||
+                        maxWidth <= 0f ||
+                        float.IsNaN(maxWidth) ||
+                        float.IsPositiveInfinity(maxWidth)
+            ? -1
+            : (int)Math.Round(Math.Min(maxWidth, MaxQuantizableWidth) * HundredthsScale, MidpointRounding.AwayFromZero);
+
+        return new MeasureCacheKey(
+            text,
+            style.FontFamily ?? string.Empty,
+            sizeQ,
+            style.Weight,
+            letterSpacingQ,
+            lineHeightQ,
+            style.Trimming,
+            style.WordWrap,
+            MacTextMetrics.TextRenderingMode,
+            maxWidthQ);
+    }
+
+    private static LayoutCacheKey BuildLayoutCacheKey(
+        string text,
+        IntPtr typefaceHandle,
+        float fontSize,
+        MacTextStyle style,
+        bool shouldWrap,
+        float maxWidth)
+    {
+        int sizeQ = Math.Max(1, (int)Math.Round(fontSize * HundredthsScale, MidpointRounding.AwayFromZero));
+        int letterSpacingQ = float.IsNaN(style.LetterSpacing) || float.IsInfinity(style.LetterSpacing)
+            ? 0
+            : (int)Math.Round(style.LetterSpacing * HundredthsScale, MidpointRounding.AwayFromZero);
+        int maxWidthQ = !shouldWrap
+            ? -1
+            : (int)Math.Round(Math.Min(maxWidth, MaxQuantizableWidth) * HundredthsScale, MidpointRounding.AwayFromZero);
+
+        return new LayoutCacheKey(
+            text,
+            typefaceHandle,
+            style.FontFamily ?? string.Empty,
+            style.Weight,
+            sizeQ,
+            letterSpacingQ,
+            shouldWrap,
+            MacTextMetrics.TextRenderingMode,
+            maxWidthQ);
+    }
+
+    private void StoreMeasureResult(MeasureCacheKey key, MacSize size)
+    {
+        lock (_measureCacheSync)
+        {
+            if (_measureEntries.TryGetValue(key, out LinkedListNode<MeasureCacheEntry>? existingNode))
+            {
+                existingNode.Value = new MeasureCacheEntry(key, size);
+                PromoteToMostRecentLocked(_measureLru, existingNode);
+                return;
+            }
+
+            var node = new LinkedListNode<MeasureCacheEntry>(new MeasureCacheEntry(key, size));
+            _measureLru.AddFirst(node);
+            _measureEntries[key] = node;
+
+            while (_measureEntries.Count > DefaultMaxMeasureCacheEntries && _measureLru.Last is not null)
+            {
+                LinkedListNode<MeasureCacheEntry> oldest = _measureLru.Last;
+                _measureLru.RemoveLast();
+                _measureEntries.Remove(oldest.Value.Key);
+            }
+        }
+    }
+
+    private void StoreLayoutLines(LayoutCacheKey key, SKTypeface typeface, string[] lines)
+    {
+        lock (_layoutCacheSync)
+        {
+            if (_layoutEntries.TryGetValue(key, out LinkedListNode<LayoutCacheEntry>? existingNode))
+            {
+                existingNode.Value = new LayoutCacheEntry(key, typeface, lines);
+                PromoteToMostRecentLocked(_layoutLru, existingNode);
+                return;
+            }
+
+            var node = new LinkedListNode<LayoutCacheEntry>(new LayoutCacheEntry(key, typeface, lines));
+            _layoutLru.AddFirst(node);
+            _layoutEntries[key] = node;
+
+            while (_layoutEntries.Count > DefaultMaxLayoutCacheEntries && _layoutLru.Last is not null)
+            {
+                LinkedListNode<LayoutCacheEntry> oldest = _layoutLru.Last;
+                _layoutLru.RemoveLast();
+                _layoutEntries.Remove(oldest.Value.Key);
+            }
+        }
+    }
+
+    private static void PromoteToMostRecentLocked<T>(LinkedList<T> list, LinkedListNode<T> node)
+    {
+        if (!ReferenceEquals(list.First, node))
+        {
+            list.Remove(node);
+            list.AddFirst(node);
+        }
+    }
+
+    private readonly struct MeasureCacheKey : IEquatable<MeasureCacheKey>
+    {
+        public MeasureCacheKey(
+            string text,
+            string fontFamily,
+            int fontSizeHundredths,
+            MacFontWeight weight,
+            int letterSpacingHundredths,
+            int lineHeightHundredths,
+            MacTextTrimming trimming,
+            bool wordWrap,
+            MacTextRenderingMode renderingMode,
+            int maxWidthHundredths)
+        {
+            Text = text;
+            FontFamily = fontFamily;
+            FontSizeHundredths = fontSizeHundredths;
+            Weight = weight;
+            LetterSpacingHundredths = letterSpacingHundredths;
+            LineHeightHundredths = lineHeightHundredths;
+            Trimming = trimming;
+            WordWrap = wordWrap;
+            RenderingMode = renderingMode;
+            MaxWidthHundredths = maxWidthHundredths;
+        }
+
+        public string Text { get; }
+        public string FontFamily { get; }
+        public int FontSizeHundredths { get; }
+        public MacFontWeight Weight { get; }
+        public int LetterSpacingHundredths { get; }
+        public int LineHeightHundredths { get; }
+        public MacTextTrimming Trimming { get; }
+        public bool WordWrap { get; }
+        public MacTextRenderingMode RenderingMode { get; }
+        public int MaxWidthHundredths { get; }
+
+        public bool Equals(MeasureCacheKey other) =>
+            FontSizeHundredths == other.FontSizeHundredths &&
+            Weight == other.Weight &&
+            LetterSpacingHundredths == other.LetterSpacingHundredths &&
+            LineHeightHundredths == other.LineHeightHundredths &&
+            Trimming == other.Trimming &&
+            WordWrap == other.WordWrap &&
+            RenderingMode == other.RenderingMode &&
+            MaxWidthHundredths == other.MaxWidthHundredths &&
+            string.Equals(Text, other.Text, StringComparison.Ordinal) &&
+            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase);
+
+        public override bool Equals(object? obj) => obj is MeasureCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Text);
+                hash = (hash * 31) + StringComparer.OrdinalIgnoreCase.GetHashCode(FontFamily);
+                hash = (hash * 31) + FontSizeHundredths;
+                hash = (hash * 31) + (int)Weight;
+                hash = (hash * 31) + LetterSpacingHundredths;
+                hash = (hash * 31) + LineHeightHundredths;
+                hash = (hash * 31) + (int)Trimming;
+                hash = (hash * 31) + (WordWrap ? 1 : 0);
+                hash = (hash * 31) + (int)RenderingMode;
+                hash = (hash * 31) + MaxWidthHundredths;
+                return hash;
+            }
+        }
+    }
+
+    private readonly struct MeasureCacheEntry
+    {
+        public MeasureCacheEntry(MeasureCacheKey key, MacSize size)
+        {
+            Key = key;
+            Size = size;
+        }
+
+        public MeasureCacheKey Key { get; }
+        public MacSize Size { get; }
+    }
+
+    private readonly struct LayoutCacheKey : IEquatable<LayoutCacheKey>
+    {
+        public LayoutCacheKey(
+            string text,
+            IntPtr typefaceHandle,
+            string fontFamily,
+            MacFontWeight weight,
+            int fontSizeHundredths,
+            int letterSpacingHundredths,
+            bool shouldWrap,
+            MacTextRenderingMode renderingMode,
+            int maxWidthHundredths)
+        {
+            Text = text;
+            TypefaceHandle = typefaceHandle;
+            FontFamily = fontFamily;
+            Weight = weight;
+            FontSizeHundredths = fontSizeHundredths;
+            LetterSpacingHundredths = letterSpacingHundredths;
+            ShouldWrap = shouldWrap;
+            RenderingMode = renderingMode;
+            MaxWidthHundredths = maxWidthHundredths;
+        }
+
+        public string Text { get; }
+        public IntPtr TypefaceHandle { get; }
+        public string FontFamily { get; }
+        public MacFontWeight Weight { get; }
+        public int FontSizeHundredths { get; }
+        public int LetterSpacingHundredths { get; }
+        public bool ShouldWrap { get; }
+        public MacTextRenderingMode RenderingMode { get; }
+        public int MaxWidthHundredths { get; }
+
+        public bool Equals(LayoutCacheKey other) =>
+            TypefaceHandle == other.TypefaceHandle &&
+            Weight == other.Weight &&
+            FontSizeHundredths == other.FontSizeHundredths &&
+            LetterSpacingHundredths == other.LetterSpacingHundredths &&
+            ShouldWrap == other.ShouldWrap &&
+            RenderingMode == other.RenderingMode &&
+            MaxWidthHundredths == other.MaxWidthHundredths &&
+            string.Equals(Text, other.Text, StringComparison.Ordinal) &&
+            string.Equals(FontFamily, other.FontFamily, StringComparison.OrdinalIgnoreCase);
+
+        public override bool Equals(object? obj) => obj is LayoutCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Text);
+                hash = (hash * 31) + TypefaceHandle.GetHashCode();
+                hash = (hash * 31) + StringComparer.OrdinalIgnoreCase.GetHashCode(FontFamily);
+                hash = (hash * 31) + (int)Weight;
+                hash = (hash * 31) + FontSizeHundredths;
+                hash = (hash * 31) + LetterSpacingHundredths;
+                hash = (hash * 31) + (ShouldWrap ? 1 : 0);
+                hash = (hash * 31) + (int)RenderingMode;
+                hash = (hash * 31) + MaxWidthHundredths;
+                return hash;
+            }
+        }
+    }
+
+    private readonly struct LayoutCacheEntry
+    {
+        public LayoutCacheEntry(LayoutCacheKey key, SKTypeface typeface, string[] lines)
+        {
+            Key = key;
+            Typeface = typeface;
+            Lines = lines;
+        }
+
+        public LayoutCacheKey Key { get; }
+        public SKTypeface Typeface { get; }
+        public string[] Lines { get; }
     }
 
     internal readonly struct TextRun

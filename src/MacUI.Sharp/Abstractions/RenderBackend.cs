@@ -102,9 +102,22 @@ public sealed class MacPlatformOptions
     public IReadOnlyList<string> AdditionalBlacklistedRenderers { get; set; } = Array.Empty<string>();
 
     /// <summary>
-    /// Target animation refresh rate when display refresh cannot be queried (default 60).
+    /// Target animation refresh rate when <see cref="FrameRateMode"/> is <see cref="MacFrameRateLimitMode.FixedCap"/>
+    /// (or fallback display refresh when <c>0</c>/auto cannot be queried). Supports arbitrary values up to 10,000 FPS.
+    /// Defaults to <c>0</c> (automatically track the host monitor's native refresh rate).
     /// </summary>
-    public int TargetFps { get; set; } = 60;
+    public int TargetFps { get; set; }
+
+    /// <summary>
+    /// Controls whether active animations sync to monitor VSync, cap at <see cref="TargetFps"/>,
+    /// or run completely unlocked (<see cref="MacFrameRateLimitMode.Unlimited"/>).
+    /// </summary>
+    public MacFrameRateLimitMode FrameRateMode { get; set; } = MacFrameRateLimitMode.AutoVSync;
+
+    /// <summary>
+    /// Initial GPU/CPU performance profile for windows created with these platform options (default <see cref="MacPerformanceMode.Balanced"/>).
+    /// </summary>
+    public MacPerformanceMode PerformanceMode { get; set; } = MacPerformanceMode.Balanced;
 
     /// <summary>
     /// Enables retained on-demand rendering so idle windows with no invalidations or active animations

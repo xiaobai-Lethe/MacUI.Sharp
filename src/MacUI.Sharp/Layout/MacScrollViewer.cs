@@ -465,9 +465,18 @@ public class MacScrollViewer : MacElement
         if (_content != null && _content.IsVisible && !inner.IsEmpty)
         {
             canvas.Save();
-            canvas.ClipRect(inner);
-            _content.Render(canvas);
-            canvas.Restore();
+            try
+            {
+                canvas.ClipRect(inner);
+                using (MacRenderCullContext.PushClipRect(inner))
+                {
+                    _content.Render(canvas);
+                }
+            }
+            finally
+            {
+                canvas.Restore();
+            }
         }
 
         if (_verticalScrollEnabled && _showScrollBar && _scrollBar.IsVisible && _scrollBar.CanScroll)

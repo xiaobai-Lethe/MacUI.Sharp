@@ -136,6 +136,23 @@ public class MacScrollBar : MacElement
         }
     }
 
+    public override double? GetNextAnimationWakeDelaySeconds()
+    {
+        if (!CanScroll)
+            return null;
+        if (!_autoHide)
+            return null;
+        if (IsHovered || _isDragging)
+            return _visibilityAlpha < 0.999f ? 0.0 : (double?)null;
+        if (_visibilityAlpha > 0.221f && _idleTimer < 2.2d)
+        {
+            if (_idleTimer < 1.2d)
+                return Math.Max(0.02, 1.2d - _idleTimer);
+            return 0.0;
+        }
+        return null;
+    }
+
     /// <summary>
     /// Temporarily reveals the overlay scrollbar following scroll activity.
     /// </summary>
@@ -231,10 +248,12 @@ public class MacScrollBar : MacElement
             return;
         }
 
+        double prevIdle = _idleTimer;
         _idleTimer += deltaTime;
         if (_idleTimer > 1.2 && _visibilityAlpha > 0.22f)
         {
-            _visibilityAlpha = Math.Max(0.22f, _visibilityAlpha - (float)(deltaTime * 2.2));
+            double fadeDt = prevIdle >= 1.2 ? deltaTime : (_idleTimer - 1.2);
+            _visibilityAlpha = Math.Max(0.22f, _visibilityAlpha - (float)(fadeDt * 2.2));
             InvalidateVisual();
         }
     }

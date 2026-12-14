@@ -211,6 +211,8 @@ public sealed class MacAppBuilder
     private MacWindowMaximizeEffect? _maximizeEffect;
     private int? _maximizeDurationMs;
     private bool? _renderOnDemand;
+    private MacPerformanceMode? _performanceMode;
+    private MacFrameRateLimitMode? _frameRateMode;
     private int? _targetFps;
     private bool _forceSoftwareRenderer;
     private MacTextRenderingMode? _textRenderingMode;
@@ -332,9 +334,59 @@ public sealed class MacAppBuilder
         return this;
     }
 
-    public MacAppBuilder UseTargetFps(int fps)
+    /// <summary>
+    /// Configures the global GPU/CPU performance profile (<see cref="MacPerformanceMode.HighQuality"/>,
+    /// <see cref="MacPerformanceMode.Balanced"/>, or <see cref="MacPerformanceMode.PowerSaver"/>).
+    /// </summary>
+    public MacAppBuilder UsePerformanceMode(MacPerformanceMode mode)
     {
-        _targetFps = MathHelper.Clamp(fps, 15, 240);
+        _performanceMode = mode;
+        return this;
+    }
+
+    /// <summary>
+    /// Configures an explicit target animation frame rate (<c>&gt; 0</c> switches to
+    /// <see cref="MacFrameRateLimitMode.FixedCap"/>; <c>&lt;= 0</c> switches to
+    /// <see cref="MacFrameRateLimitMode.AutoVSync"/>).
+    /// </summary>
+    public MacAppBuilder UseTargetFps(int targetFps)
+    {
+        int normalized = MacPerformancePolicy.NormalizeTargetFps(targetFps);
+        _targetFps = normalized;
+        _frameRateMode = normalized > 0
+            ? MacFrameRateLimitMode.FixedCap
+            : MacFrameRateLimitMode.AutoVSync;
+        return this;
+    }
+
+    /// <summary>
+    /// Configures the animation frame-rate limit mode and optional custom FPS cap (<c>0</c> = auto display refresh).
+    /// </summary>
+    public MacAppBuilder UseFrameRateMode(MacFrameRateLimitMode mode, int targetFps = 0)
+    {
+        _frameRateMode = mode;
+        _targetFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
+        return this;
+    }
+
+    /// <summary>
+    /// Unlocks active animation frame rate with VSync disabled (<see cref="MacFrameRateLimitMode.Unlimited"/>)
+    /// when <paramref name="unlock"/> is <see langword="true"/>, or restores capped/auto VSync pacing when <see langword="false"/>.
+    /// </summary>
+    public MacAppBuilder UseUnlimitedFrameRate(bool unlock = true)
+    {
+        if (unlock)
+        {
+            _frameRateMode = MacFrameRateLimitMode.Unlimited;
+        }
+        else
+        {
+            int currentTarget = _targetFps ?? MacConfig.TargetFps;
+            _frameRateMode = currentTarget > 0
+                ? MacFrameRateLimitMode.FixedCap
+                : MacFrameRateLimitMode.AutoVSync;
+        }
+
         return this;
     }
 
@@ -522,7 +574,9 @@ public sealed class MacAppBuilder
             var platformOptions = new MacPlatformOptions
             {
                 RenderOnDemand = MacConfig.RenderOnDemand,
-                TargetFps = _targetFps ?? 0,
+                TargetFps = MacConfig.TargetFps,
+                FrameRateMode = MacConfig.FrameRateMode,
+                PerformanceMode = MacConfig.PerformanceMode,
                 PreferredBackends = _forceSoftwareRenderer
                     ? new[] { RenderBackendType.Software }
                     : Array.Empty<RenderBackendType>(),
@@ -600,6 +654,14 @@ public sealed class MacAppBuilder
 
         if (_backdrop.HasValue)
             MacConfig.SetBackdrop(_backdrop.Value);
+
+        if (_performanceMode.HasValue)
+            MacConfig.SetPerformanceMode(_performanceMode.Value);
+
+        if (_frameRateMode.HasValue)
+            MacConfig.SetFrameRateLimit(_frameRateMode.Value, _targetFps ?? MacConfig.TargetFps);
+        else if (_targetFps.HasValue)
+            MacConfig.TargetFps = _targetFps.Value;
     }
 
     private MacWindowRoot BuildRootInternal(

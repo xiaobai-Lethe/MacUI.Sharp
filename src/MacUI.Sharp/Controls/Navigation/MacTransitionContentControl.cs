@@ -325,6 +325,8 @@ public class MacTransitionContentControl : MacElement
                 return;
             }
 
+            using MacRenderCullScope cullSuspend = MacRenderCullContext.SuspendCulling();
+
             MacTransitionFrameTransform transform = MacPageTransitionEvaluator.Evaluate(
                 _activeKind,
                 TransitionProgress,

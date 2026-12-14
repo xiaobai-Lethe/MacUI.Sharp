@@ -2,6 +2,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Localization;
 using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
@@ -47,6 +48,7 @@ public class MacTourOverlay : MacElement
     private int _currentStepIndex = -1;
     private bool _isActive;
     private double _pulsePhase;
+    private double _pulseFrameAccumulator;
 
     private float _spotlightPadding = 6f;
     private float _spotlightCornerRadius = 10f;
@@ -307,7 +309,21 @@ public class MacTourOverlay : MacElement
         Skipped?.Invoke();
     }
 
+    protected override bool CanCullSubtreeByBounds => false;
+
     public override bool HasActiveAnimation => (_isActive && IsVisible) || base.HasActiveAnimation;
+
+    public override double? GetNextAnimationWakeDelaySeconds()
+    {
+        if (!_isActive || !IsVisible)
+            return null;
+
+        if (!_spotX.IsSettled || !_spotY.IsSettled || !_spotW.IsSettled || !_spotH.IsSettled)
+            return 0.0;
+
+        double interval = MacPerformancePolicy.GetLowFrequencyAnimationIntervalSeconds(MacConfig.PerformanceMode);
+        return ComputePeriodicWakeDelay(_pulseFrameAccumulator, interval, minDelaySeconds: 0.008);
+    }
 
     public override void OnAnimationTick(double deltaTime)
     {
@@ -325,7 +341,14 @@ public class MacTourOverlay : MacElement
         if (moved && !Bounds.IsEmpty)
             LayoutPopover(Bounds, EffectiveTheme);
 
-        InvalidateVisual();
+        double interval = MacPerformancePolicy.GetLowFrequencyAnimationIntervalSeconds(MacConfig.PerformanceMode);
+        _pulseFrameAccumulator += deltaTime;
+        bool pulseTick = _pulseFrameAccumulator >= interval;
+        if (pulseTick)
+            _pulseFrameAccumulator %= interval;
+
+        if (moved || pulseTick)
+            InvalidateVisual();
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)

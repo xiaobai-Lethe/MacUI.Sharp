@@ -160,6 +160,9 @@ public class MacTextField : MacElement
 
     public override bool HasActiveAnimation => IsFocused && IsEnabled;
 
+    public override double? GetNextAnimationWakeDelaySeconds() =>
+        (IsFocused && IsEnabled) ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
+
     public ControlSize Size
     {
         get => _size;
@@ -644,16 +647,19 @@ public class MacTextField : MacElement
 
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!IsFocused || !IsEnabled)
+        if (!IsFocused || !IsEnabled || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
+        bool prevVisible = _caretVisible;
         _caretTimer += deltaTime;
         if (_caretTimer >= 0.53)
         {
             _caretTimer %= 0.53;
             _caretVisible = !_caretVisible;
-            InvalidateVisual();
         }
+
+        if (prevVisible != _caretVisible)
+            InvalidateCaretVisual();
     }
 
     protected void ResetCaretBlink()

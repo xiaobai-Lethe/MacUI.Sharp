@@ -1,6 +1,6 @@
 # MacUI.Sharp 架构设计指南
 
-本文介绍 **MacUI.Sharp（V0.3-RC2）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译方案，以及仓库目录结构。
+本文介绍 **MacUI.Sharp（V0.3-RC3）** 的整体分层设计、可视化元素树与两阶段布局流程、`IMacCanvas` 渲染抽象、`.NET Framework 4.8` 及 `.NET 8–11` 多目标编译方案，以及仓库目录结构。
 
 ---
 
@@ -85,9 +85,10 @@ flowchart LR
    - `HitTest(MacPoint point)` 按逆序（从最顶层 Z-Order 到最底层）遍历 `Children`，尊重 `IsVisible` 与 `IsHitTestVisible` 标志；`MacPopupLayer` 浮层与 `MacAlertDialog` / `MacSheet` 模态遮罩自然拦截底层交互。
    - `PointerRouter` 统一管理指针悬停（`PointerEntered` / `PointerExited`）、按下捕获（Pointer Capture，保证拖动滑块或分割条移出控件区域时不丢失事件）以及光标形态（`MacCursorType`）向上传播至 `IPlatformWindow.SetCursor`。
    - `FocusManager` 维护可聚焦控件集合与 `Tab` / `Shift+Tab` 键盘焦点循环，驱动 3pt OKLCH 焦点环（`FocusRingColor`），并在焦点或文本光标变更时通过 `MacWindowRoot.SyncImeCaretRect()` 调用 `IPlatformWindow.SetImeCaretRect(...)` 实时同步系统 IME 输入法候选窗位置。
-4. **按需渲染节能（`RenderOnDemand`）与动画驱动重绘**：
-   - `MacPlatformOptions.RenderOnDemand` 默认启用（`true`）。`MacWindowRoot.HasPendingRender` 通过 `IPlatformWindow.HasPendingRenderCallback` 向平台消息循环汇报当前是否需要绘制下一帧，聚合四项条件：视觉重绘标志（`_visualInvalidated`）、布局脏标志（`_layoutDirty`）、全局时钟（`AnimationClock.HasActiveAnimations`）以及可视化树中任意可见元素的 `MacElement.HasActiveAnimation`（如弹簧过渡、平滑滚轮阻尼、闪烁光标或忙碌转环）。
-   - 当全部条件均为 `false` 时，宿主平台停止无效重绘并进入低功耗事件阻塞休眠（Win32 `MsgWaitForMultipleObjects` / Linux `TryWaitForDisplayEvent`），待机 CPU 占用接近 0%；一旦收到输入事件或调用 `InvalidateVisual()`，毫秒级唤醒并恢复流畅帧率。
+4. **事件驱动按需唤醒（`RenderOnDemand`）、脏区局部重绘与子树裁剪**：
+   - `MacPlatformOptions.RenderOnDemand` 默认启用（`true`）。除了 `MacWindowRoot.HasPendingRender` 外，元素树还通过零分配的 **`MacElement.GetNextAnimationWakeDelaySeconds()`** 向平台宿主精确汇报下次唤醒延迟：`0.0` 表示连续满帧动画（如页面过渡、弹簧拖动、平滑滚动），正秒数表示低频事件唤醒（如 `530 ms` 光标闪烁、`12 Hz` 旋转加载环或 Toast 倒计时），`null` 表示完全静止。
+   - 当全部节点均静止且无视觉脏区时，宿主平台停止无效重绘并进入内核级阻塞休眠（Win32 `MsgWaitForMultipleObjects` / Linux `TryWaitForDisplayEvent`），待机 CPU 与 GPU 占用趋近于 0%；即便在 `MacFrameRateLimitMode.Unlimited` 解锁动画帧率模式下，静止画面依然立刻回落至 0 FPS 休眠。
+   - 绘制时，`MacDirtyRectTracker` 将局部脏矩形合并，配合 `SkiaSurfaceHost` 的**持久 GPU 离屏保留层（Retained GPU Offscreen Layer）**完成无闪烁局部重绘；`MacRenderCullContext` 自动裁剪与脏区或滚屏视口不相交的视觉子树，并在每帧末零分配更新 **`MacWindowRoot.Telemetry`**（`MacFrameTelemetry`）。
 
 ---
 
@@ -108,12 +109,14 @@ flowchart LR
 | 光影与材质 | `DrawShadow`, `DrawBackdropBlur` | 多层柔和投影/内凹阴影、macOS Vibrancy 与 Liquid Glass 背景模糊 + 顶部高光描边 |
 | 文本排版 | `MeasureText`, `DrawText` | 自动回退字体测量、单行截断省略号与自动换行绘制 |
 
-### Apple Squircle 连续曲率圆角与 Skia 资源缓存
+### Apple Squircle 连续曲率圆角与 Skia 多级资源缓存
 
-标准圆角矩形在直线与圆弧相接处曲率不连续（G¹ 连续），而 macOS / iOS 界面常用超椭圆（Superellipse / Squircle，G² 连续）来获得更顺滑的圆角过渡。`IMacCanvas.DrawRoundRect`、`ClipRoundRect`、`DrawShadow` 和 `DrawBackdropBlur` 默认开启 `squircle = true`，由 `MacUI.Sharp.Skia.SquirclePathBuilder` 生成连续曲率 `SKPath`，并配合 **`SkiaResourceCaches`** 中的两级共享缓存降低重复绘制开销：
+标准圆角矩形在直线与圆弧相接处曲率不连续（G¹ 连续），而 macOS / iOS 界面常用超椭圆（Superellipse / Squircle，G² 连续）来获得更顺滑的圆角过渡。`IMacCanvas.DrawRoundRect`、`ClipRoundRect`、`DrawShadow` 和 `DrawBackdropBlur` 默认开启 `squircle = true`，由 `MacUI.Sharp.Skia.SquirclePathBuilder` 生成连续曲率 `SKPath`，并配合 **`SkiaResourceCaches`** 与池化画布大幅降低每帧开销：
 
 - **`SquirclePathCache`**（进程共享有界 LRU，默认 `256` 项）：以原点归一化坐标与 `0.25 DIP` 量化步进为键缓存 `SKPath`，并采用线程安全租约机制与零分配平移复用（`CopyTranslatedTo` / `AddTranslatedTo`），避免高频重绘反复构造原生路径。
-- **`FrostedGrainShaderCache`**（线程安全单例）：延迟创建并永久复用确定性 Perlin 分形微噪点 `SKShader`（`0.65f / 0.65f / 1 octave / seed 0`），供所有 Liquid Glass 与 Vibrancy 毛玻璃面板共享。
+- **`SkiaBlurFilterCache`** & **半分辨率背景模糊**：按量化模糊半径与缩放比例缓存高斯 `SKImageFilter` 与 `SKMaskFilter`；在默认的 `MacPerformanceMode.Balanced` 模式下，Liquid Glass 背景模糊先以 `0.5x` 降采样再执行模糊（片元计算量降至约 `1/4`），`PowerSaver` 则改用轻量磨砂 tint 跳过多遍模糊。
+- **`SkiaShadowBitmapCache`**：在 `Balanced` 模式下将外投影预渲染为有界 LRU `SKImage` 贴图，实现单四边形快速阴影绘制。
+- **`SkiaFontCache`** & **`FrostedGrainShaderCache`**：复用配置好的 `SKFont` / `SKFontMetrics` 与确定性 Perlin 分形微噪点 `SKShader`；同时 `SkiaSurfaceHost.BorrowCanvas()` 池化复用 `SkiaMacCanvas` 及内部 `SKPaint` / `SKPath` 缓冲，减少每帧原生内存分配。
 
 ### 真字体文本测量：`IMacTextMeasurer` 与 `SkiaTextMeasurer`
 
@@ -206,6 +209,7 @@ MacUI.Sharp/
 
 ## 延伸阅读
 
+- [性能模式、帧率解锁与渲染优化](../usage/performance-and-frame-rate.md)
 - [平台后端与 GPU 降级深度解析](./platform-backends.md)
 - [自定义苹果风格控件开发指南](./custom-controls.md)
 - [主题系统与 Liquid Glass 材质指南](../usage/theming-and-liquid-glass.md)

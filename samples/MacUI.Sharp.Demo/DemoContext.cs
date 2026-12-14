@@ -18,6 +18,7 @@ public sealed class DemoContext
 {
     private readonly List<Action<MacTheme>> _themeSyncCallbacks = new();
     private readonly List<Action<MacWindowMinimizeEffect, int, bool>> _experimentalSyncCallbacks = new();
+    private readonly List<Action<bool>> _performanceHudSyncCallbacks = new();
 
     private IPlatformWindow? _boundWindow;
     private MacTrayIcon? _trayIcon;
@@ -25,6 +26,8 @@ public sealed class DemoContext
     private int _minimizeEffectDurationMs = 360;
     private bool _isTrayIconVisible;
     private bool _syncingExperimental;
+    private bool _syncingPerformanceHud;
+    private bool _isPerformanceHudVisible;
 
     public DemoContext(
         MacWindowRoot root,
@@ -38,7 +41,8 @@ public sealed class DemoContext
         string backendLabel,
         Action<string> navigateToPage,
         Action toggleLanguage,
-        Func<bool> isSyncingTheme)
+        Func<bool> isSyncingTheme,
+        MacPerformanceHudOverlay? performanceHud = null)
     {
         Root = root;
         ScrollViewer = scrollViewer;
@@ -47,6 +51,8 @@ public sealed class DemoContext
         InspectorDrawer = inspectorDrawer;
         TourOverlay = tourOverlay;
         CommandPalette = commandPalette;
+        PerformanceHud = performanceHud;
+        _isPerformanceHudVisible = performanceHud?.IsVisible ?? false;
         RuntimeLabel = runtimeLabel;
         BackendLabel = backendLabel;
         NavigateToPage = navigateToPage;
@@ -61,6 +67,7 @@ public sealed class DemoContext
     public MacDrawer InspectorDrawer { get; }
     public MacTourOverlay TourOverlay { get; }
     public MacCommandPalette CommandPalette { get; }
+    public MacPerformanceHudOverlay? PerformanceHud { get; }
     public string RuntimeLabel { get; }
     public string BackendLabel { get; }
     public Action<string> NavigateToPage { get; }
@@ -70,6 +77,7 @@ public sealed class DemoContext
     public MacWindowMinimizeEffect MinimizeEffect => _minimizeEffect;
     public int MinimizeEffectDurationMs => _minimizeEffectDurationMs;
     public bool IsTrayIconVisible => _isTrayIconVisible;
+    public bool IsPerformanceHudVisible => _isPerformanceHudVisible;
 
     public void RegisterThemeSync(Action<MacTheme> callback)
     {
@@ -97,6 +105,51 @@ public sealed class DemoContext
     public void ClearExperimentalSync()
     {
         _experimentalSyncCallbacks.Clear();
+    }
+
+    public void RegisterPerformanceHudSync(Action<bool> callback)
+    {
+        if (callback != null)
+            _performanceHudSyncCallbacks.Add(callback);
+    }
+
+    public void ClearPerformanceHudSync()
+    {
+        _performanceHudSyncCallbacks.Clear();
+    }
+
+    public void SetPerformanceHudVisible(bool visible, bool notifyToast = false)
+    {
+        if (_syncingPerformanceHud)
+            return;
+
+        bool changed = _isPerformanceHudVisible != visible;
+        _isPerformanceHudVisible = visible;
+        if (PerformanceHud != null)
+            PerformanceHud.IsVisible = visible;
+
+        _syncingPerformanceHud = true;
+        try
+        {
+            for (int i = 0; i < _performanceHudSyncCallbacks.Count; i++)
+                _performanceHudSyncCallbacks[i](visible);
+        }
+        finally
+        {
+            _syncingPerformanceHud = false;
+        }
+
+        Root.InvalidateVisual(null);
+
+        if (notifyToast && changed)
+        {
+            ToastManager.Show(
+                visible
+                    ? DemoStrings.T("已开启右下角实时性能监控浮窗（零主动唤醒）。", "Performance HUD enabled (zero-wakeup overlay).")
+                    : DemoStrings.T("已关闭实时性能监控浮窗。", "Performance HUD hidden."),
+                MacAlertSeverity.Info,
+                2.2);
+        }
     }
 
     public void SetMinimizeEffect(MacWindowMinimizeEffect effect, bool notifyToast = true)
@@ -426,7 +479,7 @@ public sealed class DemoContext
         MacDrawerPlacement placement = MacDrawerPlacement.Right)
     {
         InspectorDrawer.Title = title ?? DemoStrings.T("外观与设置", "Appearance & Settings");
-        InspectorDrawer.Subtitle = subtitle ?? DemoStrings.T("窗口动画、界面风格与语言设置", "Window animations, theme & language");
+        InspectorDrawer.Subtitle = subtitle ?? DemoStrings.T("性能帧率、窗口动画、外观与语言", "Performance, animations, theme & language");
         InspectorDrawer.Placement = placement;
         InspectorDrawer.DrawerSize = placement == MacDrawerPlacement.Bottom || placement == MacDrawerPlacement.Top
             ? 280f

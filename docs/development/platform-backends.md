@@ -98,12 +98,13 @@ flowchart TD
 2. **禁用系统默认 DWM 动画**：动画启动前调用 `DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1)` 临时抑制 Windows 默认生硬收缩动画，结束后在 `finally` 块中恢复，避免双动画叠影。
 3. **逐像素透明分层渲染**：`Win32GenieAnimator` 创建 `WS_EX_LAYERED` 顶层透明覆盖窗，复用单块预乘 BGRA32 位图反复调用 `MacGenieEffectRenderer.RenderFrameToBitmap` 并通过 `UpdateLayeredWindow`（`ULW_ALPHA` + `AC_SRC_ALPHA`）以 60–120 FPS 提交屏幕；最小化首帧（`p = 0`）上屏后立即通过 `ShowWindow(hwnd, SW_SHOWMINNOACTIVE)` 隐藏真实窗口，恢复末帧（`p = 0`）上屏后同步执行 `SW_RESTORE` + `SetForegroundWindow` + `RenderNow()`，确保全程零闪烁且零 GDI/HWND 句柄泄漏。
 
-### 2.7 高刷适配与按需渲染空闲消息循环休眠
+### 2.7 高刷适配、帧率解锁、持久 GPU 保留层与按需休眠
 
-`Win32PlatformHost` 在消息循环中同时兼顾丝滑高刷动画与极低待机功耗：
+`Win32PlatformHost` 与 `Win32Window`（实现 `IPerformanceWindowCapability`）在消息循环与呈现器中同时兼顾自由帧率与极低待机功耗：
 
-- **原生高刷自动探测**：调用 `Win32Native.QueryPrimaryMonitorRefreshRate()`（钳制在 `30–240 Hz`）；当 `MacPlatformOptions.TargetFps <= 0` 时自动匹配显示器原生刷新率（60 / 120 / 144 / 240 Hz）。
-- **按需休眠（`RenderOnDemand = true`）**：每轮循环先 `PeekMessageW` 排空原生消息并消费跨线程 `PostToUiThread` 队列，随后检查 `HasAnyPendingRender()`（查询窗口脏状态及 `MacWindowRoot.HasPendingRender`）。当无待绘帧且 UI 队列为空时，调用 **`MsgWaitForMultipleObjects(0, IntPtr.Zero, false, 100, QS_ALLINPUT)`** 进入内核级零 CPU 占用等待，任一输入事件或 `WM_MACUI_WAKE` 唤醒消息均可立即打断休眠。
+- **持久 GPU 离屏保留层与显存治理**：ANGLE / WGL 呈现器默认通过 `SkiaSurfaceHost` 启用持久 GPU 离屏保留层（`IRetainedSurfaceCapability`），使局部脏矩形重绘跨帧保留像素、避免双/三缓冲闪烁；并按 `MacPerformanceMode` 动态约束 `GRContext` 显存预算（`96 MB` / `48 MB` / `24 MB`），在闲置超时或窗口最小化时自动调用 `PurgeIdleResources()` 释放未锁定资源。
+- **高刷探测与自由帧率解锁**：自动探测显示器原生刷新率；通过 `MacFrameRateLimitMode` 支持 `AutoVSync`（跟随显示器 VSync）、`FixedCap`（`15–10000` FPS 任意自定义上限）与 `Unlimited`（动态关闭 `eglSwapInterval(0)` / `wglSwapIntervalEXT(0)` 解锁动画帧率）。
+- **事件驱动精准休眠（`RenderOnDemand = true`）**：每轮循环先 `PeekMessageW` 排空原生消息并消费跨线程 `PostToUiThread` 队列，随后查询 `NextWakeDelayProvider`（即 `MacWindowRoot.GetNextAnimationWakeDelaySeconds()`）。当返回正秒数时按精准剩余时间休眠；当无待绘帧且返回 `null` 时调用 **`MsgWaitForMultipleObjects`** 进入内核级零 CPU 占用等待，任一输入事件或 `WM_MACUI_WAKE` 唤醒消息均可立即打断休眠。
 
 ### 2.8 V0.2 Windows 原生桌面扩展（对话框、拖放、材质、进度、嵌入与 UIA）
 
@@ -172,9 +173,9 @@ Linux X11 宿主直接通过 P/Invoke 调用 `libX11.so.6`，不依赖 GTK 或 Q
 - 复用单块本机像素缓冲与 `SKBitmap`，以 60 FPS 调用 `MacGenieEffectRenderer.RenderFrameToBitmap` 并经由 `XCreateImage` / `XPutImage` 绘制到叠加窗，首帧展示后对主窗口调用 `XIconifyWindow`；
 - **安全降级保障**：当运行在无 32 位 ARGB 视觉（例如基础 Xvfb 或未开合成器的极简 WM）时，自动静默退化为标准原生最小化/恢复，绝不崩溃或残留黑块。
 
-### 3.6 Linux 按需渲染空闲事件等待
+### 3.6 Linux 持久 GPU 保留层、帧率解锁与事件驱动休眠
 
-与 Win32 宿主类似，`LinuxPlatformHost` 在 `RenderOnDemand = true` 且无待绘制窗口、无挂起 `XPending` 事件及无 UI 线程任务时，调用 `X11Native.TryWaitForDisplayEvent(_display, idleWaitMs)` 对 X11 连接描述符执行阻塞等待（不支持时短暂 `Thread.Sleep`），大幅降低桌面静止时的 CPU 占用与笔记本功耗。
+与 Win32 宿主一致，`X11Window` / `WaylandWindow` 实现 `IPerformanceWindowCapability`，EGL / GLX 呈现器启用 `SkiaSurfaceHost` 持久 GPU 离屏保留层与动态 VSync 切换（`eglSwapInterval` / `glXSwapIntervalEXT`），支持 `MacPerformanceMode` 显存治理、`PurgeIdleResources()` 闲置释放以及 `AutoVSync` / `FixedCap` / `Unlimited` 帧率策略；当 `RenderOnDemand = true` 且 `NextWakeDelayProvider` 返回定时延迟或 `null` 时，通过事件描述符阻塞等待进入低占用休眠。
 
 ### 3.7 V0.2 Linux 原生桌面扩展（对话框、XDND、AT-SPI2 与可选 Wayland）
 

@@ -896,6 +896,10 @@ public static class Win32Native
 
     [DllImport(User32)]
     [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ValidateRect(IntPtr hWnd, IntPtr lpRect);
+
+    [DllImport(User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsZoomed(IntPtr hWnd);
 
     [DllImport(User32)]
@@ -1056,6 +1060,19 @@ public static class Win32Native
         out IntPtr ppvBits,
         IntPtr hSection,
         uint offset);
+
+    [DllImport(Gdi32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool BitBlt(
+        IntPtr hdcDest,
+        int xDest,
+        int yDest,
+        int width,
+        int height,
+        IntPtr hdcSrc,
+        int xSrc,
+        int ySrc,
+        uint rop);
 
     [DllImport(Gdi32)]
     public static extern int StretchDIBits(
@@ -1295,7 +1312,7 @@ public static class Win32Native
 
     /// <summary>
     /// Queries the active vertical refresh rate of the primary display monitor via
-    /// <see cref="EnumDisplaySettingsW"/>, clamped to <c>[30 .. 240]</c> Hz.
+    /// <see cref="EnumDisplaySettingsW"/>, clamped to <c>[30 .. 1000]</c> Hz.
     /// Falls back to <c>60</c> Hz on non-Windows hosts, headless sessions, or unsupported drivers.
     /// </summary>
     public static int QueryPrimaryMonitorRefreshRate()
@@ -1313,7 +1330,7 @@ public static class Win32Native
             if (EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref devMode) &&
                 devMode.dmDisplayFrequency > 1)
             {
-                return MathHelper.Clamp((int)devMode.dmDisplayFrequency, 30, 240);
+                return MathHelper.Clamp((int)devMode.dmDisplayFrequency, 30, 1000);
             }
         }
         catch

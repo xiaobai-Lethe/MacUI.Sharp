@@ -1,4 +1,6 @@
+using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
 using SkiaSharp;
 
@@ -15,6 +17,24 @@ public static class SkiaResourceCaches
     /// (Squircle) <see cref="SKPath"/> geometries.
     /// </summary>
     public static SquirclePathCache SharedSquircleCache => SquirclePathCache.Shared;
+
+    /// <summary>
+    /// Gets the process-wide bounded LRU cache of quantized Gaussian <see cref="SKImageFilter"/>
+    /// (full-resolution and half-resolution downsampled) and <see cref="SKMaskFilter"/> instances.
+    /// </summary>
+    public static SkiaBlurFilterCache SharedBlurFilterCache => SkiaBlurFilterCache.Shared;
+
+    /// <summary>
+    /// Gets the process-wide bounded LRU cache of pre-rendered AntdUI-style outer drop shadow
+    /// <see cref="SKImage"/> bitmaps for single-quad shadow rendering.
+    /// </summary>
+    public static SkiaShadowBitmapCache SharedShadowBitmapCache => SkiaShadowBitmapCache.Shared;
+
+    /// <summary>
+    /// Gets the process-wide bounded LRU cache of configured <see cref="SKFont"/> instances and
+    /// their precomputed <see cref="SKFontMetrics"/>.
+    /// </summary>
+    public static SkiaFontCache SharedFontCache => SkiaFontCache.Shared;
 
     /// <summary>
     /// Gets the process-wide cached Perlin fractal noise <see cref="SKShader"/> used for
@@ -41,9 +61,58 @@ public static class FrostedGrainShaderCache
     /// <summary>Deterministic noise seed so frames do not flicker.</summary>
     public const float Seed = 0f;
 
+    /// <summary>Seamless tile dimension in pixels for the pre-baked frosted micro-grain texture.</summary>
+    public const int TileSize = 128;
+
     private static readonly Lazy<SKShader?> SharedShader = new(
-        () => SKShader.CreatePerlinNoiseFractalNoise(BaseFrequencyX, BaseFrequencyY, NumOctaves, Seed),
+        CreatePrebakedGrainShader,
         LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static SKShader? CreatePrebakedGrainShader()
+    {
+        var tileSpec = new SKPointI(TileSize, TileSize);
+        using SKShader? procedural = SKShader.CreatePerlinNoiseFractalNoise(
+            BaseFrequencyX,
+            BaseFrequencyY,
+            NumOctaves,
+            Seed,
+            tileSpec);
+
+        if (procedural is null)
+            return null;
+
+        try
+        {
+            var info = new SKImageInfo(TileSize, TileSize, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using SKSurface? surface = SKSurface.Create(info);
+            if (surface is not null)
+            {
+                surface.Canvas.Clear(SKColors.Transparent);
+                using var paint = new SKPaint
+                {
+                    Shader = procedural,
+                    IsAntialias = false
+                };
+                surface.Canvas.DrawRect(SKRect.Create(0f, 0f, TileSize, TileSize), paint);
+                using SKImage? tileImage = surface.Snapshot();
+                if (tileImage is not null)
+                {
+                    SKShader? tiledShader = SKShader.CreateImage(
+                        tileImage,
+                        SKShaderTileMode.Repeat,
+                        SKShaderTileMode.Repeat);
+                    if (tiledShader is not null)
+                        return tiledShader;
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to procedural Perlin noise shader if offscreen tile baking fails.
+        }
+
+        return SKShader.CreatePerlinNoiseFractalNoise(BaseFrequencyX, BaseFrequencyY, NumOctaves, Seed);
+    }
 
     /// <summary>
     /// Gets the cached Perlin noise <see cref="SKShader"/> instance.
@@ -738,6 +807,2015 @@ public sealed class SquirclePathCache : IDisposable
 
         public SquircleCacheKey Key { get; }
         public SKPath Path { get; }
+        public int ActiveLeases { get; set; }
+        public bool Evicted { get; set; }
+        public bool Disposed { get; set; }
+    }
+}
+
+/// <summary>
+/// Thread-safe, bounded LRU cache of quantized Gaussian blur <see cref="SKImageFilter"/> instances
+/// (supporting both full-resolution and half-resolution downsampled Liquid Glass backdrop blur)
+/// and Gaussian <see cref="SKMaskFilter"/> instances for drop/inset shadows.
+/// </summary>
+public sealed class SkiaBlurFilterCache : IDisposable
+{
+    /// <summary>
+    /// Default maximum number of cached filter entries per filter kind before LRU eviction occurs.
+    /// </summary>
+    public const int DefaultMaxEntries = 64;
+
+    private const float MinBlurImageSigma = 0.5f;
+    private const float MaxBlurImageSigma = 80f;
+    private const float BlurImageQuantizationScale = 2f;
+    private const float BlurImageQuantizationStep = 0.5f;
+
+    private const float MinMaskBlurSigma = 0.25f;
+    private const float MaxMaskBlurSigma = 80f;
+    private const float MaskBlurQuantizationScale = 4f;
+    private const float MaskBlurQuantizationStep = 0.25f;
+
+    private const float SigmaEpsilon = 0.01f;
+
+    private static readonly SKSamplingOptions DownsampleLinearSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
+
+    private readonly object _sync = new();
+    private readonly Dictionary<BlurImageFilterKey, LinkedListNode<ImageFilterEntry>> _imageFilterEntries = new();
+    private readonly LinkedList<ImageFilterEntry> _imageFilterLru = new();
+    private readonly Dictionary<int, LinkedListNode<MaskFilterEntry>> _maskFilterEntries = new();
+    private readonly LinkedList<MaskFilterEntry> _maskFilterLru = new();
+    private readonly int _maxEntries;
+    private readonly bool _isSharedInstance;
+    private long _cacheHits;
+    private long _cacheMisses;
+    private bool _disposed;
+
+    /// <summary>
+    /// Gets the process-wide shared <see cref="SkiaBlurFilterCache"/> instance.
+    /// </summary>
+    public static SkiaBlurFilterCache Shared { get; } = new(DefaultMaxEntries, isSharedInstance: true);
+
+    /// <summary>
+    /// Initializes a new isolated <see cref="SkiaBlurFilterCache"/> with the specified per-table capacity bound.
+    /// </summary>
+    public SkiaBlurFilterCache(int maxEntries = DefaultMaxEntries)
+        : this(maxEntries, isSharedInstance: false)
+    {
+    }
+
+    private SkiaBlurFilterCache(int maxEntries, bool isSharedInstance)
+    {
+        if (maxEntries <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxEntries), "Maximum cache entries must be at least 1.");
+        }
+
+        _maxEntries = maxEntries;
+        _isSharedInstance = isSharedInstance;
+    }
+
+    /// <summary>
+    /// Gets the maximum number of entries retained per filter category before LRU eviction occurs.
+    /// </summary>
+    public int MaxEntries => _maxEntries;
+
+    /// <summary>
+    /// Gets the number of cached <see cref="SKImageFilter"/> entries currently stored.
+    /// </summary>
+    public int BlurFilterCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _imageFilterEntries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of cached <see cref="SKMaskFilter"/> entries currently stored.
+    /// </summary>
+    public int MaskFilterCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _maskFilterEntries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the cumulative number of cache hits across image and mask blur filters.
+    /// </summary>
+    public long CacheHits => Interlocked.Read(ref _cacheHits);
+
+    /// <summary>
+    /// Gets the cumulative number of cache misses across image and mask blur filters.
+    /// </summary>
+    public long CacheMisses => Interlocked.Read(ref _cacheMisses);
+
+    /// <summary>
+    /// Retrieves or builds a cached Gaussian blur <see cref="SKImageFilter"/> quantized to 0.5px sigma steps
+    /// (clamped to <c>0.5..80</c>). When <paramref name="downsampled"/> is <see langword="true"/>, builds a
+    /// half-resolution downsampled blur chain (<c>Scale(0.5) -&gt; Blur(sigma * 0.5) -&gt; Scale(2.0)</c>)
+    /// for ~4x fewer fragment samples with translation-invariant backdrop alignment.
+    /// Callers MUST NOT dispose the returned filter.
+    /// </summary>
+    public SKImageFilter? GetOrCreateBlurImageFilter(float sigma, bool downsampled)
+    {
+        if (!TryQuantizeBlurImageSigma(sigma, out int sigmaHalfPx, out float qSigma))
+        {
+            return null;
+        }
+
+        ImageFilterEntry? entry = AcquireOrCreateImageFilterEntry(
+            new BlurImageFilterKey(sigmaHalfPx, downsampled),
+            qSigma,
+            downsampled,
+            acquireLease: false);
+        return entry?.Filter;
+    }
+
+    /// <summary>
+    /// Executes <paramref name="action"/> with a lease-protected cached Gaussian blur <see cref="SKImageFilter"/>
+    /// so concurrent LRU evictions never dispose the filter while it is actively bound to a canvas layer.
+    /// Callers MUST NOT dispose the supplied filter.
+    /// </summary>
+    public void WithBlurImageFilter(float sigma, bool downsampled, Action<SKImageFilter?> action)
+    {
+        if (action is null)
+        {
+            throw new ArgumentNullException(nameof(action));
+        }
+
+        using ImageFilterLease lease = AcquireBlurImageFilter(sigma, downsampled);
+        action(lease.Filter);
+    }
+
+    /// <summary>
+    /// Retrieves or builds a cached Gaussian <see cref="SKMaskFilter"/> quantized to 0.25px sigma steps
+    /// (clamped to <c>0.25..80</c>).
+    /// Callers MUST NOT dispose the returned filter.
+    /// </summary>
+    public SKMaskFilter? GetOrCreateMaskBlurFilter(float sigma)
+    {
+        if (!TryQuantizeMaskBlurSigma(sigma, out int sigmaQuarterPx, out float qSigma))
+        {
+            return null;
+        }
+
+        MaskFilterEntry? entry = AcquireOrCreateMaskFilterEntry(
+            sigmaQuarterPx,
+            qSigma,
+            acquireLease: false);
+        return entry?.Filter;
+    }
+
+    /// <summary>
+    /// Executes <paramref name="action"/> with a lease-protected cached Gaussian <see cref="SKMaskFilter"/>
+    /// so concurrent LRU evictions never dispose the filter while it is actively bound to a paint.
+    /// Callers MUST NOT dispose the supplied filter.
+    /// </summary>
+    public void WithMaskBlurFilter(float sigma, Action<SKMaskFilter?> action)
+    {
+        if (action is null)
+        {
+            throw new ArgumentNullException(nameof(action));
+        }
+
+        using MaskFilterLease lease = AcquireMaskBlurFilter(sigma);
+        action(lease.Filter);
+    }
+
+    internal ImageFilterLease AcquireBlurImageFilter(float sigma, bool downsampled)
+    {
+        if (!TryQuantizeBlurImageSigma(sigma, out int sigmaHalfPx, out float qSigma))
+        {
+            return default;
+        }
+
+        ImageFilterEntry? entry = AcquireOrCreateImageFilterEntry(
+            new BlurImageFilterKey(sigmaHalfPx, downsampled),
+            qSigma,
+            downsampled,
+            acquireLease: true);
+        return entry is not null ? new ImageFilterLease(this, entry) : default;
+    }
+
+    internal MaskFilterLease AcquireMaskBlurFilter(float sigma)
+    {
+        if (!TryQuantizeMaskBlurSigma(sigma, out int sigmaQuarterPx, out float qSigma))
+        {
+            return default;
+        }
+
+        MaskFilterEntry? entry = AcquireOrCreateMaskFilterEntry(
+            sigmaQuarterPx,
+            qSigma,
+            acquireLease: true);
+        return entry is not null ? new MaskFilterLease(this, entry) : default;
+    }
+
+    /// <summary>
+    /// Evicts and releases all cached blur image filters and mask filters.
+    /// </summary>
+    public void Clear()
+    {
+        List<SKImageFilter>? imageFiltersToDispose = null;
+        List<SKMaskFilter>? maskFiltersToDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            CollectAllForDisposalLocked(ref imageFiltersToDispose, ref maskFiltersToDispose);
+        }
+
+        DisposeImageFilters(imageFiltersToDispose);
+        DisposeMaskFilters(maskFiltersToDispose);
+    }
+
+    /// <summary>
+    /// Resets <see cref="CacheHits"/> and <see cref="CacheMisses"/> counters to zero.
+    /// </summary>
+    public void ResetStatistics()
+    {
+        Interlocked.Exchange(ref _cacheHits, 0);
+        Interlocked.Exchange(ref _cacheMisses, 0);
+    }
+
+    /// <summary>
+    /// Releases all cached filters owned by this cache.
+    /// Calling <see cref="Dispose"/> on <see cref="Shared"/> is a safe no-op.
+    /// </summary>
+    public void Dispose()
+    {
+        if (_isSharedInstance)
+        {
+            return;
+        }
+
+        List<SKImageFilter>? imageFiltersToDispose = null;
+        List<SKMaskFilter>? maskFiltersToDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            CollectAllForDisposalLocked(ref imageFiltersToDispose, ref maskFiltersToDispose);
+        }
+
+        DisposeImageFilters(imageFiltersToDispose);
+        DisposeMaskFilters(maskFiltersToDispose);
+    }
+
+    private ImageFilterEntry? AcquireOrCreateImageFilterEntry(
+        BlurImageFilterKey key,
+        float qSigma,
+        bool downsampled,
+        bool acquireLease)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposedLocked();
+            if (_imageFilterEntries.TryGetValue(key, out LinkedListNode<ImageFilterEntry>? existingNode))
+            {
+                PromoteToMostRecentLocked(_imageFilterLru, existingNode);
+                if (acquireLease)
+                {
+                    existingNode.Value.ActiveLeases++;
+                }
+
+                Interlocked.Increment(ref _cacheHits);
+                return existingNode.Value;
+            }
+        }
+
+        Interlocked.Increment(ref _cacheMisses);
+        SKImageFilter? built = CreateBlurImageFilter(qSigma, downsampled);
+        if (built is null)
+        {
+            return null;
+        }
+
+        List<SKImageFilter>? evicted = null;
+        SKImageFilter? duplicateToDispose = null;
+        ImageFilterEntry? resultEntry = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                duplicateToDispose = built;
+            }
+            else if (_imageFilterEntries.TryGetValue(key, out LinkedListNode<ImageFilterEntry>? racedNode))
+            {
+                duplicateToDispose = built;
+                PromoteToMostRecentLocked(_imageFilterLru, racedNode);
+                if (acquireLease)
+                {
+                    racedNode.Value.ActiveLeases++;
+                }
+
+                resultEntry = racedNode.Value;
+            }
+            else
+            {
+                var entry = new ImageFilterEntry(key, built)
+                {
+                    ActiveLeases = acquireLease ? 1 : 0
+                };
+                var node = new LinkedListNode<ImageFilterEntry>(entry);
+                _imageFilterLru.AddFirst(node);
+                _imageFilterEntries[key] = node;
+                resultEntry = entry;
+
+                while (_imageFilterEntries.Count > _maxEntries && _imageFilterLru.Last is not null)
+                {
+                    LinkedListNode<ImageFilterEntry> oldest = _imageFilterLru.Last;
+                    _imageFilterLru.RemoveLast();
+                    _imageFilterEntries.Remove(oldest.Value.Key);
+
+                    SKImageFilter? toDispose = MarkImageEntryEvictedLocked(oldest.Value);
+                    if (toDispose is not null)
+                    {
+                        evicted ??= new List<SKImageFilter>();
+                        evicted.Add(toDispose);
+                    }
+                }
+            }
+        }
+
+        duplicateToDispose?.Dispose();
+        DisposeImageFilters(evicted);
+
+        if (resultEntry is null)
+        {
+            throw new ObjectDisposedException(nameof(SkiaBlurFilterCache));
+        }
+
+        return resultEntry;
+    }
+
+    private MaskFilterEntry? AcquireOrCreateMaskFilterEntry(
+        int sigmaQuarterPx,
+        float qSigma,
+        bool acquireLease)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposedLocked();
+            if (_maskFilterEntries.TryGetValue(sigmaQuarterPx, out LinkedListNode<MaskFilterEntry>? existingNode))
+            {
+                PromoteToMostRecentLocked(_maskFilterLru, existingNode);
+                if (acquireLease)
+                {
+                    existingNode.Value.ActiveLeases++;
+                }
+
+                Interlocked.Increment(ref _cacheHits);
+                return existingNode.Value;
+            }
+        }
+
+        Interlocked.Increment(ref _cacheMisses);
+        SKMaskFilter? built = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, qSigma);
+        if (built is null)
+        {
+            return null;
+        }
+
+        List<SKMaskFilter>? evicted = null;
+        SKMaskFilter? duplicateToDispose = null;
+        MaskFilterEntry? resultEntry = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                duplicateToDispose = built;
+            }
+            else if (_maskFilterEntries.TryGetValue(sigmaQuarterPx, out LinkedListNode<MaskFilterEntry>? racedNode))
+            {
+                duplicateToDispose = built;
+                PromoteToMostRecentLocked(_maskFilterLru, racedNode);
+                if (acquireLease)
+                {
+                    racedNode.Value.ActiveLeases++;
+                }
+
+                resultEntry = racedNode.Value;
+            }
+            else
+            {
+                var entry = new MaskFilterEntry(sigmaQuarterPx, built)
+                {
+                    ActiveLeases = acquireLease ? 1 : 0
+                };
+                var node = new LinkedListNode<MaskFilterEntry>(entry);
+                _maskFilterLru.AddFirst(node);
+                _maskFilterEntries[sigmaQuarterPx] = node;
+                resultEntry = entry;
+
+                while (_maskFilterEntries.Count > _maxEntries && _maskFilterLru.Last is not null)
+                {
+                    LinkedListNode<MaskFilterEntry> oldest = _maskFilterLru.Last;
+                    _maskFilterLru.RemoveLast();
+                    _maskFilterEntries.Remove(oldest.Value.Key);
+
+                    SKMaskFilter? toDispose = MarkMaskEntryEvictedLocked(oldest.Value);
+                    if (toDispose is not null)
+                    {
+                        evicted ??= new List<SKMaskFilter>();
+                        evicted.Add(toDispose);
+                    }
+                }
+            }
+        }
+
+        duplicateToDispose?.Dispose();
+        DisposeMaskFilters(evicted);
+
+        if (resultEntry is null)
+        {
+            throw new ObjectDisposedException(nameof(SkiaBlurFilterCache));
+        }
+
+        return resultEntry;
+    }
+
+    private void ReleaseImageFilterLease(ImageFilterEntry entry)
+    {
+        SKImageFilter? toDispose = null;
+
+        lock (_sync)
+        {
+            if (entry.ActiveLeases > 0)
+            {
+                entry.ActiveLeases--;
+            }
+
+            if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
+            {
+                entry.Disposed = true;
+                toDispose = entry.Filter;
+            }
+        }
+
+        toDispose?.Dispose();
+    }
+
+    private void ReleaseMaskFilterLease(MaskFilterEntry entry)
+    {
+        SKMaskFilter? toDispose = null;
+
+        lock (_sync)
+        {
+            if (entry.ActiveLeases > 0)
+            {
+                entry.ActiveLeases--;
+            }
+
+            if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
+            {
+                entry.Disposed = true;
+                toDispose = entry.Filter;
+            }
+        }
+
+        toDispose?.Dispose();
+    }
+
+    private void CollectAllForDisposalLocked(
+        ref List<SKImageFilter>? imageFilters,
+        ref List<SKMaskFilter>? maskFilters)
+    {
+        if (_imageFilterLru.Count > 0)
+        {
+            imageFilters = new List<SKImageFilter>(_imageFilterLru.Count);
+            foreach (ImageFilterEntry entry in _imageFilterLru)
+            {
+                SKImageFilter? f = MarkImageEntryEvictedLocked(entry);
+                if (f is not null)
+                {
+                    imageFilters.Add(f);
+                }
+            }
+
+            _imageFilterEntries.Clear();
+            _imageFilterLru.Clear();
+        }
+
+        if (_maskFilterLru.Count > 0)
+        {
+            maskFilters = new List<SKMaskFilter>(_maskFilterLru.Count);
+            foreach (MaskFilterEntry entry in _maskFilterLru)
+            {
+                SKMaskFilter? f = MarkMaskEntryEvictedLocked(entry);
+                if (f is not null)
+                {
+                    maskFilters.Add(f);
+                }
+            }
+
+            _maskFilterEntries.Clear();
+            _maskFilterLru.Clear();
+        }
+    }
+
+    private static SKImageFilter? CreateBlurImageFilter(float qSigma, bool downsampled)
+    {
+        if (!downsampled)
+        {
+            return SKImageFilter.CreateBlur(qSigma, qSigma, SKShaderTileMode.Clamp);
+        }
+
+        // Scale(0.5) -> Blur(sigma * 0.5) -> Scale(2.0) is translation-invariant in device space
+        // so SaveLayer(Backdrop) aligns cleanly at any screen offset or HiDPI scale while reducing
+        // Gaussian blur fragment throughput by ~4x.
+        SKMatrix downMatrix = SKMatrix.CreateScale(0.5f, 0.5f);
+        SKMatrix upMatrix = SKMatrix.CreateScale(2f, 2f);
+        float halfSigma = Math.Max(0.25f, qSigma * 0.5f);
+
+        using SKImageFilter? downFilter = SKImageFilter.CreateMatrix(in downMatrix, DownsampleLinearSampling);
+        if (downFilter is null)
+        {
+            return SKImageFilter.CreateBlur(qSigma, qSigma, SKShaderTileMode.Clamp);
+        }
+
+        using SKImageFilter? blurFilter = SKImageFilter.CreateBlur(halfSigma, halfSigma, SKShaderTileMode.Clamp, downFilter);
+        if (blurFilter is null)
+        {
+            return SKImageFilter.CreateBlur(qSigma, qSigma, SKShaderTileMode.Clamp);
+        }
+
+        return SKImageFilter.CreateMatrix(in upMatrix, DownsampleLinearSampling, blurFilter)
+            ?? SKImageFilter.CreateBlur(qSigma, qSigma, SKShaderTileMode.Clamp);
+    }
+
+    private static bool TryQuantizeBlurImageSigma(float sigma, out int sigmaHalfPx, out float qSigma)
+    {
+        if (float.IsNaN(sigma) || float.IsInfinity(sigma) || sigma <= SigmaEpsilon)
+        {
+            sigmaHalfPx = 0;
+            qSigma = 0f;
+            return false;
+        }
+
+        float clamped = MathHelper.Clamp(sigma, MinBlurImageSigma, MaxBlurImageSigma);
+        sigmaHalfPx = Math.Max(1, (int)Math.Round(clamped * BlurImageQuantizationScale, MidpointRounding.AwayFromZero));
+        qSigma = sigmaHalfPx * BlurImageQuantizationStep;
+        return true;
+    }
+
+    private static bool TryQuantizeMaskBlurSigma(float sigma, out int sigmaQuarterPx, out float qSigma)
+    {
+        if (float.IsNaN(sigma) || float.IsInfinity(sigma) || sigma <= SigmaEpsilon)
+        {
+            sigmaQuarterPx = 0;
+            qSigma = 0f;
+            return false;
+        }
+
+        float clamped = MathHelper.Clamp(sigma, MinMaskBlurSigma, MaxMaskBlurSigma);
+        sigmaQuarterPx = Math.Max(1, (int)Math.Round(clamped * MaskBlurQuantizationScale, MidpointRounding.AwayFromZero));
+        qSigma = sigmaQuarterPx * MaskBlurQuantizationStep;
+        return true;
+    }
+
+    private static void PromoteToMostRecentLocked<T>(LinkedList<T> list, LinkedListNode<T> node)
+    {
+        if (!ReferenceEquals(list.First, node))
+        {
+            list.Remove(node);
+            list.AddFirst(node);
+        }
+    }
+
+    private static SKImageFilter? MarkImageEntryEvictedLocked(ImageFilterEntry entry)
+    {
+        entry.Evicted = true;
+        if (entry.ActiveLeases == 0 && !entry.Disposed)
+        {
+            entry.Disposed = true;
+            return entry.Filter;
+        }
+
+        return null;
+    }
+
+    private static SKMaskFilter? MarkMaskEntryEvictedLocked(MaskFilterEntry entry)
+    {
+        entry.Evicted = true;
+        if (entry.ActiveLeases == 0 && !entry.Disposed)
+        {
+            entry.Disposed = true;
+            return entry.Filter;
+        }
+
+        return null;
+    }
+
+    private static void DisposeImageFilters(List<SKImageFilter>? filters)
+    {
+        if (filters is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < filters.Count; i++)
+        {
+            filters[i].Dispose();
+        }
+    }
+
+    private static void DisposeMaskFilters(List<SKMaskFilter>? filters)
+    {
+        if (filters is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < filters.Count; i++)
+        {
+            filters[i].Dispose();
+        }
+    }
+
+    private void ThrowIfDisposedLocked()
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(SkiaBlurFilterCache));
+        }
+    }
+
+    internal readonly struct ImageFilterLease : IDisposable
+    {
+        private readonly SkiaBlurFilterCache? _owner;
+        private readonly ImageFilterEntry? _entry;
+
+        public ImageFilterLease(SkiaBlurFilterCache owner, ImageFilterEntry entry)
+        {
+            _owner = owner;
+            _entry = entry;
+        }
+
+        public SKImageFilter? Filter => _entry?.Filter;
+
+        public void Dispose()
+        {
+            if (_owner is not null && _entry is not null)
+            {
+                _owner.ReleaseImageFilterLease(_entry);
+            }
+        }
+    }
+
+    internal readonly struct MaskFilterLease : IDisposable
+    {
+        private readonly SkiaBlurFilterCache? _owner;
+        private readonly MaskFilterEntry? _entry;
+
+        public MaskFilterLease(SkiaBlurFilterCache owner, MaskFilterEntry entry)
+        {
+            _owner = owner;
+            _entry = entry;
+        }
+
+        public SKMaskFilter? Filter => _entry?.Filter;
+
+        public void Dispose()
+        {
+            if (_owner is not null && _entry is not null)
+            {
+                _owner.ReleaseMaskFilterLease(_entry);
+            }
+        }
+    }
+
+    internal readonly struct BlurImageFilterKey : IEquatable<BlurImageFilterKey>
+    {
+        public BlurImageFilterKey(int sigmaHalfPx, bool downsampled)
+        {
+            SigmaHalfPx = sigmaHalfPx;
+            Downsampled = downsampled;
+        }
+
+        public int SigmaHalfPx { get; }
+        public bool Downsampled { get; }
+
+        public bool Equals(BlurImageFilterKey other) =>
+            SigmaHalfPx == other.SigmaHalfPx && Downsampled == other.Downsampled;
+
+        public override bool Equals(object? obj) => obj is BlurImageFilterKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                return (SigmaHalfPx * 397) ^ (Downsampled ? 1 : 0);
+            }
+        }
+    }
+
+    internal sealed class ImageFilterEntry
+    {
+        public ImageFilterEntry(BlurImageFilterKey key, SKImageFilter filter)
+        {
+            Key = key;
+            Filter = filter;
+        }
+
+        public BlurImageFilterKey Key { get; }
+        public SKImageFilter Filter { get; }
+        public int ActiveLeases { get; set; }
+        public bool Evicted { get; set; }
+        public bool Disposed { get; set; }
+    }
+
+    internal sealed class MaskFilterEntry
+    {
+        public MaskFilterEntry(int key, SKMaskFilter filter)
+        {
+            Key = key;
+            Filter = filter;
+        }
+
+        public int Key { get; }
+        public SKMaskFilter Filter { get; }
+        public int ActiveLeases { get; set; }
+        public bool Evicted { get; set; }
+        public bool Disposed { get; set; }
+    }
+}
+
+/// <summary>
+/// Thread-safe, bounded LRU cache of pre-rendered outer drop shadow <see cref="SKImage"/> bitmaps
+/// (AntdUI <c>AsyncShadow</c> pattern). Shadows are rasterized once to a context-independent CPU
+/// raster <see cref="SKImage"/> so both GPU and Software canvases can draw repeated card/button/popup
+/// shadows as a single textured quad without per-frame Gaussian blur passes.
+/// </summary>
+public sealed class SkiaShadowBitmapCache : IDisposable
+{
+    /// <summary>
+    /// Default maximum number of cached shadow textures retained before LRU eviction occurs.
+    /// </summary>
+    public const int DefaultMaxEntries = 64;
+
+    /// <summary>
+    /// Maximum element width (in DIPs) eligible for shadow bitmap caching.
+    /// </summary>
+    public const float MaxCacheableWidthDip = 1024f;
+
+    /// <summary>
+    /// Maximum element height (in DIPs) eligible for shadow bitmap caching.
+    /// </summary>
+    public const float MaxCacheableHeightDip = 768f;
+
+    /// <summary>
+    /// Maximum shadow blur radius (in DIPs) eligible for shadow bitmap caching.
+    /// </summary>
+    public const float MaxCacheableBlurRadius = 64f;
+
+    private const float MaxCacheableSpreadDip = 128f;
+    private const int MaxTextureDimensionPx = 2048;
+    private const float HalfPxScale = 2f;
+    private const float HalfPxStep = 0.5f;
+    private const float GeometryEpsilon = 0.001f;
+
+    private readonly object _sync = new();
+    private readonly Dictionary<ShadowCacheKey, LinkedListNode<ShadowEntry>> _entries = new();
+    private readonly LinkedList<ShadowEntry> _lruList = new();
+    private readonly int _maxEntries;
+    private readonly bool _isSharedInstance;
+    private long _cacheHits;
+    private long _cacheMisses;
+    private bool _disposed;
+
+    /// <summary>
+    /// Gets the process-wide shared <see cref="SkiaShadowBitmapCache"/> instance.
+    /// </summary>
+    public static SkiaShadowBitmapCache Shared { get; } = new(DefaultMaxEntries, isSharedInstance: true);
+
+    /// <summary>
+    /// Initializes a new isolated <see cref="SkiaShadowBitmapCache"/> with the specified capacity bound.
+    /// </summary>
+    public SkiaShadowBitmapCache(int maxEntries = DefaultMaxEntries)
+        : this(maxEntries, isSharedInstance: false)
+    {
+    }
+
+    private SkiaShadowBitmapCache(int maxEntries, bool isSharedInstance)
+    {
+        if (maxEntries <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxEntries), "Maximum cache entries must be at least 1.");
+        }
+
+        _maxEntries = maxEntries;
+        _isSharedInstance = isSharedInstance;
+    }
+
+    /// <summary>
+    /// Gets the maximum number of shadow bitmaps retained before LRU eviction occurs.
+    /// </summary>
+    public int MaxEntries => _maxEntries;
+
+    /// <summary>
+    /// Gets the number of shadow bitmaps currently stored in the cache.
+    /// </summary>
+    public int EntryCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _entries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the cumulative number of shadow bitmap cache hits.
+    /// </summary>
+    public long CacheHits => Interlocked.Read(ref _cacheHits);
+
+    /// <summary>
+    /// Gets the cumulative number of shadow bitmap cache misses.
+    /// </summary>
+    public long CacheMisses => Interlocked.Read(ref _cacheMisses);
+
+    /// <summary>
+    /// Retrieves or renders a cached outer shadow <see cref="SKImage"/> for the given geometry and shadow style,
+    /// invoking <paramref name="drawAction"/> with the borrowed image and its uniform DIP padding while protected
+    /// by a reference-counted lease (so concurrent LRU eviction never disposes the image mid-draw).
+    /// Returns <see langword="false"/> if the shadow is ineligible for bitmap caching (for example inset shadows,
+    /// zero blur, or dimensions exceeding <see cref="MaxCacheableWidthDip"/> x <see cref="MaxCacheableHeightDip"/>).
+    /// Callers MUST NOT dispose the supplied <see cref="SKImage"/>.
+    /// </summary>
+    public bool WithShadowBitmap(
+        SKRect rect,
+        MacCornerRadius radius,
+        MacBoxShadow shadow,
+        bool squircle,
+        Action<SKImage, float> drawAction)
+    {
+        if (drawAction is null)
+        {
+            throw new ArgumentNullException(nameof(drawAction));
+        }
+
+        using ShadowBitmapLease lease = TryAcquireShadowBitmap(rect, radius, shadow, squircle);
+        if (!lease.IsValid)
+        {
+            return false;
+        }
+
+        drawAction(lease.Image!, lease.PaddingDip);
+        return true;
+    }
+
+    internal ShadowBitmapLease TryAcquireShadowBitmap(
+        SKRect rect,
+        MacCornerRadius radius,
+        MacBoxShadow shadow,
+        bool squircle)
+    {
+        if (!TryBuildKey(rect, radius, shadow, squircle, out ShadowCacheKey key, out ShadowRenderSpec spec))
+        {
+            return default;
+        }
+
+        lock (_sync)
+        {
+            ThrowIfDisposedLocked();
+            if (_entries.TryGetValue(key, out LinkedListNode<ShadowEntry>? existingNode))
+            {
+                PromoteToMostRecentLocked(existingNode);
+                existingNode.Value.ActiveLeases++;
+                Interlocked.Increment(ref _cacheHits);
+                return new ShadowBitmapLease(this, existingNode.Value);
+            }
+        }
+
+        Interlocked.Increment(ref _cacheMisses);
+
+        // Render shadow bitmap on a CPU raster surface outside the cache lock so concurrent readers never stall.
+        SKImage? rendered = RenderShadowBitmap(spec);
+        if (rendered is null)
+        {
+            return default;
+        }
+
+        List<SKImage>? evictedImages = null;
+        SKImage? duplicateToDispose = null;
+        ShadowEntry? resultEntry = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                duplicateToDispose = rendered;
+            }
+            else if (_entries.TryGetValue(key, out LinkedListNode<ShadowEntry>? racedNode))
+            {
+                duplicateToDispose = rendered;
+                PromoteToMostRecentLocked(racedNode);
+                racedNode.Value.ActiveLeases++;
+                resultEntry = racedNode.Value;
+            }
+            else
+            {
+                var entry = new ShadowEntry(key, rendered, spec.PaddingPx)
+                {
+                    ActiveLeases = 1
+                };
+                var node = new LinkedListNode<ShadowEntry>(entry);
+                _lruList.AddFirst(node);
+                _entries[key] = node;
+                resultEntry = entry;
+
+                while (_entries.Count > _maxEntries && _lruList.Last is not null)
+                {
+                    LinkedListNode<ShadowEntry> oldest = _lruList.Last;
+                    _lruList.RemoveLast();
+                    _entries.Remove(oldest.Value.Key);
+
+                    SKImage? toDispose = MarkEntryEvictedLocked(oldest.Value);
+                    if (toDispose is not null)
+                    {
+                        evictedImages ??= new List<SKImage>();
+                        evictedImages.Add(toDispose);
+                    }
+                }
+            }
+        }
+
+        duplicateToDispose?.Dispose();
+        DisposeImages(evictedImages);
+
+        if (resultEntry is null)
+        {
+            throw new ObjectDisposedException(nameof(SkiaShadowBitmapCache));
+        }
+
+        return new ShadowBitmapLease(this, resultEntry);
+    }
+
+    /// <summary>
+    /// Evicts and releases all cached shadow bitmaps currently stored in the cache.
+    /// </summary>
+    public void Clear()
+    {
+        List<SKImage>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || _entries.Count == 0)
+            {
+                return;
+            }
+
+            toDispose = new List<SKImage>(_entries.Count);
+            foreach (ShadowEntry entry in _lruList)
+            {
+                SKImage? img = MarkEntryEvictedLocked(entry);
+                if (img is not null)
+                {
+                    toDispose.Add(img);
+                }
+            }
+
+            _entries.Clear();
+            _lruList.Clear();
+        }
+
+        DisposeImages(toDispose);
+    }
+
+    /// <summary>
+    /// Resets <see cref="CacheHits"/> and <see cref="CacheMisses"/> counters to zero.
+    /// </summary>
+    public void ResetStatistics()
+    {
+        Interlocked.Exchange(ref _cacheHits, 0);
+        Interlocked.Exchange(ref _cacheMisses, 0);
+    }
+
+    /// <summary>
+    /// Releases all cached shadow bitmaps owned by this cache.
+    /// Calling <see cref="Dispose"/> on <see cref="Shared"/> is a safe no-op.
+    /// </summary>
+    public void Dispose()
+    {
+        if (_isSharedInstance)
+        {
+            return;
+        }
+
+        List<SKImage>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (_lruList.Count > 0)
+            {
+                toDispose = new List<SKImage>(_lruList.Count);
+                foreach (ShadowEntry entry in _lruList)
+                {
+                    SKImage? img = MarkEntryEvictedLocked(entry);
+                    if (img is not null)
+                    {
+                        toDispose.Add(img);
+                    }
+                }
+            }
+
+            _entries.Clear();
+            _lruList.Clear();
+        }
+
+        DisposeImages(toDispose);
+    }
+
+    private void ReleaseLease(ShadowEntry entry)
+    {
+        SKImage? toDispose = null;
+
+        lock (_sync)
+        {
+            if (entry.ActiveLeases > 0)
+            {
+                entry.ActiveLeases--;
+            }
+
+            if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
+            {
+                entry.Disposed = true;
+                toDispose = entry.Image;
+            }
+        }
+
+        toDispose?.Dispose();
+    }
+
+    private static bool TryBuildKey(
+        SKRect rect,
+        MacCornerRadius radius,
+        MacBoxShadow shadow,
+        bool squircle,
+        out ShadowCacheKey key,
+        out ShadowRenderSpec spec)
+    {
+        key = default;
+        spec = default;
+
+        if (shadow.IsInset || shadow.Color.A == 0)
+        {
+            return false;
+        }
+
+        float w = rect.Width;
+        float h = rect.Height;
+        if (w <= GeometryEpsilon ||
+            h <= GeometryEpsilon ||
+            float.IsNaN(w) ||
+            float.IsNaN(h) ||
+            float.IsInfinity(w) ||
+            float.IsInfinity(h) ||
+            w > MaxCacheableWidthDip ||
+            h > MaxCacheableHeightDip)
+        {
+            return false;
+        }
+
+        float blurRadius = shadow.BlurRadius;
+        if (blurRadius <= 0.01f ||
+            float.IsNaN(blurRadius) ||
+            float.IsInfinity(blurRadius) ||
+            blurRadius > MaxCacheableBlurRadius)
+        {
+            return false;
+        }
+
+        float spread = shadow.Spread;
+        if (float.IsNaN(spread) || float.IsInfinity(spread) || Math.Abs(spread) > MaxCacheableSpreadDip)
+        {
+            return false;
+        }
+
+        int widthBucket = Math.Max(1, (int)Math.Round(w, MidpointRounding.AwayFromZero));
+        int heightBucket = Math.Max(1, (int)Math.Round(h, MidpointRounding.AwayFromZero));
+
+        float sigma = MathHelper.Clamp(blurRadius * 0.5f, 0.5f, MaxCacheableBlurRadius * 0.5f);
+        int sigmaHalfPx = Math.Max(1, (int)Math.Round(sigma * HalfPxScale, MidpointRounding.AwayFromZero));
+        float qSigma = sigmaHalfPx * HalfPxStep;
+
+        int spreadHalfPx = (int)Math.Round(spread * HalfPxScale, MidpointRounding.AwayFromZero);
+        float qSpread = spreadHalfPx * HalfPxStep;
+
+        float shapeWidth = widthBucket + (qSpread * 2f);
+        float shapeHeight = heightBucket + (qSpread * 2f);
+        if (shapeWidth <= GeometryEpsilon || shapeHeight <= GeometryEpsilon)
+        {
+            return false;
+        }
+
+        int pad = (int)Math.Ceiling((qSigma * 3f) + Math.Max(0f, qSpread) + 2f);
+        int texWidth = widthBucket + (pad * 2);
+        int texHeight = heightBucket + (pad * 2);
+        if (texWidth <= 0 || texHeight <= 0 || texWidth > MaxTextureDimensionPx || texHeight > MaxTextureDimensionPx)
+        {
+            return false;
+        }
+
+        SquirclePathBuilder.NormalizeRadii(widthBucket, heightBucket, radius, out float tl, out float tr, out float br, out float bl);
+        int tlQ = QuantizeHalfPx(tl);
+        int trQ = QuantizeHalfPx(tr);
+        int brQ = QuantizeHalfPx(br);
+        int blQ = QuantizeHalfPx(bl);
+
+        uint argb = ((uint)shadow.Color.A << 24) |
+                    ((uint)shadow.Color.R << 16) |
+                    ((uint)shadow.Color.G << 8) |
+                    shadow.Color.B;
+
+        key = new ShadowCacheKey(
+            widthBucket,
+            heightBucket,
+            tlQ,
+            trQ,
+            brQ,
+            blQ,
+            sigmaHalfPx,
+            spreadHalfPx,
+            argb,
+            squircle);
+
+        spec = new ShadowRenderSpec(
+            texWidth,
+            texHeight,
+            pad,
+            shapeWidth,
+            shapeHeight,
+            new MacCornerRadius(
+                tlQ * HalfPxStep,
+                trQ * HalfPxStep,
+                brQ * HalfPxStep,
+                blQ * HalfPxStep),
+            qSigma,
+            qSpread,
+            new SKColor(shadow.Color.R, shadow.Color.G, shadow.Color.B, shadow.Color.A),
+            squircle);
+
+        return true;
+    }
+
+    private static SKImage? RenderShadowBitmap(ShadowRenderSpec spec)
+    {
+        var imageInfo = new SKImageInfo(spec.TextureWidth, spec.TextureHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using SKSurface? surface = SKSurface.Create(imageInfo);
+        if (surface is null)
+        {
+            return null;
+        }
+
+        SKCanvas canvas = surface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+
+        using SkiaBlurFilterCache.MaskFilterLease maskLease = SkiaBlurFilterCache.Shared.AcquireMaskBlurFilter(spec.Sigma);
+        using var paint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            Color = spec.Color,
+            MaskFilter = maskLease.Filter
+        };
+
+        SKRect shapeRect = SKRect.Create(
+            spec.PaddingPx - spec.Spread,
+            spec.PaddingPx - spec.Spread,
+            spec.ShapeWidth,
+            spec.ShapeHeight);
+
+        MacCornerRadius shapeRadius = new(
+            spec.Radius.TopLeft > GeometryEpsilon ? Math.Max(0f, spec.Radius.TopLeft + spec.Spread) : 0f,
+            spec.Radius.TopRight > GeometryEpsilon ? Math.Max(0f, spec.Radius.TopRight + spec.Spread) : 0f,
+            spec.Radius.BottomRight > GeometryEpsilon ? Math.Max(0f, spec.Radius.BottomRight + spec.Spread) : 0f,
+            spec.Radius.BottomLeft > GeometryEpsilon ? Math.Max(0f, spec.Radius.BottomLeft + spec.Spread) : 0f);
+
+        if (shapeRadius.MaxRadius <= GeometryEpsilon)
+        {
+            canvas.DrawRect(shapeRect, paint);
+        }
+        else if (spec.Squircle)
+        {
+            using var path = new SKPath();
+            SquirclePathCache.Shared.CopyTranslatedTo(shapeRect, shapeRadius, path);
+            canvas.DrawPath(path, paint);
+        }
+        else
+        {
+            using var rrect = new SKRoundRect();
+            if (shapeRadius.IsUniform)
+            {
+                float r = Math.Max(0f, shapeRadius.TopLeft);
+                rrect.SetRect(shapeRect, r, r);
+            }
+            else
+            {
+                rrect.SetRectRadii(
+                    shapeRect,
+                    new[]
+                    {
+                        new SKPoint(Math.Max(0f, shapeRadius.TopLeft), Math.Max(0f, shapeRadius.TopLeft)),
+                        new SKPoint(Math.Max(0f, shapeRadius.TopRight), Math.Max(0f, shapeRadius.TopRight)),
+                        new SKPoint(Math.Max(0f, shapeRadius.BottomRight), Math.Max(0f, shapeRadius.BottomRight)),
+                        new SKPoint(Math.Max(0f, shapeRadius.BottomLeft), Math.Max(0f, shapeRadius.BottomLeft))
+                    });
+            }
+
+            canvas.DrawRoundRect(rrect, paint);
+        }
+
+        paint.MaskFilter = null;
+        surface.Flush();
+        return surface.Snapshot();
+    }
+
+    private static int QuantizeHalfPx(float value) =>
+        value <= GeometryEpsilon
+            ? 0
+            : Math.Max(0, (int)Math.Round(value * HalfPxScale, MidpointRounding.AwayFromZero));
+
+    private void PromoteToMostRecentLocked(LinkedListNode<ShadowEntry> node)
+    {
+        if (!ReferenceEquals(_lruList.First, node))
+        {
+            _lruList.Remove(node);
+            _lruList.AddFirst(node);
+        }
+    }
+
+    private static SKImage? MarkEntryEvictedLocked(ShadowEntry entry)
+    {
+        entry.Evicted = true;
+        if (entry.ActiveLeases == 0 && !entry.Disposed)
+        {
+            entry.Disposed = true;
+            return entry.Image;
+        }
+
+        return null;
+    }
+
+    private static void DisposeImages(List<SKImage>? images)
+    {
+        if (images is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < images.Count; i++)
+        {
+            images[i].Dispose();
+        }
+    }
+
+    private void ThrowIfDisposedLocked()
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(SkiaShadowBitmapCache));
+        }
+    }
+
+    internal readonly struct ShadowBitmapLease : IDisposable
+    {
+        private readonly SkiaShadowBitmapCache? _owner;
+        private readonly ShadowEntry? _entry;
+
+        public ShadowBitmapLease(SkiaShadowBitmapCache owner, ShadowEntry entry)
+        {
+            _owner = owner;
+            _entry = entry;
+        }
+
+        public bool IsValid => _entry is not null;
+        public SKImage? Image => _entry?.Image;
+        public float PaddingDip => _entry?.PaddingDip ?? 0f;
+
+        public void Dispose()
+        {
+            if (_owner is not null && _entry is not null)
+            {
+                _owner.ReleaseLease(_entry);
+            }
+        }
+    }
+
+    private readonly struct ShadowRenderSpec
+    {
+        public ShadowRenderSpec(
+            int textureWidth,
+            int textureHeight,
+            int paddingPx,
+            float shapeWidth,
+            float shapeHeight,
+            MacCornerRadius radius,
+            float sigma,
+            float spread,
+            SKColor color,
+            bool squircle)
+        {
+            TextureWidth = textureWidth;
+            TextureHeight = textureHeight;
+            PaddingPx = paddingPx;
+            ShapeWidth = shapeWidth;
+            ShapeHeight = shapeHeight;
+            Radius = radius;
+            Sigma = sigma;
+            Spread = spread;
+            Color = color;
+            Squircle = squircle;
+        }
+
+        public int TextureWidth { get; }
+        public int TextureHeight { get; }
+        public int PaddingPx { get; }
+        public float ShapeWidth { get; }
+        public float ShapeHeight { get; }
+        public MacCornerRadius Radius { get; }
+        public float Sigma { get; }
+        public float Spread { get; }
+        public SKColor Color { get; }
+        public bool Squircle { get; }
+    }
+
+    internal readonly struct ShadowCacheKey : IEquatable<ShadowCacheKey>
+    {
+        public ShadowCacheKey(
+            int widthBucket,
+            int heightBucket,
+            int tlQ,
+            int trQ,
+            int brQ,
+            int blQ,
+            int sigmaHalfPx,
+            int spreadHalfPx,
+            uint argbColor,
+            bool squircle)
+        {
+            WidthBucket = widthBucket;
+            HeightBucket = heightBucket;
+            TlQ = tlQ;
+            TrQ = trQ;
+            BrQ = brQ;
+            BlQ = blQ;
+            SigmaHalfPx = sigmaHalfPx;
+            SpreadHalfPx = spreadHalfPx;
+            ArgbColor = argbColor;
+            Squircle = squircle;
+        }
+
+        public int WidthBucket { get; }
+        public int HeightBucket { get; }
+        public int TlQ { get; }
+        public int TrQ { get; }
+        public int BrQ { get; }
+        public int BlQ { get; }
+        public int SigmaHalfPx { get; }
+        public int SpreadHalfPx { get; }
+        public uint ArgbColor { get; }
+        public bool Squircle { get; }
+
+        public bool Equals(ShadowCacheKey other) =>
+            WidthBucket == other.WidthBucket &&
+            HeightBucket == other.HeightBucket &&
+            TlQ == other.TlQ &&
+            TrQ == other.TrQ &&
+            BrQ == other.BrQ &&
+            BlQ == other.BlQ &&
+            SigmaHalfPx == other.SigmaHalfPx &&
+            SpreadHalfPx == other.SpreadHalfPx &&
+            ArgbColor == other.ArgbColor &&
+            Squircle == other.Squircle;
+
+        public override bool Equals(object? obj) => obj is ShadowCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + WidthBucket;
+                hash = (hash * 31) + HeightBucket;
+                hash = (hash * 31) + TlQ;
+                hash = (hash * 31) + TrQ;
+                hash = (hash * 31) + BrQ;
+                hash = (hash * 31) + BlQ;
+                hash = (hash * 31) + SigmaHalfPx;
+                hash = (hash * 31) + SpreadHalfPx;
+                hash = (hash * 31) + (int)ArgbColor;
+                hash = (hash * 31) + (Squircle ? 1 : 0);
+                return hash;
+            }
+        }
+    }
+
+    internal sealed class ShadowEntry
+    {
+        public ShadowEntry(ShadowCacheKey key, SKImage image, float paddingDip)
+        {
+            Key = key;
+            Image = image;
+            PaddingDip = paddingDip;
+        }
+
+        public ShadowCacheKey Key { get; }
+        public SKImage Image { get; }
+        public float PaddingDip { get; }
+        public int ActiveLeases { get; set; }
+        public bool Evicted { get; set; }
+        public bool Disposed { get; set; }
+    }
+}
+
+/// <summary>
+/// Thread-safe, bounded LRU cache of configured <see cref="SKFont"/> instances paired with
+/// precomputed <see cref="SKFontMetrics"/> structs to eliminate repeated native font creation
+/// and <see cref="SKFont.Metrics"/> P/Invoke overhead across text layout and rendering.
+/// </summary>
+public sealed class SkiaFontCache : IDisposable
+{
+    /// <summary>
+    /// Default maximum number of cached <see cref="SKFont"/> entries retained before LRU eviction occurs.
+    /// </summary>
+    public const int DefaultMaxEntries = 256;
+
+    private const float SizeQuantizationScale = 100f;
+    private const float SizeQuantizationStep = 0.01f;
+
+    private readonly object _sync = new();
+    private readonly Dictionary<FontCacheKey, LinkedListNode<FontEntry>> _entries = new();
+    private readonly LinkedList<FontEntry> _lruList = new();
+    private readonly int _maxEntries;
+    private readonly bool _isSharedInstance;
+    private long _cacheHits;
+    private long _cacheMisses;
+    private bool _disposed;
+
+    /// <summary>
+    /// Gets the process-wide shared <see cref="SkiaFontCache"/> instance.
+    /// </summary>
+    public static SkiaFontCache Shared { get; } = new(DefaultMaxEntries, isSharedInstance: true);
+
+    /// <summary>
+    /// Initializes a new isolated <see cref="SkiaFontCache"/> with the specified capacity bound.
+    /// </summary>
+    public SkiaFontCache(int maxEntries = DefaultMaxEntries)
+        : this(maxEntries, isSharedInstance: false)
+    {
+    }
+
+    private SkiaFontCache(int maxEntries, bool isSharedInstance)
+    {
+        if (maxEntries <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxEntries), "Maximum cache entries must be at least 1.");
+        }
+
+        _maxEntries = maxEntries;
+        _isSharedInstance = isSharedInstance;
+    }
+
+    /// <summary>
+    /// Gets the maximum number of <see cref="SKFont"/> instances retained before LRU eviction occurs.
+    /// </summary>
+    public int MaxEntries => _maxEntries;
+
+    /// <summary>
+    /// Gets the number of <see cref="SKFont"/> instances currently stored in the cache.
+    /// </summary>
+    public int EntryCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _entries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the cumulative number of font cache hits.
+    /// </summary>
+    public long CacheHits => Interlocked.Read(ref _cacheHits);
+
+    /// <summary>
+    /// Gets the cumulative number of font cache misses.
+    /// </summary>
+    public long CacheMisses => Interlocked.Read(ref _cacheMisses);
+
+    /// <summary>
+    /// Returns the precomputed <see cref="SKFontMetrics"/> value struct for the requested font configuration
+    /// with zero managed heap allocation on cache hit.
+    /// </summary>
+    public SKFontMetrics GetMetrics(
+        SKTypeface typeface,
+        float fontSize,
+        bool subpixel = true,
+        SKFontEdging edging = SKFontEdging.SubpixelAntialias,
+        SKFontHinting hinting = SKFontHinting.Normal,
+        bool baselineSnap = true)
+    {
+        using FontLease lease = Acquire(typeface, fontSize, subpixel, edging, hinting, baselineSnap);
+        return lease.Metrics;
+    }
+
+    /// <summary>
+    /// Executes <paramref name="action"/> with a lease-protected cached <see cref="SKFont"/> and its
+    /// precomputed <see cref="SKFontMetrics"/>. Callers MUST NOT mutate or dispose the supplied font.
+    /// </summary>
+    public void WithFont(
+        SKTypeface typeface,
+        float fontSize,
+        Action<SKFont, SKFontMetrics> action,
+        bool subpixel = true,
+        SKFontEdging edging = SKFontEdging.SubpixelAntialias,
+        SKFontHinting hinting = SKFontHinting.Normal,
+        bool baselineSnap = true)
+    {
+        if (action is null)
+        {
+            throw new ArgumentNullException(nameof(action));
+        }
+
+        using FontLease lease = Acquire(typeface, fontSize, subpixel, edging, hinting, baselineSnap);
+        action(lease.Font, lease.Metrics);
+    }
+
+    /// <summary>
+    /// Executes <paramref name="func"/> with a lease-protected cached <see cref="SKFont"/> and its
+    /// precomputed <see cref="SKFontMetrics"/>, returning the computed value.
+    /// Callers MUST NOT mutate or dispose the supplied font.
+    /// </summary>
+    public TResult WithFont<TResult>(
+        SKTypeface typeface,
+        float fontSize,
+        Func<SKFont, SKFontMetrics, TResult> func,
+        bool subpixel = true,
+        SKFontEdging edging = SKFontEdging.SubpixelAntialias,
+        SKFontHinting hinting = SKFontHinting.Normal,
+        bool baselineSnap = true)
+    {
+        if (func is null)
+        {
+            throw new ArgumentNullException(nameof(func));
+        }
+
+        using FontLease lease = Acquire(typeface, fontSize, subpixel, edging, hinting, baselineSnap);
+        return func(lease.Font, lease.Metrics);
+    }
+
+    /// <summary>
+    /// Acquires a zero-allocation reference-counted <see cref="FontLease"/> for a cached <see cref="SKFont"/>
+    /// and its precomputed <see cref="SKFontMetrics"/>. Dispose the returned lease when finished drawing or measuring.
+    /// </summary>
+    public FontLease Acquire(
+        SKTypeface typeface,
+        float fontSize,
+        bool subpixel = true,
+        SKFontEdging edging = SKFontEdging.SubpixelAntialias,
+        SKFontHinting hinting = SKFontHinting.Normal,
+        bool baselineSnap = true)
+    {
+        SKTypeface resolvedTypeface = typeface is not null && typeface.Handle != IntPtr.Zero
+            ? typeface
+            : SKTypeface.Default;
+
+        float safeSize = fontSize > 0f && !float.IsNaN(fontSize) && !float.IsInfinity(fontSize)
+            ? fontSize
+            : 13f;
+        int sizeHundredths = Math.Max(1, (int)Math.Round(safeSize * SizeQuantizationScale, MidpointRounding.AwayFromZero));
+        float qSize = sizeHundredths * SizeQuantizationStep;
+
+        IntPtr handle = resolvedTypeface.Handle;
+        var key = new FontCacheKey(handle, sizeHundredths, subpixel, edging, hinting, baselineSnap);
+
+        SKFont? staleToDispose = null;
+
+        lock (_sync)
+        {
+            ThrowIfDisposedLocked();
+            if (_entries.TryGetValue(key, out LinkedListNode<FontEntry>? existingNode))
+            {
+                if (ReferenceEquals(existingNode.Value.Typeface, resolvedTypeface) &&
+                    existingNode.Value.Typeface.Handle == handle)
+                {
+                    PromoteToMostRecentLocked(existingNode);
+                    existingNode.Value.ActiveLeases++;
+                    Interlocked.Increment(ref _cacheHits);
+                    return new FontLease(this, existingNode.Value);
+                }
+
+                // Stale native typeface pointer reused after an ephemeral typeface was disposed.
+                _entries.Remove(key);
+                _lruList.Remove(existingNode);
+                staleToDispose = MarkEntryEvictedLocked(existingNode.Value);
+            }
+        }
+
+        staleToDispose?.Dispose();
+        Interlocked.Increment(ref _cacheMisses);
+
+        // Construct SKFont and snapshot its native SKFontMetrics outside the lock.
+        var builtFont = new SKFont(resolvedTypeface, qSize)
+        {
+            Edging = edging,
+            Subpixel = subpixel,
+            Hinting = hinting,
+            BaselineSnap = baselineSnap
+        };
+        SKFontMetrics metrics = builtFont.Metrics;
+
+        List<SKFont>? evictedFonts = null;
+        SKFont? duplicateToDispose = null;
+        FontEntry? resultEntry = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                duplicateToDispose = builtFont;
+            }
+            else if (_entries.TryGetValue(key, out LinkedListNode<FontEntry>? racedNode) &&
+                     ReferenceEquals(racedNode.Value.Typeface, resolvedTypeface) &&
+                     racedNode.Value.Typeface.Handle == handle)
+            {
+                duplicateToDispose = builtFont;
+                PromoteToMostRecentLocked(racedNode);
+                racedNode.Value.ActiveLeases++;
+                resultEntry = racedNode.Value;
+            }
+            else
+            {
+                if (_entries.TryGetValue(key, out LinkedListNode<FontEntry>? oldNode))
+                {
+                    _entries.Remove(key);
+                    _lruList.Remove(oldNode);
+                    SKFont? oldFont = MarkEntryEvictedLocked(oldNode.Value);
+                    if (oldFont is not null)
+                    {
+                        evictedFonts ??= new List<SKFont>();
+                        evictedFonts.Add(oldFont);
+                    }
+                }
+
+                var entry = new FontEntry(key, resolvedTypeface, builtFont, metrics)
+                {
+                    ActiveLeases = 1
+                };
+                var node = new LinkedListNode<FontEntry>(entry);
+                _lruList.AddFirst(node);
+                _entries[key] = node;
+                resultEntry = entry;
+
+                while (_entries.Count > _maxEntries && _lruList.Last is not null)
+                {
+                    LinkedListNode<FontEntry> oldest = _lruList.Last;
+                    _lruList.RemoveLast();
+                    _entries.Remove(oldest.Value.Key);
+
+                    SKFont? toDispose = MarkEntryEvictedLocked(oldest.Value);
+                    if (toDispose is not null)
+                    {
+                        evictedFonts ??= new List<SKFont>();
+                        evictedFonts.Add(toDispose);
+                    }
+                }
+            }
+        }
+
+        duplicateToDispose?.Dispose();
+        DisposeFonts(evictedFonts);
+
+        if (resultEntry is null)
+        {
+            throw new ObjectDisposedException(nameof(SkiaFontCache));
+        }
+
+        return new FontLease(this, resultEntry);
+    }
+
+    [ThreadStatic]
+    private static int _suppressLcdDepth;
+
+    internal static bool IsLcdSubpixelSuppressed => _suppressLcdDepth > 0;
+
+    internal static LcdSuppressionScope SuppressLcdSubpixel() => new();
+
+    internal readonly struct LcdSuppressionScope : IDisposable
+    {
+        public LcdSuppressionScope()
+        {
+            _suppressLcdDepth++;
+        }
+
+        public void Dispose()
+        {
+            if (_suppressLcdDepth > 0)
+                _suppressLcdDepth--;
+        }
+    }
+
+    /// <summary>
+    /// Acquires a <see cref="FontLease"/> configured according to the current <see cref="MacTextMetrics.TextRenderingMode"/>.
+    /// </summary>
+    internal FontLease AcquireForCurrentRenderingMode(SKTypeface typeface, float fontSize)
+    {
+        ResolveFontSettings(MacTextMetrics.TextRenderingMode, out SKFontEdging edging, out SKFontHinting hinting, out bool baselineSnap);
+        return Acquire(typeface, fontSize, subpixel: true, edging: edging, hinting: hinting, baselineSnap: baselineSnap);
+    }
+
+    internal static void ResolveFontSettings(
+        MacTextRenderingMode mode,
+        out SKFontEdging edging,
+        out SKFontHinting hinting,
+        out bool baselineSnap)
+    {
+        switch (mode)
+        {
+            case MacTextRenderingMode.ClearTypeGridFit:
+                edging = IsLcdSubpixelSuppressed ? SKFontEdging.Antialias : SKFontEdging.SubpixelAntialias;
+                hinting = SKFontHinting.Normal;
+                baselineSnap = true;
+                break;
+            case MacTextRenderingMode.SmoothAntiAlias:
+                edging = SKFontEdging.Antialias;
+                hinting = SKFontHinting.Slight;
+                baselineSnap = false;
+                break;
+            case MacTextRenderingMode.AntiAliasGridFit:
+            case MacTextRenderingMode.Auto:
+            default:
+                // Authentic macOS-style neutral grayscale grid-fit antialiasing: crisp strokes with zero
+                // RGB rainbow color fringing across HiDPI, OLED, Liquid Glass, and transparent offscreen surfaces.
+                edging = SKFontEdging.Antialias;
+                hinting = SKFontHinting.Normal;
+                baselineSnap = true;
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Evicts and releases all cached <see cref="SKFont"/> instances currently stored in the cache.
+    /// </summary>
+    public void Clear()
+    {
+        List<SKFont>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed || _entries.Count == 0)
+            {
+                return;
+            }
+
+            toDispose = new List<SKFont>(_entries.Count);
+            foreach (FontEntry entry in _lruList)
+            {
+                SKFont? font = MarkEntryEvictedLocked(entry);
+                if (font is not null)
+                {
+                    toDispose.Add(font);
+                }
+            }
+
+            _entries.Clear();
+            _lruList.Clear();
+        }
+
+        DisposeFonts(toDispose);
+    }
+
+    /// <summary>
+    /// Resets <see cref="CacheHits"/> and <see cref="CacheMisses"/> counters to zero.
+    /// </summary>
+    public void ResetStatistics()
+    {
+        Interlocked.Exchange(ref _cacheHits, 0);
+        Interlocked.Exchange(ref _cacheMisses, 0);
+    }
+
+    /// <summary>
+    /// Releases all cached <see cref="SKFont"/> instances owned by this cache.
+    /// Calling <see cref="Dispose"/> on <see cref="Shared"/> is a safe no-op.
+    /// </summary>
+    public void Dispose()
+    {
+        if (_isSharedInstance)
+        {
+            return;
+        }
+
+        List<SKFont>? toDispose = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (_lruList.Count > 0)
+            {
+                toDispose = new List<SKFont>(_lruList.Count);
+                foreach (FontEntry entry in _lruList)
+                {
+                    SKFont? font = MarkEntryEvictedLocked(entry);
+                    if (font is not null)
+                    {
+                        toDispose.Add(font);
+                    }
+                }
+            }
+
+            _entries.Clear();
+            _lruList.Clear();
+        }
+
+        DisposeFonts(toDispose);
+    }
+
+    private void ReleaseLease(FontEntry entry)
+    {
+        SKFont? toDispose = null;
+
+        lock (_sync)
+        {
+            if (entry.ActiveLeases > 0)
+            {
+                entry.ActiveLeases--;
+            }
+
+            if (entry.Evicted && entry.ActiveLeases == 0 && !entry.Disposed)
+            {
+                entry.Disposed = true;
+                toDispose = entry.Font;
+            }
+        }
+
+        toDispose?.Dispose();
+    }
+
+    private void PromoteToMostRecentLocked(LinkedListNode<FontEntry> node)
+    {
+        if (!ReferenceEquals(_lruList.First, node))
+        {
+            _lruList.Remove(node);
+            _lruList.AddFirst(node);
+        }
+    }
+
+    private static SKFont? MarkEntryEvictedLocked(FontEntry entry)
+    {
+        entry.Evicted = true;
+        if (entry.ActiveLeases == 0 && !entry.Disposed)
+        {
+            entry.Disposed = true;
+            return entry.Font;
+        }
+
+        return null;
+    }
+
+    private static void DisposeFonts(List<SKFont>? fonts)
+    {
+        if (fonts is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < fonts.Count; i++)
+        {
+            fonts[i].Dispose();
+        }
+    }
+
+    private void ThrowIfDisposedLocked()
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(SkiaFontCache));
+        }
+    }
+
+    /// <summary>
+    /// Zero-allocation reference-counted lease guarding a cached <see cref="SKFont"/> and its
+    /// precomputed <see cref="SKFontMetrics"/> against concurrent LRU eviction.
+    /// </summary>
+    public readonly struct FontLease : IDisposable
+    {
+        private readonly SkiaFontCache? _owner;
+        private readonly FontEntry? _entry;
+
+        internal FontLease(SkiaFontCache owner, FontEntry entry)
+        {
+            _owner = owner;
+            _entry = entry;
+        }
+
+        /// <summary>Gets the borrowed read-only <see cref="SKFont"/>. Callers MUST NOT mutate or dispose it.</summary>
+        public SKFont Font => _entry?.Font ?? throw new InvalidOperationException("FontLease is empty.");
+
+        /// <summary>Gets the precomputed <see cref="SKFontMetrics"/> for <see cref="Font"/>.</summary>
+        public SKFontMetrics Metrics => _entry is not null ? _entry.Metrics : default;
+
+        /// <summary>Releases the active lease back to the owning <see cref="SkiaFontCache"/>.</summary>
+        public void Dispose()
+        {
+            if (_owner is not null && _entry is not null)
+            {
+                _owner.ReleaseLease(_entry);
+            }
+        }
+    }
+
+    internal readonly struct FontCacheKey : IEquatable<FontCacheKey>
+    {
+        public FontCacheKey(
+            IntPtr typefaceHandle,
+            int sizeHundredths,
+            bool subpixel,
+            SKFontEdging edging,
+            SKFontHinting hinting,
+            bool baselineSnap)
+        {
+            TypefaceHandle = typefaceHandle;
+            SizeHundredths = sizeHundredths;
+            Flags = (byte)((subpixel ? 1 : 0) |
+                           (baselineSnap ? 2 : 0) |
+                           (((int)edging & 0x3) << 2) |
+                           (((int)hinting & 0x3) << 4));
+        }
+
+        public IntPtr TypefaceHandle { get; }
+        public int SizeHundredths { get; }
+        public byte Flags { get; }
+
+        public bool Equals(FontCacheKey other) =>
+            TypefaceHandle == other.TypefaceHandle &&
+            SizeHundredths == other.SizeHundredths &&
+            Flags == other.Flags;
+
+        public override bool Equals(object? obj) => obj is FontCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + TypefaceHandle.GetHashCode();
+                hash = (hash * 31) + SizeHundredths;
+                hash = (hash * 31) + Flags;
+                return hash;
+            }
+        }
+    }
+
+    internal sealed class FontEntry
+    {
+        public FontEntry(FontCacheKey key, SKTypeface typeface, SKFont font, SKFontMetrics metrics)
+        {
+            Key = key;
+            Typeface = typeface;
+            Font = font;
+            Metrics = metrics;
+        }
+
+        public FontCacheKey Key { get; }
+        public SKTypeface Typeface { get; }
+        public SKFont Font { get; }
+        public SKFontMetrics Metrics { get; }
         public int ActiveLeases { get; set; }
         public bool Evicted { get; set; }
         public bool Disposed { get; set; }

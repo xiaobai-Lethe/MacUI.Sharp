@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <PropertyGroup>
+    <ShouldIncludeNativeMacUIAngle Condition="'$(ShouldIncludeNativeMacUIAngle)' == ''">True</ShouldIncludeNativeMacUIAngle>
+  </PropertyGroup>
+
+  <!--
+    Avalonia.Angle.Windows.Natives does not ship a .NET Framework MSBuild targets file, so NuGet on net48 AnyCPU
+    only copies win-x86/native/av_libglesv2.dll to the output root (which fails LoadLibraryW in 64-bit processes).
+    Mirror SkiaSharp.NativeAssets.Win32 by staging x64\, x86\, and arm64\ architecture-specific av_libglesv2.dll
+    copies so Win32AngleEglPresenter always resolves the exact architecture match on .NET Framework 4.8.
+  -->
+  <Target Name="_MacUICopyAngleNativesNet48"
+          BeforeTargets="CopyFilesToOutputDirectory"
+          Condition="'$(ShouldIncludeNativeMacUIAngle)' != 'False' AND '$(TargetFrameworkIdentifier)' == '.NETFramework'">
+    <ItemGroup>
+      <_MacUIAngleCopyLocal Include="@(ReferenceCopyLocalPaths)"
+                            Condition="'%(Filename)%(Extension)' == 'av_libglesv2.dll'" />
+    </ItemGroup>
+
+    <PropertyGroup Condition="'@(_MacUIAngleCopyLocal)' != ''">
+      <_MacUIAngleFirstDir>%(_MacUIAngleCopyLocal.RootDir)%(_MacUIAngleCopyLocal.Directory)</_MacUIAngleFirstDir>
+      <_MacUIAngleRuntimesDir>$([System.IO.Path]::GetFullPath('$(_MacUIAngleFirstDir)..\..'))</_MacUIAngleRuntimesDir>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(_MacUIAngleRuntimesDir)' != ''">
+      <_MacUIAngleArchFiles Include="$(_MacUIAngleRuntimesDir)\win-x64\native\av_libglesv2.dll"
+                            Condition="Exists('$(_MacUIAngleRuntimesDir)\win-x64\native\av_libglesv2.dll')">
+        <ArchDir>x64</ArchDir>
+      </_MacUIAngleArchFiles>
+      <_MacUIAngleArchFiles Include="$(_MacUIAngleRuntimesDir)\win-x86\native\av_libglesv2.dll"
+                            Condition="Exists('$(_MacUIAngleRuntimesDir)\win-x86\native\av_libglesv2.dll')">
+        <ArchDir>x86</ArchDir>
+      </_MacUIAngleArchFiles>
+      <_MacUIAngleArchFiles Include="$(_MacUIAngleRuntimesDir)\win-arm64\native\av_libglesv2.dll"
+                            Condition="Exists('$(_MacUIAngleRuntimesDir)\win-arm64\native\av_libglesv2.dll')">
+        <ArchDir>arm64</ArchDir>
+      </_MacUIAngleArchFiles>
+    </ItemGroup>
+
+    <Copy SourceFiles="@(_MacUIAngleArchFiles)"
+          DestinationFiles="@(_MacUIAngleArchFiles->'$(OutDir)%(ArchDir)\av_libglesv2.dll')"
+          SkipUnchangedFiles="true"
+          Condition="'@(_MacUIAngleArchFiles)' != ''" />
+  </Target>
+
+</Project>

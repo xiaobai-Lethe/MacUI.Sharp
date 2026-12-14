@@ -1,5 +1,6 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
 using SkiaSharp;
 
@@ -17,8 +18,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
     private static readonly SKSamplingOptions HighQualityImageSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
     private static readonly SKSamplingOptions FastAnimationSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
 
-    private readonly SKCanvas _canvas;
-    private readonly GRContext? _grContext;
+    private SKCanvas _canvas;
+    private GRContext? _grContext;
     private readonly SkiaTypefaceCache _typefaceCache;
     private readonly SkiaImageCache _imageCache;
     private readonly SquirclePathCache _squircleCache;
@@ -31,8 +32,13 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
     private readonly SKPaint _imagePaint;
     private readonly SKPaint _grainPaint;
     private readonly SKPaint _layerPaint;
+    private readonly SKPaint _shadowPaint;
     private readonly SKPath _scratchPath;
     private readonly SKPath _clipScratchPath;
+    private readonly SKRoundRect _scratchRoundRect;
+    private readonly SKRoundRect _clipScratchRoundRect;
+    private readonly SKPoint[] _scratchRadii = new SKPoint[4];
+    private MacPerformanceMode _performanceMode = MacPerformanceMode.Balanced;
     private bool _disposed;
 
     static SkiaMacCanvas()
@@ -141,14 +147,86 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             Style = SKPaintStyle.Fill
         };
 
+        _shadowPaint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+
         _scratchPath = new SKPath();
         _clipScratchPath = new SKPath();
+        _scratchRoundRect = new SKRoundRect();
+        _clipScratchRoundRect = new SKRoundRect();
     }
 
     /// <summary>
     /// Gets the underlying <see cref="SKCanvas"/>.
     /// </summary>
     public SKCanvas NativeCanvas => _canvas;
+
+    /// <summary>
+    /// Gets or sets the active <see cref="MacPerformanceMode"/> controlling Liquid Glass backdrop blur
+    /// resolution, shadow rendering strategy, and optical frosted grain overhead.
+    /// </summary>
+    public MacPerformanceMode PerformanceMode
+    {
+        get => _performanceMode;
+        set => _performanceMode = value;
+    }
+
+    /// <summary>
+    /// When <see langword="true"/>, forces real CPU Gaussian <c>SaveLayer(Backdrop)</c> blur even in
+    /// <see cref="MacPerformanceMode.Balanced"/> mode on CPU software surfaces (<c>GRContext == null</c>).
+    /// Defaults to <see langword="false"/> so CPU software Balanced mode uses ultra-fast optical frosted
+    /// vibrancy (15-25x faster on CPU while preserving GPU hardware Liquid Glass blur unchanged).
+    /// </summary>
+    public bool ForceSoftwareBackdropBlur { get; set; }
+
+    internal bool IsDisposed => _disposed;
+
+    /// <summary>
+    /// Rebinds this pooled canvas instance to a resized or recreated <see cref="SKCanvas"/> and optional
+    /// GPU <see cref="GRContext"/> without reallocating persistent paints or scratch geometry buffers.
+    /// </summary>
+    internal void RebindSurface(SKCanvas canvas, GRContext? grContext)
+    {
+        ThrowIfDisposed();
+        if (canvas is null)
+        {
+            throw new ArgumentNullException(nameof(canvas));
+        }
+
+        _canvas = canvas;
+        _grContext = grContext;
+    }
+
+    /// <summary>
+    /// Resets transient paint shaders, filters, blend modes, and scratch geometry buffers so a pooled
+    /// <see cref="SkiaMacCanvas"/> starts each frame in a clean deterministic state with zero native allocations.
+    /// </summary>
+    public void ResetFrameState(MacPerformanceMode? performanceMode = null)
+    {
+        ThrowIfDisposed();
+        if (performanceMode.HasValue)
+        {
+            _performanceMode = performanceMode.Value;
+        }
+
+        ResetPaint(_fillPaint, SKPaintStyle.Fill, isAntialias: true, SKBlendMode.SrcOver);
+        ResetPaint(_strokePaint, SKPaintStyle.Stroke, isAntialias: true, SKBlendMode.SrcOver);
+        ResetPaint(_textPaint, SKPaintStyle.Fill, isAntialias: true, SKBlendMode.SrcOver);
+        ResetPaint(_imagePaint, SKPaintStyle.Fill, isAntialias: true, SKBlendMode.SrcOver);
+        ResetPaint(_grainPaint, SKPaintStyle.Fill, isAntialias: false, SKBlendMode.SoftLight);
+        ResetPaint(_layerPaint, SKPaintStyle.Fill, isAntialias: true, SKBlendMode.SrcOver);
+        ResetPaint(_shadowPaint, SKPaintStyle.Fill, isAntialias: true, SKBlendMode.SrcOver);
+
+        _scratchPath.Rewind();
+        _scratchPath.FillType = SKPathFillType.Winding;
+        _clipScratchPath.Rewind();
+        _clipScratchPath.FillType = SKPathFillType.Winding;
+        _scratchRoundRect.SetEmpty();
+        _clipScratchRoundRect.SetEmpty();
+    }
 
     /// <inheritdoc />
     public IMacCanvasSnapshot? CaptureSnapshot(MacRect logicalBounds, Action<IMacCanvas> renderAction)
@@ -162,8 +240,11 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         float scaleY = (float)Math.Sqrt(m.ScaleY * m.ScaleY + m.SkewX * m.SkewX);
         if (float.IsNaN(scaleX) || float.IsInfinity(scaleX) || scaleX < 0.25f) scaleX = 1f;
         if (float.IsNaN(scaleY) || float.IsInfinity(scaleY) || scaleY < 0.25f) scaleY = 1f;
-        scaleX = MathHelper.Clamp(scaleX, 0.5f, 4f);
-        scaleY = MathHelper.Clamp(scaleY, 0.5f, 4f);
+        // Keep full crisp HiDPI resolution up to 2.0x on CPU software (and 4.0x on GPU) so small CJK text
+        // never downscales or breaks strokes during page transitions.
+        float maxSnapshotScale = _grContext is not null ? 4f : 2f;
+        scaleX = MathHelper.Clamp(scaleX, 0.5f, maxSnapshotScale);
+        scaleY = MathHelper.Clamp(scaleY, 0.5f, maxSnapshotScale);
 
         int pixelW = MathHelper.Clamp((int)Math.Ceiling(logicalBounds.Width * scaleX), 1, MaxSnapshotDimension);
         int pixelH = MathHelper.Clamp((int)Math.Ceiling(logicalBounds.Height * scaleY), 1, MaxSnapshotDimension);
@@ -173,7 +254,9 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
 
         var colorType = _grContext is not null ? SKColorType.Rgba8888 : SKColorType.Bgra8888;
         var info = new SKImageInfo(pixelW, pixelH, colorType, SKAlphaType.Premul);
-        using var surfaceProps = new SKSurfaceProperties(SKPixelGeometry.RgbHorizontal);
+        // Transparent offscreen snapshots MUST use SKPixelGeometry.Unknown (matching Avalonia's
+        // DisableTextLcdRendering = true) so LCD ClearType never corrupts alpha=0 premultiplied RGB pixels.
+        using var surfaceProps = new SKSurfaceProperties(SKPixelGeometry.Unknown);
 
         SKSurface? offscreen = null;
         GRContext? snapshotGrContext = null;
@@ -209,7 +292,11 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             subSkCanvas.Scale(effectiveScaleX, effectiveScaleY);
             subSkCanvas.Translate(-logicalBounds.X, -logicalBounds.Y);
 
-            using (var subMacCanvas = new SkiaMacCanvas(subSkCanvas, _typefaceCache, _imageCache, _squircleCache, snapshotGrContext))
+            using (SkiaFontCache.SuppressLcdSubpixel())
+            using (var subMacCanvas = new SkiaMacCanvas(subSkCanvas, _typefaceCache, _imageCache, _squircleCache, snapshotGrContext)
+            {
+                PerformanceMode = _performanceMode
+            })
             {
                 renderAction(subMacCanvas);
             }
@@ -363,8 +450,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         }
         else
         {
-            using SKRoundRect rrect = CreateSKRoundRect(skRect, radius);
-            _canvas.ClipRoundRect(rrect, SKClipOperation.Intersect, antialias: true);
+            PopulateRoundRect(skRect, radius, _clipScratchRoundRect);
+            _canvas.ClipRoundRect(_clipScratchRoundRect, SKClipOperation.Intersect, antialias: true);
         }
     }
 
@@ -441,8 +528,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 }
                 else
                 {
-                    using SKRoundRect fillRRect = CreateSKRoundRect(skRect, radius);
-                    _canvas.DrawRoundRect(fillRRect, _fillPaint);
+                    PopulateRoundRect(skRect, radius, _scratchRoundRect);
+                    _canvas.DrawRoundRect(_scratchRoundRect, _fillPaint);
                 }
             }
             finally
@@ -472,8 +559,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 }
                 else
                 {
-                    using SKRoundRect strokeRRect = CreateSKRoundRect(strokeRect, insetRadius);
-                    _canvas.DrawRoundRect(strokeRRect, _strokePaint);
+                    PopulateRoundRect(strokeRect, insetRadius, _scratchRoundRect);
+                    _canvas.DrawRoundRect(_scratchRoundRect, _strokePaint);
                 }
             }
         }
@@ -601,104 +688,120 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         SKRect skRect = ToSKRect(rect);
         float sigma = MathHelper.Clamp(BlurRadiusToSigma(blurStyle.BlurRadius), 0f, 80f);
         bool hasRoundedCorners = radius.MaxRadius > GeometryEpsilon;
+        float blurScale = MacPerformancePolicy.GetBackdropBlurScale(_performanceMode);
+        bool isPowerSaver = blurScale <= 0f;
+        bool isSoftwareBalancedFastGlass =
+            !isPowerSaver &&
+            _grContext is null &&
+            !ForceSoftwareBackdropBlur &&
+            _performanceMode == MacPerformanceMode.Balanced;
+        bool skipGaussianBackdropLayer = isPowerSaver || isSoftwareBalancedFastGlass;
+        bool useDownsampledBlur = !skipGaussianBackdropLayer && blurScale < 0.99f;
 
-        SKRoundRect? clipRoundRect = null;
-
+        _canvas.Save();
         try
         {
-            if (hasRoundedCorners && !squircle)
+            if (hasRoundedCorners && squircle)
             {
-                clipRoundRect = CreateSKRoundRect(skRect, radius);
+                _squircleCache.CopyTranslatedTo(skRect, radius, _clipScratchPath);
+                _canvas.ClipPath(_clipScratchPath, SKClipOperation.Intersect, antialias: true);
+            }
+            else if (hasRoundedCorners)
+            {
+                PopulateRoundRect(skRect, radius, _clipScratchRoundRect);
+                _canvas.ClipRoundRect(_clipScratchRoundRect, SKClipOperation.Intersect, antialias: true);
+            }
+            else
+            {
+                _canvas.ClipRect(skRect, SKClipOperation.Intersect, antialias: true);
             }
 
-            _canvas.Save();
+            // 1. Backdrop Gaussian blur layer capturing pixels behind the frosted glass surface.
+            //    - GPU HighQuality: cached full-resolution Gaussian SKImageFilter.
+            //    - GPU Balanced: cached 0.5x downsampled Gaussian SKImageFilter (~4x fewer fragment samples).
+            //    - CPU Software HighQuality: real CPU Gaussian blur (when explicitly requested).
+            //    - CPU Software Balanced: fast optical frosted vibrancy (avoids 20x per-frame single-threaded
+            //      CPU SaveLayer(Backdrop) convolutions, boosting software FPS from ~30 FPS to 120+ FPS while
+            //      retaining translucent glass sheen, pre-baked micro-grain, specular rim, and hairline border).
+            //    - PowerSaver: lightweight frosted vibrancy tint without blur or grain.
+            bool openedBackdropLayer = false;
+            SkiaBlurFilterCache.ImageFilterLease blurLease = default;
             try
             {
-                if (hasRoundedCorners && squircle)
+                if (!skipGaussianBackdropLayer && sigma > 0.01f && skRect.Width >= 1f && skRect.Height >= 1f)
                 {
-                    _squircleCache.CopyTranslatedTo(skRect, radius, _clipScratchPath);
-                    _canvas.ClipPath(_clipScratchPath, SKClipOperation.Intersect, antialias: true);
-                }
-                else if (clipRoundRect is not null)
-                {
-                    _canvas.ClipRoundRect(clipRoundRect, SKClipOperation.Intersect, antialias: true);
-                }
-                else
-                {
-                    _canvas.ClipRect(skRect, SKClipOperation.Intersect, antialias: true);
-                }
-
-                // 1. Backdrop Gaussian blur layer capturing pixels behind the frosted glass surface.
-                bool openedBackdropLayer = false;
-                SKImageFilter? backdropFilter = null;
-                try
-                {
-                    if (sigma > 0.01f && skRect.Width >= 1f && skRect.Height >= 1f)
+                    blurLease = SkiaBlurFilterCache.Shared.AcquireBlurImageFilter(sigma, useDownsampledBlur);
+                    SKImageFilter? backdropFilter = blurLease.Filter;
+                    if (backdropFilter is not null)
                     {
-                        backdropFilter = SKImageFilter.CreateBlur(sigma, sigma, SKShaderTileMode.Clamp);
-                        if (backdropFilter is not null)
+                        var saveLayerRec = new SKCanvasSaveLayerRec
                         {
-                            var saveLayerRec = new SKCanvasSaveLayerRec
-                            {
-                                Bounds = skRect,
-                                Backdrop = backdropFilter
-                            };
-                            _canvas.SaveLayer(in saveLayerRec);
-                            openedBackdropLayer = true;
-                        }
-                    }
-
-                    // 2. Translucent vibrancy tint fill.
-                    if (blurStyle.TintColor.A > 0)
-                    {
-                        _fillPaint.Shader = null;
-                        _fillPaint.ImageFilter = null;
-                        _fillPaint.Color = ToSKColor(blurStyle.TintColor);
-                        _canvas.DrawRect(skRect, _fillPaint);
-                    }
-
-                    // 3. Subtle optical etched-glass micro-grain to eliminate flat banding.
-                    if (blurStyle.NoiseOpacity > 0.001f && skRect.Width >= 2f && skRect.Height >= 2f)
-                    {
-                        DrawFrostedGrain(skRect, blurStyle.NoiseOpacity);
-                    }
-
-                    // 4. Overhead specular rim reflection curving across the top edge & squircle shoulders.
-                    if (blurStyle.TopSpecularHighlight.HasValue && blurStyle.TopSpecularHighlight.Value.A > 0)
-                    {
-                        DrawTopSpecularRim(skRect, radius, blurStyle, squircle);
+                            Bounds = skRect,
+                            Backdrop = backdropFilter
+                        };
+                        _canvas.SaveLayer(in saveLayerRec);
+                        openedBackdropLayer = true;
                     }
                 }
-                finally
-                {
-                    if (openedBackdropLayer)
-                    {
-                        _canvas.Restore();
-                    }
 
-                    backdropFilter?.Dispose();
+                // 2. Translucent vibrancy tint fill (slightly boosted when Gaussian backdrop blur is skipped).
+                if (blurStyle.TintColor.A > 0)
+                {
+                    MacColor effectiveTint = isPowerSaver
+                        ? BoostPowerSaverTint(blurStyle.TintColor)
+                        : (isSoftwareBalancedFastGlass
+                            ? BoostSoftwareBalancedTint(blurStyle.TintColor)
+                            : blurStyle.TintColor);
+                    _fillPaint.Shader = null;
+                    _fillPaint.ImageFilter = null;
+                    _fillPaint.MaskFilter = null;
+                    _fillPaint.Color = ToSKColor(effectiveTint);
+                    _canvas.DrawRect(skRect, _fillPaint);
+                }
+
+                // 2b. Subtle optical glass top-down sheen on CPU Software Balanced to preserve Liquid Glass depth.
+                if (isSoftwareBalancedFastGlass && skRect.Height >= 8f)
+                {
+                    DrawSoftwareGlassSheen(skRect, blurStyle.TintColor);
+                }
+
+                // 3. Subtle optical etched-glass micro-grain (pre-baked 128x128 tiled texture; skipped in PowerSaver).
+                if (!isPowerSaver && blurStyle.NoiseOpacity > 0.001f && skRect.Width >= 2f && skRect.Height >= 2f)
+                {
+                    DrawFrostedGrain(skRect, blurStyle.NoiseOpacity);
+                }
+
+                // 4. Overhead specular rim reflection curving across the top edge & squircle shoulders.
+                if (blurStyle.TopSpecularHighlight.HasValue && blurStyle.TopSpecularHighlight.Value.A > 0)
+                {
+                    DrawTopSpecularRim(skRect, radius, blurStyle, squircle);
                 }
             }
             finally
             {
-                _canvas.Restore();
-            }
+                if (openedBackdropLayer)
+                {
+                    _canvas.Restore();
+                }
 
-            // 5. Crisp concentric specular hairline border outside the clip so anti-aliasing is unclipped.
-            if (blurStyle.SpecularBorderColor.A > 0 && blurStyle.BorderThickness > 0f)
-            {
-                DrawRoundRect(
-                    rect,
-                    radius,
-                    fill: null,
-                    stroke: blurStyle.SpecularBorderColor,
-                    strokeWidth: blurStyle.BorderThickness,
-                    squircle: squircle);
+                blurLease.Dispose();
             }
         }
         finally
         {
-            clipRoundRect?.Dispose();
+            _canvas.Restore();
+        }
+
+        // 5. Crisp concentric specular hairline border outside the clip so anti-aliasing is unclipped.
+        if (blurStyle.SpecularBorderColor.A > 0 && blurStyle.BorderThickness > 0f)
+        {
+            DrawRoundRect(
+                rect,
+                radius,
+                fill: null,
+                stroke: blurStyle.SpecularBorderColor,
+                strokeWidth: blurStyle.BorderThickness,
+                squircle: squircle);
         }
     }
 
@@ -732,36 +835,41 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             return;
         }
 
-        using SKFont font = _textMeasurer.CreatePrimaryFont(style, text);
-        SKFontMetrics metrics = font.Metrics;
-        float lineHeight = SkiaTextMeasurer.ResolveLineHeight(font, style);
+        using SkiaFontCache.FontLease fontLease = _textMeasurer.AcquirePrimaryFont(style, text);
+        SKFont font = fontLease.Font;
+        SKFontMetrics metrics = fontLease.Metrics;
+        float lineHeight = SkiaTextMeasurer.ResolveLineHeight(metrics, font.Size, style);
         float availableWidth = bounds.Width > 0f ? bounds.Width : float.PositiveInfinity;
         float layoutWidth = !float.IsPositiveInfinity(availableWidth) ? availableWidth + DrawFitTolerance : availableWidth;
 
-        List<string> lines = _textMeasurer.LayoutTextLines(text, font, style, layoutWidth);
-        if (lines.Count == 0)
+        IReadOnlyList<string> cachedLines = _textMeasurer.LayoutTextLinesCached(text, font, style, layoutWidth);
+        int visibleLineCount = cachedLines.Count;
+        if (visibleLineCount == 0)
         {
             return;
         }
 
-        // Enforce vertical line budget with ellipsis when wrapping inside a bounded box.
+        // Enforce vertical line budget with ellipsis when wrapping inside a bounded box without mutating the cached array.
+        string? overriddenLastLine = null;
+        bool trimUnwrappedLines = false;
+
         if (style.WordWrap && bounds.Height > 0f)
         {
             int maxLines = Math.Max(1, (int)Math.Floor((bounds.Height + 0.5f) / lineHeight));
-            if (lines.Count > maxLines)
+            if (visibleLineCount > maxLines)
             {
-                string lastVisible = lines[maxLines - 1];
-                string nextLine = lines[maxLines];
+                string lastVisible = cachedLines[maxLines - 1];
+                string nextLine = cachedLines[maxLines];
                 bool joinWithoutSpace =
                     lastVisible.Length > 0 &&
                     nextLine.Length > 0 &&
                     (SkiaTextMeasurer.IsCjkChar(lastVisible[lastVisible.Length - 1]) ||
                      SkiaTextMeasurer.IsCjkChar(nextLine[0]));
                 string overflowTail = joinWithoutSpace ? lastVisible + nextLine : lastVisible + " " + nextLine;
-                lines.RemoveRange(maxLines, lines.Count - maxLines);
+                visibleLineCount = maxLines;
                 if (style.Trimming != MacTextTrimming.None && !float.IsPositiveInfinity(availableWidth))
                 {
-                    lines[maxLines - 1] = _textMeasurer.TruncateLine(
+                    overriddenLastLine = _textMeasurer.TruncateLine(
                         overflowTail,
                         font,
                         style,
@@ -774,13 +882,10 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                  style.Trimming != MacTextTrimming.None &&
                  !float.IsPositiveInfinity(availableWidth))
         {
-            for (int i = 0; i < lines.Count; i++)
-            {
-                lines[i] = _textMeasurer.TruncateLine(lines[i], font, style, layoutWidth, style.Trimming);
-            }
+            trimUnwrappedLines = true;
         }
 
-        float totalHeight = lines.Count * lineHeight;
+        float totalHeight = visibleLineCount * lineHeight;
         float blockTop = style.VerticalAlignment switch
         {
             MacVerticalAlignment.Top => bounds.Top,
@@ -795,6 +900,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         _textPaint.Color = ToSKColor(textColor);
         _textPaint.Shader = null;
         _textPaint.ImageFilter = null;
+        _textPaint.MaskFilter = null;
 
         bool hasLetterSpacing = Math.Abs(style.LetterSpacing) >= GeometryEpsilon;
         SKTextAlign skAlign = style.Alignment switch
@@ -804,7 +910,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             _ => SKTextAlign.Left
         };
 
-        bool snapPixels = Core.MacTextMetrics.TextRenderingMode != MacTextRenderingMode.SmoothAntiAlias;
+        bool snapPixels = MacTextMetrics.TextRenderingMode != MacTextRenderingMode.SmoothAntiAlias;
         SKMatrix currentMatrix = _canvas.TotalMatrix;
         bool canSnapGrid = snapPixels &&
                            Math.Abs(currentMatrix.SkewX) < 0.001f &&
@@ -812,9 +918,16 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                            currentMatrix.ScaleX > 0.5f &&
                            currentMatrix.ScaleY > 0.5f;
 
-        for (int i = 0; i < lines.Count; i++)
+        for (int i = 0; i < visibleLineCount; i++)
         {
-            string line = lines[i];
+            string line = (overriddenLastLine is not null && i == visibleLineCount - 1)
+                ? overriddenLastLine
+                : cachedLines[i];
+            if (trimUnwrappedLines)
+            {
+                line = _textMeasurer.TruncateLine(line, font, style, layoutWidth, style.Trimming);
+            }
+
             if (line.Length == 0)
             {
                 continue;
@@ -834,9 +947,10 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             {
                 if (_textShaper.RequiresComplexShaping(line, style))
                 {
-                    using SKTextBlob? shapedBlob = _textShaper.TryShapeToTextBlob(line, font, out float shapedWidth);
-                    if (shapedBlob is not null)
+                    using SkiaHarfBuzzTextShaper.TextBlobLease shapedLease = _textShaper.TryAcquireTextBlob(line, font, useHarfBuzz: true);
+                    if (shapedLease.IsValid)
                     {
+                        float shapedWidth = shapedLease.AdvanceWidth;
                         float rawDrawX = style.Alignment switch
                         {
                             MacTextAlignment.Center => bounds.CenterX - (shapedWidth * 0.5f),
@@ -844,9 +958,24 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                             _ => bounds.Left
                         };
                         float drawX = canSnapGrid ? SnapToPhysicalPixel(rawDrawX, currentMatrix.ScaleX, currentMatrix.TransX) : rawDrawX;
-                        _canvas.DrawText(shapedBlob, drawX, baselineY, _textPaint);
+                        _canvas.DrawText(shapedLease.Blob!, drawX, baselineY, _textPaint);
                         continue;
                     }
+                }
+
+                using SkiaHarfBuzzTextShaper.TextBlobLease simpleLease = _textShaper.TryAcquireTextBlob(line, font, useHarfBuzz: false);
+                if (simpleLease.IsValid)
+                {
+                    float advanceWidth = simpleLease.AdvanceWidth;
+                    float rawDrawX = style.Alignment switch
+                    {
+                        MacTextAlignment.Center => bounds.CenterX - (advanceWidth * 0.5f),
+                        MacTextAlignment.End => bounds.Right - advanceWidth,
+                        _ => bounds.Left
+                    };
+                    float drawX = canSnapGrid ? SnapToPhysicalPixel(rawDrawX, currentMatrix.ScaleX, currentMatrix.TransX) : rawDrawX;
+                    _canvas.DrawText(simpleLease.Blob!, drawX, baselineY, _textPaint);
+                    continue;
                 }
 
                 float rawAnchorX = style.Alignment switch
@@ -861,6 +990,21 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             }
             else
             {
+                using SkiaHarfBuzzTextShaper.TextBlobLease spacedLease = _textShaper.TryAcquireTextBlob(line, font, useHarfBuzz: false, letterSpacing: style.LetterSpacing);
+                if (spacedLease.IsValid)
+                {
+                    float totalWidth = spacedLease.AdvanceWidth;
+                    float rawStartX = style.Alignment switch
+                    {
+                        MacTextAlignment.Center => bounds.CenterX - (totalWidth * 0.5f),
+                        MacTextAlignment.End => bounds.Right - totalWidth,
+                        _ => bounds.Left
+                    };
+                    float startX = canSnapGrid ? SnapToPhysicalPixel(rawStartX, currentMatrix.ScaleX, currentMatrix.TransX) : rawStartX;
+                    _canvas.DrawText(spacedLease.Blob!, startX, baselineY, _textPaint);
+                    continue;
+                }
+
                 DrawLetterSpacedLine(line, bounds, baselineY, style.Alignment, style.LetterSpacing, font, canSnapGrid, currentMatrix.ScaleX, currentMatrix.TransX);
             }
         }
@@ -917,8 +1061,6 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         bool needsRectClip = !hasRoundedClip && (stretch == MacImageStretch.None || stretch == MacImageStretch.UniformToFill);
         bool pushedSave = hasRoundedClip || needsRectClip;
 
-        SKRoundRect? clipRoundRect = null;
-
         try
         {
             if (pushedSave)
@@ -934,8 +1076,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                     }
                     else
                     {
-                        clipRoundRect = CreateSKRoundRect(clipRect, radius);
-                        _canvas.ClipRoundRect(clipRoundRect, SKClipOperation.Intersect, antialias: true);
+                        PopulateRoundRect(clipRect, radius, _clipScratchRoundRect);
+                        _canvas.ClipRoundRect(_clipScratchRoundRect, SKClipOperation.Intersect, antialias: true);
                     }
                 }
                 else
@@ -947,6 +1089,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             _imagePaint.Color = new SKColor(255, 255, 255, alpha);
             _imagePaint.Shader = null;
             _imagePaint.ImageFilter = null;
+            _imagePaint.MaskFilter = null;
             _canvas.DrawImage(skImage, srcRect, targetRect, HighQualityImageSampling, _imagePaint);
         }
         finally
@@ -955,8 +1098,6 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             {
                 _canvas.Restore();
             }
-
-            clipRoundRect?.Dispose();
         }
     }
 
@@ -969,14 +1110,20 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
 
         _disposed = true;
         _grainPaint.Shader = null;
+        _shadowPaint.Shader = null;
+        _shadowPaint.ImageFilter = null;
+        _shadowPaint.MaskFilter = null;
         _fillPaint.Dispose();
         _strokePaint.Dispose();
         _textPaint.Dispose();
         _imagePaint.Dispose();
         _grainPaint.Dispose();
         _layerPaint.Dispose();
+        _shadowPaint.Dispose();
         _scratchPath.Dispose();
         _clipScratchPath.Dispose();
+        _scratchRoundRect.Dispose();
+        _clipScratchRoundRect.Dispose();
         if (_ownsTextShaper)
         {
             _textShaper.Dispose();
@@ -1074,30 +1221,82 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
 
         MacCornerRadius shadowRadius = AdjustCornerRadius(radius, shadow.Spread);
 
-        using var shadowPaint = new SKPaint
+        // 1. PowerSaver: ultra-fast 2-layer soft no-blur rounded/squircle shadow (zero Gaussian mask/shader).
+        if (MacPerformancePolicy.UseFastNoBlurShadow(_performanceMode))
         {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
+            shadowRect.Offset(shadow.OffsetX, shadow.OffsetY);
+            _shadowPaint.Shader = null;
+            _shadowPaint.ImageFilter = null;
+            _shadowPaint.MaskFilter = null;
+
+            if (sigma <= 0.001f)
+            {
+                _shadowPaint.Color = ToSKColor(shadow.Color);
+                DrawShapeWithPaint(shadowRect, shadowRadius, squircle, _shadowPaint);
+                return;
+            }
+
+            float haloExpand = MathHelper.Clamp(sigma * 0.75f, 1.5f, 8f);
+            SKRect haloRect = shadowRect;
+            haloRect.Inflate(haloExpand, haloExpand);
+            byte haloAlpha = (byte)Math.Max(1, Math.Round(shadow.Color.A * 0.28f));
+            _shadowPaint.Color = new SKColor(shadow.Color.R, shadow.Color.G, shadow.Color.B, haloAlpha);
+            DrawShapeWithPaint(haloRect, AdjustCornerRadius(shadowRadius, haloExpand), squircle, _shadowPaint);
+
+            float coreExpand = MathHelper.Clamp(sigma * 0.25f, 0.5f, 3f);
+            SKRect coreRect = shadowRect;
+            coreRect.Inflate(coreExpand, coreExpand);
+            byte coreAlpha = (byte)Math.Max(1, Math.Round(shadow.Color.A * 0.45f));
+            _shadowPaint.Color = new SKColor(shadow.Color.R, shadow.Color.G, shadow.Color.B, coreAlpha);
+            DrawShapeWithPaint(coreRect, AdjustCornerRadius(shadowRadius, coreExpand), squircle, _shadowPaint);
+            return;
+        }
+
+        // 2. Balanced: AntdUI-style cached shadow bitmap rendered as a single textured quad.
+        if (sigma > 0.001f && MacPerformancePolicy.UseShadowBitmapCache(_performanceMode))
+        {
+            using SkiaShadowBitmapCache.ShadowBitmapLease shadowLease =
+                SkiaShadowBitmapCache.Shared.TryAcquireShadowBitmap(skRect, radius, shadow, squircle);
+            if (shadowLease.IsValid)
+            {
+                float pad = shadowLease.PaddingDip;
+                SKRect destRect = SKRect.Create(
+                    skRect.Left + shadow.OffsetX - pad,
+                    skRect.Top + shadow.OffsetY - pad,
+                    skRect.Width + (pad * 2f),
+                    skRect.Height + (pad * 2f));
+                _imagePaint.Color = SKColors.White;
+                _imagePaint.Shader = null;
+                _imagePaint.ImageFilter = null;
+                _imagePaint.MaskFilter = null;
+                _canvas.DrawImage(shadowLease.Image!, destRect, FastAnimationSampling, _imagePaint);
+                return;
+            }
+        }
+
+        // 3. HighQuality (or oversized/zero-blur fallback): cached Gaussian SKMaskFilter on reusable _shadowPaint.
+        shadowRect.Offset(shadow.OffsetX, shadow.OffsetY);
+        _shadowPaint.Shader = null;
+        _shadowPaint.ImageFilter = null;
+        _shadowPaint.MaskFilter = null;
+        _shadowPaint.Color = ToSKColor(shadow.Color);
 
         if (sigma > 0.001f)
         {
-            using SKImageFilter dropShadow = SKImageFilter.CreateDropShadowOnly(
-                shadow.OffsetX,
-                shadow.OffsetY,
-                sigma,
-                sigma,
-                ToSKColor(shadow.Color));
-
-            shadowPaint.Color = SKColors.Black;
-            shadowPaint.ImageFilter = dropShadow;
-            DrawShapeWithPaint(shadowRect, shadowRadius, squircle, shadowPaint);
+            using SkiaBlurFilterCache.MaskFilterLease maskLease = SkiaBlurFilterCache.Shared.AcquireMaskBlurFilter(sigma);
+            _shadowPaint.MaskFilter = maskLease.Filter;
+            try
+            {
+                DrawShapeWithPaint(shadowRect, shadowRadius, squircle, _shadowPaint);
+            }
+            finally
+            {
+                _shadowPaint.MaskFilter = null;
+            }
         }
         else
         {
-            shadowRect.Offset(shadow.OffsetX, shadow.OffsetY);
-            shadowPaint.Color = ToSKColor(shadow.Color);
-            DrawShapeWithPaint(shadowRect, shadowRadius, squircle, shadowPaint);
+            DrawShapeWithPaint(shadowRect, shadowRadius, squircle, _shadowPaint);
         }
     }
 
@@ -1129,35 +1328,35 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             skRect.Width - (shadow.Spread * 2f),
             skRect.Height - (shadow.Spread * 2f));
 
-        using var invertedPath = new SKPath { FillType = SKPathFillType.EvenOdd };
-        invertedPath.AddRect(frameRect);
+        _scratchPath.Rewind();
+        _scratchPath.FillType = SKPathFillType.EvenOdd;
+        _scratchPath.AddRect(frameRect);
 
         if (cutoutRect.Width > GeometryEpsilon && cutoutRect.Height > GeometryEpsilon)
         {
             MacCornerRadius cutoutRadius = DeflateCornerRadius(radius, shadow.Spread);
-            AddShapeToPath(cutoutRect, cutoutRadius, squircle, invertedPath);
+            AddShapeToPath(cutoutRect, cutoutRadius, squircle, _scratchPath);
         }
 
-        using var shadowPaint = new SKPaint
-        {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill,
-            Color = ToSKColor(shadow.Color)
-        };
+        bool useNoBlurFast = MacPerformancePolicy.UseFastNoBlurShadow(_performanceMode);
+        SkiaBlurFilterCache.MaskFilterLease maskLease = !useNoBlurFast && sigma > 0.001f
+            ? SkiaBlurFilterCache.Shared.AcquireMaskBlurFilter(sigma)
+            : default;
 
-        SKImageFilter? blurFilter = sigma > 0.001f
-            ? SKImageFilter.CreateBlur(sigma, sigma, SKShaderTileMode.Clamp)
-            : null;
+        _shadowPaint.Shader = null;
+        _shadowPaint.ImageFilter = null;
+        _shadowPaint.MaskFilter = maskLease.Filter;
+        _shadowPaint.Color = useNoBlurFast && sigma > 0.001f
+            ? new SKColor(shadow.Color.R, shadow.Color.G, shadow.Color.B, (byte)Math.Max(1, Math.Round(shadow.Color.A * 0.45f)))
+            : ToSKColor(shadow.Color);
 
         try
         {
-            shadowPaint.ImageFilter = blurFilter;
-
             _canvas.Save();
             try
             {
                 _canvas.ClipPath(_clipScratchPath, SKClipOperation.Intersect, antialias: true);
-                _canvas.DrawPath(invertedPath, shadowPaint);
+                _canvas.DrawPath(_scratchPath, _shadowPaint);
             }
             finally
             {
@@ -1166,7 +1365,10 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         }
         finally
         {
-            blurFilter?.Dispose();
+            _shadowPaint.MaskFilter = null;
+            _scratchPath.FillType = SKPathFillType.Winding;
+            _scratchPath.Rewind();
+            maskLease.Dispose();
         }
     }
 
@@ -1220,14 +1422,18 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 new[] { 0f, 1f },
                 SKShaderTileMode.Clamp);
 
-            using var washPaint = new SKPaint
+            _fillPaint.Color = SKColors.White;
+            _fillPaint.ImageFilter = null;
+            _fillPaint.MaskFilter = null;
+            _fillPaint.Shader = washShader;
+            try
             {
-                IsAntialias = true,
-                Style = SKPaintStyle.Fill,
-                Shader = washShader
-            };
-
-            _canvas.DrawRect(washRect, washPaint);
+                _canvas.DrawRect(washRect, _fillPaint);
+            }
+            finally
+            {
+                _fillPaint.Shader = null;
+            }
         }
 
         // Luminous inner top hairline contour that follows the Squircle's top corners.
@@ -1253,16 +1459,22 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             new[] { 0f, 1f },
             SKShaderTileMode.Clamp);
 
-        using var rimPaint = new SKPaint
+        _strokePaint.Color = SKColors.White;
+        _strokePaint.ImageFilter = null;
+        _strokePaint.MaskFilter = null;
+        _strokePaint.StrokeWidth = Math.Max(1f, blurStyle.BorderThickness);
+        _strokePaint.StrokeCap = SKStrokeCap.Butt;
+        _strokePaint.StrokeJoin = SKStrokeJoin.Miter;
+        _strokePaint.Shader = rimShader;
+        try
         {
-            IsAntialias = true,
-            Style = SKPaintStyle.Stroke,
-            StrokeWidth = Math.Max(1f, blurStyle.BorderThickness),
-            Shader = rimShader
-        };
-
-        MacCornerRadius rimRadius = DeflateCornerRadius(radius, rimInset);
-        DrawShapeWithPaint(rimRect, rimRadius, squircle, rimPaint);
+            MacCornerRadius rimRadius = DeflateCornerRadius(radius, rimInset);
+            DrawShapeWithPaint(rimRect, rimRadius, squircle, _strokePaint);
+        }
+        finally
+        {
+            _strokePaint.Shader = null;
+        }
     }
 
     private void DrawShapeWithPaint(SKRect skRect, MacCornerRadius radius, bool squircle, SKPaint paint)
@@ -1280,8 +1492,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         }
         else
         {
-            using SKRoundRect rrect = CreateSKRoundRect(skRect, radius);
-            _canvas.DrawRoundRect(rrect, paint);
+            PopulateRoundRect(skRect, radius, _scratchRoundRect);
+            _canvas.DrawRoundRect(_scratchRoundRect, paint);
         }
     }
 
@@ -1525,21 +1737,29 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             SkiaTextMeasurer.TextRun run = runs[r];
             string segment = line.Substring(run.Start, run.Length);
             bool usePrimary = run.Typeface.Handle == primaryTypeface.Handle;
-            SKFont? ownedRunFont = usePrimary ? null : SkiaTextMeasurer.CreateFont(run.Typeface, primaryFont.Size);
+            SkiaFontCache.FontLease runLease = usePrimary ? default : SkiaTextMeasurer.AcquireFont(run.Typeface, primaryFont.Size);
             try
             {
-                SKFont activeFont = ownedRunFont ?? primaryFont;
+                SKFont activeFont = usePrimary ? primaryFont : runLease.Font;
                 if (!hasLetterSpacing)
                 {
                     if (_textShaper.RequiresComplexShaping(segment, style))
                     {
-                        using SKTextBlob? shapedBlob = _textShaper.TryShapeToTextBlob(segment, activeFont, out float shapedWidth);
-                        if (shapedBlob is not null)
+                        using SkiaHarfBuzzTextShaper.TextBlobLease shapedLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: true);
+                        if (shapedLease.IsValid)
                         {
-                            _canvas.DrawText(shapedBlob, cursorX, baselineY, _textPaint);
-                            cursorX += shapedWidth;
+                            _canvas.DrawText(shapedLease.Blob!, cursorX, baselineY, _textPaint);
+                            cursorX += shapedLease.AdvanceWidth;
                             continue;
                         }
+                    }
+
+                    using SkiaHarfBuzzTextShaper.TextBlobLease simpleLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: false);
+                    if (simpleLease.IsValid)
+                    {
+                        _canvas.DrawText(simpleLease.Blob!, cursorX, baselineY, _textPaint);
+                        cursorX += simpleLease.AdvanceWidth;
+                        continue;
                     }
 
                     _canvas.DrawText(segment, cursorX, baselineY, SKTextAlign.Left, activeFont, _textPaint);
@@ -1547,8 +1767,18 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
                 }
                 else
                 {
-                    DrawLetterSpacedSegment(segment, cursorX, baselineY, style.LetterSpacing, activeFont, out float advanceWidth);
-                    cursorX += advanceWidth;
+                    using SkiaHarfBuzzTextShaper.TextBlobLease spacedLease = _textShaper.TryAcquireTextBlob(segment, activeFont, useHarfBuzz: false, letterSpacing: style.LetterSpacing);
+                    if (spacedLease.IsValid)
+                    {
+                        _canvas.DrawText(spacedLease.Blob!, cursorX, baselineY, _textPaint);
+                        cursorX += spacedLease.AdvanceWidth;
+                    }
+                    else
+                    {
+                        DrawLetterSpacedSegment(segment, cursorX, baselineY, style.LetterSpacing, activeFont, out float advanceWidth);
+                        cursorX += advanceWidth;
+                    }
+
                     if (r + 1 < runs.Count)
                     {
                         cursorX += style.LetterSpacing;
@@ -1557,7 +1787,7 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             }
             finally
             {
-                ownedRunFont?.Dispose();
+                runLease.Dispose();
             }
         }
     }
@@ -1650,8 +1880,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             return;
         }
 
-        using SKRoundRect rrect = CreateSKRoundRect(skRect, radius);
-        target.AddRoundRect(rrect);
+        PopulateRoundRect(skRect, radius, _scratchRoundRect);
+        target.AddRoundRect(_scratchRoundRect);
     }
 
     private void AddShapeToPath(SKRect skRect, MacCornerRadius radius, bool squircle, SKPath target)
@@ -1668,8 +1898,8 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
             return;
         }
 
-        using SKRoundRect rrect = CreateSKRoundRect(skRect, radius);
-        target.AddRoundRect(rrect);
+        PopulateRoundRect(skRect, radius, _scratchRoundRect);
+        target.AddRoundRect(_scratchRoundRect);
     }
 
     private static SKPath BuildSKPath(MacVectorPath vectorPath)
@@ -1702,28 +1932,68 @@ public sealed class SkiaMacCanvas : IMacCanvas, IMacCanvasSnapshotProvider, IDis
         return path;
     }
 
-    private static SKRoundRect CreateSKRoundRect(SKRect rect, MacCornerRadius radius)
+    private void PopulateRoundRect(SKRect rect, MacCornerRadius radius, SKRoundRect target)
     {
-        var rrect = new SKRoundRect();
         if (radius.IsUniform)
         {
             float r = Math.Max(0f, radius.TopLeft);
-            rrect.SetRect(rect, r, r);
+            target.SetRect(rect, r, r);
         }
         else
         {
-            rrect.SetRectRadii(
-                rect,
-                new[]
-                {
-                    new SKPoint(Math.Max(0f, radius.TopLeft), Math.Max(0f, radius.TopLeft)),
-                    new SKPoint(Math.Max(0f, radius.TopRight), Math.Max(0f, radius.TopRight)),
-                    new SKPoint(Math.Max(0f, radius.BottomRight), Math.Max(0f, radius.BottomRight)),
-                    new SKPoint(Math.Max(0f, radius.BottomLeft), Math.Max(0f, radius.BottomLeft))
-                });
+            float tl = Math.Max(0f, radius.TopLeft);
+            float tr = Math.Max(0f, radius.TopRight);
+            float br = Math.Max(0f, radius.BottomRight);
+            float bl = Math.Max(0f, radius.BottomLeft);
+            _scratchRadii[0] = new SKPoint(tl, tl);
+            _scratchRadii[1] = new SKPoint(tr, tr);
+            _scratchRadii[2] = new SKPoint(br, br);
+            _scratchRadii[3] = new SKPoint(bl, bl);
+            target.SetRectRadii(rect, _scratchRadii);
         }
+    }
 
-        return rrect;
+    private static void ResetPaint(SKPaint paint, SKPaintStyle style, bool isAntialias, SKBlendMode blendMode)
+    {
+        paint.Shader = null;
+        paint.ImageFilter = null;
+        paint.MaskFilter = null;
+        paint.Style = style;
+        paint.IsAntialias = isAntialias;
+        paint.BlendMode = blendMode;
+    }
+
+    private static MacColor BoostPowerSaverTint(MacColor tint)
+    {
+        int boosted = (int)Math.Round((tint.A * 1.45f) + 36f);
+        int maxAlpha = Math.Max((int)tint.A, 232);
+        byte alpha = (byte)MathHelper.Clamp(Math.Max((int)tint.A, boosted), tint.A, maxAlpha);
+        return new MacColor(alpha, tint.R, tint.G, tint.B);
+    }
+
+    private static MacColor BoostSoftwareBalancedTint(MacColor tint)
+    {
+        int boosted = (int)Math.Round((tint.A * 1.22f) + 18f);
+        int maxAlpha = Math.Max((int)tint.A, 224);
+        byte alpha = (byte)MathHelper.Clamp(Math.Max((int)tint.A, boosted), tint.A, maxAlpha);
+        return new MacColor(alpha, tint.R, tint.G, tint.B);
+    }
+
+    private void DrawSoftwareGlassSheen(SKRect skRect, MacColor tintColor)
+    {
+        bool isLight = (tintColor.R + tintColor.G + tintColor.B) > 384;
+        float bandHeight = Math.Min(skRect.Height * 0.42f, 44f);
+        if (bandHeight < 2f)
+            return;
+
+        // Zero-allocation subtle top-edge inner glass luminance veil matching macOS frosted surfaces.
+        _fillPaint.Shader = null;
+        _fillPaint.ImageFilter = null;
+        _fillPaint.MaskFilter = null;
+        _fillPaint.Color = isLight
+            ? new SKColor(255, 255, 255, 26)
+            : new SKColor(255, 255, 255, 11);
+        _canvas.DrawRect(SKRect.Create(skRect.Left, skRect.Top, skRect.Width, bandHeight), _fillPaint);
     }
 
     private static SKRect InsetForStroke(SKRect rect, float strokeWidth)

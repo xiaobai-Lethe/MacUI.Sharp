@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Skia;
 using SkiaSharp;
@@ -8,15 +9,25 @@ namespace MacUI.Sharp.Linux;
 
 /// <summary>
 /// Hardware-accelerated X11 surface presenter supporting both EGL (<c>libEGL.so.1</c>) and
-/// GLX (<c>libGL.so.1</c>) with automatic GPU driver blacklist enforcement.
+/// GLX (<c>libGL.so.1</c>) with Avalonia-style persistent GPU offscreen backing layer,
+/// dynamic VSync switching, pooled canvas reuse, and automatic GPU driver blacklist enforcement.
 /// </summary>
-public sealed class X11GlxEglPresenter : ISurfacePresenter
+public sealed class X11GlxEglPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr GlGetStringDelegate(uint name);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void GlViewportDelegate(int x, int y, int width, int height);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void GlXSwapIntervalExtDelegate(IntPtr display, IntPtr drawable, int interval);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int GlXSwapIntervalMesaDelegate(uint interval);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int GlXSwapIntervalSgiDelegate(int interval);
 
     private readonly RenderBackendType _backendType;
     private readonly IntPtr _x11Display;
@@ -26,11 +37,15 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
     private readonly IntPtr _eglContext;
     private readonly IntPtr _glxContext;
     private readonly GlViewportDelegate? _glViewport;
+    private readonly GlXSwapIntervalExtDelegate? _glxSwapIntervalExt;
+    private readonly GlXSwapIntervalMesaDelegate? _glxSwapIntervalMesa;
+    private readonly GlXSwapIntervalSgiDelegate? _glxSwapIntervalSgi;
     private readonly GRGlInterface _glInterface;
     private readonly SkiaSurfaceHost _surfaceHost;
 
     private int _width;
     private int _height;
+    private bool? _vsyncEnabled;
     private SkiaMacCanvas? _activeCanvas;
     private bool _disposed;
 
@@ -43,6 +58,9 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
         IntPtr eglContext,
         IntPtr glxContext,
         GlViewportDelegate? glViewport,
+        GlXSwapIntervalExtDelegate? glxSwapIntervalExt,
+        GlXSwapIntervalMesaDelegate? glxSwapIntervalMesa,
+        GlXSwapIntervalSgiDelegate? glxSwapIntervalSgi,
         GRGlInterface glInterface,
         SkiaSurfaceHost surfaceHost,
         int width,
@@ -57,6 +75,9 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
         _eglContext = eglContext;
         _glxContext = glxContext;
         _glViewport = glViewport;
+        _glxSwapIntervalExt = glxSwapIntervalExt;
+        _glxSwapIntervalMesa = glxSwapIntervalMesa;
+        _glxSwapIntervalSgi = glxSwapIntervalSgi;
         _glInterface = glInterface;
         _surfaceHost = surfaceHost;
         _width = width;
@@ -66,6 +87,15 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
 
     public RenderBackendType BackendType => _backendType;
     public string RendererDescription { get; }
+
+    /// <inheritdoc />
+    public bool SupportsPreservedBackBuffer => !_disposed && _surfaceHost.SupportsPreservedBackBuffer;
+
+    /// <inheritdoc />
+    public bool IsRetainedGpuLayerActive => !_disposed && _surfaceHost.IsRetainedGpuLayerActive;
+
+    /// <inheritdoc />
+    public long GpuResourceCacheBytes => _disposed ? 0L : _surfaceHost.GpuResourceCacheBytes;
 
     public static (X11GlxEglPresenter? Presenter, string Description, string? FailureReason) TryCreateEgl(
         IntPtr display,
@@ -79,6 +109,8 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
 
         if (display == IntPtr.Zero || window == IntPtr.Zero)
             return (null, string.Empty, "X11 display or window handle is null.");
+
+        options ??= new MacPlatformOptions();
 
         int safeW = Math.Max(1, width);
         int safeH = Math.Max(1, height);
@@ -172,11 +204,18 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
             if (glInterface == null || !glInterface.Validate())
                 return Cleanup("Skia GRGlInterface could not be validated for X11 EGL.");
 
-            surfaceHost = SkiaSurfaceHost.TryCreateGl(glInterface, 0, safeW, safeH);
+            surfaceHost = SkiaSurfaceHost.TryCreateGl(
+                glInterface,
+                0,
+                safeW,
+                safeH,
+                samples: 0,
+                stencilBits: 8,
+                enableRetainedLayer: true);
             if (surfaceHost == null)
                 return Cleanup("SkiaSurfaceHost.TryCreateGl failed on X11 EGL context.");
 
-            X11Native.eglSwapInterval(eglDisplay, 1);
+            surfaceHost.ApplyPerformanceMode(options.PerformanceMode);
 
             GlViewportDelegate? viewport = null;
             IntPtr vpPtr = X11Native.eglGetProcAddress("glViewport");
@@ -193,11 +232,21 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
                 eglContext,
                 IntPtr.Zero,
                 viewport,
+                glxSwapIntervalExt: null,
+                glxSwapIntervalMesa: null,
+                glxSwapIntervalSgi: null,
                 glInterface,
                 surfaceHost,
                 safeW,
                 safeH,
                 description);
+
+            bool initialVSync = MacPerformancePolicy.ShouldEnableVSync(
+                options.PerformanceMode,
+                options.FrameRateMode,
+                options.TargetFps,
+                detectedDisplayHz: 60);
+            presenter.SetVSyncEnabled(initialVSync);
 
             return (presenter, description, null);
         }
@@ -239,6 +288,8 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
         if (display == IntPtr.Zero || window == IntPtr.Zero)
             return (null, string.Empty, "X11 display or window handle is null.");
 
+        options ??= new MacPlatformOptions();
+
         int safeW = Math.Max(1, width);
         int safeH = Math.Max(1, height);
 
@@ -249,10 +300,10 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
 
         try
         {
+            int screen = X11Native.XDefaultScreen(display);
             IntPtr activeVisualInfo = visualInfo;
             if (activeVisualInfo == IntPtr.Zero)
             {
-                int screen = X11Native.XDefaultScreen(display);
                 int[] attribs =
                 {
                     X11Native.GLX_RGBA,
@@ -291,15 +342,31 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
             if (glInterface == null || !glInterface.Validate())
                 return Cleanup("Skia GRGlInterface could not be validated for X11 GLX.");
 
-            surfaceHost = SkiaSurfaceHost.TryCreateGl(glInterface, 0, safeW, safeH);
+            surfaceHost = SkiaSurfaceHost.TryCreateGl(
+                glInterface,
+                0,
+                safeW,
+                safeH,
+                samples: 0,
+                stencilBits: 8,
+                enableRetainedLayer: true);
             if (surfaceHost == null)
                 return Cleanup("SkiaSurfaceHost.TryCreateGl failed on X11 GLX context.");
+
+            surfaceHost.ApplyPerformanceMode(options.PerformanceMode);
 
             if (ownedVisualInfo != IntPtr.Zero)
             {
                 X11Native.XFree(ownedVisualInfo);
                 ownedVisualInfo = IntPtr.Zero;
             }
+
+            ResolveGlxSwapIntervalProcs(
+                display,
+                screen,
+                out GlXSwapIntervalExtDelegate? swapIntervalExt,
+                out GlXSwapIntervalMesaDelegate? swapIntervalMesa,
+                out GlXSwapIntervalSgiDelegate? swapIntervalSgi);
 
             string description = $"X11 GLX ({renderer})";
             var presenter = new X11GlxEglPresenter(
@@ -311,11 +378,21 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
                 IntPtr.Zero,
                 glxContext,
                 X11Native.glViewport,
+                swapIntervalExt,
+                swapIntervalMesa,
+                swapIntervalSgi,
                 glInterface,
                 surfaceHost,
                 safeW,
                 safeH,
                 description);
+
+            bool initialVSync = MacPerformancePolicy.ShouldEnableVSync(
+                options.PerformanceMode,
+                options.FrameRateMode,
+                options.TargetFps,
+                detectedDisplayHz: 60);
+            presenter.SetVSyncEnabled(initialVSync);
 
             return (presenter, description, null);
         }
@@ -362,8 +439,13 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
 
         _glViewport?.Invoke(0, 0, safeW, safeH);
 
-        _activeCanvas?.Dispose();
-        _activeCanvas = _surfaceHost.CreateCanvas();
+        if (_activeCanvas != null)
+        {
+            _activeCanvas.Restore();
+            _activeCanvas = null;
+        }
+
+        _activeCanvas = _surfaceHost.BorrowCanvas();
         _activeCanvas.Save();
         if (dpiScale > 0f && Math.Abs(dpiScale - 1f) > 0.001f)
             _activeCanvas.Scale(dpiScale, dpiScale);
@@ -379,7 +461,6 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
         if (_activeCanvas != null)
         {
             _activeCanvas.Restore();
-            _activeCanvas.Dispose();
             _activeCanvas = null;
         }
 
@@ -412,13 +493,72 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
             _surfaceHost.Resize(safeW, safeH, 0);
     }
 
+    /// <inheritdoc />
+    public void ApplyPerformanceMode(MacPerformanceMode mode)
+    {
+        if (_disposed)
+            return;
+
+        if (MakeCurrent())
+            _surfaceHost.ApplyPerformanceMode(mode);
+    }
+
+    /// <inheritdoc />
+    public void SetVSyncEnabled(bool enabled)
+    {
+        if (_disposed)
+            return;
+
+        if (_vsyncEnabled.HasValue && _vsyncEnabled.Value == enabled)
+            return;
+
+        if (!MakeCurrent())
+            return;
+
+        int interval = enabled ? 1 : 0;
+        try
+        {
+            if (_backendType == RenderBackendType.Egl)
+            {
+                X11Native.eglSwapInterval(_eglDisplay, interval);
+            }
+            else if (_glxSwapIntervalExt != null)
+            {
+                _glxSwapIntervalExt(_x11Display, _x11Window, interval);
+            }
+            else if (_glxSwapIntervalMesa != null)
+            {
+                _glxSwapIntervalMesa((uint)interval);
+            }
+            else if (_glxSwapIntervalSgi != null)
+            {
+                _glxSwapIntervalSgi(interval);
+            }
+
+            _vsyncEnabled = enabled;
+        }
+        catch
+        {
+            // Safely ignore missing or unsupported swap-interval extensions on host GPU drivers.
+        }
+    }
+
+    /// <inheritdoc />
+    public void PurgeIdleResources()
+    {
+        if (_disposed)
+            return;
+
+        if (MakeCurrent())
+            _surfaceHost.PurgeIdleResources();
+    }
+
     public void Dispose()
     {
         if (_disposed)
             return;
 
         _disposed = true;
-        _activeCanvas?.Dispose();
         _activeCanvas = null;
         MakeCurrent();
         _surfaceHost.Dispose();
@@ -457,5 +597,115 @@ public sealed class X11GlxEglPresenter : ISurfacePresenter
         var glGetString = Marshal.GetDelegateForFunctionPointer<GlGetStringDelegate>(fn);
         IntPtr strPtr = glGetString(X11Native.GL_RENDERER);
         return strPtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(strPtr) : null;
+    }
+
+    private static void ResolveGlxSwapIntervalProcs(
+        IntPtr display,
+        int screen,
+        out GlXSwapIntervalExtDelegate? swapIntervalExt,
+        out GlXSwapIntervalMesaDelegate? swapIntervalMesa,
+        out GlXSwapIntervalSgiDelegate? swapIntervalSgi)
+    {
+        swapIntervalExt = null;
+        swapIntervalMesa = null;
+        swapIntervalSgi = null;
+
+        string? extensions = null;
+        try
+        {
+            IntPtr extPtr = X11Native.glXQueryExtensionsString(display, screen);
+            if (extPtr != IntPtr.Zero)
+                extensions = Marshal.PtrToStringAnsi(extPtr);
+        }
+        catch
+        {
+            extensions = null;
+        }
+
+        bool filterByExtensions = !string.IsNullOrWhiteSpace(extensions);
+
+        if (!filterByExtensions || HasExtensionToken(extensions, "GLX_EXT_swap_control"))
+        {
+            swapIntervalExt = TryLoadGlxDelegate<GlXSwapIntervalExtDelegate>("glXSwapIntervalEXT");
+            if (swapIntervalExt != null)
+                return;
+        }
+
+        if (!filterByExtensions || HasExtensionToken(extensions, "GLX_MESA_swap_control"))
+        {
+            swapIntervalMesa = TryLoadGlxDelegate<GlXSwapIntervalMesaDelegate>("glXSwapIntervalMESA");
+            if (swapIntervalMesa != null)
+                return;
+        }
+
+        if (!filterByExtensions || HasExtensionToken(extensions, "GLX_SGI_swap_control"))
+        {
+            swapIntervalSgi = TryLoadGlxDelegate<GlXSwapIntervalSgiDelegate>("glXSwapIntervalSGI");
+        }
+    }
+
+    private static T? TryLoadGlxDelegate<T>(string procName) where T : Delegate
+    {
+        IntPtr proc = IntPtr.Zero;
+        try
+        {
+            proc = X11Native.glXGetProcAddressARB(procName);
+        }
+        catch
+        {
+            proc = IntPtr.Zero;
+        }
+
+        if (proc == IntPtr.Zero)
+        {
+            try
+            {
+                proc = X11Native.glXGetProcAddress(procName);
+            }
+            catch
+            {
+                proc = IntPtr.Zero;
+            }
+        }
+
+        if (proc == IntPtr.Zero)
+            return null;
+
+        try
+        {
+            return Marshal.GetDelegateForFunctionPointer<T>(proc);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool HasExtensionToken(string? extensions, string token)
+    {
+        if (string.IsNullOrWhiteSpace(extensions))
+            return false;
+
+        int start = 0;
+        int length = extensions!.Length;
+        while (start < length)
+        {
+            while (start < length && char.IsWhiteSpace(extensions[start]))
+                start++;
+
+            int end = start;
+            while (end < length && !char.IsWhiteSpace(extensions[end]))
+                end++;
+
+            if (end - start == token.Length &&
+                string.Compare(extensions, start, token, 0, token.Length, StringComparison.Ordinal) == 0)
+            {
+                return true;
+            }
+
+            start = end + 1;
+        }
+
+        return false;
     }
 }

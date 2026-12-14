@@ -1179,18 +1179,24 @@ public class MacDataGrid : MacElement
 
     public override bool HasActiveAnimation => (IsEditing && IsEnabled) || base.HasActiveAnimation;
 
+    public override double? GetNextAnimationWakeDelaySeconds() =>
+        (IsEditing && IsEnabled) ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
+
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!IsEditing || !IsEnabled)
+        if (!IsEditing || !IsEnabled || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
+        bool prevVisible = _caretVisible;
         _caretTimer += deltaTime;
         if (_caretTimer >= 0.53)
         {
             _caretTimer %= 0.53;
             _caretVisible = !_caretVisible;
-            InvalidateVisual();
         }
+
+        if (prevVisible != _caretVisible)
+            InvalidateCaretVisual();
     }
 
     public override MacRect? GetImeCaretRect()

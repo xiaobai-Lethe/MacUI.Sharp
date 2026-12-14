@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Skia;
 using SkiaSharp;
@@ -9,19 +10,25 @@ namespace MacUI.Sharp.Win32;
 /// <summary>
 /// Hardware-accelerated Win32 surface presenter using native OpenGL (WGL) and Skia GPU.
 /// </summary>
-public sealed class Win32WglPresenter : ISurfacePresenter
+public sealed class Win32WglPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate int WglSwapIntervalExtDelegate(int interval);
 
+    private readonly int _ownerThreadId;
     private readonly IntPtr _hwnd;
     private readonly IntPtr _hdc;
     private readonly IntPtr _hglrc;
+    private readonly WglSwapIntervalExtDelegate? _wglSwapInterval;
     private readonly GRGlInterface _glInterface;
     private readonly SkiaSurfaceHost _surfaceHost;
 
     private int _width;
     private int _height;
+    private volatile bool _desiredVsyncEnabled;
+    private bool _appliedVsyncEnabled;
+    private volatile int _desiredPerformanceMode;
+    private MacPerformanceMode _appliedPerformanceMode;
     private SkiaMacCanvas? _activeCanvas;
     private bool _disposed;
 
@@ -29,15 +36,24 @@ public sealed class Win32WglPresenter : ISurfacePresenter
         IntPtr hwnd,
         IntPtr hdc,
         IntPtr hglrc,
+        WglSwapIntervalExtDelegate? wglSwapInterval,
+        bool vsyncEnabled,
+        MacPerformanceMode performanceMode,
         GRGlInterface glInterface,
         SkiaSurfaceHost surfaceHost,
         int width,
         int height,
         string rendererDescription)
     {
+        _ownerThreadId = Environment.CurrentManagedThreadId;
         _hwnd = hwnd;
         _hdc = hdc;
         _hglrc = hglrc;
+        _wglSwapInterval = wglSwapInterval;
+        _desiredVsyncEnabled = vsyncEnabled;
+        _appliedVsyncEnabled = vsyncEnabled;
+        _desiredPerformanceMode = (int)performanceMode;
+        _appliedPerformanceMode = performanceMode;
         _glInterface = glInterface;
         _surfaceHost = surfaceHost;
         _width = width;
@@ -47,6 +63,9 @@ public sealed class Win32WglPresenter : ISurfacePresenter
 
     public RenderBackendType BackendType => RenderBackendType.Wgl;
     public string RendererDescription { get; }
+    public bool SupportsPreservedBackBuffer => !_disposed && _surfaceHost.SupportsPreservedBackBuffer;
+    public bool IsRetainedGpuLayerActive => !_disposed && _surfaceHost.IsRetainedGpuLayerActive;
+    public long GpuResourceCacheBytes => _disposed ? 0L : _surfaceHost.GpuResourceCacheBytes;
 
     public static (Win32WglPresenter? Presenter, string Description, string? FailureReason) TryCreate(
         IntPtr hwnd,
@@ -54,6 +73,8 @@ public sealed class Win32WglPresenter : ISurfacePresenter
         int height,
         MacPlatformOptions options)
     {
+        options ??= new MacPlatformOptions();
+
         if (!PlatformInfo.IsWindows)
             return (null, string.Empty, "WGL is only supported on Windows.");
 
@@ -117,11 +138,31 @@ public sealed class Win32WglPresenter : ISurfacePresenter
             if (glInterface == null || !glInterface.Validate())
                 return Cleanup("Skia GRGlInterface.Create() failed or did not validate for WGL.");
 
-            surfaceHost = SkiaSurfaceHost.TryCreateGl(glInterface, 0, safeW, safeH);
+            surfaceHost = SkiaSurfaceHost.TryCreateGl(
+                glInterface,
+                0,
+                safeW,
+                safeH,
+                samples: 0,
+                stencilBits: 8,
+                enableRetainedLayer: true);
             if (surfaceHost == null)
                 return Cleanup("SkiaSurfaceHost.TryCreateGl failed for WGL context.");
 
-            TryEnableVSync();
+            surfaceHost.ApplyPerformanceMode(options.PerformanceMode);
+
+            WglSwapIntervalExtDelegate? wglSwapInterval = TryResolveSwapInterval();
+            int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(options.TargetFps);
+            MacFrameRateLimitMode initialFpsMode =
+                options.FrameRateMode == MacFrameRateLimitMode.AutoVSync && normalizedFps > 0
+                    ? MacFrameRateLimitMode.FixedCap
+                    : options.FrameRateMode;
+            bool initialVsync = MacPerformancePolicy.ShouldEnableVSync(
+                options.PerformanceMode,
+                initialFpsMode,
+                normalizedFps,
+                Win32Native.QueryPrimaryMonitorRefreshRate());
+            TryApplySwapInterval(wglSwapInterval, initialVsync);
 
             IntPtr versionPtr = Win32Native.glGetString(Win32Native.GL_VERSION);
             string version = versionPtr != IntPtr.Zero ? (Marshal.PtrToStringAnsi(versionPtr) ?? string.Empty) : string.Empty;
@@ -131,6 +172,9 @@ public sealed class Win32WglPresenter : ISurfacePresenter
                 hwnd,
                 hdc,
                 hglrc,
+                wglSwapInterval,
+                initialVsync,
+                options.PerformanceMode,
                 glInterface,
                 surfaceHost,
                 safeW,
@@ -173,6 +217,8 @@ public sealed class Win32WglPresenter : ISurfacePresenter
         if (!Win32Native.wglMakeCurrent(_hdc, _hglrc))
             return null;
 
+        ApplyPendingContextStateOnCurrentThread();
+
         if (safeW != _width || safeH != _height)
         {
             _width = safeW;
@@ -182,8 +228,11 @@ public sealed class Win32WglPresenter : ISurfacePresenter
 
         Win32Native.glViewport(0, 0, safeW, safeH);
 
-        _activeCanvas?.Dispose();
-        _activeCanvas = _surfaceHost.CreateCanvas();
+        _activeCanvas = _surfaceHost.BorrowCanvas();
+        SKCanvas nativeCanvas = _activeCanvas.NativeCanvas;
+        if (nativeCanvas.SaveCount > 1)
+            nativeCanvas.RestoreToCount(1);
+        nativeCanvas.ResetMatrix();
         _activeCanvas.Save();
         if (dpiScale > 0f && Math.Abs(dpiScale - 1f) > 0.001f)
             _activeCanvas.Scale(dpiScale, dpiScale);
@@ -199,13 +248,80 @@ public sealed class Win32WglPresenter : ISurfacePresenter
         if (_activeCanvas != null)
         {
             _activeCanvas.Restore();
-            _activeCanvas.Dispose();
             _activeCanvas = null;
         }
 
         _surfaceHost.Flush();
         Win32Native.glFlush();
         Win32Native.SwapBuffers(_hdc);
+    }
+
+    public void ApplyPerformanceMode(MacPerformanceMode mode)
+    {
+        if (_disposed)
+            return;
+
+        _desiredPerformanceMode = (int)mode;
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+            return;
+
+        if (_appliedPerformanceMode == mode)
+            return;
+
+        Win32Native.wglMakeCurrent(_hdc, _hglrc);
+        _surfaceHost.ApplyPerformanceMode(mode);
+        _appliedPerformanceMode = mode;
+    }
+
+    public void SetVSyncEnabled(bool enabled)
+    {
+        if (_disposed)
+            return;
+
+        _desiredVsyncEnabled = enabled;
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+            return;
+
+        if (_appliedVsyncEnabled == enabled)
+            return;
+
+        if (_wglSwapInterval == null)
+        {
+            _appliedVsyncEnabled = enabled;
+            return;
+        }
+
+        if (Win32Native.wglMakeCurrent(_hdc, _hglrc))
+        {
+            TryApplySwapInterval(_wglSwapInterval, enabled);
+            _appliedVsyncEnabled = enabled;
+        }
+    }
+
+    public void PurgeIdleResources()
+    {
+        if (_disposed || Environment.CurrentManagedThreadId != _ownerThreadId)
+            return;
+
+        if (Win32Native.wglMakeCurrent(_hdc, _hglrc))
+            _surfaceHost.PurgeIdleResources();
+    }
+
+    private void ApplyPendingContextStateOnCurrentThread()
+    {
+        var desiredMode = (MacPerformanceMode)_desiredPerformanceMode;
+        if (_appliedPerformanceMode != desiredMode)
+        {
+            _surfaceHost.ApplyPerformanceMode(desiredMode);
+            _appliedPerformanceMode = desiredMode;
+        }
+
+        bool desiredVsync = _desiredVsyncEnabled;
+        if (_appliedVsyncEnabled != desiredVsync)
+        {
+            TryApplySwapInterval(_wglSwapInterval, desiredVsync);
+            _appliedVsyncEnabled = desiredVsync;
+        }
     }
 
     public void Resize(int pixelWidth, int pixelHeight)
@@ -249,7 +365,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter
                 return null;
 
             gpuSurface.Canvas.Clear(SKColors.Transparent);
-            using (var canvas = new SkiaMacCanvas(gpuSurface.Canvas, null, null, null, grContext))
+            using (var canvas = new SkiaMacCanvas(gpuSurface.Canvas, null, null, null, grContext) { PerformanceMode = _surfaceHost.PerformanceMode })
             {
                 renderAction(canvas);
             }
@@ -276,7 +392,6 @@ public sealed class Win32WglPresenter : ISurfacePresenter
             return;
 
         _disposed = true;
-        _activeCanvas?.Dispose();
         _activeCanvas = null;
         Win32Native.wglMakeCurrent(_hdc, _hglrc);
         _surfaceHost.Dispose();
@@ -287,7 +402,7 @@ public sealed class Win32WglPresenter : ISurfacePresenter
             Win32Native.ReleaseDC(_hwnd, _hdc);
     }
 
-    private static void TryEnableVSync()
+    private static WglSwapIntervalExtDelegate? TryResolveSwapInterval()
     {
         try
         {
@@ -295,14 +410,28 @@ public sealed class Win32WglPresenter : ISurfacePresenter
             long addr = procPtr.ToInt64();
             // wglGetProcAddress returns 0, 1, 2, 3, or -1 on failure.
             if (addr > 3L || addr < -1L)
-            {
-                var swapInterval = Marshal.GetDelegateForFunctionPointer<WglSwapIntervalExtDelegate>(procPtr);
-                swapInterval(1);
-            }
+                return Marshal.GetDelegateForFunctionPointer<WglSwapIntervalExtDelegate>(procPtr);
         }
         catch
         {
             // Ignore drivers that do not expose WGL_EXT_swap_control.
+        }
+
+        return null;
+    }
+
+    private static void TryApplySwapInterval(WglSwapIntervalExtDelegate? swapInterval, bool enabled)
+    {
+        if (swapInterval == null)
+            return;
+
+        try
+        {
+            swapInterval(enabled ? 1 : 0);
+        }
+        catch
+        {
+            // Ignore driver errors when changing WGL swap interval dynamically.
         }
     }
 }

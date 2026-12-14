@@ -1055,18 +1055,24 @@ public class MacPropertyGrid : MacElement
 
     public override bool HasActiveAnimation => _editingTextItem != null || base.HasActiveAnimation;
 
+    public override double? GetNextAnimationWakeDelaySeconds() =>
+        _editingTextItem != null ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
+
     public override void OnAnimationTick(double deltaTime)
     {
-        if (_editingTextItem == null)
+        if (_editingTextItem == null || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
+        bool prevVisible = _caretVisible;
         _caretTimer += deltaTime;
         if (_caretTimer >= 0.53)
         {
             _caretTimer %= 0.53;
             _caretVisible = !_caretVisible;
-            InvalidateVisual();
         }
+
+        if (prevVisible != _caretVisible)
+            InvalidateCaretVisual();
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)

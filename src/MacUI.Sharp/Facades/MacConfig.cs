@@ -42,6 +42,9 @@ public static class MacConfig
     private static int _minimizeDurationMs = DefaultMinimizeDurationMs;
     private static MacWindowMaximizeEffect _maximizeEffect = MacWindowMaximizeEffect.SmoothMorph;
     private static int _maximizeDurationMs = DefaultMaximizeDurationMs;
+    private static MacPerformanceMode _performanceMode = MacPerformanceMode.Balanced;
+    private static MacFrameRateLimitMode _frameRateMode = MacFrameRateLimitMode.AutoVSync;
+    private static int _targetFps;
 
     static MacConfig()
     {
@@ -82,6 +85,16 @@ public static class MacConfig
     /// Raised whenever <see cref="DefaultPageTransition"/> or <see cref="PageTransitionDurationSeconds"/> changes.
     /// </summary>
     public static event Action<MacPageTransitionKind, double>? PageTransitionChanged;
+
+    /// <summary>
+    /// Raised whenever the global <see cref="PerformanceMode"/> profile changes.
+    /// </summary>
+    public static event Action<MacPerformanceMode>? PerformanceModeChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="FrameRateMode"/> or <see cref="TargetFps"/> changes.
+    /// </summary>
+    public static event Action<MacFrameRateLimitMode, int>? FrameRatePolicyChanged;
 
     /// <summary>
     /// Gets or sets the active global <see cref="MacTheme"/>.
@@ -338,6 +351,89 @@ public static class MacConfig
                 return _maximizeDurationMs;
         }
         set => SetMaximizeEffect(MaximizeEffect, value);
+    }
+
+    /// <summary>
+    /// Gets or sets the global GPU/CPU performance-vs-fidelity profile synchronized across all attached windows
+    /// (default <see cref="MacPerformanceMode.Balanced"/>).
+    /// </summary>
+    public static MacPerformanceMode PerformanceMode
+    {
+        get
+        {
+            lock (Sync)
+                return _performanceMode;
+        }
+        set => SetPerformanceMode(value);
+    }
+
+    /// <summary>
+    /// Gets or sets the active animation frame-rate limit mode synchronized across all attached windows
+    /// (default <see cref="MacFrameRateLimitMode.AutoVSync"/>).
+    /// </summary>
+    public static MacFrameRateLimitMode FrameRateMode
+    {
+        get
+        {
+            lock (Sync)
+                return _frameRateMode;
+        }
+        set
+        {
+            int currentTargetFps;
+            lock (Sync)
+                currentTargetFps = _targetFps;
+            SetFrameRateLimit(value, currentTargetFps);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the custom target FPS cap (<c>0</c> = auto display refresh).
+    /// Setting a positive value normalizes via <see cref="MacPerformancePolicy.NormalizeTargetFps(int)"/>
+    /// and switches <see cref="FrameRateMode"/> to <see cref="MacFrameRateLimitMode.FixedCap"/>;
+    /// setting <c>&lt;= 0</c> resets to <c>0</c> and switches <see cref="MacFrameRateLimitMode.FixedCap"/>
+    /// back to <see cref="MacFrameRateLimitMode.AutoVSync"/>.
+    /// </summary>
+    public static int TargetFps
+    {
+        get
+        {
+            lock (Sync)
+                return _targetFps;
+        }
+        set
+        {
+            int normalized = MacPerformancePolicy.NormalizeTargetFps(value);
+            MacFrameRateLimitMode nextMode;
+            lock (Sync)
+            {
+                nextMode = normalized > 0
+                    ? MacFrameRateLimitMode.FixedCap
+                    : (_frameRateMode == MacFrameRateLimitMode.FixedCap
+                        ? MacFrameRateLimitMode.AutoVSync
+                        : _frameRateMode);
+            }
+
+            SetFrameRateLimit(nextMode, normalized);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether active animation frame rate is completely unlocked
+    /// (<see cref="MacFrameRateLimitMode.Unlimited"/> with VSync disabled).
+    /// </summary>
+    public static bool UnlockFrameRate
+    {
+        get => FrameRateMode == MacFrameRateLimitMode.Unlimited;
+        set
+        {
+            int currentTargetFps = TargetFps;
+            SetFrameRateLimit(
+                value
+                    ? MacFrameRateLimitMode.Unlimited
+                    : (currentTargetFps > 0 ? MacFrameRateLimitMode.FixedCap : MacFrameRateLimitMode.AutoVSync),
+                currentTargetFps);
+        }
     }
 
     /// <summary>
@@ -614,6 +710,87 @@ public static class MacConfig
     }
 
     /// <summary>
+    /// Updates the global <see cref="MacPerformanceMode"/> profile, synchronizes all attached windows
+    /// implementing <see cref="IPerformanceWindowCapability"/>, and triggers a full repaint of each window root.
+    /// </summary>
+    public static void SetPerformanceMode(MacPerformanceMode mode)
+    {
+        List<WindowBindingSnapshot>? targets = null;
+        bool changed;
+
+        lock (Sync)
+        {
+            changed = _performanceMode != mode;
+            _performanceMode = mode;
+            if (changed)
+                targets = SnapshotLiveWindowsLocked();
+        }
+
+        if (!changed)
+            return;
+
+        if (targets != null)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                WindowBindingSnapshot target = targets[i];
+                if (target.Window is IPerformanceWindowCapability perfWin)
+                    perfWin.ApplyPerformanceMode(mode);
+                if (target.Root.AttachedWindow is IPerformanceWindowCapability rootPerfWin &&
+                    !ReferenceEquals(rootPerfWin, target.Window))
+                {
+                    rootPerfWin.ApplyPerformanceMode(mode);
+                }
+
+                target.Root.InvalidateVisual(null);
+            }
+        }
+
+        PerformanceModeChanged?.Invoke(mode);
+    }
+
+    /// <summary>
+    /// Updates the global animation frame-rate limit mode and optional explicit target FPS cap
+    /// (<c>0</c> = auto display refresh), synchronizing all attached windows implementing
+    /// <see cref="IPerformanceWindowCapability"/>.
+    /// </summary>
+    public static void SetFrameRateLimit(MacFrameRateLimitMode mode, int targetFps = 0)
+    {
+        int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
+        List<WindowBindingSnapshot>? targets = null;
+        bool changed;
+
+        lock (Sync)
+        {
+            changed = _frameRateMode != mode || _targetFps != normalizedFps;
+            _frameRateMode = mode;
+            _targetFps = normalizedFps;
+            if (changed)
+                targets = SnapshotLiveWindowsLocked();
+        }
+
+        if (!changed)
+            return;
+
+        if (targets != null)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                WindowBindingSnapshot target = targets[i];
+                if (target.Window is IPerformanceWindowCapability perfWin)
+                    perfWin.ApplyFrameRatePolicy(mode, normalizedFps);
+                if (target.Root.AttachedWindow is IPerformanceWindowCapability rootPerfWin &&
+                    !ReferenceEquals(rootPerfWin, target.Window))
+                {
+                    rootPerfWin.ApplyFrameRatePolicy(mode, normalizedFps);
+                }
+            }
+        }
+
+        FrameRatePolicyChanged?.Invoke(mode, normalizedFps);
+    }
+
+    /// <summary>
     /// Attaches a <see cref="MacWindowRoot"/> (and optional native <see cref="IPlatformWindow"/>) so that
     /// future <see cref="MacConfig"/> theme, language, and minimize-effect updates synchronize automatically.
     /// Uses weak references internally and detaches deterministically when the returned handle is disposed.
@@ -627,6 +804,9 @@ public static class MacConfig
         MacWindowMinimizeEffect currentEffect;
         MacWindowMaximizeEffect currentMaxEffect;
         MacWindowBackdropType currentBackdrop;
+        MacPerformanceMode currentPerformanceMode;
+        MacFrameRateLimitMode currentFrameRateMode;
+        int currentTargetFps;
         int currentDuration;
         int currentMaxDuration;
         int id;
@@ -641,6 +821,9 @@ public static class MacConfig
             currentEffect = _minimizeEffect;
             currentMaxEffect = _maximizeEffect;
             currentBackdrop = _backdrop;
+            currentPerformanceMode = _performanceMode;
+            currentFrameRateMode = _frameRateMode;
+            currentTargetFps = _targetFps;
             currentDuration = _minimizeDurationMs;
             currentMaxDuration = _maximizeDurationMs;
         }
@@ -656,7 +839,17 @@ public static class MacConfig
             platformWindow.MaximizeEffectDurationMs = currentMaxDuration;
             if (currentBackdrop != MacWindowBackdropType.None && !ReferenceEquals(root.AttachedWindow, platformWindow))
                 platformWindow.SetBackdrop(currentBackdrop);
+            if (platformWindow is IPerformanceWindowCapability perfWin)
+            {
+                perfWin.ApplyPerformanceMode(currentPerformanceMode);
+                perfWin.ApplyFrameRatePolicy(currentFrameRateMode, currentTargetFps);
+            }
             MacApp.TrySyncDarkTitleBar(platformWindow, currentTheme.IsDark);
+        }
+        else if (root.AttachedWindow is IPerformanceWindowCapability rootPerfWin)
+        {
+            rootPerfWin.ApplyPerformanceMode(currentPerformanceMode);
+            rootPerfWin.ApplyFrameRatePolicy(currentFrameRateMode, currentTargetFps);
         }
 
         return new WindowAttachmentHandle(id);
@@ -719,6 +912,8 @@ public static class MacConfig
         SetMinimizeEffect(MacWindowMinimizeEffect.None, DefaultMinimizeDurationMs);
         SetMaximizeEffect(MacWindowMaximizeEffect.SmoothMorph, DefaultMaximizeDurationMs);
         SetBackdrop(MacWindowBackdropType.None);
+        SetPerformanceMode(MacPerformanceMode.Balanced);
+        SetFrameRateLimit(MacFrameRateLimitMode.AutoVSync, 0);
         SetTextRenderingMode(MacTextRenderingMode.Auto);
         MacLocalization.Current.CurrentLanguage = MacLocalization.English;
     }

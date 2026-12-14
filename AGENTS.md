@@ -24,7 +24,7 @@
 
 ## 3. 渲染与图形稳定性约束
 
-- **多缓冲 GPU 交换链禁止直接脏矩形局部裁剪**：`Wgl`、`AngleEgl`、`Egl`、`Glx`、`Vulkan`、`WaylandEgl`、`WaylandShm` 等交换链后端在 `SwapBuffers` 后不保留上一帧后缓冲内容，仅 `RenderBackendType.Software` 单缓冲表面或无头画布允许启用脏矩形局部裁剪重绘，避免前后帧交换闪烁。
+- **GPU 脏矩形局部重绘必须经由持久 GPU 离屏层**：直接面向多缓冲 GPU 交换链（`Wgl`、`AngleEgl`、`Egl`、`Glx`、`Vulkan`、`WaylandEgl`、`WaylandShm`）在 `SwapBuffers` 后不保留上一帧后缓冲内容，严禁直接对其启用脏矩形局部裁剪；GPU 后端启用局部重绘必须通过 `SkiaSurfaceHost` 持久 GPU 离屏层（`IsRetainedGpuLayerActive == true`）光栅化后再单次 `SKBlendMode.Src` Blit 到交换链，避免前后帧交换闪烁。
 - **Win32 IME 重入保护**：`Win32Window.ApplyWin32ImePosition` 必须保留重入锁，且 `WM_IME_NOTIFY` 严禁响应 `IMN_SETCOMPOSITIONWINDOW` / `IMN_SETCANDIDATEPOS` 等由 `imm32.dll` 自身同步触发的通知。
 
 ## 4. 文档与术语规范

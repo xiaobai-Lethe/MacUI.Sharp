@@ -131,6 +131,9 @@ public sealed class MacPopupLayer : MacElement
     public float ViewportMargin { get; set; } = 8f;
 
     /// <inheritdoc />
+    protected override bool CanCullSubtreeByBounds => false;
+
+    /// <inheritdoc />
     public override bool HasActiveAnimation
     {
         get

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 
@@ -10,13 +11,15 @@ namespace MacUI.Sharp.Linux;
 
 /// <summary>
 /// Linux platform host managing X11 and native Wayland display connections, event routing,
-/// high-resolution frame pacing, native file dialog registration, and thread-safe UI dispatching.
+/// dynamic frame-rate policy (VSync / FixedCap / Unlimited), event-driven timed animation wakeups,
+/// idle GPU cache purging, native file dialog registration, and thread-safe UI dispatching.
 /// </summary>
 public sealed class LinuxPlatformHost : IPlatformHost
 {
     private readonly ConcurrentQueue<Action> _uiQueue = new();
     private readonly object _windowsLock = new();
     private readonly object _x11WakeLock = new();
+    private readonly AutoResetEvent _wakeEvent = new(false);
     private readonly Dictionary<IntPtr, X11Window> _windows = new();
     private readonly List<X11Window> _pendingDisposeX11Windows = new();
     private readonly List<WaylandWindow> _waylandWindows = new();
@@ -24,7 +27,13 @@ public sealed class LinuxPlatformHost : IPlatformHost
     private IntPtr _display;
     private IntPtr _wakeAtom;
     private IntPtr _waylandDisplay;
-    private int _targetFps = 60;
+    private volatile MacPerformanceMode _performanceMode = MacConfig.PerformanceMode;
+    private volatile MacFrameRateLimitMode _frameRateMode = MacConfig.FrameRateMode;
+    private volatile int _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
+    private volatile int _detectedDisplayHz = 60;
+    private volatile bool _hasExplicitPerformanceOverride;
+    private volatile bool _hasExplicitFrameRateOverride;
+    private volatile bool _policySyncPending;
     private volatile bool _exitRequested;
     private volatile bool _disposed;
 
@@ -55,9 +64,18 @@ public sealed class LinuxPlatformHost : IPlatformHost
     }
 
     /// <summary>
-    /// Gets the active animation target frame rate used by the Linux event loop.
+    /// Gets the detected host display refresh rate in Hz (fallback <c>60</c> Hz when unavailable).
     /// </summary>
-    public int TargetFps => _targetFps;
+    public int DetectedRefreshRateHz => _detectedDisplayHz;
+
+    /// <summary>
+    /// Gets the active animation target frame rate used by the Linux event loop
+    /// (<c>0</c> when <see cref="MacFrameRateLimitMode.Unlimited"/> is active).
+    /// </summary>
+    public int TargetFps =>
+        _frameRateMode == MacFrameRateLimitMode.Unlimited
+            ? 0
+            : (_configuredTargetFps > 0 ? _configuredTargetFps : _detectedDisplayHz);
 
     /// <summary>
     /// Determines whether <see cref="CreateWindow"/> should instantiate <see cref="WaylandWindow"/>
@@ -105,9 +123,23 @@ public sealed class LinuxPlatformHost : IPlatformHost
             throw new ArgumentNullException(nameof(windowOptions));
 
         var effectiveOptions = platformOptions ?? new MacPlatformOptions();
-        _targetFps = effectiveOptions.TargetFps <= 0
-            ? 60
-            : MathHelper.Clamp(effectiveOptions.TargetFps, 15, 240);
+        int normalizedOptionsFps = MacPerformancePolicy.NormalizeTargetFps(effectiveOptions.TargetFps);
+        MacFrameRateLimitMode optionsFpsMode = effectiveOptions.FrameRateMode;
+        if (normalizedOptionsFps > 0 && optionsFpsMode == MacFrameRateLimitMode.AutoVSync)
+            optionsFpsMode = MacFrameRateLimitMode.FixedCap;
+
+        bool explicitPerf = platformOptions != null &&
+            platformOptions.PerformanceMode != MacPerformanceMode.Balanced;
+        bool explicitFps = platformOptions != null &&
+            (platformOptions.FrameRateMode != MacFrameRateLimitMode.AutoVSync || normalizedOptionsFps > 0);
+
+        _hasExplicitPerformanceOverride = explicitPerf;
+        _hasExplicitFrameRateOverride = explicitFps;
+        _performanceMode = explicitPerf ? effectiveOptions.PerformanceMode : MacConfig.PerformanceMode;
+        _frameRateMode = explicitFps ? optionsFpsMode : MacConfig.FrameRateMode;
+        _configuredTargetFps = explicitFps
+            ? normalizedOptionsFps
+            : MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
 
         bool waylandAvailable = effectiveOptions.PreferWayland && WaylandNative.IsWaylandSessionAvailable();
         bool x11DisplayAvailable = _display != IntPtr.Zero ||
@@ -118,6 +150,9 @@ public sealed class LinuxPlatformHost : IPlatformHost
             WaylandWindow? waylandWindow = TryCreateWaylandWindow(windowOptions, effectiveOptions);
             if (waylandWindow != null)
             {
+                waylandWindow.ApplyPerformanceMode(_performanceMode);
+                waylandWindow.ApplyFrameRatePolicy(_frameRateMode, _configuredTargetFps);
+
                 lock (_windowsLock)
                 {
                     _waylandWindows.Add(waylandWindow);
@@ -131,6 +166,10 @@ public sealed class LinuxPlatformHost : IPlatformHost
         EnsureDisplayOpen();
 
         var window = new X11Window(_display, windowOptions, effectiveOptions);
+        _detectedDisplayHz = window.DetectedDisplayHz;
+        window.ApplyPerformanceMode(_performanceMode);
+        window.ApplyFrameRatePolicy(_frameRateMode, _configuredTargetFps);
+
         IntPtr windowHandle = window.NativeHandle;
         lock (_windowsLock)
         {
@@ -163,6 +202,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
     public void RequestExit()
     {
         _exitRequested = true;
+        SignalWakeEvent();
         TryWakeX11EventLoop();
     }
 
@@ -172,6 +212,7 @@ public sealed class LinuxPlatformHost : IPlatformHost
             return;
 
         _uiQueue.Enqueue(action);
+        SignalWakeEvent();
         TryWakeX11EventLoop();
     }
 
@@ -257,18 +298,37 @@ public sealed class LinuxPlatformHost : IPlatformHost
             try { WaylandNative.wl_display_disconnect(_waylandDisplay); } catch { }
             _waylandDisplay = IntPtr.Zero;
         }
+
+        try { _wakeEvent.Set(); } catch { }
+        try { _wakeEvent.Dispose(); } catch { }
     }
 
     private void RunX11Loop(X11Window x11Main)
     {
         _exitRequested = false;
+        _detectedDisplayHz = x11Main.DetectedDisplayHz;
         x11Main.Closed += OnMainWindowClosed;
-        x11Main.Show();
+        MacConfig.PerformanceModeChanged += OnMacConfigPerformanceModeChanged;
+        MacConfig.FrameRatePolicyChanged += OnMacConfigFrameRatePolicyChanged;
 
-        double frameIntervalMs = 1000.0 / Math.Max(15, _targetFps);
-        const int idleWaitMs = 16;
+        if (!_hasExplicitPerformanceOverride)
+            _performanceMode = MacConfig.PerformanceMode;
+        if (!_hasExplicitFrameRateOverride)
+        {
+            _frameRateMode = MacConfig.FrameRateMode;
+            _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
+        }
+
+        const int idleWaitMs = 250;
         var stopwatch = Stopwatch.StartNew();
+        var renderSnapshot = new List<X11Window>(4);
         double nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+        double idleSinceMs = double.NaN;
+        bool idlePurged = false;
+
+        x11Main.Show();
+        ApplyActivePolicyToX11Windows(renderSnapshot);
+        _policySyncPending = false;
 
         try
         {
@@ -298,21 +358,60 @@ public sealed class LinuxPlatformHost : IPlatformHost
                     break;
 
                 DrainUiQueue();
+
+                if (_policySyncPending)
+                {
+                    _policySyncPending = false;
+                    ApplyActivePolicyToX11Windows(renderSnapshot);
+                    nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+                }
+
                 PruneClosedX11Windows(x11Main);
 
                 if (_exitRequested || x11Main.IsClosed)
                     break;
 
-                if (HasAnyPendingX11Render())
+                MacPerformanceMode perfMode = _performanceMode;
+                MacFrameRateLimitMode fpsMode = _frameRateMode;
+                int configuredFps = _configuredTargetFps;
+                double frameIntervalMs = MacPerformancePolicy.GetEffectiveFrameIntervalMs(
+                    perfMode,
+                    fpsMode,
+                    configuredFps,
+                    _detectedDisplayHz);
+
+                double nowMs = stopwatch.Elapsed.TotalMilliseconds;
+                EvaluateX11WakeState(
+                    renderSnapshot,
+                    nowMs,
+                    out bool hasImmediate,
+                    out bool hasDueTimed,
+                    out double? minWakeDelaySeconds);
+
+                if (hasImmediate)
                 {
-                    double nowMs = stopwatch.Elapsed.TotalMilliseconds;
+                    idleSinceMs = double.NaN;
+                    idlePurged = false;
+
+                    if (frameIntervalMs <= 0.0)
+                    {
+                        RenderDueX11Windows(renderSnapshot, nowMs, renderImmediate: true, renderDueTimed: hasDueTimed);
+                        PruneClosedX11Windows(x11Main);
+                        nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+                        continue;
+                    }
+
                     if (nowMs >= nextFrameAtMs)
                     {
-                        RenderActiveX11Windows();
+                        RenderDueX11Windows(renderSnapshot, nowMs, renderImmediate: true, renderDueTimed: hasDueTimed);
                         PruneClosedX11Windows(x11Main);
+
+                        double afterRenderMs = stopwatch.Elapsed.TotalMilliseconds;
                         nextFrameAtMs += frameIntervalMs;
                         if (nextFrameAtMs <= nowMs)
                             nextFrameAtMs = nowMs + frameIntervalMs;
+                        if (nextFrameAtMs < afterRenderMs)
+                            nextFrameAtMs = afterRenderMs;
                     }
 
                     if (_exitRequested || x11Main.IsClosed)
@@ -320,30 +419,90 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
                     if (X11Native.XPending(_display) == 0 && _uiQueue.IsEmpty)
                     {
-                        if (HasAnyPendingX11Render())
+                        double postRenderNowMs = stopwatch.Elapsed.TotalMilliseconds;
+                        EvaluateX11WakeState(
+                            renderSnapshot,
+                            postRenderNowMs,
+                            out bool stillImmediate,
+                            out bool stillDueTimed,
+                            out double? postWakeDelaySeconds);
+
+                        if (stillImmediate)
                         {
-                            double remainingMs = nextFrameAtMs - stopwatch.Elapsed.TotalMilliseconds;
+                            double remainingMs = nextFrameAtMs - postRenderNowMs;
                             if (remainingMs > 1.5)
-                                WaitForX11EventsOrSleep(Math.Min(8, (int)remainingMs));
+                            {
+                                int waitMs = MathHelper.Clamp((int)Math.Floor(remainingMs - 0.5), 1, 16);
+                                WaitForX11EventsOrSleep(waitMs);
+                            }
+                            else if (remainingMs > 0.15)
+                            {
+                                Thread.Yield();
+                            }
                         }
-                        else
+                        else if (!stillDueTimed)
                         {
-                            WaitForX11EventsOrSleep(idleWaitMs);
-                            nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+                            nextFrameAtMs = postRenderNowMs;
+                            if (postWakeDelaySeconds.HasValue)
+                            {
+                                int waitMs = MathHelper.Clamp((int)Math.Ceiling(postWakeDelaySeconds.Value * 1000.0), 1, 1000);
+                                WaitForX11EventsOrSleep(waitMs);
+                            }
+                            else
+                            {
+                                idleSinceMs = postRenderNowMs;
+                                WaitForX11EventsOrSleep(idleWaitMs);
+                            }
                         }
+                    }
+                }
+                else if (hasDueTimed)
+                {
+                    idleSinceMs = double.NaN;
+                    idlePurged = false;
+
+                    RenderDueX11Windows(renderSnapshot, nowMs, renderImmediate: false, renderDueTimed: true);
+                    PruneClosedX11Windows(x11Main);
+                    nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+                }
+                else if (minWakeDelaySeconds.HasValue)
+                {
+                    idleSinceMs = double.NaN;
+                    idlePurged = false;
+                    nextFrameAtMs = nowMs;
+
+                    if (X11Native.XPending(_display) == 0 && _uiQueue.IsEmpty)
+                    {
+                        int waitMs = MathHelper.Clamp((int)Math.Ceiling(minWakeDelaySeconds.Value * 1000.0), 1, 1000);
+                        WaitForX11EventsOrSleep(waitMs);
                     }
                 }
                 else
                 {
+                    if (double.IsNaN(idleSinceMs))
+                        idleSinceMs = nowMs;
+
+                    if (!idlePurged)
+                    {
+                        double idlePurgeDelayMs = MacPerformancePolicy.GetIdlePurgeDelaySeconds(perfMode) * 1000.0;
+                        if ((nowMs - idleSinceMs) >= idlePurgeDelayMs)
+                        {
+                            PurgeIdleX11Windows(renderSnapshot);
+                            idlePurged = true;
+                        }
+                    }
+
+                    nextFrameAtMs = nowMs;
+
                     if (X11Native.XPending(_display) == 0 && _uiQueue.IsEmpty)
                         WaitForX11EventsOrSleep(idleWaitMs);
-
-                    nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
                 }
             }
         }
         finally
         {
+            MacConfig.PerformanceModeChanged -= OnMacConfigPerformanceModeChanged;
+            MacConfig.FrameRatePolicyChanged -= OnMacConfigFrameRatePolicyChanged;
             x11Main.Closed -= OnMainWindowClosed;
             DrainUiQueue();
             PruneClosedX11Windows(x11Main);
@@ -354,13 +513,28 @@ public sealed class LinuxPlatformHost : IPlatformHost
     {
         _exitRequested = false;
         waylandMain.Closed += OnMainWindowClosed;
-        waylandMain.Show();
+        MacConfig.PerformanceModeChanged += OnMacConfigPerformanceModeChanged;
+        MacConfig.FrameRatePolicyChanged += OnMacConfigFrameRatePolicyChanged;
 
-        double frameIntervalMs = 1000.0 / Math.Max(15, _targetFps);
-        const int idleWaitMs = 16;
+        if (!_hasExplicitPerformanceOverride)
+            _performanceMode = MacConfig.PerformanceMode;
+        if (!_hasExplicitFrameRateOverride)
+        {
+            _frameRateMode = MacConfig.FrameRateMode;
+            _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(MacConfig.TargetFps);
+        }
+
+        const int idleWaitMs = 250;
         var stopwatch = Stopwatch.StartNew();
+        var renderSnapshot = new List<WaylandWindow>(4);
         double nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+        double idleSinceMs = double.NaN;
+        bool idlePurged = false;
         IntPtr activeDisplay = _waylandDisplay != IntPtr.Zero ? _waylandDisplay : waylandMain.WaylandDisplayHandle;
+
+        waylandMain.Show();
+        ApplyActivePolicyToWaylandWindows(waylandMain, renderSnapshot);
+        _policySyncPending = false;
 
         try
         {
@@ -372,21 +546,61 @@ public sealed class LinuxPlatformHost : IPlatformHost
                     break;
 
                 DrainUiQueue();
+
+                if (_policySyncPending)
+                {
+                    _policySyncPending = false;
+                    ApplyActivePolicyToWaylandWindows(waylandMain, renderSnapshot);
+                    nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+                }
+
                 PruneClosedWaylandWindows(waylandMain);
 
                 if (_exitRequested || waylandMain.IsClosed)
                     break;
 
-                if (HasAnyPendingWaylandRender(waylandMain))
+                MacPerformanceMode perfMode = _performanceMode;
+                MacFrameRateLimitMode fpsMode = _frameRateMode;
+                int configuredFps = _configuredTargetFps;
+                double frameIntervalMs = MacPerformancePolicy.GetEffectiveFrameIntervalMs(
+                    perfMode,
+                    fpsMode,
+                    configuredFps,
+                    _detectedDisplayHz);
+
+                double nowMs = stopwatch.Elapsed.TotalMilliseconds;
+                EvaluateWaylandWakeState(
+                    waylandMain,
+                    renderSnapshot,
+                    nowMs,
+                    out bool hasImmediate,
+                    out bool hasDueTimed,
+                    out double? minWakeDelaySeconds);
+
+                if (hasImmediate)
                 {
-                    double nowMs = stopwatch.Elapsed.TotalMilliseconds;
+                    idleSinceMs = double.NaN;
+                    idlePurged = false;
+
+                    if (frameIntervalMs <= 0.0)
+                    {
+                        RenderDueWaylandWindows(waylandMain, renderSnapshot, nowMs, renderImmediate: true, renderDueTimed: hasDueTimed);
+                        PruneClosedWaylandWindows(waylandMain);
+                        nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+                        continue;
+                    }
+
                     if (nowMs >= nextFrameAtMs)
                     {
-                        RenderActiveWaylandWindows(waylandMain);
+                        RenderDueWaylandWindows(waylandMain, renderSnapshot, nowMs, renderImmediate: true, renderDueTimed: hasDueTimed);
                         PruneClosedWaylandWindows(waylandMain);
+
+                        double afterRenderMs = stopwatch.Elapsed.TotalMilliseconds;
                         nextFrameAtMs += frameIntervalMs;
                         if (nextFrameAtMs <= nowMs)
                             nextFrameAtMs = nowMs + frameIntervalMs;
+                        if (nextFrameAtMs < afterRenderMs)
+                            nextFrameAtMs = afterRenderMs;
                     }
 
                     if (_exitRequested || waylandMain.IsClosed)
@@ -394,30 +608,91 @@ public sealed class LinuxPlatformHost : IPlatformHost
 
                     if (_uiQueue.IsEmpty)
                     {
-                        if (HasAnyPendingWaylandRender(waylandMain))
+                        double postRenderNowMs = stopwatch.Elapsed.TotalMilliseconds;
+                        EvaluateWaylandWakeState(
+                            waylandMain,
+                            renderSnapshot,
+                            postRenderNowMs,
+                            out bool stillImmediate,
+                            out bool stillDueTimed,
+                            out double? postWakeDelaySeconds);
+
+                        if (stillImmediate)
                         {
-                            double remainingMs = nextFrameAtMs - stopwatch.Elapsed.TotalMilliseconds;
+                            double remainingMs = nextFrameAtMs - postRenderNowMs;
                             if (remainingMs > 1.5)
-                                WaitForWaylandEventsOrSleep(activeDisplay, Math.Min(8, (int)remainingMs));
+                            {
+                                int waitMs = MathHelper.Clamp((int)Math.Floor(remainingMs - 0.5), 1, 16);
+                                WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                            }
+                            else if (remainingMs > 0.15)
+                            {
+                                Thread.Yield();
+                            }
                         }
-                        else
+                        else if (!stillDueTimed)
                         {
-                            WaitForWaylandEventsOrSleep(activeDisplay, idleWaitMs);
-                            nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+                            nextFrameAtMs = postRenderNowMs;
+                            if (postWakeDelaySeconds.HasValue)
+                            {
+                                int waitMs = MathHelper.Clamp((int)Math.Ceiling(postWakeDelaySeconds.Value * 1000.0), 1, 1000);
+                                WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
+                            }
+                            else
+                            {
+                                idleSinceMs = postRenderNowMs;
+                                WaitForWaylandEventsOrSleep(activeDisplay, idleWaitMs);
+                            }
                         }
+                    }
+                }
+                else if (hasDueTimed)
+                {
+                    idleSinceMs = double.NaN;
+                    idlePurged = false;
+
+                    RenderDueWaylandWindows(waylandMain, renderSnapshot, nowMs, renderImmediate: false, renderDueTimed: true);
+                    PruneClosedWaylandWindows(waylandMain);
+                    nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
+                }
+                else if (minWakeDelaySeconds.HasValue)
+                {
+                    idleSinceMs = double.NaN;
+                    idlePurged = false;
+                    nextFrameAtMs = nowMs;
+
+                    if (_uiQueue.IsEmpty)
+                    {
+                        int waitMs = MathHelper.Clamp((int)Math.Ceiling(minWakeDelaySeconds.Value * 1000.0), 1, 1000);
+                        WaitForWaylandEventsOrSleep(activeDisplay, waitMs);
                     }
                 }
                 else
                 {
+                    if (double.IsNaN(idleSinceMs))
+                        idleSinceMs = nowMs;
+
+                    if (!idlePurged)
+                    {
+                        double idlePurgeDelayMs = MacPerformancePolicy.GetIdlePurgeDelaySeconds(perfMode) * 1000.0;
+                        if ((nowMs - idleSinceMs) >= idlePurgeDelayMs)
+                        {
+                            PurgeIdleWaylandWindows(waylandMain, renderSnapshot);
+                            idlePurged = true;
+                        }
+                    }
+
+                    nextFrameAtMs = nowMs;
+
                     if (_uiQueue.IsEmpty)
                         WaitForWaylandEventsOrSleep(activeDisplay, idleWaitMs);
-
-                    nextFrameAtMs = stopwatch.Elapsed.TotalMilliseconds;
                 }
             }
         }
         finally
         {
+            MacConfig.PerformanceModeChanged -= OnMacConfigPerformanceModeChanged;
+            MacConfig.FrameRatePolicyChanged -= OnMacConfigFrameRatePolicyChanged;
             waylandMain.Closed -= OnMainWindowClosed;
             DrainUiQueue();
             PruneClosedWaylandWindows(waylandMain);
@@ -667,32 +942,54 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
     }
 
-    private X11Window[] GetX11WindowSnapshot()
+    private void OnMacConfigPerformanceModeChanged(MacPerformanceMode mode)
     {
+        _hasExplicitPerformanceOverride = false;
+        _performanceMode = mode;
+        _policySyncPending = true;
+        SignalWakeEvent();
+        TryWakeX11EventLoop();
+    }
+
+    private void OnMacConfigFrameRatePolicyChanged(MacFrameRateLimitMode mode, int targetFps)
+    {
+        _hasExplicitFrameRateOverride = false;
+        _frameRateMode = mode;
+        _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
+        _policySyncPending = true;
+        SignalWakeEvent();
+        TryWakeX11EventLoop();
+    }
+
+    private void FillX11WindowSnapshot(List<X11Window> buffer)
+    {
+        buffer.Clear();
         lock (_windowsLock)
         {
-            if (_windows.Count == 0)
-                return Array.Empty<X11Window>();
-
-            var snapshot = new X11Window[_windows.Count];
-            _windows.Values.CopyTo(snapshot, 0);
-            return snapshot;
+            foreach (X11Window w in _windows.Values)
+                buffer.Add(w);
         }
     }
 
-    private WaylandWindow[] GetWaylandWindowSnapshot()
+    private void FillWaylandWindowSnapshot(WaylandWindow primary, List<WaylandWindow> buffer)
     {
+        buffer.Clear();
+        buffer.Add(primary);
         lock (_windowsLock)
         {
-            return _waylandWindows.Count == 0
-                ? Array.Empty<WaylandWindow>()
-                : _waylandWindows.ToArray();
+            for (int i = 0; i < _waylandWindows.Count; i++)
+            {
+                WaylandWindow w = _waylandWindows[i];
+                if (!ReferenceEquals(w, primary))
+                    buffer.Add(w);
+            }
         }
     }
 
     private void OnMainWindowClosed()
     {
         _exitRequested = true;
+        SignalWakeEvent();
     }
 
     private void DrainUiQueue()
@@ -718,27 +1015,104 @@ public sealed class LinuxPlatformHost : IPlatformHost
             MacFileDialog.RegisterProvider(new LinuxFileDialogProvider());
     }
 
-    private bool HasAnyPendingX11Render()
+    private void ApplyActivePolicyToX11Windows(List<X11Window> snapshot)
     {
-        X11Window[] snapshot = GetX11WindowSnapshot();
-        for (int i = 0; i < snapshot.Length; i++)
+        MacPerformanceMode perfMode = _performanceMode;
+        MacFrameRateLimitMode fpsMode = _frameRateMode;
+        int targetFps = _configuredTargetFps;
+
+        FillX11WindowSnapshot(snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
         {
             X11Window window = snapshot[i];
-            if (!window.IsClosed && window.CanRender && (!window.RenderOnDemand || window.ShouldRenderFrame))
-                return true;
+            if (!window.IsClosed)
+            {
+                window.ApplyPerformanceMode(perfMode);
+                window.ApplyFrameRatePolicy(fpsMode, targetFps);
+            }
         }
-
-        return false;
     }
 
-    private void RenderActiveX11Windows()
+    private void EvaluateX11WakeState(
+        List<X11Window> snapshot,
+        double nowMs,
+        out bool hasImmediate,
+        out bool hasDueTimed,
+        out double? minScheduledDelaySeconds)
     {
-        X11Window[] snapshot = GetX11WindowSnapshot();
-        for (int i = 0; i < snapshot.Length; i++)
+        hasImmediate = false;
+        hasDueTimed = false;
+        minScheduledDelaySeconds = null;
+
+        FillX11WindowSnapshot(snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
         {
             X11Window window = snapshot[i];
-            if (!window.IsClosed && window.CanRender && (!window.RenderOnDemand || window.ShouldRenderFrame))
+            double? delay = window.GetNextWakeDelaySeconds();
+            if (!delay.HasValue)
+            {
+                window.ClearScheduledWakeDeadline();
+                continue;
+            }
+
+            double d = delay.Value;
+            if (d <= 0.0005)
+            {
+                window.ClearScheduledWakeDeadline();
+                hasImmediate = true;
+                minScheduledDelaySeconds = 0.0;
+                continue;
+            }
+
+            double remainingSeconds = window.UpdateScheduledWakeDeadline(nowMs, d);
+            if (remainingSeconds <= 0.0)
+            {
+                hasDueTimed = true;
+                if (!minScheduledDelaySeconds.HasValue || 0.0 < minScheduledDelaySeconds.Value)
+                    minScheduledDelaySeconds = 0.0;
+            }
+            else if (!hasImmediate && !hasDueTimed)
+            {
+                if (!minScheduledDelaySeconds.HasValue || remainingSeconds < minScheduledDelaySeconds.Value)
+                    minScheduledDelaySeconds = remainingSeconds;
+            }
+        }
+    }
+
+    private void RenderDueX11Windows(List<X11Window> snapshot, double nowMs, bool renderImmediate, bool renderDueTimed)
+    {
+        FillX11WindowSnapshot(snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            X11Window window = snapshot[i];
+            if (window.IsClosed || !window.CanRender || window.WindowState == MacWindowState.Minimized)
+                continue;
+
+            bool shouldRender = false;
+            if (renderDueTimed && window.IsScheduledWakeDue(nowMs))
+            {
+                shouldRender = true;
+            }
+            else if (renderImmediate)
+            {
+                double? delay = window.GetNextWakeDelaySeconds();
+                if (delay.HasValue && delay.Value <= 0.0005)
+                    shouldRender = true;
+            }
+
+            if (shouldRender)
                 window.RenderNow();
+        }
+    }
+
+    private void PurgeIdleX11Windows(List<X11Window> snapshot)
+    {
+        FillX11WindowSnapshot(snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            X11Window window = snapshot[i];
+            if (!window.IsClosed)
+                window.PurgeIdleResources();
         }
     }
 
@@ -758,33 +1132,145 @@ public sealed class LinuxPlatformHost : IPlatformHost
         }
     }
 
-    private bool HasAnyPendingWaylandRender(WaylandWindow primary)
+    private void ApplyActivePolicyToWaylandWindows(WaylandWindow primary, List<WaylandWindow> snapshot)
     {
-        if (!primary.IsClosed && primary.CanRender && (!primary.RenderOnDemand || primary.ShouldRenderFrame))
-            return true;
+        MacPerformanceMode perfMode = _performanceMode;
+        MacFrameRateLimitMode fpsMode = _frameRateMode;
+        int targetFps = _configuredTargetFps;
 
-        WaylandWindow[] snapshot = GetWaylandWindowSnapshot();
-        for (int i = 0; i < snapshot.Length; i++)
+        FillWaylandWindowSnapshot(primary, snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
         {
             WaylandWindow w = snapshot[i];
-            if (!ReferenceEquals(w, primary) && !w.IsClosed && w.CanRender && (!w.RenderOnDemand || w.ShouldRenderFrame))
-                return true;
+            if (!w.IsClosed)
+            {
+                w.ApplyPerformanceMode(perfMode);
+                w.ApplyFrameRatePolicy(fpsMode, targetFps);
+            }
         }
-
-        return false;
     }
 
-    private void RenderActiveWaylandWindows(WaylandWindow primary)
+    private void EvaluateWaylandWakeState(
+        WaylandWindow primary,
+        List<WaylandWindow> snapshot,
+        double nowMs,
+        out bool hasImmediate,
+        out bool hasDueTimed,
+        out double? minScheduledDelaySeconds)
     {
-        if (!primary.IsClosed && primary.CanRender && (!primary.RenderOnDemand || primary.ShouldRenderFrame))
-            primary.RenderNow();
+        hasImmediate = false;
+        hasDueTimed = false;
+        minScheduledDelaySeconds = null;
 
-        WaylandWindow[] snapshot = GetWaylandWindowSnapshot();
-        for (int i = 0; i < snapshot.Length; i++)
+        FillWaylandWindowSnapshot(primary, snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
         {
             WaylandWindow w = snapshot[i];
-            if (!ReferenceEquals(w, primary) && !w.IsClosed && w.CanRender && (!w.RenderOnDemand || w.ShouldRenderFrame))
+            double? delay = w.GetNextWakeDelaySeconds();
+            if (!delay.HasValue)
+            {
+                w.ClearScheduledWakeDeadline();
+                continue;
+            }
+
+            double d = delay.Value;
+            if (d <= 0.0005)
+            {
+                w.ClearScheduledWakeDeadline();
+                hasImmediate = true;
+                minScheduledDelaySeconds = 0.0;
+                continue;
+            }
+
+            double remainingSeconds = w.UpdateScheduledWakeDeadline(nowMs, d);
+            if (remainingSeconds <= 0.0)
+            {
+                hasDueTimed = true;
+                if (!minScheduledDelaySeconds.HasValue || 0.0 < minScheduledDelaySeconds.Value)
+                    minScheduledDelaySeconds = 0.0;
+            }
+            else if (!hasImmediate && !hasDueTimed)
+            {
+                if (!minScheduledDelaySeconds.HasValue || remainingSeconds < minScheduledDelaySeconds.Value)
+                    minScheduledDelaySeconds = remainingSeconds;
+            }
+        }
+    }
+
+    private void RenderDueWaylandWindows(
+        WaylandWindow primary,
+        List<WaylandWindow> snapshot,
+        double nowMs,
+        bool renderImmediate,
+        bool renderDueTimed)
+    {
+        FillWaylandWindowSnapshot(primary, snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            WaylandWindow w = snapshot[i];
+            if (w.IsClosed || !w.CanRender || w.WindowState == MacWindowState.Minimized)
+                continue;
+
+            bool shouldRender = false;
+            if (renderDueTimed && w.IsScheduledWakeDue(nowMs))
+            {
+                shouldRender = true;
+            }
+            else if (renderImmediate)
+            {
+                double? delay = w.GetNextWakeDelaySeconds();
+                if (delay.HasValue && delay.Value <= 0.0005)
+                    shouldRender = true;
+            }
+
+            if (shouldRender)
                 w.RenderNow();
+        }
+    }
+
+    private void PurgeIdleWaylandWindows(WaylandWindow primary, List<WaylandWindow> snapshot)
+    {
+        FillWaylandWindowSnapshot(primary, snapshot);
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            WaylandWindow w = snapshot[i];
+            if (!w.IsClosed)
+                w.PurgeIdleResources();
+        }
+    }
+
+    private void SignalWakeEvent()
+    {
+        if (_disposed)
+            return;
+
+        try
+        {
+            _wakeEvent.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void WaitOnWakeEvent(int timeoutMs)
+    {
+        if (timeoutMs <= 0)
+            return;
+
+        if (_disposed)
+        {
+            Thread.Sleep(timeoutMs);
+            return;
+        }
+
+        try
+        {
+            _wakeEvent.WaitOne(timeoutMs);
+        }
+        catch (ObjectDisposedException)
+        {
+            Thread.Sleep(timeoutMs);
         }
     }
 
@@ -794,15 +1280,15 @@ public sealed class LinuxPlatformHost : IPlatformHost
             return;
 
         if (!X11Native.TryWaitForDisplayEvent(_display, timeoutMs))
-            Thread.Sleep(timeoutMs);
+            WaitOnWakeEvent(timeoutMs);
     }
 
-    private static void WaitForWaylandEventsOrSleep(IntPtr waylandDisplay, int timeoutMs)
+    private void WaitForWaylandEventsOrSleep(IntPtr waylandDisplay, int timeoutMs)
     {
         if (timeoutMs <= 0)
             return;
 
         if (waylandDisplay == IntPtr.Zero || !WaylandNative.TryWaitForDisplayEvent(waylandDisplay, timeoutMs))
-            Thread.Sleep(timeoutMs);
+            WaitOnWakeEvent(timeoutMs);
     }
 }

@@ -1,6 +1,7 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -29,6 +30,7 @@ public class MacSkeleton : MacElement
     private int _lineCount = 3;
     private float _cornerRadius = 8f;
     private double _shimmerPhase;
+    private double _frameAccumulator;
     private bool _isAnimated = true;
 
     public MacSkeleton(MacSkeletonShape shape = MacSkeletonShape.RoundedRect, int lineCount = 3)
@@ -98,11 +100,21 @@ public class MacSkeleton : MacElement
         {
             if (_isAnimated == value) return;
             _isAnimated = value;
+            _frameAccumulator = 0.0;
             InvalidateVisual();
         }
     }
 
     public override bool HasActiveAnimation => (_isAnimated && IsVisible) || base.HasActiveAnimation;
+
+    public override double? GetNextAnimationWakeDelaySeconds()
+    {
+        if (!_isAnimated || !IsVisible)
+            return null;
+
+        double interval = MacPerformancePolicy.GetLowFrequencyAnimationIntervalSeconds(MacConfig.PerformanceMode);
+        return ComputePeriodicWakeDelay(_frameAccumulator, interval, minDelaySeconds: 0.008);
+    }
 
     public override void OnAnimationTick(double deltaTime)
     {
@@ -110,7 +122,14 @@ public class MacSkeleton : MacElement
             return;
 
         _shimmerPhase = (_shimmerPhase + deltaTime * 0.72) % 1.0;
-        InvalidateVisual();
+
+        double interval = MacPerformancePolicy.GetLowFrequencyAnimationIntervalSeconds(MacConfig.PerformanceMode);
+        _frameAccumulator += deltaTime;
+        if (_frameAccumulator >= interval)
+        {
+            _frameAccumulator %= interval;
+            InvalidateVisual();
+        }
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)

@@ -1,6 +1,7 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -17,6 +18,7 @@ public class MacProgressBar : MacElement
     private double _value = 40d;
     private bool _isIndeterminate;
     private double _indeterminatePhase;
+    private double _frameAccumulator;
 
     public MacProgressBar(double value = 0d, double maximum = 100d)
     {
@@ -68,6 +70,7 @@ public class MacProgressBar : MacElement
         {
             if (_isIndeterminate == value) return;
             _isIndeterminate = value;
+            _frameAccumulator = 0.0;
             InvalidateVisual();
         }
     }
@@ -79,13 +82,29 @@ public class MacProgressBar : MacElement
 
     public override bool HasActiveAnimation => (_isIndeterminate && IsVisible) || base.HasActiveAnimation;
 
-    public override void OnAnimationTick(double deltaTime)
+    public override double? GetNextAnimationWakeDelaySeconds()
     {
         if (!_isIndeterminate || !IsVisible)
+            return null;
+
+        double interval = MacPerformancePolicy.GetLowFrequencyAnimationIntervalSeconds(MacConfig.PerformanceMode);
+        return ComputePeriodicWakeDelay(_frameAccumulator, interval, minDelaySeconds: 0.008);
+    }
+
+    public override void OnAnimationTick(double deltaTime)
+    {
+        if (!_isIndeterminate || !IsVisible || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
         _indeterminatePhase = (_indeterminatePhase + deltaTime * 0.85) % 1.0;
-        InvalidateVisual();
+
+        double interval = MacPerformancePolicy.GetLowFrequencyAnimationIntervalSeconds(MacConfig.PerformanceMode);
+        _frameAccumulator += deltaTime;
+        if (_frameAccumulator >= interval)
+        {
+            _frameAccumulator %= interval;
+            InvalidateVisual();
+        }
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)

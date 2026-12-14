@@ -13,11 +13,12 @@ namespace MacUI.Sharp.Win32;
 /// hardware diagnostics in <see cref="BackendSelectionResult"/> and falling back cleanly to ANGLE / WGL / Software
 /// whenever Skia Vulkan swapchain creation is unsupported on the host runtime or GPU.
 /// </summary>
-public sealed class Win32VulkanPresenter : ISurfacePresenter
+public sealed class Win32VulkanPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
     private readonly SkiaSurfaceHost _surfaceHost;
     private int _width;
     private int _height;
+    private bool _vsyncEnabled = true;
     private SkiaMacCanvas? _activeCanvas;
     private bool _disposed;
 
@@ -38,6 +39,14 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter
     public RenderBackendType BackendType => RenderBackendType.Vulkan;
 
     public string RendererDescription { get; }
+
+    public bool SupportsPreservedBackBuffer => !_disposed && _surfaceHost.SupportsPreservedBackBuffer;
+
+    public bool IsRetainedGpuLayerActive => !_disposed && _surfaceHost.IsRetainedGpuLayerActive;
+
+    public long GpuResourceCacheBytes => _disposed ? 0L : _surfaceHost.GpuResourceCacheBytes;
+
+    internal bool IsVSyncEnabled => _vsyncEnabled;
 
     /// <summary>
     /// Gets the detailed Vulkan hardware probe diagnostics captured during presenter negotiation.
@@ -118,8 +127,11 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter
         if (safeW != _width || safeH != _height)
             Resize(safeW, safeH);
 
-        _activeCanvas?.Dispose();
-        _activeCanvas = _surfaceHost.CreateCanvas();
+        _activeCanvas = _surfaceHost.BorrowCanvas();
+        SKCanvas nativeCanvas = _activeCanvas.NativeCanvas;
+        if (nativeCanvas.SaveCount > 1)
+            nativeCanvas.RestoreToCount(1);
+        nativeCanvas.ResetMatrix();
         _activeCanvas.Save();
         if (dpiScale > 0f && Math.Abs(dpiScale - 1f) > 0.001f)
             _activeCanvas.Scale(dpiScale, dpiScale);
@@ -135,11 +147,28 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter
         if (_activeCanvas != null)
         {
             _activeCanvas.Restore();
-            _activeCanvas.Dispose();
             _activeCanvas = null;
         }
 
         _surfaceHost.Flush();
+    }
+
+    public void ApplyPerformanceMode(MacPerformanceMode mode)
+    {
+        if (!_disposed)
+            _surfaceHost.ApplyPerformanceMode(mode);
+    }
+
+    public void SetVSyncEnabled(bool enabled)
+    {
+        if (!_disposed)
+            _vsyncEnabled = enabled;
+    }
+
+    public void PurgeIdleResources()
+    {
+        if (!_disposed)
+            _surfaceHost.PurgeIdleResources();
     }
 
     public void Resize(int pixelWidth, int pixelHeight)
@@ -163,7 +192,6 @@ public sealed class Win32VulkanPresenter : ISurfacePresenter
             return;
 
         _disposed = true;
-        _activeCanvas?.Dispose();
         _activeCanvas = null;
         _surfaceHost.Dispose();
     }

@@ -114,6 +114,7 @@ public class MacStatusBar : MacElement
     private bool _isBusy;
     private string? _activityText;
     private double _spinnerElapsed;
+    private int _lastSpinnerStep = -1;
 
     // Computed interactive rectangles
     private MacRect _activityRect = MacRect.Empty;
@@ -613,13 +614,29 @@ public class MacStatusBar : MacElement
 
     public override bool HasActiveAnimation => (_isBusy && IsVisible) || base.HasActiveAnimation;
 
+    public override double? GetNextAnimationWakeDelaySeconds() =>
+        (_isBusy && IsVisible)
+            ? ComputePeriodicWakeDelay(_spinnerElapsed, 1.0 / 12.0, minDelaySeconds: 0.01)
+            : (double?)null;
+
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!_isBusy || !IsVisible)
+        if (!_isBusy || !IsVisible || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
         _spinnerElapsed += deltaTime;
-        InvalidateVisual();
+        int currentStep = (int)Math.Floor(_spinnerElapsed * 12.0) % 12;
+        if (currentStep < 0)
+            currentStep += 12;
+
+        if (currentStep != _lastSpinnerStep)
+        {
+            _lastSpinnerStep = currentStep;
+            if (!_activityRect.IsEmpty)
+                InvalidateVisual(_activityRect.Inflate(4f, 4f));
+            else
+                InvalidateVisual();
+        }
     }
 
     public override void OnPointerMoved(MacPointerEventArgs e)
@@ -920,6 +937,9 @@ public class MacStatusBar : MacElement
         float innerR = size * 0.22f;
         MacColor baseColor = theme.IsDark ? MacColor.White : MacColor.FromHex("#3A3A3C");
         int headStep = (int)Math.Floor(_spinnerElapsed * 12.0) % spokeCount;
+        if (headStep < 0)
+            headStep += spokeCount;
+        _lastSpinnerStep = headStep;
 
         for (int i = 0; i < spokeCount; i++)
         {

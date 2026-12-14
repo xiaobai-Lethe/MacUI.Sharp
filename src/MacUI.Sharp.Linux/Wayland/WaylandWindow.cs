@@ -1,5 +1,6 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
@@ -13,7 +14,7 @@ namespace MacUI.Sharp.Linux;
 /// (<see cref="RenderBackendType.WaylandShm"/> / <see cref="RenderBackendType.WaylandEgl"/>),
 /// cancellable closing, file-drop URI decoding, system dark-mode notifications, and AT-SPI2 accessibility bridging.
 /// </summary>
-public sealed class WaylandWindow : IPlatformWindow
+public sealed class WaylandWindow : IPlatformWindow, IPerformanceWindowCapability
 {
     private readonly MacWindowOptions _windowOptions;
     private readonly MacPlatformOptions _platformOptions;
@@ -45,6 +46,10 @@ public sealed class WaylandWindow : IPlatformWindow
     private double _taskbarProgressValue;
     private MacImageSource? _windowIcon;
     private long _renderedFrameCount;
+    private MacPerformanceMode _performanceMode = MacPerformanceMode.Balanced;
+    private MacFrameRateLimitMode _frameRateMode = MacFrameRateLimitMode.AutoVSync;
+    private int _configuredTargetFps;
+    private double _scheduledWakeDeadlineMs = double.NaN;
 
     /// <summary>
     /// Initializes a new <see cref="WaylandWindow"/>. When running inside a live Linux Wayland session,
@@ -77,8 +82,12 @@ public sealed class WaylandWindow : IPlatformWindow
         _dpiScale = _platformOptions.EnablePerMonitorDpi ? WaylandNative.QueryWaylandDpiScale() : 1f;
         _pixelWidth = Math.Max(1, (int)Math.Round(_windowOptions.Width * _dpiScale));
         _pixelHeight = Math.Max(1, (int)Math.Round(_windowOptions.Height * _dpiScale));
+        _performanceMode = _platformOptions.PerformanceMode;
+        _frameRateMode = _platformOptions.FrameRateMode;
+        _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(_platformOptions.TargetFps);
 
         _surfaceHost = SkiaSurfaceHost.CreateSoftware(_pixelWidth, _pixelHeight);
+        _surfaceHost.ApplyPerformanceMode(_performanceMode);
         _accessibilityBridge = new LinuxAccessibilityBridge(_display);
         _systemThemeProvider = new LinuxSystemThemeProvider();
 
@@ -205,6 +214,18 @@ public sealed class WaylandWindow : IPlatformWindow
     public Func<bool>? HasPendingRenderCallback { get; set; }
 
     /// <inheritdoc />
+    public bool SupportsPreservedBackBuffer => !_disposed && _surfaceHost.SupportsPreservedBackBuffer;
+
+    /// <inheritdoc />
+    public bool IsRetainedGpuLayerActive => !_disposed && _surfaceHost.IsRetainedGpuLayerActive;
+
+    /// <inheritdoc />
+    public long GpuResourceCacheBytes => _disposed ? 0L : _surfaceHost.GpuResourceCacheBytes;
+
+    /// <inheritdoc />
+    public Func<double?>? NextWakeDelayProvider { get; set; }
+
+    /// <inheritdoc />
     public MacWindowMinimizeEffect MinimizeEffect
     {
         get => _minimizeEffect;
@@ -267,9 +288,54 @@ public sealed class WaylandWindow : IPlatformWindow
     internal bool NeedsRender => _needsRender;
     internal bool RenderOnDemand => _platformOptions.RenderOnDemand;
     internal bool CanRender => !_disposed && !_isClosed && _isShown && _pixelWidth > 0 && _pixelHeight > 0;
-    internal bool ShouldRenderFrame => CanRender && (_needsRender || (HasPendingRenderCallback?.Invoke() ?? false));
+    internal bool ShouldRenderFrame => GetNextWakeDelaySeconds() is double delay && delay <= 0.0005;
     internal MacRect ImeCaretRectDip => _imeCaretRectDip;
     internal IntPtr WaylandDisplayHandle => _display;
+
+    internal double? GetNextWakeDelaySeconds()
+    {
+        if (!CanRender || _windowState == MacWindowState.Minimized)
+            return null;
+
+        if (_needsRender || !RenderOnDemand)
+            return 0.0;
+
+        Func<double?>? wakeProvider = NextWakeDelayProvider;
+        if (wakeProvider != null)
+        {
+            double? delay = wakeProvider();
+            if (delay.HasValue)
+            {
+                double seconds = delay.Value;
+                if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds <= 0.0005)
+                    return 0.0;
+
+                return seconds;
+            }
+        }
+
+        return HasPendingRenderCallback?.Invoke() == true ? 0.0 : (double?)null;
+    }
+
+    internal void ClearScheduledWakeDeadline()
+    {
+        _scheduledWakeDeadlineMs = double.NaN;
+    }
+
+    internal double UpdateScheduledWakeDeadline(double nowMs, double delaySeconds)
+    {
+        double candidateMs = nowMs + (delaySeconds * 1000.0);
+        if (double.IsNaN(_scheduledWakeDeadlineMs) || candidateMs < _scheduledWakeDeadlineMs)
+            _scheduledWakeDeadlineMs = candidateMs;
+
+        double remainingMs = _scheduledWakeDeadlineMs - nowMs;
+        return remainingMs <= 0.0 ? 0.0 : remainingMs / 1000.0;
+    }
+
+    internal bool IsScheduledWakeDue(double nowMs)
+    {
+        return !double.IsNaN(_scheduledWakeDeadlineMs) && nowMs >= _scheduledWakeDeadlineMs;
+    }
 
     /// <inheritdoc />
     public event Action<IMacCanvas, MacSize, float>? RenderFrame;
@@ -350,6 +416,8 @@ public sealed class WaylandWindow : IPlatformWindow
             return;
 
         _windowState = MacWindowState.Minimized;
+        ClearScheduledWakeDeadline();
+        PurgeIdleResources();
         FlushWaylandDisplay();
     }
 
@@ -442,6 +510,29 @@ public sealed class WaylandWindow : IPlatformWindow
             : MathHelper.Clamp(progress, 0.0, 1.0);
     }
 
+    /// <inheritdoc />
+    public void ApplyPerformanceMode(MacPerformanceMode mode)
+    {
+        _performanceMode = mode;
+        if (!_disposed)
+            _surfaceHost.ApplyPerformanceMode(mode);
+    }
+
+    /// <inheritdoc />
+    public void ApplyFrameRatePolicy(MacFrameRateLimitMode mode, int targetFps)
+    {
+        _frameRateMode = mode;
+        _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
+        _ = MacPerformancePolicy.ShouldEnableVSync(_performanceMode, _frameRateMode, _configuredTargetFps, 60);
+    }
+
+    /// <inheritdoc />
+    public void PurgeIdleResources()
+    {
+        if (!_disposed)
+            _surfaceHost.PurgeIdleResources();
+    }
+
     /// <summary>
     /// Renders a single frame into the Wayland ARGB8888 <see cref="SkiaSurfaceHost"/> and flushes the compositor queue.
     /// </summary>
@@ -451,23 +542,22 @@ public sealed class WaylandWindow : IPlatformWindow
             return;
 
         _needsRender = false;
+        _scheduledWakeDeadlineMs = double.NaN;
         if (_surfaceHost.PixelWidth != _pixelWidth || _surfaceHost.PixelHeight != _pixelHeight)
             _surfaceHost.Resize(_pixelWidth, _pixelHeight, 0);
 
-        using (SkiaMacCanvas canvas = _surfaceHost.CreateCanvas())
-        {
-            canvas.Save();
-            if (_dpiScale > 0f && Math.Abs(_dpiScale - 1f) > 0.001f)
-                canvas.Scale(_dpiScale, _dpiScale);
+        SkiaMacCanvas canvas = _surfaceHost.BorrowCanvas();
+        canvas.Save();
+        if (_dpiScale > 0f && Math.Abs(_dpiScale - 1f) > 0.001f)
+            canvas.Scale(_dpiScale, _dpiScale);
 
-            try
-            {
-                RenderFrame?.Invoke(canvas, ClientSize, _dpiScale);
-            }
-            finally
-            {
-                canvas.Restore();
-            }
+        try
+        {
+            RenderFrame?.Invoke(canvas, ClientSize, _dpiScale);
+        }
+        finally
+        {
+            canvas.Restore();
         }
 
         _surfaceHost.Flush();

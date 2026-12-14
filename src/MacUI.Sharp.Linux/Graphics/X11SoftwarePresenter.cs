@@ -1,15 +1,19 @@
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Platform;
+using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
 
 namespace MacUI.Sharp.Linux;
 
 /// <summary>
-/// CPU software surface presenter for Linux X11 using Skia raster rendering
-/// and <c>XCreateImage</c>/<c>XPutImage</c> 32-bit pixel presentation.
+/// High-performance zero-copy CPU software surface presenter for Linux X11:
+/// rasterizes Skia directly into unmanaged BGRA8888 memory backing a cached <c>XImage</c>
+/// (eliminating per-frame <c>ReadPixelsTo</c> copies and <c>XCreateImage</c>/<c>XFree</c> churn)
+/// and presents only the damaged pixel rectangle via <c>XPutImage</c>.
 /// </summary>
-public sealed class X11SoftwarePresenter : ISurfacePresenter
+public sealed class X11SoftwarePresenter : ISurfacePresenter, IRetainedSurfaceCapability, IDirtyRectPresentCapability
 {
     private readonly IntPtr _display;
     private readonly IntPtr _window;
@@ -20,8 +24,13 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
 
     private IntPtr _nativePixelBuffer;
     private int _nativeBufferCapacity;
+    private IntPtr _cachedXImage;
+    private bool _isDirectBuffer;
     private int _width;
     private int _height;
+    private float _lastDpiScale = 1f;
+    private MacRect? _pendingDirtyDipRect;
+    private bool _forceFullPresent = true;
     private SkiaMacCanvas? _activeCanvas;
     private bool _disposed;
 
@@ -33,16 +42,58 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
         _depth = (uint)(depth > 0 ? depth : 24);
         _width = Math.Max(1, width);
         _height = Math.Max(1, height);
-        _surfaceHost = SkiaSurfaceHost.CreateSoftware(_width, _height);
 
         if (PlatformInfo.IsLinux && _display != IntPtr.Zero && _window != IntPtr.Zero)
             _gc = X11Native.XCreateGC(_display, _window, UIntPtr.Zero, IntPtr.Zero);
 
         EnsureNativeBuffer(_width * _height * 4);
+        SkiaSurfaceHost? directHost = SkiaSurfaceHost.TryCreateSoftwareDirect(_nativePixelBuffer, _width, _height, _width * 4);
+        if (directHost != null)
+        {
+            _surfaceHost = directHost;
+            _isDirectBuffer = true;
+        }
+        else
+        {
+            _surfaceHost = SkiaSurfaceHost.CreateSoftware(_width, _height);
+            _isDirectBuffer = false;
+        }
+
+        RebuildCachedXImage();
     }
 
     public RenderBackendType BackendType => RenderBackendType.Software;
-    public string RendererDescription => "Skia Software Raster (Linux X11 XPutImage)";
+    public string RendererDescription => _isDirectBuffer
+        ? "Skia Software Raster (Linux X11 Zero-Copy XPutImage)"
+        : "Skia Software Raster (Linux X11 XPutImage)";
+
+    /// <inheritdoc />
+    public bool SupportsPreservedBackBuffer => true;
+
+    /// <inheritdoc />
+    public bool IsRetainedGpuLayerActive => false;
+
+    /// <inheritdoc />
+    public long GpuResourceCacheBytes => 0L;
+
+    /// <inheritdoc />
+    public void SetFrameDirtyRect(MacRect? dirtyDipRect)
+    {
+        if (!dirtyDipRect.HasValue || dirtyDipRect.Value.IsEmpty)
+        {
+            _pendingDirtyDipRect = null;
+            _forceFullPresent = true;
+            return;
+        }
+
+        _pendingDirtyDipRect = dirtyDipRect;
+    }
+
+    internal void MarkFullPresentRequired()
+    {
+        _forceFullPresent = true;
+        _pendingDirtyDipRect = null;
+    }
 
     public IMacCanvas? BeginFrame(int pixelWidth, int pixelHeight, float dpiScale)
     {
@@ -54,11 +105,19 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
         if (safeW != _width || safeH != _height)
             Resize(safeW, safeH);
 
-        _activeCanvas?.Dispose();
-        _activeCanvas = _surfaceHost.CreateCanvas();
+        _lastDpiScale = dpiScale > 0f && !float.IsNaN(dpiScale) && !float.IsInfinity(dpiScale) ? dpiScale : 1f;
+        _pendingDirtyDipRect = null;
+
+        if (_activeCanvas != null)
+        {
+            _activeCanvas.Restore();
+            _activeCanvas = null;
+        }
+
+        _activeCanvas = _surfaceHost.BorrowCanvas();
         _activeCanvas.Save();
-        if (dpiScale > 0f && Math.Abs(dpiScale - 1f) > 0.001f)
-            _activeCanvas.Scale(dpiScale, dpiScale);
+        if (Math.Abs(_lastDpiScale - 1f) > 0.001f)
+            _activeCanvas.Scale(_lastDpiScale, _lastDpiScale);
 
         return _activeCanvas;
     }
@@ -71,7 +130,6 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
         if (_activeCanvas != null)
         {
             _activeCanvas.Restore();
-            _activeCanvas.Dispose();
             _activeCanvas = null;
         }
 
@@ -84,47 +142,31 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
         int requiredBytes = rowBytes * _height;
         EnsureNativeBuffer(requiredBytes);
 
-        _surfaceHost.ReadPixelsTo(_nativePixelBuffer, rowBytes);
+        if (!_isDirectBuffer)
+            _surfaceHost.ReadPixelsTo(_nativePixelBuffer, rowBytes);
 
-        IntPtr visual = _visual != IntPtr.Zero
-            ? _visual
-            : X11Native.XDefaultVisual(_display, X11Native.XDefaultScreen(_display));
+        if (_cachedXImage == IntPtr.Zero)
+            RebuildCachedXImage();
 
-        IntPtr xImage = X11Native.XCreateImage(
-            _display,
-            visual,
-            _depth,
-            X11Native.ZPixmap,
-            0,
-            _nativePixelBuffer,
-            (uint)_width,
-            (uint)_height,
-            32,
-            rowBytes);
-
-        if (xImage == IntPtr.Zero)
+        if (_cachedXImage == IntPtr.Zero)
             return;
 
-        try
-        {
-            X11Native.XPutImage(
-                _display,
-                _window,
-                _gc,
-                xImage,
-                0,
-                0,
-                0,
-                0,
-                (uint)_width,
-                (uint)_height);
-            X11Native.XFlush(_display);
-        }
-        finally
-        {
-            // Free only the XImage header struct; _nativePixelBuffer remains owned by this presenter.
-            X11Native.XFree(xImage);
-        }
+        ResolvePresentPixelRect(out int px, out int py, out int pw, out int ph);
+        _forceFullPresent = false;
+        _pendingDirtyDipRect = null;
+
+        X11Native.XPutImage(
+            _display,
+            _window,
+            _gc,
+            _cachedXImage,
+            px,
+            py,
+            px,
+            py,
+            (uint)pw,
+            (uint)ph);
+        X11Native.XFlush(_display);
     }
 
     public void Resize(int pixelWidth, int pixelHeight)
@@ -139,8 +181,40 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
 
         _width = safeW;
         _height = safeH;
-        _surfaceHost.Resize(safeW, safeH, 0);
+        _forceFullPresent = true;
+        _pendingDirtyDipRect = null;
+
+        ReleaseCachedXImage();
         EnsureNativeBuffer(safeW * safeH * 4);
+
+        if (_isDirectBuffer && _surfaceHost.RebindSoftwareDirect(_nativePixelBuffer, safeW, safeH, safeW * 4))
+        {
+            RebuildCachedXImage();
+            return;
+        }
+
+        _isDirectBuffer = false;
+        _surfaceHost.Resize(safeW, safeH, 0);
+        RebuildCachedXImage();
+    }
+
+    /// <inheritdoc />
+    public void ApplyPerformanceMode(MacPerformanceMode mode)
+    {
+        if (!_disposed)
+            _surfaceHost.ApplyPerformanceMode(mode);
+    }
+
+    /// <inheritdoc />
+    public void SetVSyncEnabled(bool enabled)
+    {
+        // CPU XPutImage software presenter does not control a GPU swap chain.
+    }
+
+    /// <inheritdoc />
+    public void PurgeIdleResources()
+    {
+        // CPU software raster host holds no GPU resource cache to purge.
     }
 
     public void Dispose()
@@ -149,11 +223,11 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
             return;
 
         _disposed = true;
-        _activeCanvas?.Dispose();
         _activeCanvas = null;
+        ReleaseCachedXImage();
         _surfaceHost.Dispose();
 
-        if (PlatformInfo.IsLinux && _display != IntPtr.Zero && _gc != IntPtr.Zero)
+        if (_gc != IntPtr.Zero && PlatformInfo.IsLinux && _display != IntPtr.Zero)
             X11Native.XFreeGC(_display, _gc);
 
         if (_nativePixelBuffer != IntPtr.Zero)
@@ -161,6 +235,74 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
             Marshal.FreeHGlobal(_nativePixelBuffer);
             _nativePixelBuffer = IntPtr.Zero;
             _nativeBufferCapacity = 0;
+        }
+    }
+
+    private void ResolvePresentPixelRect(out int x, out int y, out int width, out int height)
+    {
+        if (_forceFullPresent || !_pendingDirtyDipRect.HasValue || _pendingDirtyDipRect.Value.IsEmpty)
+        {
+            x = 0;
+            y = 0;
+            width = _width;
+            height = _height;
+            return;
+        }
+
+        MacRect dip = _pendingDirtyDipRect.Value;
+        float scale = _lastDpiScale;
+        const int padPx = 2;
+
+        int left = MathHelper.Clamp((int)Math.Floor(dip.Left * scale) - padPx, 0, _width);
+        int top = MathHelper.Clamp((int)Math.Floor(dip.Top * scale) - padPx, 0, _height);
+        int right = MathHelper.Clamp((int)Math.Ceiling(dip.Right * scale) + padPx, 0, _width);
+        int bottom = MathHelper.Clamp((int)Math.Ceiling(dip.Bottom * scale) + padPx, 0, _height);
+
+        if (right <= left || bottom <= top)
+        {
+            x = 0;
+            y = 0;
+            width = _width;
+            height = _height;
+            return;
+        }
+
+        x = left;
+        y = top;
+        width = right - left;
+        height = bottom - top;
+    }
+
+    private void RebuildCachedXImage()
+    {
+        ReleaseCachedXImage();
+        if (!PlatformInfo.IsLinux || _display == IntPtr.Zero || _nativePixelBuffer == IntPtr.Zero)
+            return;
+
+        IntPtr visual = _visual != IntPtr.Zero
+            ? _visual
+            : X11Native.XDefaultVisual(_display, X11Native.XDefaultScreen(_display));
+
+        _cachedXImage = X11Native.XCreateImage(
+            _display,
+            visual,
+            _depth,
+            X11Native.ZPixmap,
+            0,
+            _nativePixelBuffer,
+            (uint)_width,
+            (uint)_height,
+            32,
+            _width * 4);
+    }
+
+    private void ReleaseCachedXImage()
+    {
+        if (_cachedXImage != IntPtr.Zero)
+        {
+            // Free only the XImage header struct; _nativePixelBuffer remains owned by this presenter.
+            X11Native.XFree(_cachedXImage);
+            _cachedXImage = IntPtr.Zero;
         }
     }
 
@@ -172,7 +314,7 @@ public sealed class X11SoftwarePresenter : ISurfacePresenter
         if (_nativePixelBuffer != IntPtr.Zero)
             Marshal.FreeHGlobal(_nativePixelBuffer);
 
-        _nativePixelBuffer = Marshal.AllocHGlobal(Math.Max(4, requiredBytes));
-        _nativeBufferCapacity = Math.Max(4, requiredBytes);
+        _nativePixelBuffer = Marshal.AllocHGlobal(requiredBytes);
+        _nativeBufferCapacity = requiredBytes;
     }
 }

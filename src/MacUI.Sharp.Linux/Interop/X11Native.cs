@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Linux;
@@ -13,6 +15,7 @@ public static class X11Native
     public const string LibX11 = "libX11.so.6";
     public const string LibGl = "libGL.so.1";
     public const string LibEgl = "libEGL.so.1";
+    public const string LibXrandr = "libXrandr.so.2";
     public const string LibDl = "libdl.so.2";
     public const string LibC = "libc";
 
@@ -883,7 +886,13 @@ public static class X11Native
     public static extern void glXSwapBuffers(IntPtr display, IntPtr drawable);
 
     [DllImport(LibGl, CharSet = CharSet.Ansi)]
+    public static extern IntPtr glXGetProcAddress(string procName);
+
+    [DllImport(LibGl, CharSet = CharSet.Ansi)]
     public static extern IntPtr glXGetProcAddressARB(string procName);
+
+    [DllImport(LibGl)]
+    public static extern IntPtr glXQueryExtensionsString(IntPtr display, int screen);
 
     [DllImport(LibGl)]
     public static extern IntPtr glGetString(uint name);
@@ -1094,5 +1103,88 @@ public static class X11Native
         }
 
         return 1f;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int XrrQueryExtensionDelegate(IntPtr display, out int eventBase, out int errorBase);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate IntPtr XrrGetScreenInfoDelegate(IntPtr display, IntPtr rootWindow);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate short XrrConfigCurrentRateDelegate(IntPtr config);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void XrrFreeScreenConfigInfoDelegate(IntPtr config);
+
+    /// <summary>
+    /// Safely queries the active X11 display refresh rate in Hz via dynamically loaded <c>libXrandr.so.2</c>
+    /// (clamped to <c>[24 .. 1000]</c> Hz, falling back to <c>60</c> Hz when XRandR is unavailable).
+    /// </summary>
+    public static int QueryDisplayRefreshRate(IntPtr display)
+    {
+        if (!PlatformInfo.IsLinux || display == IntPtr.Zero)
+            return 60;
+
+        IntPtr libHandle = IntPtr.Zero;
+        IntPtr config = IntPtr.Zero;
+        XrrFreeScreenConfigInfoDelegate? freeConfig = null;
+        try
+        {
+            libHandle = dlopen(LibXrandr, RTLD_LAZY | RTLD_LOCAL);
+            if (libHandle == IntPtr.Zero)
+                return 60;
+
+            IntPtr queryExtSym = dlsym(libHandle, "XRRQueryExtension");
+            IntPtr getInfoSym = dlsym(libHandle, "XRRGetScreenInfo");
+            IntPtr currentRateSym = dlsym(libHandle, "XRRConfigCurrentRate");
+            IntPtr freeInfoSym = dlsym(libHandle, "XRRFreeScreenConfigInfo");
+            if (queryExtSym == IntPtr.Zero ||
+                getInfoSym == IntPtr.Zero ||
+                currentRateSym == IntPtr.Zero ||
+                freeInfoSym == IntPtr.Zero)
+            {
+                return 60;
+            }
+
+            var queryExtension = Marshal.GetDelegateForFunctionPointer<XrrQueryExtensionDelegate>(queryExtSym);
+            if (queryExtension(display, out _, out _) == 0)
+                return 60;
+
+            int screen = XDefaultScreen(display);
+            IntPtr root = XRootWindow(display, screen);
+            if (root == IntPtr.Zero)
+                return 60;
+
+            var getScreenInfo = Marshal.GetDelegateForFunctionPointer<XrrGetScreenInfoDelegate>(getInfoSym);
+            var getCurrentRate = Marshal.GetDelegateForFunctionPointer<XrrConfigCurrentRateDelegate>(currentRateSym);
+            freeConfig = Marshal.GetDelegateForFunctionPointer<XrrFreeScreenConfigInfoDelegate>(freeInfoSym);
+
+            config = getScreenInfo(display, root);
+            if (config == IntPtr.Zero)
+                return 60;
+
+            short rate = getCurrentRate(config);
+            if (rate >= 24 && rate <= 1000)
+                return MathHelper.Clamp((int)rate, 24, 1000);
+        }
+        catch
+        {
+            // Fall back safely to 60 Hz when XRandR is unavailable or headless.
+        }
+        finally
+        {
+            if (config != IntPtr.Zero && freeConfig != null)
+            {
+                try { freeConfig(config); } catch { }
+            }
+
+            if (libHandle != IntPtr.Zero)
+            {
+                try { dlclose(libHandle); } catch { }
+            }
+        }
+
+        return 60;
     }
 }

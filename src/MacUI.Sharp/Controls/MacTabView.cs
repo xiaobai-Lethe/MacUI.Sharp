@@ -453,6 +453,8 @@ public class MacTabView : MacElement
                 return;
             }
 
+            using MacRenderCullScope cullSuspend = MacRenderCullContext.SuspendCulling();
+
             float progress = MathHelper.Clamp(
                 (float)(_transitionElapsed / Math.Max(0.001, _activeTransitionDuration)),
                 0f,

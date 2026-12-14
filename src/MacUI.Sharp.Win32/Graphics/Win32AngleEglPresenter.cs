@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Skia;
 using SkiaSharp;
@@ -10,7 +11,7 @@ namespace MacUI.Sharp.Win32;
 /// <summary>
 /// Hardware-accelerated Win32 surface presenter using ANGLE (Direct3D 11 via <c>av_libGLESv2.dll</c>) and Skia GPU.
 /// </summary>
-public sealed class Win32AngleEglPresenter : ISurfacePresenter
+public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
     private const int EGL_TRUE = 1;
     private const int EGL_NONE = 0x3038;
@@ -84,6 +85,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate void GlViewportDelegate(int x, int y, int width, int height);
 
+    private readonly int _ownerThreadId;
     private readonly IntPtr _hwnd;
     private readonly IntPtr _hdc;
     private readonly IntPtr _angleModule;
@@ -92,6 +94,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
     private readonly IntPtr _context;
     private readonly EglMakeCurrentDelegate _eglMakeCurrent;
     private readonly EglSwapBuffersDelegate _eglSwapBuffers;
+    private readonly EglSwapIntervalDelegate? _eglSwapInterval;
     private readonly EglDestroySurfaceDelegate _eglDestroySurface;
     private readonly EglDestroyContextDelegate _eglDestroyContext;
     private readonly EglTerminateDelegate _eglTerminate;
@@ -101,6 +104,10 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
 
     private int _width;
     private int _height;
+    private volatile bool _desiredVsyncEnabled;
+    private bool _appliedVsyncEnabled;
+    private volatile int _desiredPerformanceMode;
+    private MacPerformanceMode _appliedPerformanceMode;
     private SkiaMacCanvas? _activeCanvas;
     private bool _disposed;
 
@@ -113,6 +120,9 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
         IntPtr context,
         EglMakeCurrentDelegate eglMakeCurrent,
         EglSwapBuffersDelegate eglSwapBuffers,
+        EglSwapIntervalDelegate? eglSwapInterval,
+        bool vsyncEnabled,
+        MacPerformanceMode performanceMode,
         EglDestroySurfaceDelegate eglDestroySurface,
         EglDestroyContextDelegate eglDestroyContext,
         EglTerminateDelegate eglTerminate,
@@ -123,6 +133,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
         int height,
         string rendererDescription)
     {
+        _ownerThreadId = Environment.CurrentManagedThreadId;
         _hwnd = hwnd;
         _hdc = hdc;
         _angleModule = angleModule;
@@ -131,6 +142,11 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
         _context = context;
         _eglMakeCurrent = eglMakeCurrent;
         _eglSwapBuffers = eglSwapBuffers;
+        _eglSwapInterval = eglSwapInterval;
+        _desiredVsyncEnabled = vsyncEnabled;
+        _appliedVsyncEnabled = vsyncEnabled;
+        _desiredPerformanceMode = (int)performanceMode;
+        _appliedPerformanceMode = performanceMode;
         _eglDestroySurface = eglDestroySurface;
         _eglDestroyContext = eglDestroyContext;
         _eglTerminate = eglTerminate;
@@ -144,6 +160,9 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
 
     public RenderBackendType BackendType => RenderBackendType.AngleEgl;
     public string RendererDescription { get; }
+    public bool SupportsPreservedBackBuffer => !_disposed && _surfaceHost.SupportsPreservedBackBuffer;
+    public bool IsRetainedGpuLayerActive => !_disposed && _surfaceHost.IsRetainedGpuLayerActive;
+    public long GpuResourceCacheBytes => _disposed ? 0L : _surfaceHost.GpuResourceCacheBytes;
 
     public static (Win32AngleEglPresenter? Presenter, string Description, string? FailureReason) TryCreate(
         IntPtr hwnd,
@@ -152,6 +171,8 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
         MacPlatformOptions options,
         bool preferDirectComposition = false)
     {
+        options ??= new MacPlatformOptions();
+
         if (!PlatformInfo.IsWindows)
             return (null, string.Empty, "ANGLE EGL is only supported on Windows.");
 
@@ -357,11 +378,30 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
             if (glInterface == null || !glInterface.Validate())
                 return Cleanup("Skia GRGlInterface could not be created or validated for ANGLE.");
 
-            surfaceHost = SkiaSurfaceHost.TryCreateGl(glInterface, 0, safeW, safeH);
+            surfaceHost = SkiaSurfaceHost.TryCreateGl(
+                glInterface,
+                0,
+                safeW,
+                safeH,
+                samples: 0,
+                stencilBits: 8,
+                enableRetainedLayer: true);
             if (surfaceHost == null)
                 return Cleanup("SkiaSurfaceHost.TryCreateGl failed on ANGLE context.");
 
-            eglSwapInterval?.Invoke(display, 1);
+            surfaceHost.ApplyPerformanceMode(options.PerformanceMode);
+
+            int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(options.TargetFps);
+            MacFrameRateLimitMode initialFpsMode =
+                options.FrameRateMode == MacFrameRateLimitMode.AutoVSync && normalizedFps > 0
+                    ? MacFrameRateLimitMode.FixedCap
+                    : options.FrameRateMode;
+            bool initialVsync = MacPerformancePolicy.ShouldEnableVSync(
+                options.PerformanceMode,
+                initialFpsMode,
+                normalizedFps,
+                Win32Native.QueryPrimaryMonitorRefreshRate());
+            eglSwapInterval?.Invoke(display, initialVsync ? 1 : 0);
 
             string dcompTag = usingDirectComposition ? " DirectComposition" : string.Empty;
             string description = $"ANGLE {angleBackendName}{dcompTag} EGL {major}.{minor} ({renderer})";
@@ -374,6 +414,9 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
                 context,
                 eglMakeCurrent,
                 eglSwapBuffers,
+                eglSwapInterval,
+                initialVsync,
+                options.PerformanceMode,
                 eglDestroySurface,
                 eglDestroyContext,
                 eglTerminate,
@@ -427,6 +470,8 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
         if (_eglMakeCurrent(_display, _surface, _surface, _context) == 0)
             return null;
 
+        ApplyPendingContextStateOnCurrentThread();
+
         if (safeW != _width || safeH != _height)
         {
             _width = safeW;
@@ -436,8 +481,11 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
 
         _glViewport?.Invoke(0, 0, safeW, safeH);
 
-        _activeCanvas?.Dispose();
-        _activeCanvas = _surfaceHost.CreateCanvas();
+        _activeCanvas = _surfaceHost.BorrowCanvas();
+        SKCanvas nativeCanvas = _activeCanvas.NativeCanvas;
+        if (nativeCanvas.SaveCount > 1)
+            nativeCanvas.RestoreToCount(1);
+        nativeCanvas.ResetMatrix();
         _activeCanvas.Save();
         if (dpiScale > 0f && Math.Abs(dpiScale - 1f) > 0.001f)
             _activeCanvas.Scale(dpiScale, dpiScale);
@@ -453,12 +501,79 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
         if (_activeCanvas != null)
         {
             _activeCanvas.Restore();
-            _activeCanvas.Dispose();
             _activeCanvas = null;
         }
 
         _surfaceHost.Flush();
         _eglSwapBuffers(_display, _surface);
+    }
+
+    public void ApplyPerformanceMode(MacPerformanceMode mode)
+    {
+        if (_disposed)
+            return;
+
+        _desiredPerformanceMode = (int)mode;
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+            return;
+
+        if (_appliedPerformanceMode == mode)
+            return;
+
+        _eglMakeCurrent(_display, _surface, _surface, _context);
+        _surfaceHost.ApplyPerformanceMode(mode);
+        _appliedPerformanceMode = mode;
+    }
+
+    public void SetVSyncEnabled(bool enabled)
+    {
+        if (_disposed)
+            return;
+
+        _desiredVsyncEnabled = enabled;
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+            return;
+
+        if (_appliedVsyncEnabled == enabled)
+            return;
+
+        if (_eglSwapInterval == null)
+        {
+            _appliedVsyncEnabled = enabled;
+            return;
+        }
+
+        if (_eglMakeCurrent(_display, _surface, _surface, _context) != 0)
+        {
+            _eglSwapInterval(_display, enabled ? 1 : 0);
+            _appliedVsyncEnabled = enabled;
+        }
+    }
+
+    public void PurgeIdleResources()
+    {
+        if (_disposed || Environment.CurrentManagedThreadId != _ownerThreadId)
+            return;
+
+        if (_eglMakeCurrent(_display, _surface, _surface, _context) != 0)
+            _surfaceHost.PurgeIdleResources();
+    }
+
+    private void ApplyPendingContextStateOnCurrentThread()
+    {
+        var desiredMode = (MacPerformanceMode)_desiredPerformanceMode;
+        if (_appliedPerformanceMode != desiredMode)
+        {
+            _surfaceHost.ApplyPerformanceMode(desiredMode);
+            _appliedPerformanceMode = desiredMode;
+        }
+
+        bool desiredVsync = _desiredVsyncEnabled;
+        if (_appliedVsyncEnabled != desiredVsync)
+        {
+            _eglSwapInterval?.Invoke(_display, desiredVsync ? 1 : 0);
+            _appliedVsyncEnabled = desiredVsync;
+        }
     }
 
     public void Resize(int pixelWidth, int pixelHeight)
@@ -507,7 +622,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
                 return null;
 
             gpuSurface.Canvas.Clear(SKColors.Transparent);
-            using (var canvas = new SkiaMacCanvas(gpuSurface.Canvas, null, null, null, grContext))
+            using (var canvas = new SkiaMacCanvas(gpuSurface.Canvas, null, null, null, grContext) { PerformanceMode = _surfaceHost.PerformanceMode })
             {
                 renderAction(canvas);
             }
@@ -534,7 +649,6 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
             return;
 
         _disposed = true;
-        _activeCanvas?.Dispose();
         _activeCanvas = null;
         _eglMakeCurrent(_display, _surface, _surface, _context);
         _surfaceHost.Dispose();
@@ -577,13 +691,51 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter
 
     private static IntPtr TryLoadAngleModule()
     {
+        Architecture arch = RuntimeInformation.ProcessArchitecture;
         string baseDir = AppDomain.CurrentDomain.BaseDirectory ?? string.Empty;
-        IReadOnlyList<string> candidates = GetCandidateAngleLibraryPaths(baseDir, RuntimeInformation.ProcessArchitecture);
+        string assemblyDir = string.Empty;
+        try
+        {
+            string location = typeof(Win32AngleEglPresenter).Assembly.Location;
+            if (!string.IsNullOrWhiteSpace(location))
+                assemblyDir = Path.GetDirectoryName(location) ?? string.Empty;
+        }
+        catch
+        {
+            // Ignore in single-file or dynamic assembly hosts where Location may be empty.
+        }
+
+        // Probe architecture-matched subdirectories across both BaseDirectory and Assembly directory first,
+        // before falling back to root/PATH lookup (prevents a stale root x86 DLL from shadowing x64).
+        IntPtr handle = TryLoadFromCandidateList(GetCandidateAngleLibraryPaths(baseDir, arch), skipBareName: !string.IsNullOrEmpty(assemblyDir));
+        if (handle != IntPtr.Zero)
+            return handle;
+
+        if (!string.IsNullOrEmpty(assemblyDir) &&
+            !string.Equals(assemblyDir.TrimEnd('\\', '/'), baseDir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+        {
+            handle = TryLoadFromCandidateList(GetCandidateAngleLibraryPaths(assemblyDir, arch), skipBareName: false);
+            if (handle != IntPtr.Zero)
+                return handle;
+        }
+
+        return Win32Native.LoadLibraryW("av_libGLESv2.dll");
+    }
+
+    private static IntPtr TryLoadFromCandidateList(IReadOnlyList<string> candidates, bool skipBareName)
+    {
         for (int i = 0; i < candidates.Count; i++)
         {
             string candidate = candidates[i];
-            if (Path.IsPathRooted(candidate) && !File.Exists(candidate))
+            if (!Path.IsPathRooted(candidate))
+            {
+                if (skipBareName)
+                    continue;
+            }
+            else if (!File.Exists(candidate))
+            {
                 continue;
+            }
 
             IntPtr handle = Win32Native.LoadLibraryW(candidate);
             if (handle != IntPtr.Zero)

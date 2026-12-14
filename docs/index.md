@@ -41,8 +41,8 @@ features:
     title: 兼顾老项目与最新 .NET
     details: 同时支持 .NET Framework 4.8 与 .NET 8 / 9 / 10 / 11，单套代码编译运行，配套 2,330 项跨版本自动化单元测试。
   - icon: ⚡
-    title: 静止低占用，中文排版顺手
-    details: 界面无操作时自动休眠减少耗电；内置路径与模糊缓存，基于真实字体测量处理中文换行、光标定位与输入法候选框跟随。
+    title: 三档性能模式，静止 0% 占用与帧率解锁
+    details: 内置极致画质 / 智能均衡 / 极致省电三档配置与持久 GPU 保留层局部重绘，支持自由调节或解锁动画帧率（VSync 开关），静止画面始终 0 FPS 休眠。
   - icon: ⌘
     title: 深度对接 Win32 与 Linux（X11 / Wayland）
     details: 不依赖第三方窗口库，内置系统文件选择器、文件拖放、多窗口、Mica/Acrylic 材质、UIA/AT-SPI2 无障碍与官方 dotnet new 脚手架。
@@ -66,7 +66,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp 实验性神奇最小化效果" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.3-RC2 · 丝滑动效与异步架构</span>
+        <span class="macui-badge">V0.3-RC3 · GPU/CPU 深度优化与自由帧率</span>
         <h3 class="macui-card-title">仿 macOS 神奇最小化效果与专业新控件</h3>
         <p class="macui-card-desc">
           窗口最小化或从任务栏恢复时沿 S 形曲线流畅吸入与展开，可在 Demo 设置中一键开关并随时预览，同时新增代码编辑器、属性面板与系统托盘等组件。
@@ -153,6 +153,7 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net11.0 -- --genie --page prost
 
   <div class="macui-quickstart-actions">
     <a class="macui-pill-link primary" :href="withBase('/usage/getting-started')">查看上手教程 →</a>
+    <a class="macui-pill-link secondary" :href="withBase('/usage/performance-and-frame-rate')">性能模式与帧率解锁</a>
     <a class="macui-pill-link secondary" :href="withBase('/usage/v02-platform-and-dx')">V0.2 平台能力与脚手架</a>
     <a class="macui-pill-link secondary" :href="withBase('/development/architecture')">了解内部架构</a>
     <a class="macui-pill-link secondary" :href="withBase('/usage/unified-helpers')">统一快捷封装</a>

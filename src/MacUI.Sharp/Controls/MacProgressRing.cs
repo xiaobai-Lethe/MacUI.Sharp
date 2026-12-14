@@ -11,11 +11,13 @@ namespace MacUI.Sharp.Controls;
 public class MacProgressRing : MacElement
 {
     private const int SpokeCount = 12;
+    private const double StepIntervalSeconds = 1.0 / SpokeCount;
 
     private float _diameter = 20f;
     private bool _isAnimating = true;
     private MacColor? _color;
     private double _elapsedSeconds;
+    private int _lastRenderedStep = -1;
 
     public MacProgressRing(float diameter = 20f, bool isAnimating = true)
     {
@@ -65,13 +67,26 @@ public class MacProgressRing : MacElement
 
     public override bool HasActiveAnimation => (_isAnimating && IsVisible) || base.HasActiveAnimation;
 
+    public override double? GetNextAnimationWakeDelaySeconds() =>
+        (_isAnimating && IsVisible)
+            ? ComputePeriodicWakeDelay(_elapsedSeconds, StepIntervalSeconds, minDelaySeconds: 0.01)
+            : (double?)null;
+
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!_isAnimating || !IsVisible)
+        if (!_isAnimating || !IsVisible || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
         _elapsedSeconds += deltaTime;
-        InvalidateVisual();
+        int currentStep = (int)Math.Floor(_elapsedSeconds * SpokeCount) % SpokeCount;
+        if (currentStep < 0)
+            currentStep += SpokeCount;
+
+        if (currentStep != _lastRenderedStep)
+        {
+            _lastRenderedStep = currentStep;
+            InvalidateVisual();
+        }
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize) =>
@@ -92,7 +107,10 @@ public class MacProgressRing : MacElement
         MacColor baseColor = _color ?? (theme.IsDark ? MacColor.White : MacColor.FromHex("#3A3A3C"));
 
         // Classic Apple 12 steps per second rotation cadence
-        int headStep = _isAnimating ? (int)Math.Floor(_elapsedSeconds * 12.0) % SpokeCount : 0;
+        int headStep = _isAnimating ? (int)Math.Floor(_elapsedSeconds * SpokeCount) % SpokeCount : 0;
+        if (headStep < 0)
+            headStep += SpokeCount;
+        _lastRenderedStep = headStep;
 
         for (int i = 0; i < SpokeCount; i++)
         {

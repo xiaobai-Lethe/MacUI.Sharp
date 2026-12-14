@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
@@ -187,6 +188,89 @@ public static class ShowcaseWindowFactory
         return 0;
     }
 
+    internal static int PerformanceModeToSegmentIndex(MacPerformanceMode mode) => mode switch
+    {
+        MacPerformanceMode.HighQuality => 0,
+        MacPerformanceMode.PowerSaver => 2,
+        _ => 1
+    };
+
+    internal static MacPerformanceMode SegmentIndexToPerformanceMode(int index) => index switch
+    {
+        0 => MacPerformanceMode.HighQuality,
+        2 => MacPerformanceMode.PowerSaver,
+        _ => MacPerformanceMode.Balanced
+    };
+
+    internal static string GetPerformanceModeDisplayName(MacPerformanceMode mode) => mode switch
+    {
+        MacPerformanceMode.HighQuality => DemoStrings.Get("perf.mode.highQuality"),
+        MacPerformanceMode.PowerSaver => DemoStrings.Get("perf.mode.powerSaver"),
+        _ => DemoStrings.Get("perf.mode.balanced")
+    };
+
+    internal static string GetPerformanceModeDescription(MacPerformanceMode mode) => mode switch
+    {
+        MacPerformanceMode.HighQuality => DemoStrings.Get("perf.mode.highQualityDesc"),
+        MacPerformanceMode.PowerSaver => DemoStrings.Get("perf.mode.powerSaverDesc"),
+        _ => DemoStrings.Get("perf.mode.balancedDesc")
+    };
+
+    internal static string GetFrameRatePolicyDisplayName(MacFrameRateLimitMode mode, int targetFps)
+    {
+        if (mode == MacFrameRateLimitMode.Unlimited)
+            return DemoStrings.Get("perf.fps.unlimited");
+
+        if (mode == MacFrameRateLimitMode.FixedCap && targetFps > 0)
+            return string.Format(CultureInfo.InvariantCulture, "{0} FPS", targetFps);
+
+        return DemoStrings.Get("perf.fps.auto");
+    }
+
+    internal static MacComboBox CreateFrameRateComboBox(ControlSize size = ControlSize.Regular)
+    {
+        var picker = new MacComboBox(DemoStrings.Get("perf.fpsLabel"), size);
+        picker
+            .AddItem(new MacSelectOption("auto", DemoStrings.Get("perf.fps.auto")))
+            .AddItem(new MacSelectOption("60", "60 FPS"))
+            .AddItem(new MacSelectOption("120", "120 FPS"))
+            .AddItem(new MacSelectOption("144", "144 FPS"))
+            .AddItem(new MacSelectOption("240", "240 FPS"))
+            .AddItem(new MacSelectOption("360", "360 FPS"))
+            .AddItem(new MacSelectOption("unlimited", DemoStrings.Get("perf.fps.unlimited")));
+
+        SelectFrameRateOption(picker, MacConfig.FrameRateMode, MacConfig.TargetFps);
+        return picker;
+    }
+
+    internal static void SelectFrameRateOption(MacComboBox picker, MacFrameRateLimitMode mode, int targetFps)
+    {
+        if (mode == MacFrameRateLimitMode.Unlimited)
+        {
+            picker.SelectedValue = "unlimited";
+            return;
+        }
+
+        if (mode == MacFrameRateLimitMode.FixedCap && targetFps > 0)
+        {
+            string key = targetFps.ToString(CultureInfo.InvariantCulture);
+            for (int i = 0; i < picker.Items.Count; i++)
+            {
+                if (string.Equals(picker.Items[i].Value, key, StringComparison.Ordinal))
+                {
+                    picker.SelectedIndex = i;
+                    return;
+                }
+            }
+
+            picker.AddItem(new MacSelectOption(key, string.Format(CultureInfo.InvariantCulture, "{0} FPS", targetFps)));
+            picker.SelectedIndex = picker.Items.Count - 1;
+            return;
+        }
+
+        picker.SelectedValue = "auto";
+    }
+
     internal static MacPopUpButton CreatePageTransitionPopUp(ControlSize size = ControlSize.Regular)
     {
         var picker = new MacPopUpButton(DemoStrings.T("页面切换过渡", "Page Transition"), size);
@@ -342,6 +426,12 @@ public static class ShowcaseWindowFactory
     internal static void RegisterMaximizeEffectSync(DemoContext ctx, Action<MacWindowMaximizeEffect, int> callback) =>
         GetOrCreateTransitionHub(ctx).RegisterMaximizeEffectSync(callback);
 
+    internal static void RegisterPerformanceModeSync(DemoContext ctx, Action<MacPerformanceMode> callback) =>
+        GetOrCreateTransitionHub(ctx).RegisterPerformanceModeSync(callback);
+
+    internal static void RegisterFrameRatePolicySync(DemoContext ctx, Action<MacFrameRateLimitMode, int> callback) =>
+        GetOrCreateTransitionHub(ctx).RegisterFrameRatePolicySync(callback);
+
     internal static void SetEnableThemeTransition(DemoContext ctx, bool enabled)
     {
         MacConfig.EnableThemeTransition = enabled;
@@ -378,7 +468,23 @@ public static class ShowcaseWindowFactory
             MacConfig.ReduceMotionChanged += OnGlobalReduceMotionChanged;
             MacConfig.MinimizeEffectChanged += OnGlobalMinimizeEffectChanged;
             MacConfig.MaximizeEffectChanged += OnGlobalMaximizeEffectChanged;
+            MacConfig.PerformanceModeChanged += OnGlobalPerformanceModeChanged;
+            MacConfig.FrameRatePolicyChanged += OnGlobalFrameRatePolicyChanged;
         }
+    }
+
+    private static void OnGlobalPerformanceModeChanged(MacPerformanceMode mode)
+    {
+        List<TransitionSyncHub> hubs = SnapshotLiveTransitionHubs();
+        for (int i = 0; i < hubs.Count; i++)
+            hubs[i].NotifyPerformanceModeChanged(mode);
+    }
+
+    private static void OnGlobalFrameRatePolicyChanged(MacFrameRateLimitMode mode, int targetFps)
+    {
+        List<TransitionSyncHub> hubs = SnapshotLiveTransitionHubs();
+        for (int i = 0; i < hubs.Count; i++)
+            hubs[i].NotifyFrameRatePolicyChanged(mode, targetFps);
     }
 
     private static void OnGlobalPageTransitionChanged(MacPageTransitionKind kind, double durationSeconds)
@@ -444,14 +550,16 @@ public static class ShowcaseWindowFactory
         MacAccentColor initialAccent = MacAccentColor.Blue,
         string initialPage = PageOverview,
         string? backendLabel = null,
-        string? initialLanguage = null) =>
+        string? initialLanguage = null,
+        bool showPerformanceHud = false) =>
         CreateWithContext(
             initialMode,
             initialStyle,
             initialAccent,
             initialPage,
             backendLabel,
-            initialLanguage).Root;
+            initialLanguage,
+            showPerformanceHud).Root;
 
     /// <summary>
     /// Creates a configured <see cref="MacWindowRoot"/> along with its live <see cref="DemoContext"/>
@@ -463,7 +571,8 @@ public static class ShowcaseWindowFactory
         MacAccentColor initialAccent = MacAccentColor.Blue,
         string initialPage = PageOverview,
         string? backendLabel = null,
-        string? initialLanguage = null)
+        string? initialLanguage = null,
+        bool showPerformanceHud = false)
     {
         DemoStrings.EnsureInitialized();
         if (!string.IsNullOrWhiteSpace(initialLanguage))
@@ -580,12 +689,16 @@ public static class ShowcaseWindowFactory
         var notificationCenter = new MacNotificationCenter();
         var inspectorDrawer = new MacDrawer(
             DemoStrings.T("外观与设置", "Appearance & Settings"),
-            DemoStrings.T("窗口动画、界面风格与语言设置", "Window animations, theme & language"),
+            DemoStrings.T("性能帧率、窗口动画、外观与语言", "Performance, animations, theme & language"),
             MacDrawerPlacement.Right);
         var tourOverlay = new MacTourOverlay();
         var commandPalette = new MacCommandPalette
         {
             Placeholder = DemoStrings.Get("app.spotlightPlaceholder")
+        };
+        var performanceHud = new MacPerformanceHudOverlay(() => root.Telemetry)
+        {
+            IsVisible = showPerformanceHud
         };
 
         var pages = new Dictionary<string, MacScrollViewer>(StringComparer.OrdinalIgnoreCase);
@@ -670,6 +783,7 @@ public static class ShowcaseWindowFactory
         {
             ctx.ClearThemeSync();
             ctx.ClearExperimentalSync();
+            ctx.ClearPerformanceHudSync();
             ClearTransitionSync(ctx);
             RegisterWindowEffectBridge(ctx);
             ConfigureInspectorDrawer(ctx);
@@ -752,7 +866,8 @@ public static class ShowcaseWindowFactory
             effectiveBackend,
             NavigateToPage,
             ToggleLanguage,
-            () => syncingThemeControls);
+            () => syncingThemeControls,
+            performanceHud);
         contextRef = context;
         GetOrCreateTransitionHub(context).PageTransitionHost = pageTransitionHost;
 
@@ -873,13 +988,14 @@ public static class ShowcaseWindowFactory
             }
         };
 
-        // Mount full-bleed overlay host as root.Content so animated page transitions + Toast, NotificationCenter, Drawer & Tour work live
+        // Mount full-bleed overlay host as root.Content so animated page transitions + Toast, NotificationCenter, Drawer, Tour & Perf HUD work live
         var overlayHost = new TransitionOverlayHost(
             pageTransitionHost,
             inspectorDrawer,
             notificationCenter,
             toastManager,
-            tourOverlay);
+            tourOverlay,
+            performanceHud);
 
         string startPage = NormalizePageId(initialPage);
         suppressSidebarNavigation = true;
@@ -969,10 +1085,114 @@ public static class ShowcaseWindowFactory
     private static void ConfigureInspectorDrawer(DemoContext ctx)
     {
         ctx.InspectorDrawer.Title = DemoStrings.T("外观与设置", "Appearance & Settings");
-        ctx.InspectorDrawer.Subtitle = DemoStrings.T("窗口动画、界面风格与语言设置", "Window animations, theme & language");
+        ctx.InspectorDrawer.Subtitle = DemoStrings.T("性能帧率、窗口动画、外观与语言", "Performance, animations, theme & language");
 
         var drawerBody = new MacStackPanel(MacOrientation.Vertical, 12f);
+        bool syncingPerformanceControls = false;
         bool syncingWindowEffects = false;
+
+        // --- Section 0: Performance Mode, Animation Frame Rate & Real-Time HUD ---
+        var perfHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(
+            new MacLabel(DemoStrings.Get("perf.sectionTitle"), MacTypographyRole.Headline),
+            new MacTag(DemoStrings.Get("perf.sectionBadge"), MacTagColor.Green, icon: MacIconGlyph.Sparkles));
+
+        var perfModeLabel = new MacLabel(DemoStrings.Get("perf.modeLabel"), MacTypographyRole.Caption1)
+        {
+            IsSecondary = true
+        };
+
+        MacPerformanceMode initialPerfMode = MacConfig.PerformanceMode;
+        var perfModeSegment = new MacSegmentedControl(
+            new[]
+            {
+                DemoStrings.Get("perf.mode.highQuality"),
+                DemoStrings.Get("perf.mode.balanced"),
+                DemoStrings.Get("perf.mode.powerSaver")
+            })
+        {
+            SelectedIndex = PerformanceModeToSegmentIndex(initialPerfMode)
+        };
+        perfModeSegment.SnapAnimation();
+
+        var perfModeSubtitle = new MacLabel(
+            GetPerformanceModeDescription(initialPerfMode),
+            MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        perfModeSegment.SelectedIndexChanged += idx =>
+        {
+            if (syncingPerformanceControls)
+                return;
+
+            MacPerformanceMode nextMode = SegmentIndexToPerformanceMode(idx);
+            MacConfig.PerformanceMode = nextMode;
+            perfModeSubtitle.Text = GetPerformanceModeDescription(nextMode);
+            ctx.ToastManager.Show(
+                DemoStrings.F("性能模式已切换为：{0}", "Performance Mode set to: {0}", GetPerformanceModeDisplayName(nextMode)),
+                MacAlertSeverity.Info,
+                2.2);
+        };
+
+        var frameRateLabel = new MacLabel(DemoStrings.Get("perf.fpsLabel"), MacTypographyRole.Caption1)
+        {
+            IsSecondary = true
+        };
+
+        MacComboBox frameRatePicker = CreateFrameRateComboBox(ControlSize.Regular);
+        frameRatePicker.SelectionChanged += opt =>
+        {
+            if (syncingPerformanceControls || opt == null)
+                return;
+
+            if (string.Equals(opt.Value, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                MacConfig.SetFrameRateLimit(MacFrameRateLimitMode.AutoVSync, 0);
+            }
+            else if (string.Equals(opt.Value, "unlimited", StringComparison.OrdinalIgnoreCase))
+            {
+                MacConfig.SetFrameRateLimit(MacFrameRateLimitMode.Unlimited, 0);
+            }
+            else if (int.TryParse(opt.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int capFps) && capFps > 0)
+            {
+                MacConfig.SetFrameRateLimit(MacFrameRateLimitMode.FixedCap, capFps);
+            }
+            else
+            {
+                return;
+            }
+
+            ctx.ToastManager.Show(
+                DemoStrings.F(
+                    "动画帧率上限已设为：{0}",
+                    "Animation Frame Rate set to: {0}",
+                    GetFrameRatePolicyDisplayName(MacConfig.FrameRateMode, MacConfig.TargetFps)),
+                MacAlertSeverity.Info,
+                2.2);
+        };
+
+        var frameRateHint = new MacLabel(DemoStrings.Get("perf.fpsHint"), MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        var perfHudSwitch = new MacSwitch(
+            ctx.IsPerformanceHudVisible,
+            DemoStrings.Get("perf.hudToggle"));
+        perfHudSwitch.SnapAnimation();
+        perfHudSwitch.Toggled += isOn =>
+        {
+            if (syncingPerformanceControls)
+                return;
+
+            ctx.SetPerformanceHudVisible(isOn, notifyToast: true);
+        };
 
         // --- Section 1: Window Minimize Effects (All 6 Effects) ---
         var minimizeHeaderRow = new MacStackPanel(MacOrientation.Horizontal, 8f)
@@ -1381,6 +1601,15 @@ public static class ShowcaseWindowFactory
             .AddItem(DemoStrings.T("界面语言", "Language"), DemoStrings.Get("app.langName"));
 
         drawerBody.AddRange(
+            perfHeaderRow,
+            perfModeLabel,
+            perfModeSegment,
+            perfModeSubtitle,
+            frameRateLabel,
+            frameRatePicker,
+            frameRateHint,
+            perfHudSwitch,
+            new MacDivider(),
             minimizeHeaderRow,
             minimizeHint,
             minimizeEffectPicker,
@@ -1438,6 +1667,9 @@ public static class ShowcaseWindowFactory
             MacConfig.SetPageTransition(MacPageTransitionKind.SlideVertical, 0.28);
             SetEnableThemeTransition(ctx, true);
             MacConfig.ReduceMotion = false;
+            MacConfig.SetPerformanceMode(MacPerformanceMode.Balanced);
+            MacConfig.SetFrameRateLimit(MacFrameRateLimitMode.AutoVSync, 0);
+            ctx.SetPerformanceHudVisible(false, notifyToast: false);
             ctx.Root.InvalidateVisual();
             ctx.ToastManager.Show(
                 DemoStrings.T("已恢复默认外观与过渡动画设置。", "Restored default appearance and transition settings."),
@@ -1556,6 +1788,58 @@ public static class ShowcaseWindowFactory
                 syncingTransitionControls = false;
             }
         });
+
+        RegisterPerformanceModeSync(ctx, mode =>
+        {
+            if (syncingPerformanceControls)
+                return;
+
+            syncingPerformanceControls = true;
+            try
+            {
+                int targetIndex = PerformanceModeToSegmentIndex(mode);
+                if (perfModeSegment.SelectedIndex != targetIndex)
+                    perfModeSegment.SelectedIndex = targetIndex;
+                perfModeSubtitle.Text = GetPerformanceModeDescription(mode);
+            }
+            finally
+            {
+                syncingPerformanceControls = false;
+            }
+        });
+
+        RegisterFrameRatePolicySync(ctx, (mode, targetFps) =>
+        {
+            if (syncingPerformanceControls)
+                return;
+
+            syncingPerformanceControls = true;
+            try
+            {
+                SelectFrameRateOption(frameRatePicker, mode, targetFps);
+            }
+            finally
+            {
+                syncingPerformanceControls = false;
+            }
+        });
+
+        ctx.RegisterPerformanceHudSync(visible =>
+        {
+            if (syncingPerformanceControls)
+                return;
+
+            syncingPerformanceControls = true;
+            try
+            {
+                if (perfHudSwitch.IsOn != visible)
+                    perfHudSwitch.IsOn = visible;
+            }
+            finally
+            {
+                syncingPerformanceControls = false;
+            }
+        });
     }
 
     private static void ConfigureCommandPalette(DemoContext ctx)
@@ -1598,6 +1882,16 @@ public static class ShowcaseWindowFactory
                 () => ctx.Root.Theme = ctx.Root.Theme.WithStyle(ctx.Root.Theme.IsLiquidGlass ? MacVisualStyle.Classic : MacVisualStyle.LiquidGlass)),
             new MacCommandPaletteItem("action-settings", DemoStrings.T("打开外观与设置", "Open Appearance & Settings"), overlays, "⌘,", MacIconGlyph.Settings,
                 () => ctx.OpenDrawer()),
+            new MacCommandPaletteItem("perf-hud-toggle", DemoStrings.T("开启/关闭实时性能监控浮窗", "Toggle Performance HUD Overlay"), labs, null, MacIconGlyph.Sliders,
+                () => ctx.SetPerformanceHudVisible(!ctx.IsPerformanceHudVisible, notifyToast: true)),
+            new MacCommandPaletteItem("perf-mode-high", DemoStrings.T("性能模式：极致画质", "Performance Mode: High Quality"), labs, null, MacIconGlyph.Sparkles,
+                () => MacConfig.PerformanceMode = MacPerformanceMode.HighQuality),
+            new MacCommandPaletteItem("perf-mode-balanced", DemoStrings.T("性能模式：智能均衡", "Performance Mode: Balanced"), labs, null, MacIconGlyph.Sparkles,
+                () => MacConfig.PerformanceMode = MacPerformanceMode.Balanced),
+            new MacCommandPaletteItem("perf-mode-power", DemoStrings.T("性能模式：极致省电", "Performance Mode: Power Saver"), labs, null, MacIconGlyph.Sparkles,
+                () => MacConfig.PerformanceMode = MacPerformanceMode.PowerSaver),
+            new MacCommandPaletteItem("perf-fps-unlimited", DemoStrings.T("切换动画帧率无上限（关闭 VSync）", "Toggle Unlimited Frame Rate (VSync Off)"), labs, null, MacIconGlyph.Sparkles,
+                () => MacConfig.UnlockFrameRate = !MacConfig.UnlockFrameRate),
             new MacCommandPaletteItem("action-toast", DemoStrings.T("显示一条轻提示", "Show a Toast Message"), overlays, null, MacIconGlyph.Check,
                 () => ctx.ToastManager.Success(DemoStrings.T("已通过 ⌘K 快捷搜索执行操作！", "Action triggered from ⌘K Quick Search!"))),
             new MacCommandPaletteItem("action-notify", DemoStrings.T("发送一条通知横幅", "Send a Notification Banner"), overlays, null, MacIconGlyph.Bell,
@@ -1881,18 +2175,29 @@ public static class ShowcaseWindowFactory
 
     private sealed class TransitionOverlayHost : MacElement
     {
+        private const float HudInset = 16f;
+        private readonly MacDrawer _drawer;
+        private readonly MacPerformanceHudOverlay _performanceHud;
+
         public TransitionOverlayHost(
             MacTransitionContentControl pageHost,
             MacDrawer drawer,
             MacNotificationCenter notificationCenter,
             MacToastManager toastManager,
-            MacTourOverlay tourOverlay)
+            MacTourOverlay tourOverlay,
+            MacPerformanceHudOverlay performanceHud)
         {
+            _drawer = drawer;
+            _performanceHud = performanceHud;
+
             AddChild(pageHost);
             AddChild(drawer);
             AddChild(notificationCenter);
             AddChild(toastManager);
             AddChild(tourOverlay);
+            AddChild(performanceHud);
+
+            _drawer.OpenChanged += _ => InvalidateArrange();
         }
 
         protected override MacSize MeasureOverride(MacSize availableSize)
@@ -1914,8 +2219,35 @@ public static class ShowcaseWindowFactory
         {
             for (int i = 0; i < Children.Count; i++)
             {
-                if (Children[i].IsVisible)
-                    Children[i].Arrange(bounds);
+                MacElement child = Children[i];
+                if (!child.IsVisible)
+                    continue;
+
+                if (ReferenceEquals(child, _performanceHud))
+                {
+                    float hudW = Math.Min(
+                        _performanceHud.DesiredSize.Width > 0f ? _performanceHud.DesiredSize.Width : MacPerformanceHudOverlay.DefaultWidth,
+                        Math.Max(0f, bounds.Width - HudInset * 2f));
+                    float hudH = Math.Min(
+                        _performanceHud.DesiredSize.Height > 0f ? _performanceHud.DesiredSize.Height : MacPerformanceHudOverlay.DefaultHeight,
+                        Math.Max(0f, bounds.Height - HudInset * 2f));
+
+                    float rightInset = HudInset;
+                    if (_drawer.IsOpen &&
+                        _drawer.Placement == MacDrawerPlacement.Right &&
+                        bounds.Width > _drawer.DrawerSize + hudW + HudInset * 3f)
+                    {
+                        rightInset += _drawer.DrawerSize;
+                    }
+
+                    float hudX = Math.Max(bounds.X + HudInset, bounds.Right - hudW - rightInset);
+                    float hudY = Math.Max(bounds.Y + HudInset, bounds.Bottom - hudH - HudInset);
+                    _performanceHud.Arrange(new MacRect(hudX, hudY, hudW, hudH));
+                }
+                else
+                {
+                    child.Arrange(bounds);
+                }
             }
         }
     }
@@ -1927,6 +2259,8 @@ public static class ShowcaseWindowFactory
         private readonly List<Action<bool>> _themeTransitionCallbacks = new();
         private readonly List<Action<MacWindowMinimizeEffect, int>> _minimizeEffectCallbacks = new();
         private readonly List<Action<MacWindowMaximizeEffect, int>> _maximizeEffectCallbacks = new();
+        private readonly List<Action<MacPerformanceMode>> _performanceModeCallbacks = new();
+        private readonly List<Action<MacFrameRateLimitMode, int>> _frameRatePolicyCallbacks = new();
 
         public MacTransitionContentControl? PageTransitionHost { get; set; }
 
@@ -1960,6 +2294,18 @@ public static class ShowcaseWindowFactory
                 _maximizeEffectCallbacks.Add(callback);
         }
 
+        public void RegisterPerformanceModeSync(Action<MacPerformanceMode> callback)
+        {
+            if (callback != null)
+                _performanceModeCallbacks.Add(callback);
+        }
+
+        public void RegisterFrameRatePolicySync(Action<MacFrameRateLimitMode, int> callback)
+        {
+            if (callback != null)
+                _frameRatePolicyCallbacks.Add(callback);
+        }
+
         public void ClearCallbacks()
         {
             _transitionCallbacks.Clear();
@@ -1967,6 +2313,8 @@ public static class ShowcaseWindowFactory
             _themeTransitionCallbacks.Clear();
             _minimizeEffectCallbacks.Clear();
             _maximizeEffectCallbacks.Clear();
+            _performanceModeCallbacks.Clear();
+            _frameRatePolicyCallbacks.Clear();
         }
 
         public void NotifyTransitionChanged(MacPageTransitionKind kind, double durationSeconds)
@@ -1997,6 +2345,18 @@ public static class ShowcaseWindowFactory
         {
             for (int i = 0; i < _maximizeEffectCallbacks.Count; i++)
                 _maximizeEffectCallbacks[i](effect, durationMs);
+        }
+
+        public void NotifyPerformanceModeChanged(MacPerformanceMode mode)
+        {
+            for (int i = 0; i < _performanceModeCallbacks.Count; i++)
+                _performanceModeCallbacks[i](mode);
+        }
+
+        public void NotifyFrameRatePolicyChanged(MacFrameRateLimitMode mode, int targetFps)
+        {
+            for (int i = 0; i < _frameRatePolicyCallbacks.Count; i++)
+                _frameRatePolicyCallbacks[i](mode, targetFps);
         }
     }
 }

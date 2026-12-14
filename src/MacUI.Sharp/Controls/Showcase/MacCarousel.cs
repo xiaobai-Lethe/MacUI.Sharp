@@ -445,6 +445,17 @@ public sealed class MacCarousel : MacElement
         (_autoPlay && IsEnabled && IsVisible && _slides.Count > 1 && !IsHovered) ||
         base.HasActiveAnimation;
 
+    public override double? GetNextAnimationWakeDelaySeconds()
+    {
+        if (!_slideProgress.IsSettled)
+            return 0.0;
+
+        if (_autoPlay && IsEnabled && IsVisible && _slides.Count > 1 && !IsHovered)
+            return Math.Max(0.02, _autoPlayIntervalSeconds - _autoPlayElapsed);
+
+        return null;
+    }
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (deltaTime <= 0.0 || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime))

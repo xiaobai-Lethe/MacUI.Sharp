@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
@@ -55,11 +56,12 @@ public static class X11ImeHelper
 /// Native Linux X11 desktop window supporting 32-bit ARGB TrueColor visuals, borderless CSD chrome,
 /// <c>_NET_WM_MOVERESIZE</c> drag/resize, DPI scaling, and GPU/CPU presentation.
 /// </summary>
-public sealed class X11Window : IPlatformWindow
+public sealed class X11Window : IPlatformWindow, IPerformanceWindowCapability, IDirtyRectPresentCapability
 {
     private const float DefaultResizeBorderDip = 6f;
     private const long DoubleClickThresholdMs = 400;
     private const float DoubleClickMaxDistancePx = 4f;
+    private const int X11UnmapNotify = 18;
     private const int X11MapNotify = 19;
     private const int MaxSnapshotDimension = 16384;
 
@@ -145,6 +147,11 @@ public sealed class X11Window : IPlatformWindow
     private MacRect _preMinimizeScreenRect;
     private MacRect _savedNormalScreenRect;
     private bool _hasSavedNormalScreenRect;
+    private MacPerformanceMode _performanceMode = MacPerformanceMode.Balanced;
+    private MacFrameRateLimitMode _frameRateMode = MacFrameRateLimitMode.AutoVSync;
+    private int _configuredTargetFps;
+    private int _detectedDisplayHz = 60;
+    private double _scheduledWakeDeadlineMs = double.NaN;
 
     internal X11Window(IntPtr display, MacWindowOptions windowOptions, MacPlatformOptions platformOptions)
     {
@@ -167,6 +174,10 @@ public sealed class X11Window : IPlatformWindow
         _screen = X11Native.XDefaultScreen(_display);
         _rootWindow = X11Native.XRootWindow(_display, _screen);
         _dpiScale = _platformOptions.EnablePerMonitorDpi ? X11Native.QueryDpiScale(_display) : 1f;
+        _detectedDisplayHz = PlatformInfo.IsLinux ? X11Native.QueryDisplayRefreshRate(_display) : 60;
+        _performanceMode = _platformOptions.PerformanceMode;
+        _frameRateMode = _platformOptions.FrameRateMode;
+        _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(_platformOptions.TargetFps);
 
         _pixelWidth = Math.Max(1, (int)Math.Round(_windowOptions.Width * _dpiScale));
         _pixelHeight = Math.Max(1, (int)Math.Round(_windowOptions.Height * _dpiScale));
@@ -309,6 +320,9 @@ public sealed class X11Window : IPlatformWindow
 
         _presenter = presenter;
         BackendDiagnostics = diagnostics;
+
+        ApplyPerformanceMode(_performanceMode);
+        ApplyFrameRatePolicy(_frameRateMode, _configuredTargetFps);
     }
 
     public IntPtr NativeHandle => _window;
@@ -372,6 +386,23 @@ public sealed class X11Window : IPlatformWindow
 
     public Func<bool>? HasPendingRenderCallback { get; set; }
 
+    /// <inheritdoc />
+    public bool SupportsPreservedBackBuffer =>
+        _presenter is IRetainedSurfaceCapability retained
+            ? retained.SupportsPreservedBackBuffer
+            : _presenter.BackendType == RenderBackendType.Software;
+
+    /// <inheritdoc />
+    public bool IsRetainedGpuLayerActive =>
+        _presenter is IRetainedSurfaceCapability retained && retained.IsRetainedGpuLayerActive;
+
+    /// <inheritdoc />
+    public long GpuResourceCacheBytes =>
+        _presenter is IRetainedSurfaceCapability retained ? retained.GpuResourceCacheBytes : 0L;
+
+    /// <inheritdoc />
+    public Func<double?>? NextWakeDelayProvider { get; set; }
+
     public MacWindowMinimizeEffect MinimizeEffect
     {
         get => _minimizeEffect;
@@ -399,10 +430,56 @@ public sealed class X11Window : IPlatformWindow
     internal bool IsClosed => _isClosed || _disposed;
     internal bool NeedsRender => _needsRender;
     internal bool RenderOnDemand => _platformOptions.RenderOnDemand;
+    internal int DetectedDisplayHz => _detectedDisplayHz;
     internal bool CanRender => !_disposed && !_isClosed && _isShown && _window != IntPtr.Zero && _pixelWidth > 0 && _pixelHeight > 0;
-    internal bool ShouldRenderFrame => CanRender && (_needsRender || (HasPendingRenderCallback?.Invoke() ?? false));
+    internal bool ShouldRenderFrame => GetNextWakeDelaySeconds() is double delay && delay <= 0.0005;
     internal MacRect ImeCaretRectDip => _imeCaretRectDip;
     internal (int X, int Y) ImeSpotPixel => (_imeSpotX, _imeSpotY);
+
+    internal double? GetNextWakeDelaySeconds()
+    {
+        if (!CanRender || _windowState == MacWindowState.Minimized)
+            return null;
+
+        if (_needsRender || !RenderOnDemand)
+            return 0.0;
+
+        Func<double?>? wakeProvider = NextWakeDelayProvider;
+        if (wakeProvider != null)
+        {
+            double? delay = wakeProvider();
+            if (delay.HasValue)
+            {
+                double seconds = delay.Value;
+                if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds <= 0.0005)
+                    return 0.0;
+
+                return seconds;
+            }
+        }
+
+        return HasPendingRenderCallback?.Invoke() == true ? 0.0 : (double?)null;
+    }
+
+    internal void ClearScheduledWakeDeadline()
+    {
+        _scheduledWakeDeadlineMs = double.NaN;
+    }
+
+    internal double UpdateScheduledWakeDeadline(double nowMs, double delaySeconds)
+    {
+        double candidateMs = nowMs + (delaySeconds * 1000.0);
+        if (double.IsNaN(_scheduledWakeDeadlineMs) || candidateMs < _scheduledWakeDeadlineMs)
+            _scheduledWakeDeadlineMs = candidateMs;
+
+        double remainingMs = _scheduledWakeDeadlineMs - nowMs;
+        return remainingMs <= 0.0 ? 0.0 : remainingMs / 1000.0;
+    }
+
+    internal bool IsScheduledWakeDue(double nowMs)
+    {
+        return !double.IsNaN(_scheduledWakeDeadlineMs) && nowMs >= _scheduledWakeDeadlineMs;
+    }
 
     public event Action<IMacCanvas, MacSize, float>? RenderFrame;
     public event Action<MacSize>? Resized;
@@ -467,8 +544,10 @@ public sealed class X11Window : IPlatformWindow
             return;
 
         _windowState = MacWindowState.Minimized;
+        ClearScheduledWakeDeadline();
         X11Native.XIconifyWindow(_display, _window, _screen);
         X11Native.XFlush(_display);
+        PurgeIdleResources();
     }
 
     private bool TryPlayAnimatedMinimize()
@@ -540,6 +619,8 @@ public sealed class X11Window : IPlatformWindow
             _isPlayingTransition = false;
         }
 
+        ClearScheduledWakeDeadline();
+        PurgeIdleResources();
         return true;
     }
 
@@ -1026,6 +1107,64 @@ public sealed class X11Window : IPlatformWindow
             : MathHelper.Clamp(progress, 0.0, 1.0);
     }
 
+    /// <inheritdoc />
+    public void ApplyPerformanceMode(MacPerformanceMode mode)
+    {
+        _performanceMode = mode;
+        if (_disposed)
+            return;
+
+        if (_presenter is IRetainedSurfaceCapability retained)
+        {
+            retained.ApplyPerformanceMode(mode);
+            bool enableVSync = MacPerformancePolicy.ShouldEnableVSync(
+                _performanceMode,
+                _frameRateMode,
+                _configuredTargetFps,
+                _detectedDisplayHz);
+            retained.SetVSyncEnabled(enableVSync);
+        }
+    }
+
+    /// <inheritdoc />
+    public void ApplyFrameRatePolicy(MacFrameRateLimitMode mode, int targetFps)
+    {
+        _frameRateMode = mode;
+        _configuredTargetFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
+        if (_disposed)
+            return;
+
+        if (_presenter is IRetainedSurfaceCapability retained)
+        {
+            bool enableVSync = MacPerformancePolicy.ShouldEnableVSync(
+                _performanceMode,
+                _frameRateMode,
+                _configuredTargetFps,
+                _detectedDisplayHz);
+            retained.SetVSyncEnabled(enableVSync);
+        }
+    }
+
+    /// <inheritdoc />
+    public void PurgeIdleResources()
+    {
+        if (_disposed)
+            return;
+
+        if (_presenter is IRetainedSurfaceCapability retained)
+            retained.PurgeIdleResources();
+    }
+
+    /// <inheritdoc />
+    public void SetFrameDirtyRect(MacRect? dirtyDipRect)
+    {
+        if (_disposed)
+            return;
+
+        if (_presenter is IDirtyRectPresentCapability dirtyPresent)
+            dirtyPresent.SetFrameDirtyRect(dirtyDipRect);
+    }
+
     internal void RenderNow()
     {
         if (_disposed || _isClosed || !_isShown || _window == IntPtr.Zero)
@@ -1035,6 +1174,7 @@ public sealed class X11Window : IPlatformWindow
             return;
 
         _needsRender = false;
+        _scheduledWakeDeadlineMs = double.NaN;
         IMacCanvas? canvas = _presenter.BeginFrame(_pixelWidth, _pixelHeight, _dpiScale);
         if (canvas == null)
             return;
@@ -1072,6 +1212,15 @@ public sealed class X11Window : IPlatformWindow
                 }
                 break;
             }
+
+            case X11UnmapNotify:
+                if (!_isClosed && _isShown && !_isPlayingTransition && _windowState != MacWindowState.Minimized)
+                {
+                    _windowState = MacWindowState.Minimized;
+                    ClearScheduledWakeDeadline();
+                    PurgeIdleResources();
+                }
+                break;
 
             case X11MapNotify:
                 if (_windowState == MacWindowState.Minimized)

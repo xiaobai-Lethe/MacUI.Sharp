@@ -214,6 +214,8 @@ public class MacDrawer : MacElement
 
     public SpringAnimation SlideProgress { get; }
 
+    protected override bool CanCullSubtreeByBounds => false;
+
     public override bool HasActiveAnimation => !SlideProgress.IsSettled || base.HasActiveAnimation;
 
     /// <summary>

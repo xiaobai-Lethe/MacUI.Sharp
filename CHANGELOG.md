@@ -4,6 +4,43 @@
 
 ---
 
+## [V0.3-RC3] - 2026-12-14
+
+**MacUI.Sharp** GPU 与 CPU 全链路深度性能优化版本（对应 NuGet 包版本 `0.3.0-rc.3`），对标 Avalonia 与 AntdUI 底层渲染架构，带来持久 GPU 离屏层局部脏矩形重绘、事件驱动 0% 空闲唤醒、自由解锁动画帧率、零拷贝 CPU 软件渲染专项加速、`.NET Framework 4.8` ANGLE D3D11 原生架构修复以及无彩边中文字体与过渡动画优化。
+
+### 新增功能
+- **三档性能模式（`MacPerformanceMode`）与自由帧率解锁（`MacFrameRateLimitMode`）**：
+  - 新增 `MacConfig.PerformanceMode`（`HighQuality` 极致画质 / `Balanced` 智能均衡默认 / `PowerSaver` 极致省电）与 `MacAppBuilder.UsePerformanceMode(...)`，一键平衡液态玻璃画质、低频动画频率与显存预算（96 / 48 / 24 MB）；
+  - 彻底取消原 120 / 240 FPS 固定上限，新增 `MacConfig.FrameRateMode`（`AutoVSync` / `FixedCap` / `Unlimited`）、`MacConfig.TargetFps`（支持 15–10,000 任意自定义帧率）、`MacConfig.UnlockFrameRate` 与 `MacAppBuilder.UseTargetFps(...)` / `.UseUnlimitedFrameRate(...)`，解锁或超频时动态关闭 GPU VSync（`eglSwapInterval(0)` / `wglSwapIntervalEXT(0)` / `glXSwapInterval*(0)`），且静止页面依然自动回落 **0 FPS / 0% CPU & GPU**。
+- **零分配实时性能遥测（`MacFrameTelemetry`）与 Demo 性能监控浮窗（HUD）**：
+  - `MacWindowRoot.Telemetry` 零 GC 记录实时 FPS、最近/平均 CPU 帧耗、局部重绘占比、本帧脏区面积占比、裁剪跳过控件数、活跃动画/定时唤醒数、GPU 缓存显存（MB）与当前渲染 API；
+  - Demo 设置抽屉新增「性能与帧率」分区（三档性能模式 + 帧率上限选择器 + 右下角轻量实时性能监控 HUD 开关，中英文双语，HUD 本身零唤醒开销），并支持 CLI 参数 `--perf-mode`、`--fps`、`--show-hud`。
+
+### GPU & CPU 性能优化
+- **Avalonia 风格持久 GPU 离屏层 + 脏矩形局部重绘**：
+  - `SkiaSurfaceHost` 为 GPU 后端维护持久离屏渲染层，Win32（ANGLE D3D11 / WGL）与 Linux（EGL / GLX）均解锁无闪烁脏矩形局部重绘，每帧以 `SKBlendMode.Src` 单次 Quad Blit 输出到交换链（完整保留 Mica/Acrylic 透明窗体且像素与全量重绘逐字节一致）；
+  - 窗口最小化或静止超时（10s / 5s / 2s）后自动调用 `GRContext.PurgeUnlockedResources(false)` 回收闲置显存。
+- **事件驱动按需唤醒与低频动画分频**：
+  - `MacElement` 新增 `GetNextAnimationWakeDelaySeconds()` 精准唤醒协议：11 个输入控件光标改为 530 ms 精准唤醒并仅重绘光标脏区；`MacToastManager` / `MacNotificationCenter` 停留期 0 FPS；`MacProgressRing` / `MacStatusBar` 严格 12 步/秒步进；`MacProgressBar`（不确定态）/ `MacSkeleton` / `MacTourOverlay` 按三档模式自动 60 / 30 / 20 FPS 分频；`MacScrollBar` / `MacCarousel` / 动图 `MacImage` 同步接入精准定时休眠；
+  - Win32 事件循环仅在连续满帧动画期间开启 `timeBeginPeriod(1)`，低频或空闲立即释放高精度系统时钟。
+- **Skia 零每帧分配、多级缓存与视口双裁剪**：
+  - `SkiaSurfaceHost.BorrowCanvas()` 持久复用 `SkiaMacCanvas` 实例并复用 `SKRoundRect` 缓冲，`MacWindowRoot.StepAnimations` 零堆分配（130 控件树实测仅 `0.20 B/次`、`wakeAlloc = 0 B`）；
+  - 新增 `SkiaBlurFilterCache`（含 `Balanced` 0.5× 降采样模糊链）、AntdUI 风格 `SkiaShadowBitmapCache`（离屏阴影贴图缓存）、`SkiaFontCache`、折行布局与 `SKTextBlob` 三级 LRU 缓存，以及 **128×128 预烘焙平铺毛玻璃颗粒纹理**（消除逐像素 Perlin 噪声计算，2560×1640 Retina 单帧提速 2.38×）；
+  - `MacScrollViewer` 与 `MacElement.Render` 接入视口/脏区双裁剪，实测 1280×800 30 张液态玻璃卡片窗口单按钮局部重绘降至 **0.16 ms**。
+- **CPU 软件渲染专项提速（对标 Avalonia `FramebufferManager` + AntdUI 局部 Blit）**：
+  - `Win32SoftwarePresenter` 升级为 Skia 零拷贝直绘 `CreateDIBSection` + 脏矩形局部 `BitBlt`（消除每帧 32 MB `ReadPixelsTo` + `StretchDIBits` 双倍拷贝）并移除阻塞式 `DwmFlush()`；`X11SoftwarePresenter` 同步零拷贝直绘 + 缓存 `XImage` 局部 `XPutImage`；
+  - CPU 软件 `Balanced` 模式改用光学半透明磨砂玻璃（避免单核 CPU 逐卡片跑 20 次 `SaveLayer(Backdrop)` 高斯卷积，GPU 后端毛玻璃保持不变），实测 30 张液态玻璃卡片整窗软件重绘从 `85.78 ms` 降至 **`12.63 ms`（提速 6.8×）**。
+
+### 问题修复
+- **修复 `.NET Framework 4.8` 64 位进程加载 32 位 `av_libglesv2.dll` 失败导致回退 WGL**：为 `MacUI.Sharp.Win32` 补齐 `net48` 多架构原生 DLL 拷贝规则（`x64/`、`x86/`、`arm64/` 及 NuGet `buildTransitive/net48/MacUI.Sharp.Win32.targets`），并增加 `Assembly.Location` 探测路径，使 `.NET Framework 4.8` 零配置直接命中 **ANGLE Direct3D 11** 硬件加速。
+- **修复切页加载与顶部标题文字发彩、断笔与重影**：`CaptureSnapshot` 与 GPU 离屏层改用 `SKPixelGeometry.Unknown` 并强制抑制透明底 LCD ClearType 次像素（消除透明预乘 RGB 红蓝彩边），保持高分屏清晰快照分辨率；默认 `MacTextRenderingMode.Auto` 切换为纯净 macOS 灰度网格对齐抗锯齿；优化 `SlideVertical` / `SlideHorizontal` / `ZoomFade` / `SpringReveal` 淡出淡入交错曲线，消除新旧页面顶部标题重叠重影。
+
+### 测试与文档
+- 新增 35 项性能、缓存、局部重绘、视口裁剪、无彩边中文字体与基准单元测试（`PerformanceSchedulingTests`、`RetainedPartialRepaintAndCullingTests`、`SkiaCachingAndPerformanceModeTests`、`PerformanceBenchmarkTests`），全 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）共 **2,570 / 2,570 项测试 100% 通过**，0 警告 0 错误。
+- 在线文档站新增《性能模式、自由帧率解锁与渲染优化》专题指南，并同步更新 NuGet 模板包与所有文档至 `0.3.0-rc.3`。
+
+---
+
 ## [V0.3-RC2] - 2026-12-14
 
 **MacUI.Sharp** 动效流畅度与多线程体验全面升级版（对应 NuGet 包版本 `0.3.0-rc.2`），彻底解决全屏/最大化切换割裂、页面与全屏过渡动画掉帧、全屏动效切换区分度不足、首页点击「设置」抽屉未弹出等问题，并正式引入 UI 线程 `SynchronizationContext` 与异步后台任务调度能力。
@@ -184,6 +221,7 @@
 
 ---
 
+[V0.3-RC3]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC3
 [V0.3-RC2]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC2
 [V0.3-RC]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.3-RC
 [V0.2-RC4]: https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.2-RC4

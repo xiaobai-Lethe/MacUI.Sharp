@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Package & Assembly Metadata -->
-    <Version>0.3.0-rc.2</Version>
+    <Version>0.3.0-rc.3</Version>
     <Authors>MacUI.Sharp Contributors</Authors>
     <Company>MacUI.Sharp</Company>
     <Product>MacUI.Sharp</Product>
@@ -24,7 +24,7 @@
     <PackageTags>macos;apple;ui;gui;desktop;liquid-glass;sequoia;tahoe;genie;hidpi;windows;linux;csharp;dotnet;net48</PackageTags>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>V0.3-RC2 (0.3.0-rc.2): 全屏与最小化 6×6 多风格动效体系、120–240 Hz 丝滑帧率全面优化、Settings 抽屉与 31 个控件动画唤醒修复，以及 UI 线程 SynchronizationContext 与异步后台调度！新增 6 种全屏/最大化平滑过渡（丝滑双帧形变/苹果弹簧弹跳/液态玻璃展开光扫/柔和交叉淡化/毛玻璃景深聚焦/原生）与 6 种最小化动效（神奇/缩放/轻滑淡出/旋涡吸点/轻翻折/原生）；新增 IMacCanvasSnapshotProvider GPU 离屏快照缓存消除液态玻璃页面切换掉帧；Win32 分层动画零拷贝直绘 DIB + 脏区局部清屏 + 1/4 分辨率预模糊 + timeBeginPeriod(1)/DwmFlush 垂直同步；修复 MacDrawer 等 31 个控件缺失 HasActiveAnimation 导致静止页点击「设置」不弹出的问题；新增 MacUiSynchronizationContext 与 MacDispatcher.RunBackgroundAsync 防止耗时同步调用卡死 UI。 | Smooth 6x6 window minimize &amp; fullscreen/maximize animation system, locked 60-240 fps frame pacing &amp; GPU transition snapshot caching, fix for Settings Drawer &amp; 30 other controls missing HasActiveAnimation on idle pages, and first-class UI-thread SynchronizationContext + MacDispatcher.RunBackgroundAsync background worker helpers.</PackageReleaseNotes>
+    <PackageReleaseNotes>V0.3-RC3 (0.3.0-rc.3): 全链路 GPU &amp; CPU 深度性能优化、自由解锁动画帧率、CPU 软件渲染零拷贝加速、.NET 4.8 ANGLE D3D11 架构修复与中文字体抗锯齿优化！引入 Avalonia 风格持久 GPU 离屏层脏矩形局部重绘（Win32 ANGLE/WGL 与 Linux EGL/GLX，支持 Mica/Acrylic 透明窗体且零闪烁）与显存预算/闲置自动清理；新增事件驱动精准定时唤醒（11 个光标控件 530ms 唤醒、Toast 停留期 0 FPS、Spinner 12Hz 步进，静止 0% CPU/GPU）；新增 MacConfig.PerformanceMode（HighQuality / Balanced / PowerSaver）与自由帧率解锁（AutoVSync / 任意 FixedCap 15-10000 FPS / Unlimited 动态关闭 VSync）；新增模糊滤镜/阴影贴图/字体/折行/SKTextBlob 多级缓存、预烘焙 128×128 毛玻璃微颗粒、零分配渲染路径与滚动视口裁剪；CPU 软件渲染升级零拷贝 CreateDIBSection/XImage 直绘与脏区局部 BitBlt/XPutImage 并移除阻塞 DwmFlush，整帧提速 6.8×、局部重绘 0.16 ms；修复 .NET Framework 4.8 缺失 x64 av_libglesv2.dll 回退 WGL 的问题；修复透明离屏快照 LCD 次像素红蓝彩边与切页顶部文字重影；Demo 新增性能模式/帧率上限设置与可选实时性能 HUD。 | Major GPU &amp; CPU performance overhaul, unlocked animation frame rates, zero-copy CPU software rendering, .NET 4.8 ANGLE D3D11 x64 fix, and crisp grayscale CJK typography! Adds Avalonia-style persistent GPU offscreen layer partial dirty-rect repaint with idle VRAM purging, event-driven scheduled wakeups (0% idle CPU/GPU), MacConfig.PerformanceMode (HighQuality/Balanced/PowerSaver), unlocked/custom FPS limits (15-10000 or Unlimited with dynamic VSync toggle), Skia blur/shadow/font/layout/SKTextBlob LRU caches &amp; viewport culling, zero-copy Win32 DIB BitBlt &amp; Linux XPutImage dirty-rect software presentation, .NET 4.8 multi-arch ANGLE packaging fix, and rainbow-free grayscale CJK text + staggered page transitions, plus an optional real-time Performance HUD in Demo.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>

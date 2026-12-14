@@ -37,8 +37,11 @@ public class MacWindowRoot : MacElement
 
     private readonly Stopwatch _frameWatch = new();
     private readonly MacDirtyRectTracker _dirtyTracker = new();
+    private readonly List<MacElement> _tickSnapshot = new(64);
+    private bool _isSteppingAnimations;
     private long _lastFrameTicks;
     private bool _wasAnimatingLastFrame;
+    private bool _hadContinuousAnimationLastFrame;
     private bool _visualInvalidated = true;
     private bool _layoutDirty = true;
     private bool _hasRenderedFirstFrame;
@@ -46,6 +49,14 @@ public class MacWindowRoot : MacElement
     private MacRect? _lastReportedImeRect;
     private MacWindowBackdropType _backdrop = MacWindowBackdropType.None;
     private MacImageSource? _windowIcon;
+
+    private int _totalRenderedFrames;
+    private long _lastRenderCompletedTimestamp;
+    private float _smoothedFps;
+    private double _averageFrameCpuMs;
+    private int _lastActiveAnimationCount;
+    private int _lastScheduledWakeCount;
+    private double? _lastNextWakeDelaySeconds;
 
     private bool _overlayAnimating;
     private double _overlayAnimElapsed;
@@ -253,7 +264,10 @@ public class MacWindowRoot : MacElement
     /// preserves its previous frame pixels across presents and can safely use dirty-rect partial clipping.
     /// </summary>
     public bool SupportsPartialRepaint =>
-        _attachedWindow == null || SupportsPreservedBackBuffer(_attachedWindow.ActiveBackend);
+        _attachedWindow == null ||
+        (_attachedWindow is IPerformanceWindowCapability perfWin
+            ? perfWin.SupportsPreservedBackBuffer
+            : SupportsPreservedBackBuffer(_attachedWindow.ActiveBackend));
 
     /// <summary>
     /// Determines whether the given <see cref="RenderBackendType"/> maintains a single persistent
@@ -277,6 +291,12 @@ public class MacWindowRoot : MacElement
     /// Cumulative number of frames rasterized using partial dirty-rect clipping since creation.
     /// </summary>
     public int PartialRepaintFrameCount { get; private set; }
+
+    /// <summary>
+    /// Zero-allocation snapshot of real-time frame rendering, partial repaint efficiency,
+    /// animation wakeup scheduling, element culling, and GPU resource cache telemetry.
+    /// </summary>
+    public MacFrameTelemetry Telemetry { get; private set; }
 
     /// <summary>
     /// Applies a native OS window icon to this window root and any attached <see cref="IPlatformWindow"/>.
@@ -345,11 +365,80 @@ public class MacWindowRoot : MacElement
     }
 
     /// <inheritdoc />
+    protected override bool CanCullSubtreeByBounds => false;
+
+    /// <inheritdoc />
     public override bool HasActiveAnimation =>
         _overlayAnimating ||
         _exitingOverlay != null ||
         _themeTransitionActive ||
         base.HasActiveAnimation;
+
+    /// <summary>
+    /// Aggregates animation wakeup requirements across the entire visible visual tree without heap allocations.
+    /// Returns <c>0.0</c> if any continuous full-rate animation is active, a positive delay in seconds if only
+    /// event-driven timed wakeups (carets, spinners, toasts, low-frequency indicators) are pending,
+    /// or <see langword="null"/> when completely idle.
+    /// </summary>
+    public override double? GetNextAnimationWakeDelaySeconds()
+    {
+        int activeContinuousCount = 0;
+        int scheduledWakeCount = 0;
+        double? minDelay = null;
+
+        if (AnimationClock.HasActiveAnimations ||
+            _overlayAnimating ||
+            _exitingOverlay != null ||
+            _themeTransitionActive)
+        {
+            activeContinuousCount++;
+            minDelay = 0.0;
+        }
+
+        IReadOnlyList<MacElement> children = Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            AggregateWakeDelays(children[i], ref activeContinuousCount, ref scheduledWakeCount, ref minDelay);
+        }
+
+        _lastActiveAnimationCount = activeContinuousCount;
+        _lastScheduledWakeCount = scheduledWakeCount;
+        _lastNextWakeDelaySeconds = minDelay;
+        return minDelay;
+    }
+
+    private static void AggregateWakeDelays(
+        MacElement element,
+        ref int activeContinuousCount,
+        ref int scheduledWakeCount,
+        ref double? minDelay)
+    {
+        if (!element.IsVisible)
+            return;
+
+        double? delay = element.GetNextAnimationWakeDelaySeconds();
+        if (delay.HasValue)
+        {
+            double d = delay.Value;
+            if (double.IsNaN(d) || double.IsInfinity(d) || d <= 0.0001)
+            {
+                activeContinuousCount++;
+                minDelay = 0.0;
+            }
+            else
+            {
+                scheduledWakeCount++;
+                if (!minDelay.HasValue || d < minDelay.Value)
+                    minDelay = d;
+            }
+        }
+
+        IReadOnlyList<MacElement> children = element.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            AggregateWakeDelays(children[i], ref activeContinuousCount, ref scheduledWakeCount, ref minDelay);
+        }
+    }
 
     /// <summary>
     /// Returns <see langword="true"/> when a visual repaint, layout pass, animation clock entry,
@@ -627,6 +716,7 @@ public class MacWindowRoot : MacElement
         _frameWatch.Restart();
         _lastFrameTicks = _frameWatch.ElapsedTicks;
         _wasAnimatingLastFrame = false;
+        _hadContinuousAnimationLastFrame = false;
 
         Action onClose = window.Close;
         Action onMinimize = window.Minimize;
@@ -645,6 +735,13 @@ public class MacWindowRoot : MacElement
         window.HitTestCallback = point => EvaluateWindowHitTest(window, point);
         window.HasPendingRenderCallback = () => HasPendingRender;
 
+        if (window is IPerformanceWindowCapability perfWin)
+        {
+            perfWin.NextWakeDelayProvider = GetNextAnimationWakeDelaySeconds;
+            perfWin.ApplyPerformanceMode(MacConfig.PerformanceMode);
+            perfWin.ApplyFrameRatePolicy(MacConfig.FrameRateMode, MacConfig.TargetFps);
+        }
+
         Action<IMacCanvas, MacSize, float> onRenderFrame = (canvas, size, _) =>
         {
             long now = _frameWatch.ElapsedTicks;
@@ -652,21 +749,36 @@ public class MacWindowRoot : MacElement
             _lastFrameTicks = now;
 
             bool wasAnimating = _wasAnimatingLastFrame;
+            bool hadContinuous = _hadContinuousAnimationLastFrame;
             if (wasAnimating && rawDt > 0.0)
             {
-                // Clamp single-frame step to 1/30s so snapshot capture or transient spikes never teleport transitions.
-                double clampedDt = Math.Min(rawDt, 1.0 / 30.0);
-                StepAnimations(clampedDt);
+                if (hadContinuous)
+                {
+                    // Clamp single-frame step to 1/30s so snapshot capture or transient spikes never teleport transitions.
+                    double clampedDt = Math.Min(rawDt, 1.0 / 30.0);
+                    StepAnimationsInternal(timedDt: clampedDt, continuousDt: clampedDt);
+                }
+                else
+                {
+                    // Only event-driven timed wakeups (caret blink, progress ring, toast countdown) were pending;
+                    // preserve real elapsed sleep duration for timed controls while keeping newly triggered
+                    // continuous transitions on frame 0 so they never teleport.
+                    double timedDt = Math.Min(rawDt, 60.0);
+                    StepAnimationsInternal(timedDt: timedDt, continuousDt: 0.0);
+                }
             }
 
             RenderToCanvas(canvas, size);
 
-            bool stillAnimating = HasActiveFrameAnimations;
+            double? nextWake = _lastNextWakeDelaySeconds;
+            bool stillAnimating = nextWake.HasValue;
+            bool hasContinuous = nextWake.HasValue && nextWake.Value <= 0.0001;
             _wasAnimatingLastFrame = stillAnimating;
+            _hadContinuousAnimationLastFrame = hasContinuous;
 
             // Reset frame clock right after frame 0 of a newly started animation so frame 1 advances
             // smoothly by one monitor refresh interval instead of jumping over the idle gap or capture time.
-            if (!wasAnimating && stillAnimating)
+            if ((!wasAnimating && stillAnimating) || (!hadContinuous && hasContinuous))
             {
                 _lastFrameTicks = _frameWatch.ElapsedTicks;
             }
@@ -759,6 +871,8 @@ public class MacWindowRoot : MacElement
 
             window.HitTestCallback = null;
             window.HasPendingRenderCallback = null;
+            if (window is IPerformanceWindowCapability detachPerfWin)
+                detachPerfWin.NextWakeDelayProvider = null;
             window.AccessibilityProvider = null;
             window.RenderFrame -= onRenderFrame;
             window.Resized -= onResized;
@@ -784,7 +898,8 @@ public class MacWindowRoot : MacElement
     }
 
     /// <summary>
-    /// Advances the <see cref="AnimationClock"/> and notifies every visible element in the visual tree.
+    /// Advances the <see cref="AnimationClock"/> and notifies every visible element in the visual tree
+    /// using a reusable zero-allocation element snapshot.
     /// Returns <see langword="true"/> if any animation ticked or visual invalidation was requested.
     /// </summary>
     public bool StepAnimations(double deltaTime)
@@ -792,26 +907,74 @@ public class MacWindowRoot : MacElement
         if (double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return false;
 
+        return StepAnimationsInternal(timedDt: deltaTime, continuousDt: deltaTime);
+    }
+
+    private bool StepAnimationsInternal(double timedDt, double continuousDt)
+    {
         bool wasInvalidated = _visualInvalidated;
         _visualInvalidated = false;
-        bool clockTicked = AnimationClock.Tick(deltaTime);
+        bool clockTicked = continuousDt > 0.0 && AnimationClock.Tick(continuousDt);
 
-        // Snapshot tree in case an animation callback modifies children
-        var snapshot = new List<MacElement>();
-        foreach (MacElement element in WalkVisualTree())
+        // Snapshot tree using reusable list to avoid per-frame allocations while remaining safe if
+        // an animation callback mutates children.
+        bool useSharedBuffer = !_isSteppingAnimations;
+        List<MacElement> snapshot = useSharedBuffer ? _tickSnapshot : new List<MacElement>(32);
+        if (useSharedBuffer)
+            _isSteppingAnimations = true;
+
+        try
         {
-            if (element.IsVisible)
-                snapshot.Add(element);
+            snapshot.Clear();
+            CollectVisibleElements(this, snapshot);
+
+            if (continuousDt > 0.0)
+            {
+                for (int i = 0; i < snapshot.Count; i++)
+                {
+                    snapshot[i].OnAnimationTick(continuousDt);
+                }
+            }
+            else if (timedDt > 0.0)
+            {
+                for (int i = 0; i < snapshot.Count; i++)
+                {
+                    MacElement element = snapshot[i];
+                    if (ReferenceEquals(element, this))
+                        continue;
+
+                    double? wakeDelay = element.GetNextAnimationWakeDelaySeconds();
+                    if (wakeDelay.HasValue && wakeDelay.Value > 0.0001)
+                    {
+                        element.OnAnimationTick(timedDt);
+                    }
+                }
+            }
         }
-
-        for (int i = 0; i < snapshot.Count; i++)
+        finally
         {
-            snapshot[i].OnAnimationTick(deltaTime);
+            snapshot.Clear();
+            if (useSharedBuffer)
+                _isSteppingAnimations = false;
         }
 
         bool tickInvalidated = _visualInvalidated;
         _visualInvalidated = wasInvalidated || tickInvalidated;
         return clockTicked || tickInvalidated;
+    }
+
+    private static void CollectVisibleElements(MacElement node, List<MacElement> target)
+    {
+        if (!node.IsVisible)
+            return;
+
+        target.Add(node);
+
+        IReadOnlyList<MacElement> children = node.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            CollectVisibleElements(children[i], target);
+        }
     }
 
     /// <summary>
@@ -824,6 +987,8 @@ public class MacWindowRoot : MacElement
     {
         if (canvas == null || viewportSize.IsEmpty)
             return;
+
+        long frameStartTimestamp = Stopwatch.GetTimestamp();
 
         bool resized = !ApproximatelySize(_lastViewportSize, viewportSize);
         bool hadLayoutPass = false;
@@ -858,10 +1023,9 @@ public class MacWindowRoot : MacElement
             rawDirty.HasValue &&
             !hadLayoutPass &&
             !resized &&
-            !hasOpenOverlayOrPopup &&
-            !hasTranslucentWindowBackdrop)
+            !hasOpenOverlayOrPopup)
         {
-            float clipPad = _theme.IsLiquidGlass ? 24f : 4f;
+            float clipPad = _theme.IsLiquidGlass ? 32f : 6f;
             MacRect inflated = rawDirty.Value.Inflate(clipPad, clipPad).Intersect(viewportRect);
             float viewportArea = viewportSize.Width * viewportSize.Height;
             if (!inflated.IsEmpty && viewportArea > 0f && (inflated.Width * inflated.Height) < (viewportArea * 0.90f))
@@ -871,37 +1035,105 @@ public class MacWindowRoot : MacElement
         }
 
         bool transparentCorners = _attachedWindow == null || _attachedWindow.SupportsPerPixelTransparency;
+        int culledCount;
 
-        if (paddedClip.HasValue)
+        using (MacRenderCullContext.BeginFrame(paddedClip ?? viewportRect))
         {
-            LastFrameDirtyRect = paddedClip.Value;
-            LastFrameWasPartialRepaint = true;
-            PartialRepaintFrameCount++;
-
-            canvas.Save();
-            try
+            if (paddedClip.HasValue)
             {
-                canvas.ClipRect(paddedClip.Value);
+                LastFrameDirtyRect = paddedClip.Value;
+                LastFrameWasPartialRepaint = true;
+                PartialRepaintFrameCount++;
+
+                canvas.Save();
+                try
+                {
+                    canvas.ClipRect(paddedClip.Value);
+                    if (hasTranslucentWindowBackdrop)
+                        canvas.Clear(MacColor.Transparent);
+                    Render(canvas);
+                }
+                finally
+                {
+                    canvas.Restore();
+                }
+            }
+            else
+            {
+                LastFrameDirtyRect = viewportRect;
+                LastFrameWasPartialRepaint = false;
+                bool clearTransparent = transparentCorners || _backdrop != MacWindowBackdropType.None;
+                canvas.Clear(clearTransparent ? MacColor.Transparent : _theme.WindowBackground);
                 Render(canvas);
             }
-            finally
-            {
-                canvas.Restore();
-            }
-        }
-        else
-        {
-            LastFrameDirtyRect = viewportRect;
-            LastFrameWasPartialRepaint = false;
-            bool clearTransparent = transparentCorners || _backdrop != MacWindowBackdropType.None;
-            canvas.Clear(clearTransparent ? MacColor.Transparent : _theme.WindowBackground);
-            Render(canvas);
+
+            culledCount = MacRenderCullContext.CulledCount;
         }
 
         _hasRenderedFirstFrame = true;
         _layoutDirty = false;
         _visualInvalidated = false;
         SyncImeCaretRect();
+
+        if (_attachedWindow is IDirtyRectPresentCapability dirtyPresent)
+        {
+            dirtyPresent.SetFrameDirtyRect(LastFrameWasPartialRepaint ? paddedClip : null);
+        }
+
+        long frameEndTimestamp = Stopwatch.GetTimestamp();
+        double lastFrameCpuMs = Math.Max(0.0, (frameEndTimestamp - frameStartTimestamp) * 1000.0 / Stopwatch.Frequency);
+
+        _totalRenderedFrames++;
+        _averageFrameCpuMs = _totalRenderedFrames == 1
+            ? lastFrameCpuMs
+            : (_averageFrameCpuMs * 0.85) + (lastFrameCpuMs * 0.15);
+
+        if (_lastRenderCompletedTimestamp != 0)
+        {
+            double intervalSeconds = (frameEndTimestamp - _lastRenderCompletedTimestamp) / (double)Stopwatch.Frequency;
+            if (intervalSeconds > 1.5)
+            {
+                _smoothedFps = 0f;
+            }
+            else if (intervalSeconds > 0.00005)
+            {
+                float instantFps = (float)Math.Min(10000.0, 1.0 / intervalSeconds);
+                _smoothedFps = _smoothedFps <= 0.01f
+                    ? instantFps
+                    : (_smoothedFps * 0.82f) + (instantFps * 0.18f);
+            }
+        }
+        _lastRenderCompletedTimestamp = frameEndTimestamp;
+
+        float totalViewportArea = viewportSize.Width * viewportSize.Height;
+        MacRect renderedDirty = LastFrameDirtyRect ?? viewportRect;
+        float dirtyAreaPercent = totalViewportArea > 0f
+            ? MathHelper.Clamp((renderedDirty.Width * renderedDirty.Height) * 100f / totalViewportArea, 0f, 100f)
+            : 100f;
+        float partialRatio = _totalRenderedFrames > 0
+            ? MathHelper.Clamp(PartialRepaintFrameCount / (float)_totalRenderedFrames, 0f, 1f)
+            : 0f;
+
+        GetNextAnimationWakeDelaySeconds();
+
+        IPerformanceWindowCapability? perfWindow = _attachedWindow as IPerformanceWindowCapability;
+        Telemetry = new MacFrameTelemetry(
+            fps: _smoothedFps,
+            lastFrameCpuMs: lastFrameCpuMs,
+            averageFrameCpuMs: _averageFrameCpuMs,
+            lastFrameWasPartialRepaint: LastFrameWasPartialRepaint,
+            partialRepaintRatio: partialRatio,
+            lastDirtyAreaPercent: dirtyAreaPercent,
+            activeAnimationCount: _lastActiveAnimationCount,
+            scheduledWakeCount: _lastScheduledWakeCount,
+            nextWakeDelaySeconds: _lastNextWakeDelaySeconds,
+            culledElementCount: culledCount,
+            gpuResourceCacheBytes: perfWindow?.GpuResourceCacheBytes ?? 0L,
+            performanceMode: MacConfig.PerformanceMode,
+            frameRateMode: MacConfig.FrameRateMode,
+            targetFps: MacConfig.TargetFps,
+            activeBackend: _activeBackendLabel,
+            retainedGpuLayerActive: perfWindow?.IsRetainedGpuLayerActive ?? false);
     }
 
     protected override void RenderChildren(IMacCanvas canvas)

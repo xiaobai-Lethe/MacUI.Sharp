@@ -1,4 +1,5 @@
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Core;
 
 namespace MacUI.Sharp.Win32;
 
@@ -85,15 +86,38 @@ public static class Win32PresenterFactory
             });
 
         if (presenter != null)
+        {
+            ApplyInitialSurfacePolicy(presenter, options);
             return (presenter, diagnostics);
+        }
 
         // Ultimate safety net: always return a functioning software presenter.
         var fallback = new Win32SoftwarePresenter(hwnd, width, height);
+        ApplyInitialSurfacePolicy(fallback, options);
         var attempts = new List<BackendAttemptRecord>(diagnostics.Attempts)
         {
             new BackendAttemptRecord(RenderBackendType.Software, true, fallback.RendererDescription)
         };
         return (fallback, new BackendSelectionResult(RenderBackendType.Software, fallback.RendererDescription, attempts));
+    }
+
+    private static void ApplyInitialSurfacePolicy(ISurfacePresenter presenter, MacPlatformOptions options)
+    {
+        if (presenter is not IRetainedSurfaceCapability retained)
+            return;
+
+        retained.ApplyPerformanceMode(options.PerformanceMode);
+        int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(options.TargetFps);
+        MacFrameRateLimitMode effectiveMode =
+            options.FrameRateMode == MacFrameRateLimitMode.AutoVSync && normalizedFps > 0
+                ? MacFrameRateLimitMode.FixedCap
+                : options.FrameRateMode;
+        bool shouldVSync = MacPerformancePolicy.ShouldEnableVSync(
+            options.PerformanceMode,
+            effectiveMode,
+            normalizedFps,
+            Win32Native.QueryPrimaryMonitorRefreshRate());
+        retained.SetVSyncEnabled(shouldVSync);
     }
 
     private static (ISurfacePresenter? Presenter, string Description, string? FailureReason) TryCreateAngle(

@@ -11,6 +11,8 @@ namespace MacUI.Sharp.Core;
 /// </summary>
 public abstract class MacElement
 {
+    private const float RenderCullSafetyMargin = 36f;
+
     private readonly List<MacElement> _children = new();
     private float _opacity = 1f;
     private bool _isVisible = true;
@@ -518,11 +520,22 @@ public abstract class MacElement
     }
 
     /// <summary>
+    /// Gets whether this element and its entire visual subtree can be safely culled during rendering
+    /// when its inflated <see cref="Bounds"/> do not intersect the active render clip rectangle.
+    /// Override to return <see langword="false"/> for root shells or overlay hosts whose children may
+    /// paint outside this element's own arranged bounds.
+    /// </summary>
+    protected virtual bool CanCullSubtreeByBounds => true;
+
+    /// <summary>
     /// Renders this element and its subtree onto the provided canvas.
     /// </summary>
     public void Render(IMacCanvas canvas)
     {
         if (canvas == null || !IsVisible || Opacity <= 0.001f || Bounds.IsEmpty)
+            return;
+
+        if (CanCullSubtreeByBounds && MacRenderCullContext.ShouldCull(Bounds, RenderCullSafetyMargin))
             return;
 
         if (ClipToBounds)
@@ -625,6 +638,44 @@ public abstract class MacElement
     /// that requires continuous frame ticks from the window host.
     /// </summary>
     public virtual bool HasActiveAnimation => false;
+
+    /// <summary>
+    /// Returns the delay in seconds until this element next requires an animation tick:
+    /// <c>0.0</c> for continuous full-rate animation, a positive value for an event-driven timed wakeup
+    /// (e.g. 530 ms caret blink, toast countdown, or throttled spinner), or <see langword="null"/> when idle.
+    /// </summary>
+    public virtual double? GetNextAnimationWakeDelaySeconds() => HasActiveAnimation ? 0.0 : (double?)null;
+
+    /// <summary>
+    /// Computes the remaining time in seconds before the next periodic interval boundary is reached,
+    /// clamped to <c>[minDelaySeconds .. intervalSeconds]</c> for event-driven wakeup scheduling.
+    /// </summary>
+    protected static double ComputePeriodicWakeDelay(double elapsedSeconds, double intervalSeconds, double minDelaySeconds = 0.02)
+    {
+        if (intervalSeconds <= 0.0 || double.IsNaN(intervalSeconds) || double.IsInfinity(intervalSeconds))
+            return 0.0;
+
+        double safeElapsed = elapsedSeconds >= 0.0 && !double.IsNaN(elapsedSeconds) && !double.IsInfinity(elapsedSeconds)
+            ? elapsedSeconds
+            : 0.0;
+        double mod = safeElapsed % intervalSeconds;
+        double remaining = intervalSeconds - mod;
+        double clampedMin = Math.Min(Math.Max(0.001, minDelaySeconds), intervalSeconds);
+        return MathHelper.Clamp(remaining, clampedMin, intervalSeconds);
+    }
+
+    /// <summary>
+    /// Invalidates only the active caret rectangle (inflated slightly for anti-aliased edge coverage)
+    /// when available, falling back to this element's arranged <see cref="Bounds"/>.
+    /// </summary>
+    protected void InvalidateCaretVisual()
+    {
+        MacRect? caret = GetImeCaretRect();
+        if (caret.HasValue && !caret.Value.IsEmpty)
+            InvalidateVisual(caret.Value.Inflate(8f, 6f));
+        else
+            InvalidateVisual();
+    }
 
     protected static bool ApproximatelySize(MacSize a, MacSize b) =>
         ApproximatelyFloat(a.Width, b.Width) && ApproximatelyFloat(a.Height, b.Height);
@@ -813,5 +864,201 @@ public abstract class MacElement
 
     public virtual void OnAnimationTick(double deltaTime)
     {
+    }
+}
+
+/// <summary>
+/// Zero-allocation stack-resident scope restoring thread-local render culling state on disposal.
+/// </summary>
+internal readonly struct MacRenderCullScope : IDisposable
+{
+    private readonly bool _isActive;
+    private readonly bool _hasPreviousClip;
+    private readonly MacRect _previousClip;
+    private readonly bool _wasSuspended;
+    private readonly bool _wasFrameActive;
+    private readonly bool _restoreCulledCount;
+    private readonly int _previousCulledCount;
+
+    internal MacRenderCullScope(
+        bool isActive,
+        bool hasPreviousClip,
+        MacRect previousClip,
+        bool wasSuspended,
+        bool wasFrameActive,
+        bool restoreCulledCount = false,
+        int previousCulledCount = 0)
+    {
+        _isActive = isActive;
+        _hasPreviousClip = hasPreviousClip;
+        _previousClip = previousClip;
+        _wasSuspended = wasSuspended;
+        _wasFrameActive = wasFrameActive;
+        _restoreCulledCount = restoreCulledCount;
+        _previousCulledCount = previousCulledCount;
+    }
+
+    public void Dispose()
+    {
+        if (_isActive)
+        {
+            MacRenderCullContext.Restore(
+                _hasPreviousClip,
+                _previousClip,
+                _wasSuspended,
+                _wasFrameActive,
+                _restoreCulledCount,
+                _previousCulledCount);
+        }
+    }
+}
+
+/// <summary>
+/// Zero-allocation thread-local render culling context tracking the active window/viewport clip
+/// rectangle and skipping offscreen visual subtrees during <see cref="MacElement.Render"/>.
+/// </summary>
+internal static class MacRenderCullContext
+{
+    [ThreadStatic] private static bool _isFrameActive;
+    [ThreadStatic] private static bool _hasActiveClip;
+    [ThreadStatic] private static MacRect _activeClipRect;
+    [ThreadStatic] private static bool _isSuspended;
+    [ThreadStatic] private static int _culledCount;
+
+    internal static MacRect? ActiveClipRect => _hasActiveClip ? _activeClipRect : (MacRect?)null;
+
+    internal static bool IsSuspended => _isSuspended;
+
+    internal static int CulledCount => _culledCount;
+
+    internal static MacRenderCullScope BeginFrame(MacRect initialClip)
+    {
+        var scope = new MacRenderCullScope(
+            isActive: true,
+            hasPreviousClip: _hasActiveClip,
+            previousClip: _activeClipRect,
+            wasSuspended: _isSuspended,
+            wasFrameActive: _isFrameActive,
+            restoreCulledCount: true,
+            previousCulledCount: _culledCount);
+
+        _culledCount = 0;
+        _isSuspended = false;
+        if (!initialClip.IsEmpty)
+        {
+            _activeClipRect = initialClip;
+            _hasActiveClip = true;
+            _isFrameActive = true;
+        }
+        else
+        {
+            _activeClipRect = MacRect.Empty;
+            _hasActiveClip = false;
+            _isFrameActive = false;
+        }
+
+        return scope;
+    }
+
+    internal static int ResetAndBeginFrame(MacRect initialClip)
+    {
+        _culledCount = 0;
+        _isSuspended = false;
+        if (!initialClip.IsEmpty)
+        {
+            _activeClipRect = initialClip;
+            _hasActiveClip = true;
+            _isFrameActive = true;
+        }
+        else
+        {
+            _activeClipRect = MacRect.Empty;
+            _hasActiveClip = false;
+            _isFrameActive = false;
+        }
+
+        return 0;
+    }
+
+    internal static int EndFrame()
+    {
+        int count = _culledCount;
+        _culledCount = 0;
+        _isFrameActive = false;
+        _hasActiveClip = false;
+        _activeClipRect = MacRect.Empty;
+        _isSuspended = false;
+        return count;
+    }
+
+    internal static MacRenderCullScope PushClipRect(MacRect clipRect)
+    {
+        if (_isSuspended)
+            return default;
+
+        var scope = new MacRenderCullScope(
+            isActive: true,
+            hasPreviousClip: _hasActiveClip,
+            previousClip: _activeClipRect,
+            wasSuspended: _isSuspended,
+            wasFrameActive: _isFrameActive);
+
+        _activeClipRect = _hasActiveClip ? _activeClipRect.Intersect(clipRect) : clipRect;
+        _hasActiveClip = true;
+        _isFrameActive = true;
+        return scope;
+    }
+
+    internal static MacRenderCullScope SuspendCulling()
+    {
+        if (_isSuspended)
+            return default;
+
+        var scope = new MacRenderCullScope(
+            isActive: true,
+            hasPreviousClip: _hasActiveClip,
+            previousClip: _activeClipRect,
+            wasSuspended: _isSuspended,
+            wasFrameActive: _isFrameActive);
+
+        _isSuspended = true;
+        return scope;
+    }
+
+    internal static bool ShouldCull(MacRect bounds, float safetyMargin)
+    {
+        if (!_isFrameActive || _isSuspended || !_hasActiveClip)
+            return false;
+
+        if (_activeClipRect.IsEmpty)
+        {
+            _culledCount++;
+            return true;
+        }
+
+        MacRect padded = bounds.Inflate(safetyMargin, safetyMargin);
+        if (!padded.IntersectsWith(_activeClipRect))
+        {
+            _culledCount++;
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static void Restore(
+        bool hasPreviousClip,
+        MacRect previousClip,
+        bool wasSuspended,
+        bool wasFrameActive,
+        bool restoreCulledCount,
+        int previousCulledCount)
+    {
+        _hasActiveClip = hasPreviousClip;
+        _activeClipRect = previousClip;
+        _isSuspended = wasSuspended;
+        _isFrameActive = wasFrameActive;
+        if (restoreCulledCount)
+            _culledCount = previousCulledCount;
     }
 }

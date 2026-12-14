@@ -287,6 +287,8 @@ public class MacNotificationCenter : MacElement
         }
     }
 
+    protected override bool CanCullSubtreeByBounds => false;
+
     public override bool HasActiveAnimation
     {
         get
@@ -304,6 +306,30 @@ public class MacNotificationCenter : MacElement
         }
     }
 
+    public override double? GetNextAnimationWakeDelaySeconds()
+    {
+        if (_items.Count == 0)
+            return null;
+
+        double? minCountdown = null;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            MacNotificationItem item = _items[i];
+            if (item.IsDismissing || !item.SlideProgress.IsSettled)
+                return 0.0;
+
+            bool isHovered = string.Equals(_hoveredCardId, item.Id, StringComparison.Ordinal);
+            if (!isHovered && item.DurationSeconds > 0.0 && !double.IsInfinity(item.DurationSeconds))
+            {
+                double remaining = Math.Max(0.02, item.RemainingSeconds);
+                if (!minCountdown.HasValue || remaining < minCountdown.Value)
+                    minCountdown = remaining;
+            }
+        }
+
+        return minCountdown;
+    }
+
     public override void OnAnimationTick(double deltaTime)
     {
         if (double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0 || _items.Count == 0)
@@ -315,6 +341,7 @@ public class MacNotificationCenter : MacElement
         for (int i = 0; i < _items.Count; i++)
         {
             MacNotificationItem item = _items[i];
+            bool justBeganDismiss = false;
 
             bool isHovered = string.Equals(_hoveredCardId, item.Id, StringComparison.Ordinal);
             if (!item.IsDismissing &&
@@ -326,11 +353,12 @@ public class MacNotificationCenter : MacElement
                 if (item.RemainingSeconds <= 0.0)
                 {
                     BeginDismiss(item);
+                    justBeganDismiss = true;
                     visualDirty = true;
                 }
             }
 
-            if (item.SlideProgress.Step(deltaTime))
+            if (!justBeganDismiss && item.SlideProgress.Step(deltaTime))
             {
                 visualDirty = true;
             }

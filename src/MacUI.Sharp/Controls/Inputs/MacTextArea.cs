@@ -243,6 +243,9 @@ public class MacTextArea : MacElement
 
     public override bool HasActiveAnimation => IsFocused && IsEnabled && !_isReadOnly;
 
+    public override double? GetNextAnimationWakeDelaySeconds() =>
+        (IsFocused && IsEnabled && !_isReadOnly) ? ComputePeriodicWakeDelay(_caretTimer, 0.53) : (double?)null;
+
     private bool HasValidationError => _validation != null && !_validation.IsValid;
 
     private bool HasValidationCaption => HasValidationError && !string.IsNullOrWhiteSpace(_validation!.Message);
@@ -715,16 +718,19 @@ public class MacTextArea : MacElement
 
     public override void OnAnimationTick(double deltaTime)
     {
-        if (!IsFocused || !IsEnabled || _isReadOnly)
+        if (!IsFocused || !IsEnabled || _isReadOnly || double.IsNaN(deltaTime) || double.IsInfinity(deltaTime) || deltaTime <= 0.0)
             return;
 
+        bool prevVisible = _caretVisible;
         _caretTimer += deltaTime;
         if (_caretTimer >= 0.53)
         {
             _caretTimer %= 0.53;
             _caretVisible = !_caretVisible;
-            InvalidateVisual();
         }
+
+        if (prevVisible != _caretVisible)
+            InvalidateCaretVisual();
     }
 
     public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.TextBox;

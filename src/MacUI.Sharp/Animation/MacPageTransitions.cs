@@ -1,5 +1,6 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Animation;
@@ -183,14 +184,16 @@ public static class MacPageTransitionEvaluator
                     ? Math.Min(dist, Math.Max(12f, boundsSize.Width * 0.5f))
                     : dist;
                 float outTravel = travel * 0.65f;
+                float outFade = MathHelper.Clamp(1f - (t / 0.38f), 0f, 1f);
+                float inNorm = MathHelper.Clamp((t - 0.16f) / 0.56f, 0f, 1f);
 
                 return new MacTransitionFrameTransform(
-                    outgoingOpacity: MathHelper.Clamp(1f - easeOut * 1.15f, 0f, 1f),
+                    outgoingOpacity: outFade * outFade,
                     outgoingOffsetX: -dir * outTravel * easeOut,
                     outgoingOffsetY: 0f,
                     outgoingScaleX: 1f,
                     outgoingScaleY: 1f,
-                    incomingOpacity: MathHelper.Clamp(easeOut, 0f, 1f),
+                    incomingOpacity: (float)EasingCurves.Evaluate(inNorm, MacEasingType.EaseOutCubic),
                     incomingOffsetX: dir * travel * (1f - easeOut),
                     incomingOffsetY: 0f,
                     incomingScaleX: 1f,
@@ -202,14 +205,16 @@ public static class MacPageTransitionEvaluator
                 float vTravel = boundsSize.Height > 0f
                     ? Math.Min(dist * 0.55f, Math.Max(8f, boundsSize.Height * 0.25f))
                     : dist * 0.55f;
+                float outFade = MathHelper.Clamp(1f - (t / 0.36f), 0f, 1f);
+                float inNorm = MathHelper.Clamp((t - 0.18f) / 0.54f, 0f, 1f);
 
                 return new MacTransitionFrameTransform(
-                    outgoingOpacity: MathHelper.Clamp(1f - easeOut * 1.2f, 0f, 1f),
+                    outgoingOpacity: outFade * outFade,
                     outgoingOffsetX: 0f,
                     outgoingOffsetY: -dir * (vTravel * 0.5f) * easeOut,
                     outgoingScaleX: 1f,
                     outgoingScaleY: 1f,
-                    incomingOpacity: MathHelper.Clamp(easeOut, 0f, 1f),
+                    incomingOpacity: (float)EasingCurves.Evaluate(inNorm, MacEasingType.EaseOutCubic),
                     incomingOffsetX: 0f,
                     incomingOffsetY: dir * vTravel * (1f - easeOut),
                     incomingScaleX: 1f,
@@ -220,14 +225,16 @@ public static class MacPageTransitionEvaluator
             {
                 float outScale = 1f + 0.03f * easeOut;
                 float inScale = 0.95f + 0.05f * easeOut;
+                float outFade = MathHelper.Clamp(1f - (t / 0.38f), 0f, 1f);
+                float inNorm = MathHelper.Clamp((t - 0.16f) / 0.56f, 0f, 1f);
 
                 return new MacTransitionFrameTransform(
-                    outgoingOpacity: MathHelper.Clamp(1f - easeOut * 1.15f, 0f, 1f),
+                    outgoingOpacity: outFade * outFade,
                     outgoingOffsetX: 0f,
                     outgoingOffsetY: 0f,
                     outgoingScaleX: outScale,
                     outgoingScaleY: outScale,
-                    incomingOpacity: MathHelper.Clamp(easeOut, 0f, 1f),
+                    incomingOpacity: (float)EasingCurves.Evaluate(inNorm, MacEasingType.EaseOutCubic),
                     incomingOffsetX: 0f,
                     incomingOffsetY: 0f,
                     incomingScaleX: inScale,
@@ -242,14 +249,16 @@ public static class MacPageTransitionEvaluator
                     : dist * 0.65f;
                 float outScale = 1f - 0.02f * easeOut;
                 float inScale = 0.97f + 0.03f * spring;
+                float outFade = MathHelper.Clamp(1f - (t / 0.36f), 0f, 1f);
+                float inNorm = MathHelper.Clamp((t - 0.16f) / 0.56f, 0f, 1f);
 
                 return new MacTransitionFrameTransform(
-                    outgoingOpacity: MathHelper.Clamp(1f - easeOut * 1.25f, 0f, 1f),
+                    outgoingOpacity: outFade * outFade,
                     outgoingOffsetX: 0f,
                     outgoingOffsetY: -dir * travel * 0.35f * easeOut,
                     outgoingScaleX: outScale,
                     outgoingScaleY: outScale,
-                    incomingOpacity: MathHelper.Clamp(easeOut, 0f, 1f),
+                    incomingOpacity: (float)EasingCurves.Evaluate(inNorm, MacEasingType.EaseOutCubic),
                     incomingOffsetX: 0f,
                     incomingOffsetY: dir * travel * (1f - spring),
                     incomingScaleX: inScale,
@@ -384,7 +393,17 @@ public static class MacPageTransitionEvaluator
                 canvas.Translate(-center.X, -center.Y);
             }
 
-            renderContent();
+            if (hasTranslate || hasScale)
+            {
+                using (MacRenderCullContext.SuspendCulling())
+                {
+                    renderContent();
+                }
+            }
+            else
+            {
+                renderContent();
+            }
         }
         finally
         {

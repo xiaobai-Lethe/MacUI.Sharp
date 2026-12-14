@@ -219,8 +219,10 @@ internal static class Program
 | `EnableVulkan` | `false` | 开启时在降级至 `Software` 前探测本机 Vulkan 运行时 |
 | `EnableDriverBlacklist` | `true` | 自动拦截 `llvmpipe`、`SVGA3D`、`softpipe`、`Microsoft Basic Render Driver` 等问题驱动并安全降级至软件渲染 |
 | `AdditionalBlacklistedRenderers` | 空数组 | 追加业务自定义需要跳过的显卡渲染器名称关键字 |
-| `TargetFps` | `60` | 活动动画期间的帧率上限（`15–240`）；设为 `<= 0` 时在 Windows 上自动匹配主显示器原生刷新率（60 / 120 / 144 / 240 Hz） |
-| `RenderOnDemand` | `true` | 启用按需渲染：界面无布局/绘制更新且没有动画运行时，消息循环进入低占用待机状态，避免空转重绘 |
+| `PerformanceMode` | `MacPerformanceMode.Balanced` | 全局性能配置（`HighQuality` 极致画质、`Balanced` 智能均衡、`PowerSaver` 极致省电），控制液态玻璃模糊缩放、阴影缓存、低频指示器频率与 GPU 显存上限 |
+| `FrameRateMode` | `MacFrameRateLimitMode.AutoVSync` | 活动动画帧率策略：`AutoVSync`（跟随显示器 VSync）、`FixedCap`（按 `TargetFps` 限帧）或 `Unlimited`（关闭 VSync 解锁无上限）；静止画面始终 0 FPS 休眠 |
+| `TargetFps` | `0`（自动） | `FixedCap` 下的自定义动画帧率上限（支持 `15–10000` FPS）；设为 `0` 时自动匹配显示器原生刷新率（60 / 120 / 144 / 240 Hz） |
+| `RenderOnDemand` | `true` | 启用按需渲染：界面无布局/绘制更新且没有动画运行时，消息循环进入 0 FPS 低占用待机状态，避免空转重绘 |
 | `EnablePerMonitorDpi` | `true` | 在 Windows 上启用 Per-Monitor V2 高分屏感知 |
 
 ---
@@ -250,12 +252,13 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --screenshot-all out/
 dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --screenshot-genie out/genie.png
 ```
 
-常用 CLI 选项：`--lang`（`zh` / `en`）、`--theme`（`light` / `dark`）、`--style`（`classic` / `glass`）、`--accent`（`blue` / `purple` / `pink` / `red` / `orange` / `yellow` / `green` / `graphite`）、`--page`（`overview` / `prostudio` / `buttons` / `inputs` / `menus` / `selectors` / `pickers` / `feedback` / `navigation` / `datagrid` / `charts` / `workspace` / `layouts` / `glass`）、`--genie`、`--scale-effect`、`--software`、`--vulkan`。
+常用 CLI 选项：`--lang`（`zh` / `en`）、`--theme`（`light` / `dark`）、`--style`（`classic` / `glass`）、`--accent`（`blue` / `purple` / `pink` / `red` / `orange` / `yellow` / `green` / `graphite`）、`--page`（`overview` / `prostudio` / `buttons` / `inputs` / `menus` / `selectors` / `pickers` / `feedback` / `navigation` / `datagrid` / `charts` / `workspace` / `layouts` / `glass`）、`--perf-mode`（`high` / `balanced` / `powersaver`）、`--fps`（`auto` / `unlimited` / `60` / `120` / `144` / `240` / `360`）、`--show-hud`、`--genie`、`--scale-effect`、`--software`、`--vulkan`。
 
 ---
 
 ## 下一步
 
+- 阅读 [性能模式、帧率解锁与渲染优化](./performance-and-frame-rate.md)，了解三档性能配置、动画帧率解锁、GPU 持久保留层局部重绘与实时性能浮窗。
 - 查阅 [125 控件参考指南](./controls-guide.md)，了解 13 类控件与核心模块的属性和用法示例。
 - 阅读 [专业开发控件、多语言与实验性 Genie 效果指南](./pro-controls-and-genie.md)，了解代码编辑器、属性检查器、SVG 图标、系统托盘与神奇最小化动画。
 - 阅读 [主题系统与 Liquid Glass 材质指南](./theming-and-liquid-glass.md)，了解强调色、玻璃材质、多语言词典与 Skia 资源缓存。

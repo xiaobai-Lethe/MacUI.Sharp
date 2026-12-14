@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Core;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
@@ -64,7 +65,7 @@ public static class Win32ImeHelper
 /// Native Win32 desktop window implementing borderless macOS-style custom chrome,
 /// Per-Monitor V2 DPI scaling, hardware/software presentation, and full pointer/keyboard routing.
 /// </summary>
-public sealed class Win32Window : IPlatformWindow
+public sealed class Win32Window : IPlatformWindow, IPerformanceWindowCapability, IDirtyRectPresentCapability
 {
     private const float DefaultResizeBorderDip = 6f;
     private const int ScMaximize = 0xF030;
@@ -102,6 +103,12 @@ public sealed class Win32Window : IPlatformWindow
     private IntPtr _currentCursorHandle;
     private bool _trackingMouse;
     private bool _needsRender = true;
+    private bool _isRendering;
+    private bool _isCapturingSnapshot;
+    private long _lastRenderTimestampTicks;
+    private MacPerformanceMode _performanceMode;
+    private MacFrameRateLimitMode _frameRateMode;
+    private int _targetFps;
     private bool _isShown;
     private bool _isClosed;
     private bool _disposed;
@@ -142,6 +149,12 @@ public sealed class Win32Window : IPlatformWindow
         _windowOptions = windowOptions ?? throw new ArgumentNullException(nameof(windowOptions));
         _platformOptions = platformOptions ?? new MacPlatformOptions();
         _title = windowOptions.Title ?? "MacUI.Sharp";
+        _performanceMode = _platformOptions.PerformanceMode;
+        _targetFps = MacPerformancePolicy.NormalizeTargetFps(_platformOptions.TargetFps);
+        _frameRateMode = _platformOptions.FrameRateMode == MacFrameRateLimitMode.AutoVSync && _targetFps > 0
+            ? MacFrameRateLimitMode.FixedCap
+            : _platformOptions.FrameRateMode;
+        _lastRenderTimestampTicks = Stopwatch.GetTimestamp();
 
         MacWindowTransitionOptions transitions = _windowOptions.TransitionOptions ?? new MacWindowTransitionOptions();
         _minimizeEffect = transitions.MinimizeEffect;
@@ -248,6 +261,12 @@ public sealed class Win32Window : IPlatformWindow
 
         _presenter = presenter;
         BackendDiagnostics = diagnostics;
+
+        if (_presenter is IRetainedSurfaceCapability retained)
+        {
+            retained.ApplyPerformanceMode(_performanceMode);
+            ApplyResolvedVSync(retained);
+        }
     }
 
     public IntPtr NativeHandle => _hwnd;
@@ -289,6 +308,20 @@ public sealed class Win32Window : IPlatformWindow
 
     public Func<bool>? HasPendingRenderCallback { get; set; }
 
+    public bool SupportsPreservedBackBuffer =>
+        !_isCapturingSnapshot &&
+        (_presenter is IRetainedSurfaceCapability cap
+            ? cap.SupportsPreservedBackBuffer
+            : ActiveBackend == RenderBackendType.Software);
+
+    public bool IsRetainedGpuLayerActive =>
+        !_disposed && _presenter is IRetainedSurfaceCapability cap && cap.IsRetainedGpuLayerActive;
+
+    public long GpuResourceCacheBytes =>
+        !_disposed && _presenter is IRetainedSurfaceCapability cap ? cap.GpuResourceCacheBytes : 0L;
+
+    public Func<double?>? NextWakeDelayProvider { get; set; }
+
     public MacWindowMinimizeEffect MinimizeEffect
     {
         get => _minimizeEffect;
@@ -317,9 +350,120 @@ public sealed class Win32Window : IPlatformWindow
     internal bool IsDisposed => _disposed;
     internal bool NeedsRender => _needsRender;
     internal bool RenderOnDemand => _platformOptions.RenderOnDemand;
+    internal MacPerformanceMode PerformanceMode => _performanceMode;
+    internal MacFrameRateLimitMode FrameRateMode => _frameRateMode;
+    internal int ConfiguredTargetFps => _targetFps;
+    internal long LastRenderTimestampTicks => _lastRenderTimestampTicks;
     internal bool CanRender => !_disposed && !_isClosed && _isShown && _hwnd != IntPtr.Zero &&
                                _windowState != MacWindowState.Minimized && _pixelWidth > 0 && _pixelHeight > 0;
-    internal bool ShouldRenderFrame => CanRender && (_needsRender || (HasPendingRenderCallback?.Invoke() ?? false));
+
+    internal bool HasPendingRender
+    {
+        get
+        {
+            if (!CanRender)
+                return false;
+
+            if (_needsRender || !_platformOptions.RenderOnDemand)
+                return true;
+
+            Func<double?>? wakeProvider = NextWakeDelayProvider;
+            if (wakeProvider != null)
+            {
+                double? wakeDelay = wakeProvider.Invoke();
+                return wakeDelay.HasValue &&
+                       (double.IsNaN(wakeDelay.Value) ||
+                        double.IsInfinity(wakeDelay.Value) ||
+                        wakeDelay.Value <= 0.0001);
+            }
+
+            return HasPendingRenderCallback?.Invoke() ?? false;
+        }
+    }
+
+    internal bool ShouldRenderFrame => HasPendingRender;
+
+    internal double? GetNextWakeDelaySeconds()
+    {
+        if (!CanRender)
+            return null;
+
+        if (_needsRender || !_platformOptions.RenderOnDemand)
+            return 0.0;
+
+        Func<double?>? wakeProvider = NextWakeDelayProvider;
+        if (wakeProvider != null)
+        {
+            double? delay = wakeProvider.Invoke();
+            if (!delay.HasValue)
+                return null;
+
+            double value = delay.Value;
+            if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0.0)
+                return 0.0;
+
+            return value;
+        }
+
+        return HasPendingRenderCallback?.Invoke() == true ? 0.0 : (double?)null;
+    }
+
+    public void ApplyPerformanceMode(MacPerformanceMode mode)
+    {
+        _performanceMode = mode;
+        if (_disposed || _isClosed)
+            return;
+
+        if (_presenter is IRetainedSurfaceCapability cap)
+        {
+            cap.ApplyPerformanceMode(mode);
+            ApplyResolvedVSync(cap);
+        }
+
+        Invalidate();
+    }
+
+    public void ApplyFrameRatePolicy(MacFrameRateLimitMode mode, int targetFps)
+    {
+        _frameRateMode = mode;
+        _targetFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
+        if (_disposed || _isClosed)
+            return;
+
+        if (_presenter is IRetainedSurfaceCapability cap)
+        {
+            ApplyResolvedVSync(cap);
+        }
+    }
+
+    public void PurgeIdleResources()
+    {
+        if (_disposed || _isClosed)
+            return;
+
+        if (_presenter is IRetainedSurfaceCapability cap)
+            cap.PurgeIdleResources();
+    }
+
+    public void SetFrameDirtyRect(MacRect? dirtyDipRect)
+    {
+        if (_disposed || _isClosed)
+            return;
+
+        if (_presenter is IDirtyRectPresentCapability dirtyPresent)
+            dirtyPresent.SetFrameDirtyRect(dirtyDipRect);
+    }
+
+    private void ApplyResolvedVSync(IRetainedSurfaceCapability cap)
+    {
+        int displayHz = Win32Native.QueryPrimaryMonitorRefreshRate();
+        bool shouldVSync = MacPerformancePolicy.ShouldEnableVSync(
+            _performanceMode,
+            _frameRateMode,
+            _targetFps,
+            displayHz);
+        cap.SetVSyncEnabled(shouldVSync);
+    }
 
     public event Action<IMacCanvas, MacSize, float>? RenderFrame;
     public event Action<MacSize>? Resized;
@@ -638,6 +782,9 @@ public sealed class Win32Window : IPlatformWindow
 
     public void Invalidate()
     {
+        if (_isRendering)
+            return;
+
         _needsRender = true;
         if (!_disposed && _hwnd != IntPtr.Zero)
             Win32Native.InvalidateRect(_hwnd, IntPtr.Zero, false);
@@ -777,7 +924,7 @@ public sealed class Win32Window : IPlatformWindow
         }
     }
 
-    internal void RenderNow()
+    internal void RenderNow(bool fromWmPaint = false)
     {
         if (_disposed || _isClosed || !_isShown || _hwnd == IntPtr.Zero)
             return;
@@ -788,15 +935,24 @@ public sealed class Win32Window : IPlatformWindow
         _needsRender = false;
         IMacCanvas? canvas = _presenter.BeginFrame(_pixelWidth, _pixelHeight, _dpiScale);
         if (canvas == null)
+        {
+            _lastRenderTimestampTicks = Stopwatch.GetTimestamp();
             return;
+        }
 
+        bool prevRendering = _isRendering;
+        _isRendering = true;
         try
         {
             RenderFrame?.Invoke(canvas, ClientSize, _dpiScale);
         }
         finally
         {
+            _isRendering = prevRendering;
             _presenter.EndFrame();
+            _lastRenderTimestampTicks = Stopwatch.GetTimestamp();
+            if (!fromWmPaint && !_disposed && _hwnd != IntPtr.Zero)
+                Win32Native.ValidateRect(_hwnd, IntPtr.Zero);
         }
     }
 
@@ -828,7 +984,9 @@ public sealed class Win32Window : IPlatformWindow
                 canvas.Scale(scale, scale);
 
             MacWindowState savedState = _windowState;
+            bool prevCapturing = _isCapturingSnapshot;
             _windowState = roundedCorners ? MacWindowState.Normal : MacWindowState.Maximized;
+            _isCapturingSnapshot = true;
             try
             {
                 if (_windowOptions.BorderlessCustomChrome && roundedCorners)
@@ -843,6 +1001,7 @@ public sealed class Win32Window : IPlatformWindow
             }
             finally
             {
+                _isCapturingSnapshot = prevCapturing;
                 _windowState = savedState;
                 canvas.Restore();
             }
@@ -864,7 +1023,7 @@ public sealed class Win32Window : IPlatformWindow
             return null;
 
         surface.Canvas.Clear(SKColors.Transparent);
-        using (var canvas = new SkiaMacCanvas(surface.Canvas))
+        using (var canvas = new SkiaMacCanvas(surface.Canvas) { PerformanceMode = _performanceMode })
         {
             RenderSnapshotContent(canvas);
         }
@@ -990,7 +1149,9 @@ public sealed class Win32Window : IPlatformWindow
                 Win32Native.BeginPaint(hWnd, out var ps);
                 try
                 {
-                    RenderNow();
+                    if (_presenter is Win32SoftwarePresenter swPresenter)
+                        swPresenter.MarkFullPresentRequired();
+                    RenderNow(fromWmPaint: true);
                 }
                 finally
                 {
@@ -1048,6 +1209,7 @@ public sealed class Win32Window : IPlatformWindow
             case Win32Native.WM_SIZE:
             {
                 int sizeType = wParam.ToInt32();
+                MacWindowState prevState = _windowState;
                 _windowState = sizeType switch
                 {
                     Win32Native.SIZE_MINIMIZED => MacWindowState.Minimized,
@@ -1055,9 +1217,16 @@ public sealed class Win32Window : IPlatformWindow
                     _ => MacWindowState.Normal
                 };
 
+                if (sizeType == Win32Native.SIZE_MINIMIZED)
+                {
+                    if (prevState != MacWindowState.Minimized)
+                        PurgeIdleResources();
+                    return IntPtr.Zero;
+                }
+
                 int newW = Math.Max(1, Win32Native.LowWord(lParam) & 0xFFFF);
                 int newH = Math.Max(1, Win32Native.HighWord(lParam) & 0xFFFF);
-                if (sizeType != Win32Native.SIZE_MINIMIZED && newW > 0 && newH > 0)
+                if (newW > 0 && newH > 0)
                 {
                     if (!_isPlayingTransition)
                         ReplaceMinimizedSnapshot(null);

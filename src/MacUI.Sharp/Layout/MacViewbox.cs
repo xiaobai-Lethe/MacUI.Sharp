@@ -131,7 +131,10 @@ public class MacViewbox : MacElement
 
             canvas.Translate(_offsetX, _offsetY);
             canvas.Scale(_scaleX, _scaleY);
-            _content.Render(canvas);
+            using (MacRenderCullContext.SuspendCulling())
+            {
+                _content.Render(canvas);
+            }
         }
         finally
         {

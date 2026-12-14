@@ -16,7 +16,30 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia.Angle.Windows.Natives" />
+    <PackageReference Include="Avalonia.Angle.Windows.Natives" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48' AND '$(PkgAvalonia_Angle_Windows_Natives)' != ''">
+    <None Include="$(PkgAvalonia_Angle_Windows_Natives)\runtimes\win-x64\native\av_libglesv2.dll"
+          Link="x64\av_libglesv2.dll"
+          Visible="false"
+          Pack="false"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgAvalonia_Angle_Windows_Natives)\runtimes\win-x86\native\av_libglesv2.dll"
+          Link="x86\av_libglesv2.dll"
+          Visible="false"
+          Pack="false"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgAvalonia_Angle_Windows_Natives)\runtimes\win-arm64\native\av_libglesv2.dll"
+          Link="arm64\av_libglesv2.dll"
+          Visible="false"
+          Pack="false"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="buildTransitive\net48\MacUI.Sharp.Win32.targets" Pack="true" PackagePath="buildTransitive\net48\" />
+    <None Include="buildTransitive\net48\MacUI.Sharp.Win32.targets" Pack="true" PackagePath="build\net48\" />
   </ItemGroup>
 
 </Project>

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
@@ -49,13 +50,17 @@ public static class Program
         var logicalSize = new MacSize(options.Width, options.Height);
         string backendLabel = "Skia 2x Retina Snapshot";
 
+        MacConfig.SetPerformanceMode(options.PerformanceMode);
+        MacConfig.SetFrameRateLimit(options.FrameRateMode, options.TargetFps);
+
         MacWindowRoot root = ShowcaseWindowFactory.Create(
             initialMode: options.ThemeMode,
             initialStyle: options.VisualStyle,
             initialAccent: options.AccentColor,
             initialPage: options.Page,
             backendLabel: backendLabel,
-            initialLanguage: options.Language);
+            initialLanguage: options.Language,
+            showPerformanceHud: options.ShowHud);
 
         ShowcaseWindowFactory.SnapAllAnimations(root);
         root.StepAnimations(0.42);
@@ -64,10 +69,23 @@ public static class Program
             options.ScreenshotPath!,
             logicalSize,
             retinaDpiScale,
-            (canvas, size) => root.RenderToCanvas(canvas, size));
+            (canvas, size) =>
+            {
+                if (canvas is SkiaMacCanvas skiaCanvas)
+                    skiaCanvas.PerformanceMode = options.PerformanceMode;
+
+                if (options.ShowHud)
+                {
+                    // Warm-up pass populates MacWindowRoot.Telemetry before painting the HUD card.
+                    root.RenderToCanvas(canvas, size);
+                    root.InvalidateVisual(null);
+                }
+
+                root.RenderToCanvas(canvas, size);
+            });
 
         Console.WriteLine(
-            $"Saved Retina snapshot ({(int)(options.Width * retinaDpiScale)}x{(int)(options.Height * retinaDpiScale)} px) -> {options.ScreenshotPath}");
+            $"Saved Retina snapshot ({(int)(options.Width * retinaDpiScale)}x{(int)(options.Height * retinaDpiScale)} px, perf={options.PerformanceMode}, hud={options.ShowHud}) -> {options.ScreenshotPath}");
         return 0;
     }
 
@@ -77,6 +95,9 @@ public static class Program
         var logicalSize = new MacSize(options.Width, options.Height);
         string backendLabel = "Skia 2x Retina Snapshot";
         string outputDir = options.ScreenshotAllDir!;
+
+        MacConfig.SetPerformanceMode(options.PerformanceMode);
+        MacConfig.SetFrameRateLimit(options.FrameRateMode, options.TargetFps);
 
         Directory.CreateDirectory(outputDir);
 
@@ -92,7 +113,8 @@ public static class Program
                 initialAccent: options.AccentColor,
                 initialPage: pageId,
                 backendLabel: backendLabel,
-                initialLanguage: options.Language);
+                initialLanguage: options.Language,
+                showPerformanceHud: options.ShowHud);
 
             ShowcaseWindowFactory.SnapAllAnimations(root);
             root.StepAnimations(0.42);
@@ -101,7 +123,19 @@ public static class Program
                 outputPath,
                 logicalSize,
                 retinaDpiScale,
-                (canvas, size) => root.RenderToCanvas(canvas, size));
+                (canvas, size) =>
+                {
+                    if (canvas is SkiaMacCanvas skiaCanvas)
+                        skiaCanvas.PerformanceMode = options.PerformanceMode;
+
+                    if (options.ShowHud)
+                    {
+                        root.RenderToCanvas(canvas, size);
+                        root.InvalidateVisual(null);
+                    }
+
+                    root.RenderToCanvas(canvas, size);
+                });
 
             Console.WriteLine(
                 $"[{i + 1:00}/{allPages.Count:00}] Saved {pageId} ({(int)(options.Width * retinaDpiScale)}x{(int)(options.Height * retinaDpiScale)} px) -> {outputPath}");
@@ -126,13 +160,17 @@ public static class Program
             : MacWindowMinimizeEffect.Genie;
 
         string backendLabel = "Skia 2x Retina · Genie Effect";
+        MacConfig.SetPerformanceMode(options.PerformanceMode);
+        MacConfig.SetFrameRateLimit(options.FrameRateMode, options.TargetFps);
+
         MacWindowRoot root = ShowcaseWindowFactory.Create(
             initialMode: options.ThemeMode,
             initialStyle: options.VisualStyle,
             initialAccent: options.AccentColor,
             initialPage: options.Page,
             backendLabel: backendLabel,
-            initialLanguage: options.Language);
+            initialLanguage: options.Language,
+            showPerformanceHud: options.ShowHud);
 
         ShowcaseWindowFactory.SnapAllAnimations(root);
         root.StepAnimations(0.42);
@@ -144,8 +182,9 @@ public static class Program
         int deskPxW = Math.Max(1, (int)Math.Ceiling(desktopW * retinaDpiScale));
         int deskPxH = Math.Max(1, (int)Math.Ceiling(desktopH * retinaDpiScale));
 
-        using SKImage windowSnapshot = RenderWindowSnapshot(root, winW, winH, winPxW, winPxH, retinaDpiScale);
+        using SKImage windowSnapshot = RenderWindowSnapshot(root, winW, winH, winPxW, winPxH, retinaDpiScale, options.PerformanceMode);
         using SkiaSurfaceHost deskHost = SkiaSurfaceHost.CreateSoftware(deskPxW, deskPxH);
+        deskHost.ApplyPerformanceMode(options.PerformanceMode);
         using SkiaMacCanvas canvas = deskHost.CreateCanvas();
 
         canvas.Save();
@@ -207,9 +246,11 @@ public static class Program
         float logicalH,
         int pxW,
         int pxH,
-        float dpiScale)
+        float dpiScale,
+        MacPerformanceMode performanceMode)
     {
         using SkiaSurfaceHost winHost = SkiaSurfaceHost.CreateSoftware(pxW, pxH);
+        winHost.ApplyPerformanceMode(performanceMode);
         using SkiaMacCanvas winCanvas = winHost.CreateCanvas();
 
         winCanvas.Save();
@@ -458,6 +499,9 @@ public static class Program
 
     private static int RunInteractiveDesktopWindow(DemoCliOptions options)
     {
+        MacConfig.SetPerformanceMode(options.PerformanceMode);
+        MacConfig.SetFrameRateLimit(options.FrameRateMode, options.TargetFps);
+
         using IPlatformHost host = CreatePlatformHost();
 
         var windowOptions = new MacWindowOptions
@@ -485,7 +529,9 @@ public static class Program
             PreferredBackends = options.ForceSoftware
                 ? new[] { RenderBackendType.Software }
                 : Array.Empty<RenderBackendType>(),
-            TargetFps = 0 // Auto-match native monitor refresh rate (60 / 120 / 144 / 165 / 240 Hz)
+            PerformanceMode = options.PerformanceMode,
+            FrameRateMode = options.FrameRateMode,
+            TargetFps = options.TargetFps // 0 = Auto-match native monitor refresh rate (60 / 120 / 144 / 165 / 240 Hz)
         };
 
         using IPlatformWindow window = host.CreateWindow(windowOptions, platformOptions);
@@ -497,7 +543,8 @@ public static class Program
             initialAccent: options.AccentColor,
             initialPage: options.Page,
             backendLabel: activeBackendSummary,
-            initialLanguage: options.Language);
+            initialLanguage: options.Language,
+            showPerformanceHud: options.ShowHud);
 
         IDisposable? configBinding = null;
         try
@@ -610,6 +657,19 @@ public static class Program
             {
                 opts.Language = MacLocalization.NormalizeLanguageCode(args[++i]);
             }
+            else if (string.Equals(arg, "--perf-mode", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                opts.PerformanceMode = ParsePerformanceMode(args[++i]);
+            }
+            else if (string.Equals(arg, "--fps", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                ApplyFpsOption(opts, args[++i]);
+            }
+            else if (string.Equals(arg, "--show-hud", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(arg, "--hud", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.ShowHud = true;
+            }
             else if (string.Equals(arg, "--software", StringComparison.OrdinalIgnoreCase))
             {
                 opts.ForceSoftware = true;
@@ -641,6 +701,9 @@ public static class Program
         Console.WriteLine("  --height <300..4096>           Window logical height (default: 820)");
         Console.WriteLine("  --genie                        Pre-enable Experimental macOS Genie minimize/restore effect");
         Console.WriteLine("  --scale-effect                 Pre-enable Experimental macOS Scale minimize/restore effect");
+        Console.WriteLine("  --perf-mode <high|balanced|powersaver>  Initial GPU/CPU performance profile (default: balanced)");
+        Console.WriteLine("  --fps <auto|unlimited|60|120|144|240|360|N>  Active animation frame-rate limit (default: auto VSync)");
+        Console.WriteLine("  --show-hud                     Show bottom-right real-time Performance HUD overlay");
         Console.WriteLine("  --software                     Force CPU Skia Software rasterizer");
         Console.WriteLine("  --vulkan                       Enable Vulkan probe in backend selection");
         Console.WriteLine("  --screenshot <path.png>        Render single page at 2x Retina PNG offscreen and exit");
@@ -664,6 +727,40 @@ public static class Program
         };
     }
 
+    private static MacPerformanceMode ParsePerformanceMode(string raw)
+    {
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "high" or "highquality" or "quality" or "max" => MacPerformanceMode.HighQuality,
+            "powersaver" or "power" or "saver" or "eco" or "low" => MacPerformanceMode.PowerSaver,
+            _ => MacPerformanceMode.Balanced
+        };
+    }
+
+    private static void ApplyFpsOption(DemoCliOptions opts, string raw)
+    {
+        string token = raw.Trim().ToLowerInvariant();
+        if (token == "auto" || token == "vsync" || token == "0")
+        {
+            opts.FrameRateMode = MacFrameRateLimitMode.AutoVSync;
+            opts.TargetFps = 0;
+            return;
+        }
+
+        if (token == "unlimited" || token == "unlock" || token == "max" || token == "off")
+        {
+            opts.FrameRateMode = MacFrameRateLimitMode.Unlimited;
+            opts.TargetFps = 0;
+            return;
+        }
+
+        if (int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fps) && fps > 0)
+        {
+            opts.FrameRateMode = MacFrameRateLimitMode.FixedCap;
+            opts.TargetFps = fps;
+        }
+    }
+
     private sealed class DemoCliOptions
     {
         public string? ScreenshotPath { get; set; }
@@ -675,6 +772,10 @@ public static class Program
         public MacAccentColor AccentColor { get; set; } = MacAccentColor.Blue;
         public string Page { get; set; } = ShowcaseWindowFactory.PageOverview;
         public MacWindowMinimizeEffect InitialMinimizeEffect { get; set; } = MacWindowMinimizeEffect.None;
+        public MacPerformanceMode PerformanceMode { get; set; } = MacPerformanceMode.Balanced;
+        public MacFrameRateLimitMode FrameRateMode { get; set; } = MacFrameRateLimitMode.AutoVSync;
+        public int TargetFps { get; set; }
+        public bool ShowHud { get; set; }
         public int Width { get; set; } = 1280;
         public int Height { get; set; } = 820;
         public bool ForceSoftware { get; set; }

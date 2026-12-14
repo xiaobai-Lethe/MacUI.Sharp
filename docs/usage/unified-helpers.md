@@ -71,7 +71,9 @@ MacApp.Create()
 - `UseHighDpi(bool)` / `UseTextRendering(MacTextRenderingMode)`：控制每显示器高分屏缩放（默认开启）与文字清晰度模式（默认 `Auto` / ClearType 像素对齐）。
 - `UseIcon(MacImageSource)` / `UseBackdrop(MacWindowBackdropType)` / `FollowSystemTheme(bool)`：配置任务栏窗口图标、Windows 11 Mica/Acrylic/Tabbed 材质与跟随系统深浅色外观（V0.2）。
 - `PreferWayland(bool)` / `OnClosing(handler)` / `UseHotkey(key, modifiers, handler)`：可选启用 Linux 原生 Wayland、拦截窗口关闭确认与注册启动快捷键（V0.2）。
-- `UseRenderOnDemand(bool)` / `UseTargetFps(int)` / `UseSoftwareRenderer(bool)`：按需渲染、帧率上限与强制软件渲染。
+- `UsePerformanceMode(MacPerformanceMode)`：配置全局性能模式（`HighQuality` 极致画质、`Balanced` 智能均衡默认、`PowerSaver` 极致省电）。
+- `UseTargetFps(int)` / `UseFrameRateMode(MacFrameRateLimitMode, int)` / `UseUnlimitedFrameRate(bool)`：配置自定义动画帧率上限（支持 `15–10000` FPS）或彻底解锁动画帧率（自动关闭 VSync；静止画面仍以 0 FPS 休眠）。
+- `UseRenderOnDemand(bool)` / `UseSoftwareRenderer(bool)`：按需渲染与强制软件渲染。
 - `UseSidebar(root => sidebar)`：挂载左侧 `MacSidebar` 导航栏。
 - `ConfigureWindow((root, window) => ...)`：在进入消息循环前拿到 `MacWindowRoot` 与底层 `IPlatformWindow` 做补充设置（例如挂托盘图标或全局快捷键）。
 - `UseHost(host)` / `UseHostFactory(factory)`：显式提供自定义平台宿主，或在自动化测试中注入假宿主。
@@ -131,10 +133,19 @@ MacConfig.SetTextRenderingMode(MacTextRenderingMode.ClearTypeGridFit);
 MacConfig.FollowSystemTheme = true;
 MacConfig.SetBackdrop(MacWindowBackdropType.Mica);
 
+// 性能模式与动画帧率控制（HighQuality / Balanced / PowerSaver；支持自由解锁帧率）
+MacConfig.PerformanceMode = MacPerformanceMode.Balanced;
+MacConfig.SetFrameRateLimit(MacFrameRateLimitMode.FixedCap, targetFps: 144);
+MacConfig.UnlockFrameRate = true; // 解锁无上限并自动关闭 VSync（静止界面仍 0 FPS 休眠）
+
 // 监听全局变化
 MacConfig.ThemeChanged += theme => Console.WriteLine($"当前主题：{theme.Mode} / {theme.Style}");
 MacConfig.MinimizeEffectChanged += (effect, ms) => Console.WriteLine($"最小化效果：{effect} ({ms}ms)");
+MacConfig.PerformanceModeChanged += mode => Console.WriteLine($"性能模式：{mode}");
+MacConfig.FrameRatePolicyChanged += (mode, fps) => Console.WriteLine($"帧率策略：{mode} ({fps} FPS)");
 ```
+
+更多关于三档性能模式、持久 GPU 保留层局部重绘与无上限帧率解锁的细节，请参见 [性能模式、帧率解锁与渲染优化](./performance-and-frame-rate.md)。
 
 如果你手动创建了多个 `MacWindowRoot` 窗口，只要用 `AttachWindow` 挂上去即可联动；内部使用弱引用保存，同时返回的 `IDisposable` 也可以在窗口关闭时主动解除绑定：
 
