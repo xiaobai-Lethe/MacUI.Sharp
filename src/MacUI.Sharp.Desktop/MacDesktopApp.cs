@@ -1,5 +1,7 @@
 using System.Runtime.CompilerServices;
+using System.Threading;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Linux;
 #if !NET8_0_OR_GREATER
@@ -118,10 +120,15 @@ public static class MacDesktopApp
 
 /// <summary>
 /// NativeAOT-friendly fluent extensions for automatically binding the active desktop platform host
-/// (<see cref="Win32PlatformHost"/> on Windows, <see cref="LinuxPlatformHost"/> on Linux) onto <see cref="MacAppBuilder"/>.
+/// (<see cref="Win32PlatformHost"/> on Windows, <see cref="LinuxPlatformHost"/> on Linux) and configuring
+/// Series 0.7 desktop window, optical Liquid Glass, and subpixel rendering options onto <see cref="MacAppBuilder"/>.
 /// </summary>
 public static class MacDesktopExtensions
 {
+    private static readonly ConditionalWeakTable<MacAppBuilder, DesktopBuilderState> BuilderStates = new();
+    private static readonly ConditionalWeakTable<MacAppBuilder, DesktopBuilderState>.CreateValueCallback CreateBuilderStateCallback =
+        static _ => new DesktopBuilderState();
+
     /// <summary>
     /// Explicitly selects and registers the native desktop platform host for the current OS
     /// (<c>UseWin32()</c> on Windows, <c>UseLinux()</c> on Linux) without reflection,
@@ -172,9 +179,235 @@ public static class MacDesktopExtensions
             "Provide a custom platform host via UseHost(...) or UseHostFactory(...).");
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static MacAppBuilder UseWin32Platform(MacAppBuilder builder) => builder.UseWin32();
+    /// <summary>
+    /// Configures optional maximum logical window dimensions (<see cref="MacWindowOptions.MaxWidth"/> and
+    /// <see cref="MacWindowOptions.MaxHeight"/>) in DIPs for the primary desktop window.
+    /// Negative values are clamped to <c>0</c> (unconstrained along that axis).
+    /// </summary>
+    /// <param name="builder">The <see cref="MacAppBuilder"/> instance to configure.</param>
+    /// <param name="maxWidth">
+    /// Maximum logical window width in DIPs, or <c>&lt;= 0</c> for unconstrained width.
+    /// </param>
+    /// <param name="maxHeight">
+    /// Maximum logical window height in DIPs, or <c>&lt;= 0</c> for unconstrained height.
+    /// </param>
+    /// <returns>The same <paramref name="builder"/> instance for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="builder"/> is <see langword="null"/>.
+    /// </exception>
+    /// <remarks>
+    /// Applied both to <see cref="MacWindowOptions"/> prior to native window creation when using
+    /// <see cref="MacDesktopApp.Create"/> / <see cref="UseDesktopPlatform"/> and via
+    /// <see cref="IWindowSizeConstraintsCapability"/> when the host window supports dynamic runtime size limits.
+    /// </remarks>
+    public static MacAppBuilder WithMaxWindowSize(this MacAppBuilder builder, int maxWidth, int maxHeight)
+    {
+        if (builder == null)
+            throw new ArgumentNullException(nameof(builder));
+
+        int clampedMaxWidth = Math.Max(0, maxWidth);
+        int clampedMaxHeight = Math.Max(0, maxHeight);
+
+        DesktopBuilderState state = GetOrCreateState(builder);
+        bool shouldWireConfigurator = false;
+        lock (state.Sync)
+        {
+            state.HasMaxWindowSize = true;
+            state.MaxWindowWidth = clampedMaxWidth;
+            state.MaxWindowHeight = clampedMaxHeight;
+            if (!state.MaxWindowSizeConfiguratorWired)
+            {
+                state.MaxWindowSizeConfiguratorWired = true;
+                shouldWireConfigurator = true;
+            }
+        }
+
+        if (shouldWireConfigurator)
+        {
+            builder.ConfigureWindow((_, window) =>
+            {
+                if (window is not IWindowSizeConstraintsCapability sizeConstraints)
+                    return;
+
+                bool hasMaxWindowSize;
+                int effectiveMaxWidth;
+                int effectiveMaxHeight;
+                lock (state.Sync)
+                {
+                    hasMaxWindowSize = state.HasMaxWindowSize;
+                    effectiveMaxWidth = state.MaxWindowWidth;
+                    effectiveMaxHeight = state.MaxWindowHeight;
+                }
+
+                if (hasMaxWindowSize)
+                {
+                    sizeConstraints.MaxWidth = effectiveMaxWidth;
+                    sizeConstraints.MaxHeight = effectiveMaxHeight;
+                }
+            });
+        }
+
+        return builder;
+    }
+
+    /// <summary>
+    /// Configures whether the created <see cref="MacWindowRoot"/> enables non-client maximize-button hit-testing
+    /// (<see cref="MacWindowRoot.EnableSnapLayoutHitTest"/> / <see cref="MacHitTestResult.MaximizeButton"/>)
+    /// for native Windows 11 Snap Layouts flyout support.
+    /// </summary>
+    /// <param name="builder">The <see cref="MacAppBuilder"/> instance to configure.</param>
+    /// <param name="enabled">
+    /// <see langword="true"/> to enable Snap Layout maximize-button hit-testing (default <see langword="true"/>);
+    /// <see langword="false"/> to keep maximize button handling purely in client coordinates.
+    /// </param>
+    /// <returns>The same <paramref name="builder"/> instance for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="builder"/> is <see langword="null"/>.
+    /// </exception>
+    public static MacAppBuilder WithSnapLayoutHitTest(this MacAppBuilder builder, bool enabled = true)
+    {
+        if (builder == null)
+            throw new ArgumentNullException(nameof(builder));
+
+        return builder.ConfigureWindow((root, _) =>
+        {
+            root.EnableSnapLayoutHitTest = enabled;
+        });
+    }
+
+    /// <summary>
+    /// Configures global Liquid Glass optical edge refraction (<see cref="MacConfig.LiquidGlassRefractionEnabled"/>
+    /// and <see cref="MacConfig.LiquidGlassRefractionStrength"/>) for the desktop application.
+    /// </summary>
+    /// <param name="builder">The <see cref="MacAppBuilder"/> instance to configure.</param>
+    /// <param name="enabled">
+    /// <see langword="true"/> to enable optical edge refraction and dispersion on Liquid Glass surfaces
+    /// (default <see langword="true"/>); <see langword="false"/> to disable it.
+    /// </param>
+    /// <param name="strength">
+    /// Optical refraction strength clamped to <c>[0.0 .. 1.0]</c> by
+    /// <see cref="MacConfig.LiquidGlassRefractionStrength"/> (default <c>0.35</c>).
+    /// Non-finite values (<see cref="float.NaN"/> or infinity) are ignored.
+    /// </param>
+    /// <returns>The same <paramref name="builder"/> instance for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="builder"/> is <see langword="null"/>.
+    /// </exception>
+    public static MacAppBuilder WithLiquidGlassRefraction(
+        this MacAppBuilder builder,
+        bool enabled = true,
+        float strength = 0.35f)
+    {
+        if (builder == null)
+            throw new ArgumentNullException(nameof(builder));
+
+        MacConfig.LiquidGlassRefractionEnabled = enabled;
+        MacConfig.LiquidGlassRefractionStrength = strength;
+        return builder;
+    }
+
+    /// <summary>
+    /// Configures the global preferred LCD subpixel geometry hint (<see cref="MacConfig.PreferredSubpixelGeometry"/>)
+    /// used for text anti-aliasing on opaque surfaces.
+    /// </summary>
+    /// <param name="builder">The <see cref="MacAppBuilder"/> instance to configure.</param>
+    /// <param name="geometry">The preferred <see cref="MacSubpixelGeometry"/> hint.</param>
+    /// <returns>The same <paramref name="builder"/> instance for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="builder"/> is <see langword="null"/>.
+    /// </exception>
+    public static MacAppBuilder WithPreferredSubpixelGeometry(
+        this MacAppBuilder builder,
+        MacSubpixelGeometry geometry)
+    {
+        if (builder == null)
+            throw new ArgumentNullException(nameof(builder));
+
+        MacConfig.PreferredSubpixelGeometry = geometry;
+        return builder;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static MacAppBuilder UseLinuxPlatform(MacAppBuilder builder) => builder.UseLinux();
+    private static MacAppBuilder UseWin32Platform(MacAppBuilder builder)
+    {
+        builder.UseWin32();
+        DesktopBuilderState state = GetOrCreateState(builder);
+        return builder.UseHostFactory(() => WrapDesktopHostIfConfigured(new Win32PlatformHost(), state));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static MacAppBuilder UseLinuxPlatform(MacAppBuilder builder)
+    {
+        builder.UseLinux();
+        DesktopBuilderState state = GetOrCreateState(builder);
+        return builder.UseHostFactory(() => WrapDesktopHostIfConfigured(new LinuxPlatformHost(), state));
+    }
+
+    private static DesktopBuilderState GetOrCreateState(MacAppBuilder builder) =>
+        BuilderStates.GetValue(builder, CreateBuilderStateCallback);
+
+    private static IPlatformHost WrapDesktopHostIfConfigured(IPlatformHost innerHost, DesktopBuilderState state)
+    {
+        bool hasMaxWindowSize;
+        int maxWidth;
+        int maxHeight;
+        lock (state.Sync)
+        {
+            hasMaxWindowSize = state.HasMaxWindowSize;
+            maxWidth = state.MaxWindowWidth;
+            maxHeight = state.MaxWindowHeight;
+        }
+
+        return hasMaxWindowSize
+            ? new MaxWindowSizePlatformHost(innerHost, maxWidth, maxHeight)
+            : innerHost;
+    }
+
+    private sealed class DesktopBuilderState
+    {
+        public readonly object Sync = new();
+        public bool HasMaxWindowSize;
+        public int MaxWindowWidth;
+        public int MaxWindowHeight;
+        public bool MaxWindowSizeConfiguratorWired;
+    }
+
+    private sealed class MaxWindowSizePlatformHost : IPlatformHost
+    {
+        private readonly IPlatformHost _inner;
+        private readonly int _maxWidth;
+        private readonly int _maxHeight;
+        private int _appliedToMainWindow;
+
+        public MaxWindowSizePlatformHost(IPlatformHost inner, int maxWidth, int maxHeight)
+        {
+            _inner = inner;
+            _maxWidth = maxWidth;
+            _maxHeight = maxHeight;
+        }
+
+        public string PlatformName => _inner.PlatformName;
+
+        public IPlatformWindow CreateWindow(MacWindowOptions windowOptions, MacPlatformOptions? platformOptions = null)
+        {
+            if (windowOptions == null)
+                throw new ArgumentNullException(nameof(windowOptions));
+
+            if (Interlocked.Exchange(ref _appliedToMainWindow, 1) == 0)
+            {
+                windowOptions.MaxWidth = _maxWidth;
+                windowOptions.MaxHeight = _maxHeight;
+            }
+
+            return _inner.CreateWindow(windowOptions, platformOptions);
+        }
+
+        public void Run(IPlatformWindow mainWindow) => _inner.Run(mainWindow);
+
+        public void RequestExit() => _inner.RequestExit();
+
+        public void PostToUiThread(Action action) => _inner.PostToUiThread(action);
+
+        public void Dispose() => _inner.Dispose();
+    }
 }

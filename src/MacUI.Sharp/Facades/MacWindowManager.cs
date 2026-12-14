@@ -2,6 +2,7 @@ using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Facades;
 
@@ -393,6 +394,8 @@ public static class MacWindowManager
             Height = options.Height,
             MinWidth = options.MinWidth,
             MinHeight = options.MinHeight,
+            MaxWidth = Math.Max(0, options.MaxWidth),
+            MaxHeight = Math.Max(0, options.MaxHeight),
             BorderlessCustomChrome = options.BorderlessCustomChrome,
             Resizable = options.Resizable,
             StartCentered = options.StartCentered,
@@ -624,6 +627,159 @@ public static class MacWindowManager
                 HandleManagedWindowClosed(managed);
             }
         }
+    }
+
+    /// <summary>
+    /// Requests or clears OS user-attention window flashing (such as Windows <c>FlashWindowEx</c> or
+    /// Linux EWMH <c>_NET_WM_STATE_DEMANDS_ATTENTION</c>) when the platform window implements
+    /// <see cref="IWindowAttentionCapability"/>.
+    /// </summary>
+    /// <param name="window">Target platform window, or <see langword="null"/>.</param>
+    /// <param name="mode">Flash behavior mode (defaults to <see cref="MacWindowFlashMode.UntilForeground"/>).</param>
+    /// <param name="count">Requested flash count when applicable (negative values are clamped to <c>0</c>).</param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="window"/> implements <see cref="IWindowAttentionCapability"/>
+    /// and the flash request was dispatched; otherwise <see langword="false"/>.
+    /// </returns>
+    public static bool FlashWindow(
+        IPlatformWindow? window,
+        MacWindowFlashMode mode = MacWindowFlashMode.UntilForeground,
+        int count = 3)
+    {
+        if (window is not IWindowAttentionCapability attention)
+            return false;
+
+        attention.FlashWindow(mode, Math.Max(0, count));
+        return true;
+    }
+
+    /// <summary>
+    /// Requests or clears OS user-attention window flashing for the platform window attached to
+    /// <paramref name="root"/>.
+    /// </summary>
+    /// <param name="root">Target window root, or <see langword="null"/>.</param>
+    /// <param name="mode">Flash behavior mode (defaults to <see cref="MacWindowFlashMode.UntilForeground"/>).</param>
+    /// <param name="count">Requested flash count when applicable (negative values are clamped to <c>0</c>).</param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="root"/> is attached to a window implementing
+    /// <see cref="IWindowAttentionCapability"/> and the flash request was dispatched; otherwise <see langword="false"/>.
+    /// </returns>
+    public static bool FlashWindow(
+        MacWindowRoot? root,
+        MacWindowFlashMode mode = MacWindowFlashMode.UntilForeground,
+        int count = 3)
+    {
+        return FlashWindow(root?.AttachedWindow, mode, count);
+    }
+
+    /// <summary>
+    /// Sets or clears an OS taskbar overlay badge icon (such as Windows <c>ITaskbarList3::SetOverlayIcon</c>)
+    /// when the platform window implements <see cref="IWindowAttentionCapability"/>.
+    /// </summary>
+    /// <param name="window">Target platform window, or <see langword="null"/>.</param>
+    /// <param name="badgeIcon">Overlay badge image, or <see langword="null"/> to clear the current overlay icon.</param>
+    /// <param name="description">Optional accessibility description for the overlay badge.</param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="window"/> implements <see cref="IWindowAttentionCapability"/>
+    /// and the overlay icon update was dispatched; otherwise <see langword="false"/>.
+    /// </returns>
+    public static bool SetTaskbarOverlayIcon(
+        IPlatformWindow? window,
+        MacImageSource? badgeIcon,
+        string? description = null)
+    {
+        if (window is not IWindowAttentionCapability attention)
+            return false;
+
+        attention.SetTaskbarOverlayIcon(badgeIcon, description);
+        return true;
+    }
+
+    /// <summary>
+    /// Sets or clears an OS taskbar overlay badge icon for the platform window attached to
+    /// <paramref name="root"/>.
+    /// </summary>
+    /// <param name="root">Target window root, or <see langword="null"/>.</param>
+    /// <param name="badgeIcon">Overlay badge image, or <see langword="null"/> to clear the current overlay icon.</param>
+    /// <param name="description">Optional accessibility description for the overlay badge.</param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="root"/> is attached to a window implementing
+    /// <see cref="IWindowAttentionCapability"/> and the overlay icon update was dispatched; otherwise <see langword="false"/>.
+    /// </returns>
+    public static bool SetTaskbarOverlayIcon(
+        MacWindowRoot? root,
+        MacImageSource? badgeIcon,
+        string? description = null)
+    {
+        return SetTaskbarOverlayIcon(root?.AttachedWindow, badgeIcon, description);
+    }
+
+    /// <summary>
+    /// Updates dynamic maximum logical window size constraints in DIPs when the platform window implements
+    /// <see cref="IWindowSizeConstraintsCapability"/>. Negative values are clamped to <c>0</c> (unconstrained).
+    /// </summary>
+    /// <param name="window">Target platform window, or <see langword="null"/>.</param>
+    /// <param name="maxWidth">Maximum logical width in DIPs, or <c>0</c> for unconstrained.</param>
+    /// <param name="maxHeight">Maximum logical height in DIPs, or <c>0</c> for unconstrained.</param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="window"/> implements <see cref="IWindowSizeConstraintsCapability"/>
+    /// and the constraints were updated; otherwise <see langword="false"/>.
+    /// </returns>
+    public static bool SetMaxWindowSize(IPlatformWindow? window, int maxWidth, int maxHeight)
+    {
+        if (window is not IWindowSizeConstraintsCapability constraints)
+            return false;
+
+        constraints.MaxWidth = Math.Max(0, maxWidth);
+        constraints.MaxHeight = Math.Max(0, maxHeight);
+        return true;
+    }
+
+    /// <summary>
+    /// Updates dynamic maximum logical window size constraints in DIPs for the platform window attached to
+    /// <paramref name="root"/>. Negative values are clamped to <c>0</c> (unconstrained).
+    /// </summary>
+    /// <param name="root">Target window root, or <see langword="null"/>.</param>
+    /// <param name="maxWidth">Maximum logical width in DIPs, or <c>0</c> for unconstrained.</param>
+    /// <param name="maxHeight">Maximum logical height in DIPs, or <c>0</c> for unconstrained.</param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="root"/> is attached to a window implementing
+    /// <see cref="IWindowSizeConstraintsCapability"/> and the constraints were updated; otherwise <see langword="false"/>.
+    /// </returns>
+    public static bool SetMaxWindowSize(MacWindowRoot? root, int maxWidth, int maxHeight)
+    {
+        return SetMaxWindowSize(root?.AttachedWindow, maxWidth, maxHeight);
+    }
+
+    /// <summary>
+    /// Reads the current dynamic maximum logical window size constraints in DIPs from an
+    /// <see cref="IPlatformWindow"/> implementing <see cref="IWindowSizeConstraintsCapability"/>.
+    /// </summary>
+    /// <param name="window">Target platform window, or <see langword="null"/>.</param>
+    /// <returns>
+    /// The current <c>(MaxWidth, MaxHeight)</c> constraints in logical DIPs (non-negative, where <c>0</c> means
+    /// unconstrained), or <c>(0, 0)</c> when <paramref name="window"/> is <see langword="null"/> or unsupported.
+    /// </returns>
+    public static (int MaxWidth, int MaxHeight) GetMaxWindowSize(IPlatformWindow? window)
+    {
+        if (window is not IWindowSizeConstraintsCapability constraints)
+            return (0, 0);
+
+        return (Math.Max(0, constraints.MaxWidth), Math.Max(0, constraints.MaxHeight));
+    }
+
+    /// <summary>
+    /// Reads the current dynamic maximum logical window size constraints in DIPs for the platform window
+    /// attached to <paramref name="root"/>.
+    /// </summary>
+    /// <param name="root">Target window root, or <see langword="null"/>.</param>
+    /// <returns>
+    /// The current <c>(MaxWidth, MaxHeight)</c> constraints in logical DIPs (non-negative, where <c>0</c> means
+    /// unconstrained), or <c>(0, 0)</c> when <paramref name="root"/> is <see langword="null"/>, unattached, or unsupported.
+    /// </returns>
+    public static (int MaxWidth, int MaxHeight) GetMaxWindowSize(MacWindowRoot? root)
+    {
+        return GetMaxWindowSize(root?.AttachedWindow);
     }
 
     private static void HandleWindowActivated(MacManagedWindow managed)

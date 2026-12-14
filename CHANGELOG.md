@@ -4,6 +4,38 @@
 
 ---
 
+## [V0.7-RC4] (0.7.0-rc.4) - 2026-12-15
+
+**MacUI.Sharp** V0.7 系列冻结候选版（对应 NuGet 包版本 `0.7.0-rc.4` / Series 0.7 Freeze）：在 Windows（Win32）与 Linux（X11 / 原生 Wayland）双平台能力全面齐平的基础上完成 V0.7 系列功能冻结与全链路质量收敛，引入自动化 Linux 真实合成器（`xvfb-run` X11 与无头 `weston` 原生 Wayland）实机窗口冒烟门禁（`--live-smoke-ms`）及 BenchmarkDotNet `--smoke` 基准校验，新增统一跨平台 `MacWindowManager` 辅助方法与 `MacDesktopApp` V0.7 流式启动配置选项，扩展 `MacUI.Sharp.AotSmoke` 对 V0.7 系列能力与 Skia 渲染API 的 NativeAOT 校验覆盖，升级 Demo `WorkspacePage` 交互式平台控制面板，完成 VitePress 文档站与 README 全量同步，并确立 V0.7 系列 Windows↔Linux 平台能力对称性回归门禁。
+
+### 自动化真实 Linux 合成器 CI 与发布门禁（Live Linux Compositor CI & Release Gates）
+- **真实 X11 与无头原生 Wayland 窗口冒烟测试（`--live-smoke-ms`）**：
+  - 在 CI 与 Release 工作流中落地自动化实机合成器验证门禁：同时运行基于 `xvfb-run` 的真实 X11 窗口生命周期与 Skia 渲染API 冒烟测试，以及基于无头 `weston` 合成器的原生 Wayland 真实窗口冒烟测试（`--live-smoke-ms`），确保窗口创建、消息泵调度、帧呈现与优雅退出在真实 Linux 图形会话中零故障通过；
+- **BenchmarkDotNet `--smoke` CI 持续验证**：
+  - 在 CI 流水线中接入 BenchmarkDotNet `--smoke` 轻量基准冒烟校验，持续守护核心渲染与布局热路径回归。
+
+### 统一窗口管理辅助 API 与 `MacDesktopApp` V0.7 流式配置（Unified `MacWindowManager` Helpers & Fluent `MacDesktopApp` Options）
+- **`MacWindowManager` 跨平台窗口辅助方法**：
+  - 新增统一的高层窗口辅助方法 `FlashWindow`、`SetTaskbarOverlayIcon`、`SetMaxWindowSize` 与 `GetMaxWindowSize`，将 `IWindowAttentionCapability` 与 `IWindowSizeConstraintsCapability` 等底层平台能力以简洁一致的跨平台入口暴露给应用开发者，自动适配 Windows（Win32）与 Linux（X11 / 原生 Wayland）；
+- **`MacDesktopApp` V0.7 流式启动选项**：
+  - 扩展 `MacDesktopApp` 流式配置 API，提供 V0.7 系列窗口尺寸约束、任务栏提醒与桌面行为配置入口，开箱即用。
+
+### NativeAOT 覆盖、Demo 交互控制与 Windows↔Linux 能力对称性回归（AotSmoke, Demo WorkspacePage & Capability Symmetry Gate）
+- **扩展 `MacUI.Sharp.AotSmoke` V0.7 系列 NativeAOT 覆盖**：
+  - 扩充 `MacUI.Sharp.AotSmoke` 冒烟工程，覆盖 V0.7 系列新增跨平台窗口管理辅助方法、流式配置选项、平台能力接口与 Skia 渲染API 路径，验证 `.NET 8`–`.NET 11` `PublishAot=true` 与裁剪模式零警告通过；
+- **Demo `WorkspacePage` 交互式平台控制面板**：
+  - 在官方 Demo 的 `WorkspacePage` 中新增交互式平台控制面板，支持实时体验窗口闪烁提醒（`FlashWindow`）、任务栏叠加角标（`SetTaskbarOverlayIcon`）及动态最大尺寸约束（`SetMaxWindowSize` / `GetMaxWindowSize`）等 V0.7 系列原生平台特性；
+- **V0.7 系列 Windows↔Linux 平台能力对称性回归门禁**：
+  - 建立自动化回归测试门禁，校验 Windows（Win32）与 Linux（X11 / 原生 Wayland）之间 V0.7 系列核心平台能力接口实现与跨平台契约的对称一致性，防止后续演进出现平台能力退化。
+
+### 文档全量同步与构建规范（Documentation Sync & Verification）
+- **VitePress 文档站与 README 全量同步**：
+  - 同步更新 VitePress 中英文文档站及仓库/NuGet `README`，完整涵盖 V0.7 系列窗口管理辅助 API、`MacDesktopApp` 流式选项、Linux X11 / 原生 Wayland 与 Windows Win32 平台能力说明、Skia 渲染API 架构与自动化实机合成器验证流程；
+- **多框架零警告与版本对齐**：
+  - 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.7.0-rc.4`。
+
+---
+
 ## [V0.7-RC3] (0.7.0-rc.3) - 2026-12-15
 
 **MacUI.Sharp** V0.7 系列 Linux X11 深度交互、D-Bus SNI 托盘与非阻塞 Portal 候选版（对应 NuGet 包版本 `0.7.0-rc.3` / Series 0.7 Linux X11 Deep Interaction, D-Bus SNI Tray & Non-Blocking Portal）：围绕 Linux X11 桌面原生交互、高精度输入、现代 GLX Skia 渲染API 自愈恢复、完整 ICCCM 剪贴板及 D-Bus 系统服务集成进行全面升级，带来出站/入站完整 Xdnd v5 拖放与 `INCR` 分片重组、XInput2 2.2+ 精确触控板平滑滚动与 `libXcursor.so.1` 高分屏主题光标、非拉丁键盘布局 Group-0 拉丁快捷键与固定参数安全 XIM、`_NET_WM_PING` 合成器保活与进程内模态宿主拦截、现代 GLX `glXChooseFBConfig` / `glXCreateContextAttribsARB` 与上下文丢失自愈恢复、完整 ICCCM `X11Clipboard`，以及真正基于 D-Bus `org.kde.StatusNotifierItem`（SNI）+ `com.canonical.dbusmenu` 的 Linux 托盘、非阻塞 XDG Portal 文件对话框、D-Bus `SettingChanged` + KDE `kdeglobals` 实时主题检测与 XRandR 逐屏刷新率/热插拔监听。

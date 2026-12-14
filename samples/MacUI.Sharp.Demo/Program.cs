@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Demo.Pages;
@@ -18,6 +20,12 @@ namespace MacUI.Sharp.Demo;
 
 public static class Program
 {
+    private const int LiveSmokeMinMs = 150;
+    private const int LiveSmokeMaxMs = 15000;
+    private const int LiveSmokeDefaultFallbackMs = 500;
+    private const int LiveSmokeCloseGraceMs = 400;
+    private const int LiveSmokeWatchdogExtraMs = 8000;
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -507,93 +515,104 @@ public static class Program
         MacConfig.SetPerformanceMode(options.PerformanceMode);
         MacConfig.SetFrameRateLimit(options.FrameRateMode, options.TargetFps);
 
-        using IPlatformHost host = CreatePlatformHost();
+        using LiveSmokeSession? liveSmoke = options.LiveSmokeMs.HasValue
+            ? new LiveSmokeSession(options.LiveSmokeMs.Value)
+            : null;
 
-        var windowOptions = new MacWindowOptions
         {
-            Title = "MacUI.Sharp Demo",
-            Width = options.Width,
-            Height = options.Height,
-            MinWidth = 880,
-            MinHeight = 620,
-            BorderlessCustomChrome = true,
-            Resizable = true,
-            StartCentered = true,
-            Icon = DemoChrome.GetBrandWindowIcon(),
-            TransitionOptions = new MacWindowTransitionOptions
+            using IPlatformHost host = CreatePlatformHost();
+
+            var windowOptions = new MacWindowOptions
             {
-                MinimizeEffect = options.InitialMinimizeEffect
-            }
-        };
+                Title = "MacUI.Sharp Demo",
+                Width = options.Width,
+                Height = options.Height,
+                MinWidth = 880,
+                MinHeight = 620,
+                BorderlessCustomChrome = true,
+                Resizable = true,
+                StartCentered = true,
+                Icon = DemoChrome.GetBrandWindowIcon(),
+                TransitionOptions = new MacWindowTransitionOptions
+                {
+                    MinimizeEffect = options.InitialMinimizeEffect
+                }
+            };
 
-        var platformOptions = new MacPlatformOptions
-        {
-            EnablePerMonitorDpi = true,
-            EnableDriverBlacklist = true,
-            EnableVulkan = options.EnableVulkan,
-            PreferWayland = options.PreferWayland,
-            PreferredBackends = options.ForceSoftware
-                ? new[] { RenderBackendType.Software }
-                : Array.Empty<RenderBackendType>(),
-            PerformanceMode = options.PerformanceMode,
-            FrameRateMode = options.FrameRateMode,
-            TargetFps = options.TargetFps // 0 = Auto-match native monitor refresh rate (60 / 120 / 144 / 165 / 240 Hz)
-        };
-
-        using IPlatformWindow window = host.CreateWindow(windowOptions, platformOptions);
-
-        string activeBackendSummary = $"{window.ActiveBackend} ({window.RendererDescription})";
-        IDisposable? configBinding = null;
-        DemoContext? context = null;
-        try
-        {
-            MacDispatcher.Bind(host);
-            MacWindowManager.BindHost(host);
-            MacWindowManager.SetDefaultPlatformOptions(platformOptions);
-
-            var (root, createdContext) = ShowcaseWindowFactory.CreateWithContext(
-                initialMode: options.ThemeMode,
-                initialStyle: options.VisualStyle,
-                initialAccent: options.AccentColor,
-                initialPage: options.Page,
-                backendLabel: activeBackendSummary,
-                initialLanguage: options.Language,
-                showPerformanceHud: options.ShowHud);
-            context = createdContext;
-
-            MacConfig.SetTheme(root.Theme);
-            configBinding = MacConfig.AttachWindow(root, window);
-            root.ThemeChanged += theme => MacConfig.SetTheme(theme);
-
-            root.AttachPlatformWindow(window);
-            context.BindPlatformWindow(window);
-            MacWindowManager.RegisterExistingWindow(root, window, feedbackHost: context.FeedbackHost, binding: null, isModal: false, owner: null, ownsWindow: false);
-            ProStudioPage.RefreshAttachedWindowState(root);
-            ShowcaseWindowFactory.UpdateBackendSubtitle(root, activeBackendSummary);
-
-            if (options.InitialMinimizeEffect != MacWindowMinimizeEffect.None)
+            var platformOptions = new MacPlatformOptions
             {
-                context.SetMinimizeEffect(options.InitialMinimizeEffect, notifyToast: false);
-            }
+                EnablePerMonitorDpi = true,
+                EnableDriverBlacklist = true,
+                EnableVulkan = options.EnableVulkan,
+                PreferWayland = options.PreferWayland,
+                PreferredBackends = options.ForceSoftware
+                    ? new[] { RenderBackendType.Software }
+                    : Array.Empty<RenderBackendType>(),
+                PerformanceMode = options.PerformanceMode,
+                FrameRateMode = options.FrameRateMode,
+                TargetFps = options.TargetFps // 0 = Auto-match native monitor refresh rate (60 / 120 / 144 / 165 / 240 Hz)
+            };
 
-            if (window is Win32Window win32Window)
+            using IPlatformWindow window = host.CreateWindow(windowOptions, platformOptions);
+            liveSmoke?.Attach(host, window);
+
+            string activeBackendSummary = $"{window.ActiveBackend} ({window.RendererDescription})";
+            IDisposable? configBinding = null;
+            DemoContext? context = null;
+            try
             {
-                win32Window.SetDarkTitleBarHint(root.Theme.IsDark);
-                root.ThemeChanged += theme => win32Window.SetDarkTitleBarHint(theme.IsDark);
-            }
+                MacDispatcher.Bind(host);
+                MacWindowManager.BindHost(host);
+                MacWindowManager.SetDefaultPlatformOptions(platformOptions);
 
-            host.Run(window);
-            return 0;
+                var (root, createdContext) = ShowcaseWindowFactory.CreateWithContext(
+                    initialMode: options.ThemeMode,
+                    initialStyle: options.VisualStyle,
+                    initialAccent: options.AccentColor,
+                    initialPage: options.Page,
+                    backendLabel: activeBackendSummary,
+                    initialLanguage: options.Language,
+                    showPerformanceHud: options.ShowHud);
+                context = createdContext;
+
+                MacConfig.SetTheme(root.Theme);
+                configBinding = MacConfig.AttachWindow(root, window);
+                root.ThemeChanged += theme => MacConfig.SetTheme(theme);
+
+                root.AttachPlatformWindow(window);
+                liveSmoke?.SubscribeRenderFrame(window);
+                context.BindPlatformWindow(window);
+                MacWindowManager.RegisterExistingWindow(root, window, feedbackHost: context.FeedbackHost, binding: null, isModal: false, owner: null, ownsWindow: false);
+                ProStudioPage.RefreshAttachedWindowState(root);
+                ShowcaseWindowFactory.UpdateBackendSubtitle(root, activeBackendSummary);
+
+                if (options.InitialMinimizeEffect != MacWindowMinimizeEffect.None)
+                {
+                    context.SetMinimizeEffect(options.InitialMinimizeEffect, notifyToast: false);
+                }
+
+                if (window is Win32Window win32Window)
+                {
+                    win32Window.SetDarkTitleBarHint(root.Theme.IsDark);
+                    root.ThemeChanged += theme => win32Window.SetDarkTitleBarHint(theme.IsDark);
+                }
+
+                liveSmoke?.Start();
+                host.Run(window);
+            }
+            finally
+            {
+                liveSmoke?.MarkLoopExited();
+                MacWindowManager.CloseAll();
+                MacWindowManager.UnbindHost();
+                MacDispatcher.CancelAll();
+                MacDispatcher.Unbind();
+                configBinding?.Dispose();
+                context?.DisposePlatformResources();
+            }
         }
-        finally
-        {
-            MacWindowManager.CloseAll();
-            MacWindowManager.UnbindHost();
-            MacDispatcher.CancelAll();
-            MacDispatcher.Unbind();
-            configBinding?.Dispose();
-            context?.DisposePlatformResources();
-        }
+
+        return liveSmoke != null ? liveSmoke.CompleteAndReport() : 0;
     }
 
     private static IPlatformHost CreatePlatformHost()
@@ -635,7 +654,8 @@ public static class Program
             {
                 opts.InitialMinimizeEffect = MacWindowMinimizeEffect.Scale;
             }
-            else if (string.Equals(arg, "--theme", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            else if ((string.Equals(arg, "--theme", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(arg, "--mode", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
             {
                 string val = args[++i].Trim().ToLowerInvariant();
                 opts.ThemeMode = val == "dark" ? MacThemeMode.Dark : MacThemeMode.Light;
@@ -692,6 +712,31 @@ public static class Program
             {
                 opts.PreferWayland = true;
             }
+            else if (string.Equals(arg, "--live-smoke-ms", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length)
+                {
+                    string next = args[i + 1];
+                    if (long.TryParse(next.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ||
+                        !next.StartsWith("-", StringComparison.Ordinal))
+                    {
+                        i++;
+                        opts.LiveSmokeMs = ParseLiveSmokeMs(next);
+                    }
+                    else
+                    {
+                        opts.LiveSmokeMs = LiveSmokeDefaultFallbackMs;
+                    }
+                }
+                else
+                {
+                    opts.LiveSmokeMs = LiveSmokeDefaultFallbackMs;
+                }
+            }
+            else if (arg.StartsWith("--live-smoke-ms=", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.LiveSmokeMs = ParseLiveSmokeMs(arg.Substring("--live-smoke-ms=".Length));
+            }
             else if (string.Equals(arg, "--help", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(arg, "-h", StringComparison.OrdinalIgnoreCase))
             {
@@ -707,7 +752,7 @@ public static class Program
         Console.WriteLine("MacUI.Sharp Studio Demo (14-Category Panoramic Bilingual macOS Showcase — All 125 Controls)");
         Console.WriteLine("Usage: MacUI.Sharp.Demo [options]");
         Console.WriteLine("  --lang <zh|en>                 Initial language: zh (Simplified Chinese) or en (English) (default: zh)");
-        Console.WriteLine("  --theme <light|dark>           Initial appearance (default: light)");
+        Console.WriteLine("  --theme, --mode <light|dark>   Initial appearance (default: light)");
         Console.WriteLine("  --style <classic|glass>        Initial macOS visual style (default: glass)");
         Console.WriteLine("  --accent <blue|purple|pink|red|orange|yellow|green|graphite>");
         Console.WriteLine("  --page <overview|prostudio|buttons|inputs|menus|selectors|pickers|feedback|navigation|datagrid|charts|workspace|layouts|glass>");
@@ -724,6 +769,7 @@ public static class Program
         Console.WriteLine("  --screenshot <path.png>        Render single page at 2x Retina PNG offscreen and exit");
         Console.WriteLine("  --screenshot-all <outputDir>   Render all 14 pages to <outputDir>/page-<id>.png at 2x Retina DPI");
         Console.WriteLine("  --screenshot-genie <path.png>  Export 2x Retina Genie Effect visual demonstration PNG (p = 0.45)");
+        Console.WriteLine("  --live-smoke-ms <150..15000>   Run live native window smoke test for <ms>, print status token, and exit");
         Console.WriteLine("  -h, --help                     Show this help message");
     }
 
@@ -776,11 +822,269 @@ public static class Program
         }
     }
 
+    private static int ParseLiveSmokeMs(string raw)
+    {
+        if (long.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed))
+        {
+            if (parsed < LiveSmokeMinMs)
+                return LiveSmokeMinMs;
+            if (parsed > LiveSmokeMaxMs)
+                return LiveSmokeMaxMs;
+            return (int)parsed;
+        }
+
+        return LiveSmokeDefaultFallbackMs;
+    }
+
+    private sealed class LiveSmokeSession : IDisposable
+    {
+        private readonly int _targetMs;
+        private readonly int _watchdogMs;
+        private readonly Stopwatch _stopwatch = new();
+        private readonly ManualResetEventSlim _loopExitedEvent = new(false);
+        private readonly ManualResetEventSlim _cleanupFinishedEvent = new(false);
+        private IPlatformHost? _host;
+        private IPlatformWindow? _window;
+        private Action<IMacCanvas, MacSize, float>? _renderFrameHandler;
+        private Thread? _controllerThread;
+        private string _platformName = PlatformInfo.IsWindows ? "Windows (Win32)" : "Linux";
+        private int _activeBackendRaw = (int)RenderBackendType.Auto;
+        private long _renderedFrames;
+        private long _elapsedMs;
+        private int _loopExited;
+        private int _completed;
+        private bool _disposed;
+
+        public LiveSmokeSession(int targetMs)
+        {
+            _targetMs = targetMs;
+            _watchdogMs = targetMs + LiveSmokeWatchdogExtraMs;
+        }
+
+        public void Attach(IPlatformHost host, IPlatformWindow window)
+        {
+            _host = host;
+            _window = window;
+            Volatile.Write(ref _platformName, host.PlatformName);
+            Volatile.Write(ref _activeBackendRaw, (int)window.ActiveBackend);
+        }
+
+        public void SubscribeRenderFrame(IPlatformWindow window)
+        {
+            UnsubscribeRenderFrame();
+            _window = window;
+            _renderFrameHandler = OnRenderFrame;
+            window.RenderFrame += _renderFrameHandler;
+        }
+
+        public void Start()
+        {
+            _stopwatch.Restart();
+            var thread = new Thread(RunController)
+            {
+                IsBackground = true,
+                Name = "MacUI.LiveSmoke"
+            };
+            _controllerThread = thread;
+            thread.Start();
+        }
+
+        public void MarkLoopExited()
+        {
+            UnsubscribeRenderFrame();
+            if (Interlocked.Exchange(ref _loopExited, 1) == 0)
+            {
+                Interlocked.Exchange(ref _elapsedMs, _stopwatch.ElapsedMilliseconds);
+                try { _loopExitedEvent.Set(); } catch (ObjectDisposedException) { }
+            }
+        }
+
+        public int CompleteAndReport()
+        {
+            if (Interlocked.CompareExchange(ref _completed, 1, 0) != 0)
+                return 124;
+
+            try { _cleanupFinishedEvent.Set(); } catch (ObjectDisposedException) { }
+
+            long frames = Interlocked.Read(ref _renderedFrames);
+            long elapsedMs = Interlocked.Read(ref _elapsedMs);
+            string platform = Volatile.Read(ref _platformName);
+            RenderBackendType backend = (RenderBackendType)Volatile.Read(ref _activeBackendRaw);
+
+            if (frames < 1)
+            {
+                Console.Error.WriteLine(
+                    $"LIVE_SMOKE_FAILED reason=no_frames_rendered platform={platform} backend={backend} frames={frames.ToString(CultureInfo.InvariantCulture)} elapsedMs={elapsedMs.ToString(CultureInfo.InvariantCulture)}");
+                Console.Error.Flush();
+                return 1;
+            }
+
+            Console.Out.WriteLine(
+                $"LIVE_SMOKE_OK platform={platform} backend={backend} frames={frames.ToString(CultureInfo.InvariantCulture)} elapsedMs={elapsedMs.ToString(CultureInfo.InvariantCulture)}");
+            Console.Out.Flush();
+            return 0;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            UnsubscribeRenderFrame();
+            Interlocked.Exchange(ref _completed, 1);
+            Interlocked.Exchange(ref _loopExited, 1);
+            try { _loopExitedEvent.Set(); } catch (ObjectDisposedException) { }
+            try { _cleanupFinishedEvent.Set(); } catch (ObjectDisposedException) { }
+
+            Thread? controller = _controllerThread;
+            bool joined = controller == null || controller.Join(1000);
+            if (joined)
+            {
+                _loopExitedEvent.Dispose();
+                _cleanupFinishedEvent.Dispose();
+            }
+        }
+
+        private void OnRenderFrame(IMacCanvas canvas, MacSize size, float dpiScale)
+        {
+            Interlocked.Increment(ref _renderedFrames);
+            IPlatformWindow? window = _window;
+            if (window != null)
+                Volatile.Write(ref _activeBackendRaw, (int)window.ActiveBackend);
+        }
+
+        private void UnsubscribeRenderFrame()
+        {
+            Action<IMacCanvas, MacSize, float>? handler = _renderFrameHandler;
+            IPlatformWindow? window = _window;
+            if (handler != null && window != null)
+            {
+                try { window.RenderFrame -= handler; } catch { }
+            }
+
+            _renderFrameHandler = null;
+        }
+
+        private void RunController()
+        {
+            if (!TryWait(_loopExitedEvent, _targetMs))
+            {
+                TryPostUiAction(() =>
+                {
+                    IPlatformWindow? window = _window;
+                    IPlatformHost? host = _host;
+                    if (window != null)
+                    {
+                        try { window.Close(); } catch { }
+                    }
+
+                    // On Win32, Close() posts WM_CLOSE asynchronously; let the loop pump WM_CLOSE -> WM_DESTROY
+                    // cleanly first before escalating to host.RequestExit() after the brief grace period.
+                    if (host != null && window is not Win32Window)
+                    {
+                        try { host.RequestExit(); } catch { }
+                    }
+                });
+
+                if (!TryWait(_loopExitedEvent, LiveSmokeCloseGraceMs))
+                {
+                    TryPostUiAction(() =>
+                    {
+                        IPlatformHost? host = _host;
+                        if (host != null)
+                        {
+                            try { host.RequestExit(); } catch { }
+                        }
+                    });
+
+                    if (Volatile.Read(ref _loopExited) == 0)
+                    {
+                        IPlatformHost? host = _host;
+                        if (host != null)
+                        {
+                            try { host.RequestExit(); } catch { }
+                        }
+                    }
+                }
+            }
+
+            long remainingMs = _watchdogMs - _stopwatch.ElapsedMilliseconds;
+            int waitMs = remainingMs > 0
+                ? (remainingMs > int.MaxValue ? int.MaxValue : (int)remainingMs)
+                : 0;
+
+            if (waitMs > 0 && TryWait(_cleanupFinishedEvent, waitMs))
+                return;
+
+            if (TryIsSet(_cleanupFinishedEvent))
+                return;
+
+            if (Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
+            {
+                long frames = Interlocked.Read(ref _renderedFrames);
+                long elapsedMs = _stopwatch.ElapsedMilliseconds;
+                string platform = Volatile.Read(ref _platformName);
+                RenderBackendType backend = (RenderBackendType)Volatile.Read(ref _activeBackendRaw);
+                Console.Error.WriteLine(
+                    $"LIVE_SMOKE_TIMEOUT platform={platform} backend={backend} frames={frames.ToString(CultureInfo.InvariantCulture)} elapsedMs={elapsedMs.ToString(CultureInfo.InvariantCulture)} targetMs={_targetMs.ToString(CultureInfo.InvariantCulture)} watchdogMs={_watchdogMs.ToString(CultureInfo.InvariantCulture)}");
+                Console.Error.Flush();
+                Environment.Exit(124);
+            }
+        }
+
+        private void TryPostUiAction(Action action)
+        {
+            if (Volatile.Read(ref _loopExited) != 0 || !MacDispatcher.IsBound)
+                return;
+
+            try
+            {
+                MacDispatcher.Post(() =>
+                {
+                    if (Volatile.Read(ref _loopExited) != 0)
+                        return;
+
+                    action();
+                });
+            }
+            catch
+            {
+                // Host may have already exited or disposed concurrently.
+            }
+        }
+
+        private static bool TryWait(ManualResetEventSlim waitEvent, int millisecondsTimeout)
+        {
+            try
+            {
+                return waitEvent.Wait(millisecondsTimeout);
+            }
+            catch (ObjectDisposedException)
+            {
+                return true;
+            }
+        }
+
+        private static bool TryIsSet(ManualResetEventSlim waitEvent)
+        {
+            try
+            {
+                return waitEvent.IsSet;
+            }
+            catch (ObjectDisposedException)
+            {
+                return true;
+            }
+        }
+    }
+
     private sealed class DemoCliOptions
     {
         public string? ScreenshotPath { get; set; }
         public string? ScreenshotAllDir { get; set; }
         public string? ScreenshotGeniePath { get; set; }
+        public int? LiveSmokeMs { get; set; }
         public string Language { get; set; } = MacLocalization.ChineseSimplified;
         public MacThemeMode ThemeMode { get; set; } = MacThemeMode.Light;
         public MacVisualStyle VisualStyle { get; set; } = MacVisualStyle.LiquidGlass;

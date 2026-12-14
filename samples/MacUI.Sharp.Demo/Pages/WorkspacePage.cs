@@ -1,5 +1,7 @@
+using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
@@ -7,10 +9,11 @@ using MacUI.Sharp.Theme;
 namespace MacUI.Sharp.Demo.Pages;
 
 /// <summary>
-/// Page 11: Xcode Dock, Finder &amp; iMessage featuring a live interactive <see cref="MacDockWorkspace"/>
+/// Page 11: Xcode Dock, Finder, iMessage &amp; Platform Controls featuring a live interactive <see cref="MacDockWorkspace"/>
 /// (Left Navigator + Center tabbed editor + Right Inspector + Bottom console),
 /// <see cref="MacFileDialogView"/> backed by a rich <see cref="VirtualFileSystemProvider"/>,
-/// and <see cref="MacChatView"/> (Apple iMessage conversation with outgoing/incoming bubbles &amp; tapbacks).
+/// <see cref="MacChatView"/> (Apple iMessage conversation with outgoing/incoming bubbles &amp; tapbacks),
+/// and a Series 0.7 desktop platform &amp; multi-monitor card powered by <see cref="MacWindowManager"/> and <see cref="MacScreen"/>.
 /// </summary>
 public static class WorkspacePage
 {
@@ -362,6 +365,236 @@ public static class WorkspacePage
             Content = messagesGrid
         });
 
+        // --- 4. Series 0.7 Desktop Platform Controls & Live Multi-Monitor Telemetry ---
+        page.Add(BuildPlatformAndMultiMonitorCard(ctx));
+
         return page;
+    }
+
+    private static MacElement BuildPlatformAndMultiMonitorCard(DemoContext ctx)
+    {
+        var cardBody = new MacStackPanel(MacOrientation.Vertical, 10f);
+
+        (int initialMaxW, int initialMaxH) = MacWindowManager.GetMaxWindowSize(ctx.Root);
+        bool initialMaxLimited = initialMaxW > 0 || initialMaxH > 0;
+
+        MacImageSource activeBadge = MacImageSource.CreateGradientBitmap(
+            24,
+            24,
+            MacColor.FromHex("#34C759"),
+            MacColor.FromHex("#0D9488"),
+            "taskbar-badge-active");
+
+        var maxSizeChip = new DemoChrome.StatusChip(
+            initialMaxLimited
+                ? DemoStrings.T("上限 1440×960", "Max 1440×960")
+                : DemoStrings.T("尺寸无上限", "Unconstrained"),
+            highlight: initialMaxLimited);
+
+        var statusLabel = new MacLabel(
+            DemoStrings.T(
+                "点击上方按钮可实时测试任务栏提醒闪烁、状态角标、窗口最大尺寸限制以及多显示器参数。",
+                "Use the controls above to test taskbar attention flashing, overlay badges, max-size constraints, and live display telemetry."),
+            MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true,
+            VerticalAlignment = MacVerticalAlignment.Center
+        };
+
+        var flashBtn = new MacPushButton(
+            DemoStrings.T("任务栏提醒闪烁", "Flash Window"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Bell
+        };
+        flashBtn.Clicked += () =>
+        {
+            bool flashed = MacWindowManager.FlashWindow(ctx.Root, MacWindowFlashMode.UntilForeground, 3);
+            string message = flashed
+                ? DemoStrings.T(
+                    "已触发任务栏提醒闪烁（3 次或直至窗口回到前台）。",
+                    "Window attention flash triggered (3 pulses or until foreground).")
+                : DemoStrings.T(
+                    "已发送任务栏闪烁请求（当前为离屏或无原生桌面窗口环境）。",
+                    "Requested window attention flash (no native desktop window attached).");
+            statusLabel.Text = message;
+            ctx.ToastManager.Show(message, flashed ? MacAlertSeverity.Info : MacAlertSeverity.Warning, 2.4);
+        };
+
+        var badgeToggle = new MacToggleButton(
+            DemoStrings.T("任务栏角标", "Taskbar Badge"),
+            MacIconGlyph.Sparkles,
+            isChecked: false,
+            ControlSize.Small);
+        badgeToggle.CheckedChanged += isActive =>
+        {
+            MacImageSource? badgeOrNull = isActive ? activeBadge : null;
+            bool applied = MacWindowManager.SetTaskbarOverlayIcon(ctx.Root, badgeOrNull, "Active");
+            string message = isActive
+                ? (applied
+                    ? DemoStrings.T("已开启 24×24 渐变任务栏角标（Active）。", "Enabled 24×24 gradient taskbar badge (Active).")
+                    : DemoStrings.T("已开启角标状态（当前未附着原生桌面窗口）。", "Taskbar badge toggled on (no native desktop window attached)."))
+                : (applied
+                    ? DemoStrings.T("已清除任务栏角标。", "Cleared taskbar overlay badge.")
+                    : DemoStrings.T("已清除角标状态。", "Taskbar badge toggled off."));
+            statusLabel.Text = message;
+            ctx.ToastManager.Show(message, isActive && applied ? MacAlertSeverity.Success : MacAlertSeverity.Info, 2.2);
+        };
+
+        var maxSizeToggle = new MacToggleButton(
+            DemoStrings.T("切换最大尺寸限制", "Toggle Max Size Limit"),
+            MacIconGlyph.Maximize,
+            isChecked: initialMaxLimited,
+            ControlSize.Small);
+        maxSizeToggle.CheckedChanged += isLimited =>
+        {
+            bool applied = isLimited
+                ? MacWindowManager.SetMaxWindowSize(ctx.Root, 1440, 960)
+                : MacWindowManager.SetMaxWindowSize(ctx.Root, 0, 0);
+
+            maxSizeChip.Text = isLimited
+                ? DemoStrings.T("上限 1440×960", "Max 1440×960")
+                : DemoStrings.T("尺寸无上限", "Unconstrained");
+
+            string message = isLimited
+                ? (applied
+                    ? DemoStrings.T("已启用最大尺寸限制：1440×960 逻辑像素（DIP）。", "Max window size constrained to 1440×960 logical DIPs.")
+                    : DemoStrings.T("已切换至 1440×960 限制状态（当前未附着原生窗口）。", "Max size limit toggled to 1440×960 (no native desktop window attached)."))
+                : (applied
+                    ? DemoStrings.T("已解除最大尺寸限制（0×0 无上限）。", "Max window size limit cleared (0×0 unconstrained).")
+                    : DemoStrings.T("已恢复无上限尺寸状态。", "Max size limit cleared (unconstrained)."));
+            statusLabel.Text = message;
+            ctx.ToastManager.Show(message, isLimited && applied ? MacAlertSeverity.Warning : MacAlertSeverity.Info, 2.4);
+        };
+
+        var actionsRow = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f)
+            .AddRange(flashBtn, badgeToggle, maxSizeToggle);
+
+        var statusRow = new MacGrid { ColumnSpacing = 8f };
+        statusRow.Columns.Add(MacGridLength.Auto);
+        statusRow.Columns.Add(MacGridLength.Star(1f));
+        statusRow.Rows.Add(MacGridLength.Auto);
+        statusRow.Add(
+            new MacStackPanel(MacOrientation.Horizontal, 0f)
+            {
+                VerticalChildAlignment = MacVerticalAlignment.Center
+            }.Add(maxSizeChip),
+            0, 0);
+        statusRow.Add(statusLabel, 0, 1);
+
+        var primaryDeviceChip = new DemoChrome.StatusChip(
+            DemoStrings.T("主显示器", "Primary"),
+            highlight: true);
+
+        var telemetryGrid = new MacDescriptions(columns: 4, bordered: true);
+
+        void RefreshMonitorTelemetry(bool notifyToast)
+        {
+            IReadOnlyList<MacScreenInfo> screens = MacScreen.AllScreens;
+            MacScreenInfo? primary = null;
+            for (int i = 0; i < screens.Count; i++)
+            {
+                if (screens[i].IsPrimary)
+                {
+                    primary = screens[i];
+                    break;
+                }
+            }
+
+            primary ??= screens.Count > 0 ? screens[0] : null;
+
+            primaryDeviceChip.Text = primary != null && !string.IsNullOrWhiteSpace(primary.DeviceName)
+                ? primary.DeviceName
+                : DemoStrings.T("主显示器", "Primary");
+
+            string resolutionText = primary != null
+                ? DemoStrings.F(
+                    "{0}×{1} px",
+                    "{0}×{1} px",
+                    (int)Math.Round(primary.Bounds.Width),
+                    (int)Math.Round(primary.Bounds.Height))
+                : "—";
+
+            string dpiText = primary != null
+                ? DemoStrings.F(
+                    "{0:0.##}x ({1}%)",
+                    "{0:0.##}x ({1}%)",
+                    primary.DpiScale,
+                    (int)Math.Round(primary.DpiScale * 100f))
+                : "—";
+
+            string refreshText = primary != null
+                ? DemoStrings.F("{0} Hz", "{0} Hz", primary.RefreshRateHz)
+                : "—";
+
+            telemetryGrid
+                .ClearItems()
+                .AddItem(DemoStrings.T("显示器数量", "Monitors"), DemoStrings.F("{0} 台", "{0}", screens.Count))
+                .AddItem(DemoStrings.T("主屏分辨率", "Primary Resolution"), resolutionText)
+                .AddItem(DemoStrings.T("DPI 缩放", "DPI Scale"), dpiText)
+                .AddItem(DemoStrings.T("刷新率", "Refresh Rate"), refreshText);
+
+            if (notifyToast)
+            {
+                string refreshedMsg = DemoStrings.F(
+                    "已刷新多显示器遥测：{0} 台显示器，主屏 {1}，{2}，{3}。",
+                    "Refreshed display telemetry: {0} monitor(s), primary {1}, {2}, {3}.",
+                    screens.Count,
+                    resolutionText,
+                    dpiText,
+                    refreshText);
+                statusLabel.Text = refreshedMsg;
+                ctx.ToastManager.Show(refreshedMsg, MacAlertSeverity.Info, 2.2);
+            }
+        }
+
+        var refreshBtn = new MacPushButton(
+            DemoStrings.T("刷新", "Refresh"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Refresh
+        };
+        refreshBtn.Clicked += () => RefreshMonitorTelemetry(notifyToast: true);
+
+        var telemetryHeader = new MacGrid { ColumnSpacing = 10f };
+        telemetryHeader.Columns.Add(MacGridLength.Star(1f));
+        telemetryHeader.Columns.Add(MacGridLength.Auto);
+        telemetryHeader.Rows.Add(MacGridLength.Auto);
+        telemetryHeader.Add(
+            new MacStackPanel(MacOrientation.Horizontal, 8f)
+            {
+                VerticalChildAlignment = MacVerticalAlignment.Center
+            }.AddRange(
+                new MacLabel(
+                    DemoStrings.T("多显示器实时遥测", "Multi-Monitor Telemetry"),
+                    MacTypographyRole.Subheadline)
+                {
+                    FontWeight = MacFontWeight.SemiBold,
+                    VerticalAlignment = MacVerticalAlignment.Center
+                },
+                primaryDeviceChip),
+            0, 0);
+        telemetryHeader.Add(refreshBtn, 0, 1);
+
+        RefreshMonitorTelemetry(notifyToast: false);
+
+        cardBody.AddRange(
+            actionsRow,
+            statusRow,
+            new MacDivider(),
+            telemetryHeader,
+            telemetryGrid);
+
+        return new MacCard(
+            DemoStrings.T("桌面平台控制与多显示器（Series 0.7）", "Desktop Platform & Multi-Monitor (Series 0.7)"),
+            DemoStrings.T(
+                "集成任务栏提醒闪烁、状态角标、窗口最大尺寸限制与 MacScreen 实时多屏遥测（支持 Win32 / X11 / 原生 Wayland）",
+                "Interactive taskbar attention flash, overlay badge, max-size constraints & live MacScreen telemetry (Win32 / X11 / Native Wayland)"))
+        {
+            Content = cardBody
+        };
     }
 }

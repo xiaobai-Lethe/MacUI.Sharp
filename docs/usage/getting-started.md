@@ -1,6 +1,6 @@
 # 快速上手指南 (Getting Started)
 
-本指南介绍如何在 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 上快速安装并使用 **MacUI.Sharp（V0.5-RC4）**，跑起你的第一个仿 macOS 桌面应用。整个接入过程不再需要手动拼装 4 个模块包或编写冗长的平台宿主代码，一条命令加几十行 C# 即可开始开发。
+本指南介绍如何在 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 上快速安装并使用 **MacUI.Sharp（V0.7-RC4）**，跑起你的第一个仿 macOS 桌面应用。整个接入过程不再需要手动拼装 4 个模块包或编写冗长的平台宿主代码，一条命令加几十行 C# 即可开始开发。
 
 ---
 
@@ -8,12 +8,12 @@
 
 ### 1.1 创建项目并安装一键聚合包
 
-新建一个控制台或桌面项目，安装 **`MacUI.Sharp.Desktop`**（版本 **`0.5.0-rc.4`**）。它已经把核心框架、SkiaSharp 渲染API 以及 Windows（Win32）和 Linux（X11 / 原生 Wayland）桌面后端全部打包在一起：
+新建一个控制台或桌面项目，安装 **`MacUI.Sharp.Desktop`**（版本 **`0.7.0-rc.4`**）。它已经把核心框架、SkiaSharp 渲染API 以及 Windows（Win32）和 Linux（X11 / 原生 Wayland）桌面后端全部打包在一起：
 
 ```bash
 dotnet new console -n MyMacApp
 cd MyMacApp
-dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4
+dotnet add package MacUI.Sharp.Desktop --version 0.7.0-rc.4
 ```
 
 在 `.csproj` 中按需补充几项常用配置（Windows 下推荐 `WinExe` 隐藏控制台黑框；同时兼容 `.NET Framework 4.8` 时请显式加上 `<Prefer32Bit>false</Prefer32Bit>` 避免 32/64 位原生库错配）：
@@ -31,7 +31,7 @@ dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.5.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.7.0-rc.4" />
   </ItemGroup>
 
   <!-- 仅在目标包含 net48 时需要：无需本机安装 .NET 4.8 Developer Pack，Windows 与 Linux 均可编译 -->
@@ -43,7 +43,7 @@ dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4
 
 ### 1.2 编写 `Program.cs`
 
-将下面的代码复制到 `Program.cs`。通过 **`MacDesktopApp.Create()`** 启动应用，框架会自动完成当前操作系统的平台注册，无需手写 `if (IsWindows)` 判断，也没有运行时反射，在 `.NET Framework 4.8` 与 `.NET 8–11`（含 NativeAOT / 代码裁剪）下都能直接运行：
+将下面的代码复制到 `Program.cs`。通过 **`MacDesktopApp.Create()`** 启动应用，框架会自动完成当前操作系统的平台注册，无需手写 `if (IsWindows)` 判断，也没有运行时反射，在 `.NET Framework 4.8` 与 `.NET 8–11`（含 NativeAOT / 代码裁剪）下都能直接运行；同时可直接链式启用 V0.6 / V0.7 系列新增的窗口最大尺寸上限、Windows 11 贴靠布局命中测试、Liquid Glass 光学边缘折射以及 Linux 原生 Wayland 选项：
 
 ```csharp
 using System;
@@ -62,20 +62,28 @@ namespace MyMacApp;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        bool preferWayland = Array.Exists(
+            args,
+            arg => string.Equals(arg, "--wayland", StringComparison.OrdinalIgnoreCase));
+
         MacDesktopApp.Create()
-            .UseTitle("MyMacApp", "MacUI.Sharp V0.5-RC4")
+            .UseTitle("MyMacApp", "MacUI.Sharp V0.7-RC4")
             .UseSize(980, 640, minWidth: 680, minHeight: 440)
+            .WithMaxWindowSize(1600, 1000)
+            .WithSnapLayoutHitTest(true)
             .UseHighDpi(true)
             .UseTextRendering(MacTextRenderingMode.Auto)
             .UseTheme(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue)
+            .WithLiquidGlassRefraction(true, 0.35f)
             .UseLanguage(MacLocalization.ChineseSimplified)
+            .PreferWayland(preferWayland)
             .UseSidebar(_ =>
             {
                 var sidebar = new MacSidebar()
                     .AddItem(new MacSidebarItem("home", "概览", MacIconGlyph.Overview, Section: "工作区"))
-                    .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "V0.5", Section: "工作区"))
+                    .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "V0.7", Section: "工作区"))
                     .AddItem(new MacSidebarItem("settings", "偏好设置", MacIconGlyph.Settings, Section: "系统"));
                 sidebar.SelectedId = "home";
                 return sidebar;
@@ -134,13 +142,23 @@ internal static class Program
 }
 ```
 
-执行 `dotnet run` 即可看到带侧边栏、自定义标题栏和实时液态玻璃切换的原生窗口。
+无需任何额外平台样板代码，同一份代码即可直接在 Windows 与 Linux（X11 或原生 Wayland）上启动：
+
+```bash
+# Windows（Win32）或 Linux X11 直接运行
+dotnet run
+
+# Linux Wayland 桌面会话下启用原生 Wayland 后端运行（不支持时自动回退 X11）
+dotnet run -- --wayland
+```
+
+启动后即可看到带侧边栏、自定义标题栏和实时液态玻璃切换的原生窗口。
 
 > **为什么建议保留 `[STAThread]`？**
 > Windows 下的原生文件/目录对话框（COM `IFileOpenDialog`）、剪贴板以及 OLE 双向文件拖放都依赖 STA 线程模型；在 `Main` 上标注 `[STAThread]` 在 Linux 上会被安全忽略，写一份代码即可兼顾双平台。
 
 > **按需分包引用（可选）**
-> 如果你的项目只面向单一操作系统，也可以不装聚合包，改为按需安装 `MacUI.Sharp` + `MacUI.Sharp.Skia` + `MacUI.Sharp.Win32`（调用 `MacApp.Create().UseWin32()`）或 `MacUI.Sharp.Linux`（调用 `MacApp.Create().UseLinux()`），版本号同样为 `0.5.0-rc.4`。
+> 如果你的项目只面向单一操作系统，也可以不装聚合包，改为按需安装 `MacUI.Sharp` + `MacUI.Sharp.Skia` + `MacUI.Sharp.Win32`（调用 `MacApp.Create().UseWin32()`）或 `MacUI.Sharp.Linux`（调用 `MacApp.Create().UseLinux()`），版本号同样为 `0.7.0-rc.4`。
 
 ---
 
@@ -150,7 +168,7 @@ internal static class Program
 
 ```bash
 # 1. 安装官方模板包
-dotnet new install MacUI.Sharp.Templates::0.5.0-rc.4
+dotnet new install MacUI.Sharp.Templates::0.7.0-rc.4
 
 # 2. 创建标准桌面应用（默认 net10.0、简体中文）
 dotnet new macui-app -n MyMacApp
@@ -214,7 +232,7 @@ MacUI.Sharp 专注服务 **Windows** 与 **Linux** 桌面场景，同时兼顾�
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.5.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.7.0-rc.4" />
   </ItemGroup>
 </Project>
 ```
@@ -261,24 +279,27 @@ dotnet publish -c Release -r linux-x64
 | 链式配置方法 | 说明 |
 | :--- | :--- |
 | `UseTitle(title, subtitle?)` / `UseSize(w, h, minW?, minH?)` | 设置窗口标题、副标题、初始逻辑尺寸及最小缩放尺寸（DIP） |
+| `WithMaxWindowSize(maxW, maxH)` | 设置窗口最大逻辑尺寸上限（DIP，`0` 表示不限制），跨平台映射至 Win32 `WM_GETMINMAXINFO`、Linux X11 `PMaxSize` 与 Wayland `xdg_toplevel` 约束 |
+| `WithSnapLayoutHitTest(bool)` | 控制 Windows 11 贴靠布局（Snap Layouts）命中测试（默认开启），悬停绿色最大化交通灯按钮即可原生弹出贴靠布局菜单；Linux 下自动无感忽略 |
 | `UseBorderlessChrome(bool)` / `UseResizable(bool)` | 控制无边框自绘标题栏（默认开启）与边缘缩放 |
 | `UseTheme(mode, style, accent)` / `FollowSystemTheme(bool)` | 设置初始明暗模式、Classic / Liquid Glass 风格、强调色，或开启跟随系统外观 |
+| `WithLiquidGlassRefraction(bool, float?)` | 开关并调节 Liquid Glass SkSL 光学边缘折射高光与强度（`[0..1]`，默认开启、`0.35f`）；在 `PowerSaver` 模式或无 SkSL 环境下自动安全降级 |
 | `UseBackdrop(MacWindowBackdropType)` / `UseIcon(MacImageSource)` | 设置 Windows 11 Mica / Acrylic / Tabbed 或 Linux 模糊背景，以及任务栏窗口图标 |
 | `UseHighDpi(bool)` / `UseTextRendering(MacTextRenderingMode)` | 控制每显示器高分屏缩放（默认开启）与 ClearType / 灰度清晰文字模式 |
 | `UsePerformanceMode(MacPerformanceMode)` | 切换 `HighQuality`（极致画质）、`Balanced`（默认均衡）或 `PowerSaver`（省电） |
 | `UseFrameRateMode(...)` / `UseTargetFps(int)` / `UseUnlimitedFrameRate(bool)` | 设定动画帧率策略（自动 VSync、固定上限或无上限解锁）；界面静止时始终按需休眠（0 FPS） |
 | `UseRenderOnDemand(bool)` | 默认开启按需渲染，界面无变化和动画时事件循环进入内核等待，保持极低 CPU 占用 |
 | `UseMinimizeEffect(...)` / `UseMaximizeEffect(...)` | 开启实验性 `Genie` 神奇效果或 `Scale` 缩放过渡动画 |
-| `PreferWayland(bool)` | 在 Linux Wayland 会话下优先启用原生 Wayland 窗口；若环境不支持则自动回退到 X11 |
+| `PreferWayland(bool)` | 在 Linux Wayland 会话下优先启用生产级原生 Wayland 后端（含合成器帧同步、分数倍缩放、OS 浮层与输入法）；处于 X11 会话或缺少运行时库时无感回退至 X11 |
 | `UseSoftwareRenderer(bool)` | 强制使用 CPU 软件渲染API，便于在远程桌面、老旧显卡或虚拟机中快速排查 |
 | `OnClosing(...)` / `UseHotkey(...)` / `ConfigureWindow(...)` | 拦截关闭确认、注册窗口快捷键，或在进入事件循环前访问底层 `IPlatformWindow` |
 
-### 自动渲染API 探测与降级
+### 自动渲染API 探测、自愈与降级
 
-不需要手工配置显卡后端，框架会按当前操作系统自动探测最优硬件渲染API，并在遇到虚拟机或问题驱动（如 `llvmpipe`、`SVGA3D`、`softpipe`、`Microsoft Basic Render Driver`）时自动安全降级，保证窗口稳定打开：
+不需要手工配置显卡后端，框架会按当前操作系统自动探测最优硬件渲染API，并在发生 GPU 设备重置或遇到虚拟机/问题驱动（如 `llvmpipe`、`SVGA3D`、`softpipe`、`Microsoft Basic Render Driver`）时自动完成上下文自愈或安全降级，保证窗口稳定打开：
 
-- **Windows（Win32）**：`ANGLE (Direct3D 11)` → `WGL (OpenGL)` → `CPU 软件渲染API`（开启 Vulkan 探测时会在降级前尝试 `Vulkan`）。
-- **Linux（X11 / 原生 Wayland）**：默认 X11 路径按 `EGL` → `GLX` → `CPU 软件渲染API` 选择；开启 `PreferWayland(true)` 且处于 Wayland 会话时，优先走原生 Wayland（`WaylandEgl` → `WaylandShm`），缺少运行时库或非 Wayland 环境则无感回退至 X11。
+- **Windows（Win32）**：`ANGLE (Direct3D 11)` → `WGL (OpenGL)` → `CPU 软件渲染API`（开启 Vulkan 探测时会在降级前尝试 `Vulkan`），并支持 ANGLE `EGL_CONTEXT_LOST` / WGL 重置自愈与软件 DIB 自动回退。
+- **Linux（X11 / 原生 Wayland）**：默认走 X11 路径（现代 `EGL` → `GLX` → `CPU 软件渲染API`，带图形上下文丢失自愈恢复）；开启 `PreferWayland(true)`（或传递 `--wayland`）且运行在 Wayland 桌面会话（`WAYLAND_DISPLAY` 已设置）时，无需任何额外后端代码即可直接切换至原生 Wayland（`WaylandEgl` → `WaylandShm`），缺少运行时库或非 Wayland 环境则自动回退至 X11。
 
 ---
 
@@ -327,7 +348,7 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --screenshot-genie o
 ## 下一步
 
 - 阅读 [统一快捷封装指南](./unified-helpers.md)，系统了解 `MacApp`、`MacConfig`、`MacMessage`、`MacNotification`、`MacModal` 与 `MacDispatcher` 的日常用法。
-- 阅读 [V0.2 平台能力与脚手架](./v02-platform-and-dx.md)，了解原生文件选择器、文件拖放、多窗口管理、快捷键、无障碍与轻量 MVVM 绑定。
+- 阅读 [桌面平台能力、NativeAOT 与项目脚手架](./v02-platform-and-dx.md)，了解原生文件选择器、文件拖放、多窗口管理、快捷键、无障碍与轻量 MVVM 绑定。
 - 查阅 [125 控件百科指南](./controls-guide.md)，快速检索全部内置控件与属性示例。
 - 阅读 [主题、液态玻璃与多语言](./theming-and-liquid-glass.md)，定制主题配色、毛玻璃材质与多语言词典。
 - 阅读 [性能模式、帧率解锁与渲染优化](./performance-and-frame-rate.md)，了解三档性能配置、持久 GPU 保留层局部重绘与帧率控制。

@@ -63,6 +63,15 @@ jobs:
         shell: pwsh
         run: dotnet test --project tests/MacUI.Sharp.Tests/MacUI.Sharp.Tests.csproj -c Release --no-build
 
+      - name: Verify BenchmarkDotNet suite (--smoke)
+        shell: pwsh
+        run: |
+          dotnet run --project benchmarks/MacUI.Sharp.Benchmarks/MacUI.Sharp.Benchmarks.csproj -c Release --no-build -- --smoke
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "BenchmarkDotNet --smoke verification failed (exit $LASTEXITCODE)"
+            exit $LASTEXITCODE
+          }
+
       - name: Verify Demo headless --screenshot PNG smoke (Windows, net10.0)
         shell: pwsh
         run: |
@@ -299,6 +308,12 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Verify BenchmarkDotNet suite (--smoke)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project benchmarks/MacUI.Sharp.Benchmarks/MacUI.Sharp.Benchmarks.csproj -c Release --no-build -- --smoke
+
       - name: Verify Demo headless --screenshot PNG smoke (Linux, net10.0)
         shell: bash
         run: |
@@ -334,6 +349,113 @@ jobs:
             exit 1
           fi
           echo "Verified Linux net10.0 Demo headless screenshot smoke PNG: ${png_size} bytes"
+
+      - name: Install Xvfb & Weston for live Linux window smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth weston
+
+      - name: Verify Live X11 Window under Xvfb (net10.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          demo_dll="samples/MacUI.Sharp.Demo/bin/Release/net10.0/MacUI.Sharp.Demo.dll"
+          if [ ! -f "$demo_dll" ]; then
+            echo "::error::Missing built Demo assembly: $demo_dll"
+            exit 1
+          fi
+
+          unset WAYLAND_DISPLAY
+          set +e
+          smoke_output="$(timeout 30s xvfb-run -a -s "-screen 0 1280x800x24" dotnet "$demo_dll" --live-smoke-ms 600 2>&1)"
+          smoke_rc=$?
+          set -e
+
+          echo "$smoke_output"
+          if [ "$smoke_rc" -ne 0 ]; then
+            echo "::error::Live X11 Xvfb smoke test failed (exit $smoke_rc)"
+            exit "$smoke_rc"
+          fi
+          if ! grep -q "LIVE_SMOKE_OK" <<< "$smoke_output"; then
+            echo "::error::Live X11 Xvfb smoke test output missing LIVE_SMOKE_OK marker"
+            exit 1
+          fi
+          echo "Verified Linux net10.0 Live X11 Window under Xvfb."
+
+      - name: Verify Live Native Wayland Window under Headless Weston (net10.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          demo_dll="samples/MacUI.Sharp.Demo/bin/Release/net10.0/MacUI.Sharp.Demo.dll"
+          if [ ! -f "$demo_dll" ]; then
+            echo "::error::Missing built Demo assembly: $demo_dll"
+            exit 1
+          fi
+
+          runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/macui-wayland-ci.XXXXXX")"
+          chmod 700 "$runtime_dir"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          export WAYLAND_DISPLAY="wayland-ci"
+          unset DISPLAY
+
+          WESTON_PID=""
+          weston_log="$runtime_dir/weston.log"
+          cleanup_weston() {
+            if [ -n "$WESTON_PID" ]; then
+              kill "$WESTON_PID" 2>/dev/null || true
+              wait "$WESTON_PID" 2>/dev/null || true
+            fi
+            rm -rf "$runtime_dir"
+          }
+          trap cleanup_weston EXIT
+
+          weston --backend=headless-backend.so --socket=wayland-ci --width=1280 --height=800 --idle-time=0 >"$weston_log" 2>&1 &
+          WESTON_PID=$!
+
+          socket_path="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          for _ in $(seq 1 50); do
+            if [ -S "$socket_path" ]; then
+              break
+            fi
+            if ! kill -0 "$WESTON_PID" 2>/dev/null; then
+              echo "::error::Headless Weston exited prematurely before creating $socket_path"
+              cat "$weston_log" || true
+              exit 1
+            fi
+            sleep 0.1
+          done
+
+          if [ ! -S "$socket_path" ]; then
+            echo "::error::Timed out waiting 5s for headless Weston socket at $socket_path"
+            cat "$weston_log" || true
+            exit 1
+          fi
+
+          set +e
+          smoke_output="$(timeout 30s dotnet "$demo_dll" --wayland --live-smoke-ms 600 2>&1)"
+          smoke_rc=$?
+          set -e
+
+          echo "$smoke_output"
+          if [ "$smoke_rc" -ne 0 ]; then
+            echo "::error::Live Native Wayland smoke test failed (exit $smoke_rc)"
+            cat "$weston_log" || true
+            exit "$smoke_rc"
+          fi
+
+          live_line="$(grep "LIVE_SMOKE_OK" <<< "$smoke_output" | tail -n 1 || true)"
+          if [ -z "$live_line" ]; then
+            echo "::error::Live Native Wayland smoke test output missing LIVE_SMOKE_OK marker"
+            cat "$weston_log" || true
+            exit 1
+          fi
+          if ! grep -qi "Wayland" <<< "$live_line"; then
+            echo "::error::Live Native Wayland smoke test LIVE_SMOKE_OK line missing Wayland marker: $live_line"
+            cat "$weston_log" || true
+            exit 1
+          fi
+          echo "Verified Linux net10.0 Live Native Wayland Window under Headless Weston."
 
       - name: Pack all 6 NuGet packages (Linux)
         shell: bash

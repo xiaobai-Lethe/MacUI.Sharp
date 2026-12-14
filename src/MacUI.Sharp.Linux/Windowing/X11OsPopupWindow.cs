@@ -17,7 +17,7 @@ namespace MacUI.Sharp.Linux;
 /// translucent rounded edges free of subpixel color fringing. Supports opt-in asynchronous X11 pointer
 /// grabbing for click-outside dismissal, <c>XShape</c> non-rectangular input/bounding regions, and HiDPI cursors.
 /// </summary>
-internal sealed class X11OsPopupWindow : IOsPopupWindow
+public sealed class X11OsPopupWindow : IOsPopupWindow
 {
     private const long DoubleClickThresholdMs = 400;
     private const float DoubleClickMaxDistancePx = 4f;

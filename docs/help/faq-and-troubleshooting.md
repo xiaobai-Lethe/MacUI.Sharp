@@ -1,6 +1,6 @@
 # 常见问题与排错手册 (FAQ & Troubleshooting)
 
-本文整理了使用 **MacUI.Sharp（`V0.5-RC4` / `0.5.0-rc.4`）** 时的常见问题与排查方法，涵盖 NativeAOT / 裁剪启动、`.NET Framework 4.8` 精简部署、6 包 NuGet 架构与打包验证、Win32 与 Linux（X11 / 原生 Wayland）渲染API 诊断、多显示器高分屏与中文 IME、XDG Desktop Portal 与 Zenity 4.0、虚拟机驱动黑名单、富格式剪贴板、大列表虚拟化、弹出层定位、字体回退、xUnit v3 测试、实验性 Genie 最小化效果、多语言热切换、按需渲染与双向滚动。
+本文整理了使用 **MacUI.Sharp（`V0.7-RC4` / `0.7.0-rc.4`）** 时的常见问题与排查方法，涵盖 NativeAOT / 裁剪启动、`.NET Framework 4.8` 精简部署、6 包 NuGet 架构与打包验证、Win32 与 Linux（X11 / 原生 Wayland）渲染API 诊断、Windows GPU TDR 自愈与 Windows 11 贴靠布局、多显示器高分屏与中文 IME、Wayland 分数缩放与 XDG Desktop Portal、X11 非拉丁键盘快捷键、虚拟机驱动黑名单、Linux 系统托盘与 KDE 主题同步、富格式剪贴板、大列表虚拟化、弹出层定位、字体回退、xUnit v3 测试、实验性 Genie 最小化效果、多语言热切换、按需渲染与双向滚动。
 
 ---
 
@@ -21,6 +21,7 @@
 13. [自定义 `MacLocalization` 多语言字典与实时热切换](#_13-自定义-maclocalization-多语言字典与实时热切换)
 14. [按需渲染节能（`RenderOnDemand`）与自定义控件动画唤醒](#_14-按需渲染节能-renderondemand-与自定义控件动画唤醒)
 15. [双向滚动（`MacScrollViewer`）与独立水平 `MacScrollBar` 常见误区](#_15-双向滚动-macscrollviewer-与独立水平-macscrollbar-常见误区)
+16. [Linux 系统托盘可见性与 KDE Plasma 深浅色主题同步排错](#_16-linux-系统托盘可见性与-kde-plasma-深浅色主题同步排错)
 
 ---
 
@@ -122,7 +123,7 @@ MacUI.Sharp 直接支持 `net48` 目标，让现有 `.NET Framework 4.8` 项目�
 
 ## 3. 6 包 NuGet 架构、符号包与多框架分发指南
 
-MacUI.Sharp（当前预发布版本 **`V0.5-RC4` / `0.5.0-rc.4`**）采用 **6 包 NuGet 架构**：由 1 个推荐一键桌面聚合包 + 4 个按需模块化库包 + 1 个官方项目模板包组成。前 5 个运行时库包均同时包含 `.NET Framework 4.8` 及 `.NET 8–11`（`net48;net8.0;net9.0;net10.0;net11.0`）程序集、XML 文档、双语 **`NUGET_README.md`**、`icon.png`、`LICENSE`、SourceLink 源码索引以及 `.snupkg` 调试符号包。
+MacUI.Sharp（当前预发布版本 **`V0.7-RC4` / `0.7.0-rc.4`**）采用 **6 包 NuGet 架构**：由 1 个推荐一键桌面聚合包 + 4 个按需模块化库包 + 1 个官方项目模板包组成。前 5 个运行时库包均同时包含 `.NET Framework 4.8` 及 `.NET 8–11`（`net48;net8.0;net9.0;net10.0;net11.0`）程序集、XML 文档、双语 **`NUGET_README.md`**、`icon.png`、`LICENSE`、SourceLink 源码索引以及 `.snupkg` 调试符号包。
 
 | NuGet 包 | 定位与依赖关系 | 原生依赖与附加特性 |
 | :--- | :--- | :--- |
@@ -137,10 +138,10 @@ MacUI.Sharp（当前预发布版本 **`V0.5-RC4` / `0.5.0-rc.4`**）采用 **6 �
 
 ```bash
 # 推荐：新项目一键安装全部桌面能力
-dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4
+dotnet add package MacUI.Sharp.Desktop --version 0.7.0-rc.4
 
 # 或安装官方 dotnet new 脚手架模板
-dotnet new install MacUI.Sharp.Templates::0.5.0-rc.4
+dotnet new install MacUI.Sharp.Templates::0.7.0-rc.4
 
 # 本地打包全部 6 个 Release NuGet 包（库包附带 .snupkg 符号包）
 dotnet pack MacUI.Sharp.sln -c Release -o ./artifacts/nupkg
@@ -159,7 +160,7 @@ dotnet pack MacUI.Sharp.sln -c Release -o ./artifacts/nupkg -p:MacUITargetFramew
   - `.nupkg` 是标准 ZIP 归档，可在 PowerShell 中直接查看包内条目：
     ```powershell
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::OpenRead(".\artifacts\nupkg\MacUI.Sharp.0.5.0-rc.4.nupkg").Entries.FullName
+    [System.IO.Compression.ZipFile]::OpenRead(".\artifacts\nupkg\MacUI.Sharp.0.7.0-rc.4.nupkg").Entries.FullName
     ```
 
 ---
@@ -273,7 +274,7 @@ Windows 在 125% / 150% / 200% 及多屏混合缩放下，必须让进程在最�
 | 症状 | 原因分析 | 处理建议 |
 | :--- | :--- | :--- |
 | 125% / 150% / 200% 缩放下文字发虚 | 缺少 `app.manifest` 的 `PerMonitorV2` 声明，或可执行文件“属性 → 兼容性 → 更改高 DPI 设置”勾选了旧版系统缩放覆盖 | 补齐 `app.manifest`（`net48` 同时补齐 `App.config`），保持 `EnablePerMonitorDpi = true` 并关闭兼容性 DPI 覆盖 |
-| 拖动到不同 DPI 副屏后尺寸、最大化边界或浮层错位 | 自定义宿主未监听 `WM_DPICHANGED`，或使用了旧版未修正非原点副屏工作区计算的版本 | 升级至 **`V0.5-RC4`** 并使用内置 `Win32PlatformHost`：已全面修复非原点/混合 DPI 副屏最大化边界（含自动隐藏任务栏留边）与独立 OS 浮层弹窗（`Win32OsPopupWindow`）的跨屏 DPI 定位及 `TopMost` 层级同步 |
+| 拖动到不同 DPI 副屏后尺寸、最大化边界或浮层错位 | 自定义宿主未监听 `WM_DPICHANGED`，或使用了旧版未修正非原点副屏工作区计算的版本 | 升级至 **`V0.5-RC4` 及以上版本** 并使用内置 `Win32PlatformHost`：已全面修复非原点/混合 DPI 副屏最大化边界（含自动隐藏任务栏留边）与独立 OS 浮层弹窗（`Win32OsPopupWindow`）的跨屏 DPI 定位及 `TopMost` 层级同步 |
 | 窗口四角出现黑色缺口或双层锯齿圆角 | 不透明 Win32 窗口在 Windows 11 DWM 原生圆角内叠加二次裁切 | 框架已自动区分处理：不透明 Win32 窗口交由 Windows 11 DWM 原生平滑圆角裁切，Linux ARGB 窗口与离线 PNG 截图保留透明超椭圆圆角 |
 | 半透明卡片或淡入淡出层文字边缘泛彩 | 透明 `SaveLayer` 中残留 LCD ClearType 次像素混合 | 自 `V0.5-RC3` 起 Skia 渲染API 已在透明离屏层自动切换灰度抗锯齿，同时保留不透明 GPU 窗口的锐利 ClearType |
 | 1px 分割线在 125% / 150% 下粗细不均 | 自定义绘制未兼顾非整数缩放 | 绘制细线时建议使用 `1f` 或 `0.5f` 逻辑线宽并配合柔和透明度（如 `MacColor.FromRgba(0, 0, 0, 0.12)`） |
@@ -288,6 +289,32 @@ Windows 在 125% / 150% / 200% 及多屏混合缩放下，必须让进程在最�
 **常见异常排查**：
 1. 输入中文时候选框停在屏幕左上角：确认自定义编辑控件已获焦点（`root.FocusManager.FocusedElement != null`）并覆写了 `GetImeCaretRect()` 返回光标 DIP 矩形。
 2. 无法打出中文或按键丢失：如果你自行编写了外层 Win32 消息循环，**切勿漏掉 `TranslateMessage(ref msg)`**。
+
+### 4.4 Windows GPU TDR / 驱动重置与远程桌面重连自愈
+
+- **Q1：遇到显卡驱动重置（TDR）、热更新驱动、休眠唤醒或远程桌面（RDP）重连时，窗口会黑屏或崩溃吗？**
+  - **不会崩溃。** 自 **Series 0.7** 起，`Win32AngleEglPresenter` 与 `Win32WglPresenter` 均内置了有界自愈恢复与透明软件兜底机制：
+    1. **实时检测设备丢失**：ANGLE D3D11（`Win32AngleEglPresenter`）在 `eglMakeCurrent` / `eglSwapBuffers` 期间监控 `EGL_CONTEXT_LOST`（`0x300E`）、`EGL_BAD_SURFACE`（`0x300D`）、`EGL_BAD_CONTEXT`（`0x3006`）以及 Skia `GRContext` 丢失状态；原生 WGL（`Win32WglPresenter`）通过 `glGetGraphicsResetStatusARB` / `glGetGraphicsResetStatus`、`wglMakeCurrent` 与 `SwapBuffers` 持续检测重置。
+    2. **有界原地重建 GPU 上下文**：检测到上下文丢失后，呈现器会在有限重试预算内（**10 秒滑动窗口最多 3 次**）释放失效句柄并原地重建 EGL/WGL 上下文与 Skia `GRContext`，恢复后递增 `DeviceResetCount`、触发 `DeviceLossRecovered` 事件并立刻重绘当前帧。
+    3. **无缝回退零拷贝 Software DIB 渲染API**：若硬件驱动持续异常（呈现器耗尽重试预算触发 `UnrecoverableDeviceLoss`，或 `Win32Window` 连续 **3 次** 重建后仍发生上下文丢失），窗口会自动切换至 **`Win32SoftwarePresenter`**——Skia 直接光栅化至持久化 `CreateDIBSection` 共享内存（零像素二次拷贝）并仅经 `BitBlt` 提交脏矩形，业务状态与用户操作全程不中断。
+  - **排查建议**：
+    - 读取 `window.ActiveBackend` 与 `window.BackendDiagnostics`，即可确认当前是否仍运行在 GPU 后端或已自动回退到 `Software`（`Skia Software Raster (Win32 Zero-Copy DIB BitBlt)`）。
+    - 若某台机器在 RDP 切换或双显卡热插拔时反复触发回退，可先用 `--software` 验证是否为驱动自身故障，并检查 Windows 事件查看器中 `Display`（Event ID 4101）显卡驱动 TDR 记录及更新显卡驱动。
+
+### 4.5 Windows 11 贴靠布局（Snap Layouts）与绿色缩放交通灯（`EnableSnapLayoutHitTest`）
+
+- **Q1：在 Windows 11 上将鼠标悬停在绿色缩放交通灯按钮上时，为什么没有弹出原生贴靠布局（Snap Layouts）浮层？**
+  - Series 0.7 默认开启 Windows 11 贴靠布局支持（`MacWindowRoot.EnableSnapLayoutHitTest = true`）：悬停绿色缩放按钮时，`MacWindowRoot.HitTestWindowChrome` 返回 `MacHitTestResult.MaximizeButton`，由 `Win32Window` 在 `WM_NCHITTEST` 中映射为 **`HTMAXBUTTON`**，同时通过 `WM_NCMOUSEMOVE` / `WM_NCMOUSELEAVE` 同步三颗交通灯的悬停点亮状态，点击则经 `WM_NCLBUTTONUP` 切换最大化/还原。
+  - 若悬停未弹出贴靠布局，请逐项核对：
+    1. **系统版本与开关**：仅 **Windows 11** 支持，需确认「设置 → 系统 → 多任务处理 → 贴靠窗口 → 将鼠标悬停在窗口的最大化按钮上时显示贴靠布局」处于开启状态。
+    2. **窗口状态限制**：当 `Resizable = false`、`CanMaximize = false`、未启用自定义无边框标题栏（`BorderlessCustomChrome = false`），或窗口正处于**全屏 / 最小化**状态时，命中测试会主动抑制 `HTMAXBUTTON`。
+    3. **遮罩与标题栏遮挡**：若当前正显示模态遮罩（`MacAlertDialog` / `MacSheet`）、有未关闭的弹出层（`PopupLayer.HasOpenPopups`），或隐藏了标题栏 / 交通灯（`TitleBar.ShowTrafficLights = false`），绿灯不会触发贴靠浮层。
+    4. **是否显式关闭了配置**：核查业务代码是否设置了 `root.EnableSnapLayoutHitTest = false`。
+- **Q2：如何针对特定工具窗或自定义标题栏关闭 Windows 11 贴靠布局悬停？**
+  - 将 `MacWindowRoot.EnableSnapLayoutHitTest` 设为 `false`，绿色缩放按钮即退回常规客户区按钮交互，不再向 Win32 返回 `HTMAXBUTTON`：
+    ```csharp
+    root.EnableSnapLayoutHitTest = false;
+    ```
 
 ---
 
@@ -355,7 +382,7 @@ sudo pacman -S --needed \
 | :--- | :--- | :--- |
 | **适用环境** | 所有 X11 桌面及开启了 XWayland 的 Wayland 会话（GNOME / KDE / Sway / Hyprland） | 现代 Wayland 会话（设置 `WAYLAND_DISPLAY` 且已安装 `libwayland-client.so.0`） |
 | **渲染API 优先级** | `Egl` → `Glx` →（可选 `Vulkan`）→ `Software`（`XPutImage`） | `WaylandEgl`（`wl_egl_window`）→ `WaylandShm`（双缓冲 ARGB8888 `wl_shm`） |
-| **原生协议支持** | 32 位 ARGB 透明、`_MOTIF_WM_HINTS`、EWMH、XIM 中文输入、Xdnd 双向拖放、XEmbed/SNI 托盘 | `wl_compositor`、`xdg_wm_base` / `xdg_toplevel`、`wl_seat` 指针与键盘、透明圆角、高分屏 DPI 与 AT-SPI2 |
+| **原生协议支持** | 32 位 ARGB 透明、`_MOTIF_WM_HINTS`、EWMH、XIM 中文输入、XInput2 平滑滚动、Xdnd v5 双向拖放、XEmbed/SNI 托盘 | `wl_compositor`、`xdg_wm_base` / `xdg_toplevel` / `xdg_popup`、`wp_fractional_scale_v1`、`wp_viewporter`、`zxdg_exporter_v2`、`zwp_text_input_manager_v3`、`wl_seat`、高分屏 DPI 与 AT-SPI2 |
 | **自动回退机制** | GPU 驱动命中黑名单自动切换 `XPutImage` 软件渲染API | 缺少 Wayland 会话或协议绑定失败时，只要存在 `DISPLAY` 即**自动无缝回退至 X11 / XWayland** |
 
 **开启原生 Wayland 的方式**：
@@ -411,6 +438,32 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --wayland
   - Demo 的 `--screenshot` / `--screenshot-all` / `--screenshot-genie` 同样是纯软件离屏渲染，无需 `DISPLAY`。
   - 如需在无显示器 Linux 主机做真实 X11 窗口冒烟测试，可用：`xvfb-run -a dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --software`。
 
+### 5.5 原生 Wayland 分数倍高分屏（`wp_fractional_scale_v1` + `wp_viewporter`）与 Portal 父窗（`zxdg_exporter_v2`）
+
+- **Q1：在 Wayland 125% / 150% / 175% 分数倍缩放下界面发虚，如何确认已启用原生分数 HiDPI？**
+  - 在原生 Wayland 模式下（`PreferWayland = true` 或 `--wayland`），`WaylandOutputManager` 与 `WaylandWindow` 会自动绑定合成器的 **`wp_fractional_scale_manager_v1`（`wp_fractional_scale_v1`）** 与 **`wp_viewporter`（`wp_viewport`）**：收到合成器的 120 分制 `preferred_scale`（如 `150%` = `180/120`）后，直接按精确物理像素渲染帧缓冲，将 `wl_surface::set_buffer_scale` 设为 `1` 并通过 `wp_viewport::set_destination` 声明逻辑尺寸，避免传统 2× 渲染再降采样造成的模糊，也防止非整除尺寸触发 `wl_surface::invalid_size` 协议错误。
+  - **仍然发虚时的排查点**：
+    1. **确认未回退到 XWayland**：默认模式优先走 X11/XWayland，受桌面 XWayland 缩放策略影响；请显式启用 `.PreferWayland(true)`（或运行 Demo 时加 `--wayland`）并确认环境中存在 `WAYLAND_DISPLAY`。
+    2. **确认合成器广播了分数缩放协议**：若合成器未提供 `wp_fractional_scale_manager_v1` 或 `wp_viewporter`，`WaylandWindow` 会安全回退到整数 `wl_output` `buffer_scale`。在 GNOME 上可检查 `gsettings get org.gnome.mutter experimental-features` 是否包含 `scale-monitor-framebuffer`；KDE Plasma 6、Sway、Hyprland 默认支持双协议。
+    3. **确认高 DPI 未被关闭**：保持 `MacPlatformOptions.EnablePerMonitorDpi = true`（默认值）。
+- **Q2：原生 Wayland 下打开 XDG Desktop Portal 文件框时，为什么有时未居中附着在主窗口上？**
+  - Wayland 不允许直接把窗口指针拼成 `x11:<hex>`；`WaylandWindow` 会在连接合成器后自动绑定 **`xdg-foreign-unstable-v2`（`zxdg_exporter_v2` / `zxdg_exported_v2`）** 导出匿名句柄，供 `LinuxFileDialogProvider.ResolvePortalParentWindow` 格式化为 **`wayland:<exported_handle>`** 作为 Portal 的 `parent_window`（可通过 `WaylandWindow.ExportedPortalHandle` 查看）。
+  - 若文件框以独立顶层窗口弹出而未附着父窗，常见原因有二：
+    1. **合成器未实现 `zxdg_exporter_v2`**：此时 `ExportedPortalHandle` 为 `null`，框架会**安全传入空字符串 `""`** 打开无父窗模态文件框，绝不会把 64 位 `wl_surface*` 误拼为非法 `x11:<hex>` 导致 Portal 拒绝请求；
+    2. **调用时机或 Portal 后端问题**：确保调用文件框时主窗口已完成首次显示并传入对应 owner 句柄，且桌面已运行对应后端（`xdg-desktop-portal-kde` / `xdg-desktop-portal-gtk`）。
+
+### 5.6 Linux X11 非拉丁键盘布局（俄语 / 阿拉伯语 / CJK）下的 `Ctrl+C` / `Ctrl+V` 快捷键排错
+
+- **Q1：在 Linux X11 上切换到俄语（西里尔字母）、阿拉伯语、希腊语、希伯来语或 CJK 布局后，`Ctrl+C`、`Ctrl+V`、`Ctrl+X`、`Ctrl+Z`、`Ctrl+A` 会失效吗？**
+  - **不会。** Series 0.7 引入了 **`X11KeyboardLayoutHelper.ResolveShortcutKey`**，当按住 `Control` 或 `Meta` 组合键时，严格按三级规则解析快捷键：
+    1. **优先保留当前拉丁布局**：若激活布局返回的 keysym 已是 ASCII 拉丁字母或数字（`A-Z` / `0-9`），直接采用——完整保留 **QWERTY、AZERTY、QWERTZ、Dvorak、Colemak** 等键位；
+    2. **回退 XKB Group-0 基准拉丁组**：当激活布局返回非拉丁字符（例如西里尔 `с` / `м` 或阿拉伯字母）时，自动通过 `XkbKeycodeToKeysym(display, keycode, group: 0, level: 0)` 查找基础拉丁组键值；
+    3. **回退标准 Linux `evdev + 8` 物理键码**：即使系统仅配置了单一非拉丁键盘组（Group 0 本身也不是拉丁布局），仍会通过 `X11KeyboardLayoutHelper.MapHardwareKeycodeToLatinKeysym` 按硬件键码回退到标准 US QWERTY 拉丁键位，保障常用编辑快捷键始终可用。
+- **Q2：若个别 X11 环境下非拉丁布局快捷键仍未响应，怎么排查？**
+  - 执行 `setxkbmap -query` 检查 XKB 组配置（推荐将 `us` 置于 Group 0，如 `setxkbmap -layout us,ru`）；
+  - 检查输入法（fcitx5 / IBus）自身快捷键设置，确认未被输入法前端先行拦截；
+  - 自定义控件响应快捷键时请读取规范化后的 `MacKeyEventArgs.Key`，不要在按住 `Ctrl` 时去比对文本输入字符。
+
 ---
 
 ## 6. 虚拟机、远程桌面与老旧核显（`llvmpipe` / `SVGA3D`）自动恢复
@@ -418,6 +471,8 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net8.0 -- --wayland
 ### 现象说明
 
 在 VMware、VirtualBox、QEMU/KVM、早期 WSL2 镜像或 Windows RDP 远程桌面中，OpenGL / EGL 经常由驱动层的软件模拟实现提供（如 Mesa `llvmpipe`、`softpipe`、VMware `SVGA3D` 或 Windows `Microsoft Basic Render Driver`）。这些驱动与 Skia GPU 渲染API 组合时，很容易引发**黑屏、高延迟、文字锯齿甚至闪退**。
+
+> **运行时驱动重置与 RDP 重连**：除启动阶段驱动黑名单保护外，Windows 运行过程中发生的 GPU TDR 驱动重置或远程桌面重连均会触发自动重建与零拷贝 Software DIB 渲染API 兜底，详见 [4.4 节](#_4-4-windows-gpu-tdr-驱动重置与远程桌面重连自愈)。
 
 ### 内置驱动黑名单保护
 
@@ -647,6 +702,57 @@ public override bool HasActiveAnimation => !_mySpring.IsSettled;
   - 当 `SmoothScrolling = true` 且元素挂在 `MacWindowRoot` 视觉树中时，滚轮会更新目标偏移并通过 `OnAnimationTick(dt)` 平滑逼近。如需立即跳转，请调用 `scroller.ScrollTo(x, y)`，或在测试中设置 `scroller.SmoothScrolling = false` / 推进 `root.StepAnimations(...)`。
 - **Q5：切勿将自带虚拟滚动的控件放进无界高度 `MacScrollViewer` 中！**
   - `MacDataGrid`、`MacVirtualListView`、`MacTreeView`、`MacCodeEditor` 与 `MacColumnView` 均内置虚拟化与滚动器，请直接放入有界高度容器（如 `MacGrid` 的 `Star(1f)` 行或 `MacSplitView` 窗格）。
+
+---
+
+## 16. Linux 系统托盘可见性与 KDE Plasma 深浅色主题同步排错
+
+### 16.1 Linux 系统托盘图标不显示排查（D-Bus `StatusNotifierWatcher` / GNOME AppIndicator vs XEmbed 与 `IsSupported`）
+
+- **Q1：为什么在部分 Linux 桌面（尤其是原版 GNOME）上看不到 `MacTrayIcon` 托盘图标，或者 `IsSupported` 返回 `false`？**
+  - `LinuxTrayIcon` 按「现代 D-Bus SNI → 传统 X11 XEmbed」分层探测，并**如实返回 `LinuxTrayIcon.IsSupported`**（对应高阶封装 **`MacTrayIcon.IsNativeSupported`**），绝不在缺少宿主的会话里假报成功：
+    1. **首选 D-Bus SNI（`LinuxTrayBackendKind.StatusNotifierItem`）**：通过 `libdbus-1.so.3` 检查会话总线是否存在 **`org.kde.StatusNotifierWatcher`** 宿主，并暴露 `org.kde.StatusNotifierItem` 与 `com.canonical.dbusmenu` 菜单（同时支持原生 Wayland 与 X11，开箱适配 **KDE Plasma、Waybar、XFCE、LXQt** 以及启用了 AppIndicator 扩展的 **GNOME**），同时监听 `NameOwnerChanged` 信号，桌面面板重启后可自动重新注册。
+    2. **自动回退 X11 XEmbed（`LinuxTrayBackendKind.XEmbed`）**：当会话总线没有 `StatusNotifierWatcher` 且处于 X11 会话时，探测 `_NET_SYSTEM_TRAY_S{n}` 托盘管理器，使用 Skia + `XPutImage` 停靠图标与右键菜单。
+    3. **无宿主时诚实返回 `false`**：在未安装托盘扩展的原版 GNOME Shell、无状态栏平铺 WM 或无头 CI 环境下，`LinuxTrayIcon.IsSupported`（以及 `MacTrayIcon.IsNativeSupported`）返回 `false` 且 `ActiveBackend == LinuxTrayBackendKind.None`。
+  - **排查与修复步骤**：
+    - **原版 GNOME 桌面**：GNOME Shell 默认不提供系统托盘宿主，需安装并启用 **AppIndicator and KStatusNotifierItem Support** 扩展（Debian / Ubuntu / Fedora 均可安装 `gnome-shell-extension-appindicator`，启用后重新登录会话）。
+    - **确认 `libdbus-1` 与 `StatusNotifierWatcher` 宿主状态**：
+      ```bash
+      # 返回 boolean true 表示当前桌面已提供 D-Bus SNI 托盘宿主
+      dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+        /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.kde.StatusNotifierWatcher
+      ```
+      同时确认系统已安装 `libdbus-1-3`（Debian / Ubuntu）、`dbus-libs`（Fedora）或 `dbus`（Arch）。
+    - **“关闭窗口最小化到托盘”防呆写法**：在拦截关闭事件隐藏主窗口前，务必先检查托盘可用性，防止无托盘宿主时主窗口彻底消失：
+      ```csharp
+      if (trayIcon.IsNativeSupported && trayIcon.IsVisible)
+      {
+          // 安全隐藏到系统托盘
+      }
+      else
+      {
+          // 当前桌面无托盘宿主：改为普通最小化或正常退出
+      }
+      ```
+
+### 16.2 KDE Plasma 深浅色主题未跟随系统切换排查（`~/.config/kdeglobals` 与 XDG Portal `SettingChanged`）
+
+- **Q1：在 KDE Plasma 上切换系统浅色 / 深色主题时，应用为什么没有自动变色，或延迟了约 2–3 秒才切换？**
+  - `LinuxSystemThemeProvider` 按以下 4 级顺序识别系统外观，并由进程级共享监听器派发变化：
+    1. **XDG Desktop Portal（首选实时路径）**：读取 `org.freedesktop.portal.Settings` 的 `org.freedesktop.appearance` / `color-scheme`（`uint32 1` = 深色、`uint32 2` = 浅色），并通过 **`dbus-monitor`** 订阅 **`SettingChanged`** 信号实现即时推送。
+    2. **GNOME / GTK `gsettings`**：回退读取 `org.gnome.desktop.interface` 的 `color-scheme` 与 `gtk-theme`。
+    3. **KDE Plasma `kdeglobals` 文件解析**：按 `$XDG_CONFIG_HOME/kdeglobals`（默认 **`~/.config/kdeglobals`**）解析并按文件修改时间缓存，优先读取 **`[Colors:Window]` 的 `BackgroundNormal`**（按 Rec.709 亮度 `< 128` 判定为深色），若未配置 RGB 则回退解析 **`[General]` 的 `ColorScheme`** 中的 `dark` / `light` 关键字。
+    4. **`GTK_THEME` 环境变量**：检查 `:dark` / `:light` 后缀，均无法判定时默认返回浅色。
+  - **常见排查清单**：
+    1. **先确认应用已开启跟随系统主题**：`MacConfig.FollowSystemTheme` 默认值为 **`false`**。请在启动链中显式调用 `.FollowSystemTheme(true)`，或运行时设置 `MacConfig.FollowSystemTheme = true`。
+    2. **切换有约 2.5 秒延迟而非瞬间生效**：说明系统缺少 `dbus-monitor` 或 `xdg-desktop-portal-kde` 未发出 `SettingChanged` 信号，框架已自动退回到 **2.5 秒轮询** 检测 `~/.config/kdeglobals`。安装 `dbus` 与 `xdg-desktop-portal-kde` 即可恢复实时推送：
+       ```bash
+       # 手动查看 Portal 返回的 color-scheme（uint32 1=深色, 2=浅色, 0=无偏好）
+       dbus-send --session --print-reply --dest=org.freedesktop.portal.Desktop \
+         /org/freedesktop/portal/desktop org.freedesktop.portal.Settings.Read \
+         string:org.freedesktop.appearance string:color-scheme
+       ```
+    3. **检测结果与 KDE 配色不一致**：检查 `~/.config/kdeglobals`（若设置了 `XDG_CONFIG_HOME` 则检查 `$XDG_CONFIG_HOME/kdeglobals`）中 `[Colors:Window]` 的 `BackgroundNormal=R,G,B` 与 `[General]` 的 `ColorScheme=`；同时确认环境中没有残留强制覆盖的 `GTK_THEME` 变量（例如 `GTK_THEME=Adwaita:dark`）。
 
 ---
 

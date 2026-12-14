@@ -6,10 +6,12 @@ using MacUI.Sharp.Controls;
 using MacUI.Sharp.Desktop;
 using MacUI.Sharp.Input;
 using MacUI.Sharp.Layout;
+using MacUI.Sharp.Linux;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
 using MacUI.Sharp.Text;
 using MacUI.Sharp.Theme;
+using MacUI.Sharp.Win32;
 using SkiaSharp;
 
 namespace MacUI.Sharp.AotSmoke;
@@ -264,9 +266,12 @@ public static class Program
         // 11-14. Validate Series 0.6 hot paths under NativeAOT & Trimming.
         (int webpLength, int svgLength, int pdfLength, int bidiRunCount) = VerifySeries06HotPaths();
 
+        // 15-17. Validate Series 0.7 platform protocol & parity hot paths under NativeAOT & Trimming.
+        (int wlIfaces, int imeClauseCount, int incrChunkCount) = VerifySeries07HotPaths();
+
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"AOT_SMOKE_OK bytes={pngBytes.Length} icons={allIcons.Count} webp={webpLength} svg={svgLength} pdf={pdfLength} bidi={bidiRunCount}"));
+            $"AOT_SMOKE_OK bytes={pngBytes.Length} icons={allIcons.Count} webp={webpLength} svg={svgLength} pdf={pdfLength} bidi={bidiRunCount} wl={wlIfaces} ime={imeClauseCount} incr={incrChunkCount}"));
         return 0;
     }
 
@@ -576,6 +581,283 @@ public static class Program
         SkiaResourceCaches.TrimExpiredRetirements();
 
         return (webpBytes.Length, svgMarkup.Length, pdfBytes.Length, bidiRuns.Count);
+    }
+
+    private static (int WaylandInterfaces, int ImeClauses, int IncrChunks) VerifySeries07HotPaths()
+    {
+        // 15. Series 0.7 RC1 — Linux Native Wayland protocol descriptors, fractional scale, URI-list,
+        //     UTF-16/UTF-8 IME offsets, simulated multi-monitor outputs, and virtual-clock key repeat.
+        Ensure(
+            WaylandNative.SupportsInteractiveSurfaceProtocol,
+            "WaylandNative.SupportsInteractiveSurfaceProtocol expected true.");
+        Ensure(
+            WaylandNative.TryValidateAllProtocolInterfaces(out int wlIfaces) && wlIfaces >= 32,
+            $"WaylandNative.TryValidateAllProtocolInterfaces failed: count={wlIfaces} (expected >= 32).");
+
+        float wlScale150 = WaylandProtocolExtensions.FractionalScaleToFloat(180u);
+        Ensure(
+            Math.Abs(wlScale150 - 1.5f) < 0.0001f,
+            $"Expected WaylandProtocolExtensions.FractionalScaleToFloat(180u) == 1.5f, actual {wlScale150}.");
+
+        const string wlUriList =
+            "# Wayland AOT drop\r\n" +
+            "file:///home/user/My%20Doc.txt\r\n" +
+            "file://localhost/tmp/%E6%96%87%E6%A1%A3.md\r\n" +
+            "https://example.com/ignored.txt\r\n";
+        IReadOnlyList<string> wlPaths = WaylandProtocolExtensions.ParseUriListToLocalPaths(wlUriList);
+        Ensure(
+            wlPaths.Count == 2 &&
+            string.Equals(wlPaths[0], "/home/user/My Doc.txt", StringComparison.Ordinal) &&
+            string.Equals(wlPaths[1], "/tmp/\u6587\u6863.md", StringComparison.Ordinal),
+            $"WaylandProtocolExtensions.ParseUriListToLocalPaths produced unexpected count={wlPaths.Count}.");
+
+        // "A" (1B, idx 0), "中" (3B, idx 1), "🚀" (4B, idx 2..3), "Z" (1B, idx 4) => total 9 UTF-8 bytes
+        const string wlImeSample = "A\u4E2D\U0001F680Z";
+        int utf8AtEmoji = WaylandProtocolExtensions.Utf16CharIndexToUtf8ByteOffset(wlImeSample, 2);
+        int utf8MidSurrogate = WaylandProtocolExtensions.Utf16CharIndexToUtf8ByteOffset(wlImeSample, 3);
+        int utf8AfterEmoji = WaylandProtocolExtensions.Utf16CharIndexToUtf8ByteOffset(wlImeSample, 4);
+        Ensure(
+            utf8AtEmoji == 4 &&
+            utf8MidSurrogate == 4 &&
+            utf8AfterEmoji == 8 &&
+            WaylandProtocolExtensions.Utf8ByteOffsetToUtf16CharIndex(wlImeSample, 8) == 4,
+            $"WaylandProtocolExtensions UTF-16/UTF-8 offset check failed: atEmoji={utf8AtEmoji}, mid={utf8MidSurrogate}, after={utf8AfterEmoji}.");
+
+        using (var wlOutputManager = new WaylandOutputManager())
+        {
+            int wlOutputsChangedCount = 0;
+            wlOutputManager.OutputsChanged += () => wlOutputsChangedCount++;
+
+            wlOutputManager.RegisterSimulatedOutput(new WaylandOutputInfo(
+                globalName: 10u,
+                name: "DP-1",
+                description: "Primary 4K HiDPI",
+                x: 0,
+                y: 0,
+                physicalWidthPx: 3840,
+                physicalHeightPx: 2160,
+                integerScale: 2,
+                fractionalScale: 1.5f,
+                refreshRateHz: 144f,
+                isPrimary: true));
+
+            wlOutputManager.RegisterSimulatedOutput(new WaylandOutputInfo(
+                globalName: 20u,
+                name: "HDMI-A-1",
+                description: "Secondary 1080p",
+                x: 3840,
+                y: 0,
+                physicalWidthPx: 1920,
+                physicalHeightPx: 1080,
+                integerScale: 1,
+                fractionalScale: 0f,
+                refreshRateHz: 60f,
+                isPrimary: false));
+
+            Ensure(
+                wlOutputsChangedCount == 2 &&
+                wlOutputManager.GetOutputsSnapshot().Count == 2 &&
+                Math.Abs(wlOutputManager.GetHighestRefreshRateHz() - 144f) < 0.01f &&
+                Math.Abs(wlOutputManager.GetMaxEffectiveScale() - 1.5f) < 0.01f,
+                "WaylandOutputManager simulated output state mismatch.");
+
+            var wlScreenProvider = new WaylandScreenProvider(wlOutputManager);
+            IReadOnlyList<MacScreenInfo> wlScreens = wlScreenProvider.GetAllScreens();
+            Ensure(
+                wlScreenProvider.HasOutputs &&
+                wlScreens.Count == 2 &&
+                string.Equals(wlScreens[0].DeviceName, "DP-1", StringComparison.Ordinal) &&
+                wlScreens[0].IsPrimary &&
+                Math.Abs(wlScreens[0].DpiScale - 1.5f) < 0.001f &&
+                wlScreens[0].RefreshRateHz == 144,
+                "WaylandScreenProvider.GetAllScreens mismatch for simulated outputs.");
+
+            var fakeWlSurface = new IntPtr(0x2002);
+            wlScreenProvider.AssociateWindowOutput(fakeWlSurface, 20u);
+            MacScreenInfo? associatedScreen = wlScreenProvider.GetScreenFromWindow(fakeWlSurface);
+            MacScreenInfo? secondaryAtPoint = wlScreenProvider.GetScreenFromPoint(new MacPoint(4000f, 500f));
+            Ensure(
+                associatedScreen is not null &&
+                string.Equals(associatedScreen.DeviceName, "HDMI-A-1", StringComparison.Ordinal) &&
+                secondaryAtPoint is not null &&
+                string.Equals(secondaryAtPoint.DeviceName, "HDMI-A-1", StringComparison.Ordinal),
+                "WaylandScreenProvider window/point lookup mismatch.");
+            wlScreenProvider.DisassociateWindow(fakeWlSurface);
+        }
+
+        long virtualClockMs = 1000L;
+        var repeatController = new WaylandKeyRepeatController(() => virtualClockMs);
+        Ensure(
+            !repeatController.IsRepeatingKeyActive &&
+            repeatController.GetNextRepeatDelayMs() == int.MaxValue,
+            "WaylandKeyRepeatController idle state check failed.");
+
+        repeatController.Configure(ratePerSecond: 25, delayMs: 300); // 40 ms repeat period
+        repeatController.OnKeyPressed(rawKeycode: 30u, MacKey.A, "a", MacKeyModifiers.None);
+        Ensure(
+            repeatController.IsRepeatingKeyActive &&
+            repeatController.GetNextRepeatDelayMs() == 300,
+            "WaylandKeyRepeatController active key press scheduling failed.");
+
+        int repeatEmitCount = 0;
+        MacKey lastRepeatedKey = MacKey.Unknown;
+        MacKeyModifiers lastRepeatedMods = MacKeyModifiers.None;
+
+        virtualClockMs = 1299L;
+        Ensure(
+            repeatController.Step((k, _, m) => { repeatEmitCount++; lastRepeatedKey = k; lastRepeatedMods = m; }) == 0,
+            "WaylandKeyRepeatController emitted prematurely before initial delay.");
+
+        virtualClockMs = 1300L;
+        Ensure(
+            repeatController.Step((k, _, m) => { repeatEmitCount++; lastRepeatedKey = k; lastRepeatedMods = m; }) == 1 &&
+            repeatEmitCount == 1 &&
+            lastRepeatedKey == MacKey.A &&
+            repeatController.GetNextRepeatDelayMs() == 40,
+            "WaylandKeyRepeatController initial repeat step failed.");
+
+        repeatController.UpdateModifiers(MacKeyModifiers.Shift);
+        virtualClockMs = 1380L;
+        Ensure(
+            repeatController.Step((k, _, m) => { repeatEmitCount++; lastRepeatedKey = k; lastRepeatedMods = m; }) == 2 &&
+            repeatEmitCount == 3 &&
+            lastRepeatedMods == MacKeyModifiers.Shift,
+            "WaylandKeyRepeatController cadence & modifier update check failed.");
+
+        repeatController.OnKeyReleased(rawKeycode: 30u);
+        Ensure(
+            !repeatController.IsRepeatingKeyActive &&
+            repeatController.GetNextRepeatDelayMs() == int.MaxValue,
+            "WaylandKeyRepeatController release cleanup failed.");
+
+        // 16. Series 0.7 RC2 — Win32 CJK IME clause parsing, Precision Touchpad wheel scaling,
+        //     CF_HTML round-trip codec, HiDPI tray menu clamping, and perceptual accent mapping.
+        const string imeComposition = "\u6771\u4EAC\u5929\u6C17\u3088";
+        byte[] imeAttrs =
+        {
+            Win32Native.ATTR_CONVERTED,
+            Win32Native.ATTR_CONVERTED,
+            Win32Native.ATTR_TARGET_CONVERTED,
+            Win32Native.ATTR_TARGET_CONVERTED,
+            Win32Native.ATTR_INPUT
+        };
+        int[] imeClauses = { 0, 2, 4, 5 };
+        IReadOnlyList<MacImeClauseSpan> parsedImeClauses = Win32Window.ParseImeCompositionClauses(
+            imeComposition,
+            imeAttrs,
+            imeClauses);
+        Ensure(
+            parsedImeClauses.Count == 3 &&
+            parsedImeClauses[0] == new MacImeClauseSpan(0, 2, MacImeClauseAttribute.Converted) &&
+            parsedImeClauses[1] == new MacImeClauseSpan(2, 2, MacImeClauseAttribute.TargetConverted) &&
+            parsedImeClauses[2] == new MacImeClauseSpan(4, 1, MacImeClauseAttribute.Input),
+            $"Win32Window.ParseImeCompositionClauses failed: count={parsedImeClauses.Count}.");
+
+        var (wheelDiscrete, wheelDiscreteTouchpad) = Win32Window.ComputeWin32WheelScroll(120, 6, isHorizontal: false);
+        var (wheelPrecision, wheelPrecisionTouchpad) = Win32Window.ComputeWin32WheelScroll(30, 3, isHorizontal: true);
+        Ensure(
+            Math.Abs(wheelDiscrete - 2f) < 0.0001f &&
+            !wheelDiscreteTouchpad &&
+            Math.Abs(wheelPrecision - (-0.25f)) < 0.0001f &&
+            wheelPrecisionTouchpad,
+            $"Win32Window.ComputeWin32WheelScroll mismatch: discrete={wheelDiscrete}/{wheelDiscreteTouchpad}, precision={wheelPrecision}/{wheelPrecisionTouchpad}.");
+
+        const string cfHtmlSource = "<p><strong>MacUI.Sharp</strong> \u6E32\u67D3API \U0001F680</p>";
+        byte[] cfHtmlBytes = Win32OleDragDrop.BuildCfHtmlPayload(cfHtmlSource, "https://example.com/macui");
+        string? cfHtmlParsed = Win32OleDragDrop.ParseCfHtmlFragment(cfHtmlBytes);
+        Ensure(
+            cfHtmlBytes.Length > 0 &&
+            cfHtmlBytes[cfHtmlBytes.Length - 1] == 0 &&
+            string.Equals(cfHtmlParsed, cfHtmlSource, StringComparison.Ordinal),
+            $"Win32OleDragDrop CF_HTML round-trip mismatch: parsed=\"{cfHtmlParsed}\".");
+
+        MacPoint clampedTrayPt = Win32TrayIcon.ComputeClampedTrayMenuPoint(
+            new MacPoint(1890f, 1030f),
+            new MacRect(0f, 0f, 1920f, 1040f),
+            new MacSize(220f, 180f));
+        Ensure(
+            Math.Abs(clampedTrayPt.X - 1700f) < 0.01f &&
+            Math.Abs(clampedTrayPt.Y - 860f) < 0.01f,
+            $"Win32TrayIcon.ComputeClampedTrayMenuPoint mismatch: ({clampedTrayPt.X}, {clampedTrayPt.Y}).");
+
+        Ensure(
+            Win32SystemThemeProvider.MapWindowsAccentToMacAccent(MacColor.FromRgb(0, 120, 215)) == MacAccentColor.Blue &&
+            Win32SystemThemeProvider.MapWindowsAccentToMacAccent(MacColor.FromRgb(232, 17, 35)) == MacAccentColor.Red &&
+            Win32SystemThemeProvider.MapWindowsAccentToMacAccent(MacColor.FromRgb(16, 124, 16)) == MacAccentColor.Green &&
+            Win32SystemThemeProvider.MapWindowsAccentToMacAccent(MacColor.FromRgb(128, 128, 128)) == MacAccentColor.Graphite,
+            "Win32SystemThemeProvider.MapWindowsAccentToMacAccent classification mismatch.");
+
+        // 17. Series 0.7 RC3 — Linux X11 XInput2 smooth scroll, Group-0 shortcut resolution,
+        //     outbound INCR clipboard chunking, XRandR refresh-rate calculation, KDE kdeglobals
+        //     theme parsing, and D-Bus SNI ARGB32 network-order icon swizzling.
+        var smoothScroll = new X11SmoothScrollTracker();
+        smoothScroll.RegisterScrollValuator(deviceId: 10, valuatorNumber: 3, isHorizontal: false, increment: 15.0, isTouchpad: true);
+        var scrollBase = smoothScroll.ProcessValuatorSample(deviceId: 10, valuatorNumber: 3, rawValue: 100.0);
+        var scrollStep = smoothScroll.ProcessValuatorSample(deviceId: 10, valuatorNumber: 3, rawValue: 103.75);
+        var scrollSpike = smoothScroll.ProcessValuatorSample(deviceId: 10, valuatorNumber: 3, rawValue: 2000.0);
+        Ensure(
+            !scrollBase.HasDelta &&
+            scrollStep.HasDelta &&
+            Math.Abs(scrollStep.DeltaY - (-0.25f)) < 0.0001f &&
+            scrollStep.IsPrecisionTouchpad &&
+            !scrollSpike.HasDelta,
+            "X11SmoothScrollTracker baseline/delta/spike check failed.");
+        smoothScroll.ResetValuatorHistory();
+        smoothScroll.Clear();
+
+        const ulong xkCyrillicEs = 0x06D3UL; // physical 'c' (X11 keycode 54)
+        Ensure(
+            X11KeyboardLayoutHelper.ResolveShortcutKey(54u, xkCyrillicEs, 'c', MacKeyModifiers.Control) == MacKey.C &&
+            X11KeyboardLayoutHelper.ResolveShortcutKey(54u, xkCyrillicEs, 0UL, MacKeyModifiers.Control) == MacKey.C &&
+            X11KeyboardLayoutHelper.ResolveShortcutKey(54u, xkCyrillicEs, 'c', MacKeyModifiers.None) == MacKey.Unknown,
+            "X11KeyboardLayoutHelper.ResolveShortcutKey Cyrillic shortcut fallback check failed.");
+
+        byte[] largeClipboardPayload = new byte[700 * 1024];
+        for (int i = 0; i < largeClipboardPayload.Length; i++)
+            largeClipboardPayload[i] = unchecked((byte)((i * 31 + 17) & 0xFF));
+
+        IReadOnlyList<byte[]> incrChunks = X11Clipboard.SplitIntoIncrChunks(largeClipboardPayload);
+        Ensure(
+            incrChunks.Count == 3 &&
+            incrChunks[0].Length == X11Clipboard.IncrThresholdBytes &&
+            incrChunks[1].Length == X11Clipboard.IncrThresholdBytes &&
+            incrChunks[2].Length == (700 * 1024) - (2 * X11Clipboard.IncrThresholdBytes),
+            $"X11Clipboard.SplitIntoIncrChunks mismatch: chunks={incrChunks.Count}.");
+
+        byte[] reassembledIncr = X11XdndManager.AssembleIncrChunks(incrChunks, largeClipboardPayload.Length);
+        Ensure(
+            reassembledIncr.Length == largeClipboardPayload.Length &&
+            reassembledIncr[0] == largeClipboardPayload[0] &&
+            reassembledIncr[reassembledIncr.Length - 1] == largeClipboardPayload[largeClipboardPayload.Length - 1],
+            "X11Clipboard INCR chunk reassembly mismatch.");
+
+        int hz60 = X11ScreenProvider.ComputeModeRefreshRateHz(148_500_000UL, hTotal: 2200, vTotal: 1125, modeFlags: 0u);
+        int hz144 = X11ScreenProvider.ComputeModeRefreshRateHz(325_080_000UL, hTotal: 2080, vTotal: 1085, modeFlags: 0u);
+        int hzInterlaced = X11ScreenProvider.ComputeModeRefreshRateHz(74_250_000UL, hTotal: 2200, vTotal: 1125, modeFlags: X11Native.RR_Interlace);
+        Ensure(
+            hz60 == 60 && hz144 == 144 && hzInterlaced == 60,
+            $"X11ScreenProvider.ComputeModeRefreshRateHz mismatch: hz60={hz60}, hz144={hz144}, interlaced={hzInterlaced}.");
+
+        const string kdeDarkIni = "[Colors:Window]\nBackgroundNormal=35,38,41\n[General]\nColorScheme=BreezeLight\n";
+        const string kdeLightIni = "[Colors:Window]\nBackgroundNormal=239,240,241\n";
+        Ensure(
+            LinuxSystemThemeProvider.ParseKdeGlobalsThemeMode(kdeDarkIni) == MacThemeMode.Dark &&
+            LinuxSystemThemeProvider.ParseKdeGlobalsThemeMode(kdeLightIni) == MacThemeMode.Light,
+            "LinuxSystemThemeProvider.ParseKdeGlobalsThemeMode mismatch.");
+
+        byte[] trayBgra =
+        {
+            0x11, 0x22, 0x33, 0xFF,
+            0xAA, 0xBB, 0xCC, 0x80
+        };
+        byte[] traySniArgb = LinuxTrayIcon.EncodeBgraToSniArgb32NetworkOrder(trayBgra, width: 2, height: 1);
+        Ensure(
+            traySniArgb.Length == 8 &&
+            traySniArgb[0] == 0xFF && traySniArgb[1] == 0x33 && traySniArgb[2] == 0x22 && traySniArgb[3] == 0x11 &&
+            traySniArgb[4] == 0x80 && traySniArgb[5] == 0xCC && traySniArgb[6] == 0xBB && traySniArgb[7] == 0xAA,
+            "LinuxTrayIcon.EncodeBgraToSniArgb32NetworkOrder swizzle mismatch.");
+
+        return (wlIfaces, parsedImeClauses.Count, incrChunks.Count);
     }
 
     private static void DrawSeries06VectorCard(IMacCanvas canvas, MacSize size, MacSvgDocument doc)

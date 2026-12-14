@@ -363,6 +363,113 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Install Xvfb & Weston for live Linux window smoke gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth weston
+
+      - name: Verify Live X11 Window under Xvfb (net10.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          demo_dll="samples/MacUI.Sharp.Demo/bin/Release/net10.0/MacUI.Sharp.Demo.dll"
+          if [ ! -f "$demo_dll" ]; then
+            echo "::error::Missing built Demo assembly: $demo_dll"
+            exit 1
+          fi
+
+          smoke_log="$(mktemp "${TMPDIR:-/tmp}/macui-x11-rel-smoke.XXXXXX")"
+          cleanup_x11() {
+            rm -f "$smoke_log"
+          }
+          trap cleanup_x11 EXIT
+
+          unset WAYLAND_DISPLAY
+          timeout 30s xvfb-run -a -s "-screen 0 1280x800x24" \
+            dotnet "$demo_dll" --live-smoke-ms 600 2>&1 | tee "$smoke_log"
+
+          smoke_line="$(grep -Fm 1 "LIVE_SMOKE_OK" "$smoke_log" || true)"
+          if [ -z "$smoke_line" ]; then
+            echo "::error::Live X11 window smoke test did not emit LIVE_SMOKE_OK."
+            exit 1
+          fi
+          echo "Verified live X11 window smoke test cleanly under Xvfb: $smoke_line"
+
+      - name: Verify Live Native Wayland Window under Headless Weston (net10.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          demo_dll="samples/MacUI.Sharp.Demo/bin/Release/net10.0/MacUI.Sharp.Demo.dll"
+          if [ ! -f "$demo_dll" ]; then
+            echo "::error::Missing built Demo assembly: $demo_dll"
+            exit 1
+          fi
+
+          runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/macui-wayland-rel.XXXXXX")"
+          chmod 700 "$runtime_dir"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          weston_log="$runtime_dir/weston.log"
+          smoke_log="$runtime_dir/wayland-smoke.log"
+          weston_pid=""
+
+          cleanup_wayland() {
+            if [ -n "$weston_pid" ] && kill -0 "$weston_pid" 2>/dev/null; then
+              kill "$weston_pid" 2>/dev/null || true
+              wait "$weston_pid" 2>/dev/null || true
+            fi
+            rm -rf "$runtime_dir"
+          }
+          trap cleanup_wayland EXIT
+
+          unset DISPLAY
+          weston --backend=headless-backend.so --socket=wayland-rel --width=1280 --height=800 --idle-time=0 >"$weston_log" 2>&1 &
+          weston_pid=$!
+
+          wayland_socket="$XDG_RUNTIME_DIR/wayland-rel"
+          socket_ready=0
+          for _ in $(seq 1 100); do
+            if [ -S "$wayland_socket" ]; then
+              socket_ready=1
+              break
+            fi
+            if ! kill -0 "$weston_pid" 2>/dev/null; then
+              echo "::error::Headless Weston exited prematurely before creating $wayland_socket."
+              cat "$weston_log" || true
+              exit 1
+            fi
+            sleep 0.1
+          done
+
+          if [ "$socket_ready" -ne 1 ]; then
+            echo "::error::Timed out waiting for headless Weston socket at $wayland_socket."
+            cat "$weston_log" || true
+            exit 1
+          fi
+
+          export WAYLAND_DISPLAY="wayland-rel"
+          if ! timeout 30s dotnet "$demo_dll" --wayland --live-smoke-ms 600 2>&1 | tee "$smoke_log"; then
+            echo "::error::Live native Wayland window smoke test failed."
+            echo "--- Headless Weston log ---"
+            cat "$weston_log" || true
+            exit 1
+          fi
+
+          smoke_line="$(grep -Fm 1 "LIVE_SMOKE_OK" "$smoke_log" || true)"
+          if [ -z "$smoke_line" ]; then
+            echo "::error::Live native Wayland window smoke test did not emit LIVE_SMOKE_OK."
+            echo "--- Headless Weston log ---"
+            cat "$weston_log" || true
+            exit 1
+          fi
+          if [[ "$smoke_line" != *"Wayland"* ]]; then
+            echo "::error::Live native Wayland window smoke test did not report Wayland (got: $smoke_line)."
+            echo "--- Headless Weston log ---"
+            cat "$weston_log" || true
+            exit 1
+          fi
+          echo "Verified live native Wayland window smoke test cleanly under headless Weston: $smoke_line"
+
       - name: Pack local NuGet packages & verify Linux template E2E (macui-app & macui-mvvm)
         shell: bash
         run: |
