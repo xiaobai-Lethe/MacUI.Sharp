@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -14,15 +13,19 @@ namespace MacUI.Sharp.Win32;
 /// Native Windows Win32 rich clipboard implementation (<see cref="IRichClipboard"/>) backed by
 /// <c>user32.dll</c>, <c>kernel32.dll</c>, and <c>shell32.dll</c>, supporting Unicode text
 /// (<c>CF_UNICODETEXT</c>), HTML (<c>HTML Format</c> / CF_HTML), RTF (<c>Rich Text Format</c>),
-/// PNG and 32-bit DIB images (<c>PNG</c> + <c>CF_DIB</c>/<c>CF_DIBV5</c>), and file drop lists
-/// (<c>CF_HDROP</c>), with retry handling for transient clipboard locks and an in-memory fallback
+/// PNG and 32-bit DIB images (<c>PNG</c> + <c>CF_DIB</c>/<c>CF_DIBV5</c>), file drop lists
+/// (<c>CF_HDROP</c>), and arbitrary registered custom clipboard formats, with bounded
+/// <c>OpenClipboard</c> contention retry-with-backoff for transient locks (e.g. Windows Clipboard
+/// History, Remote Desktop, or third-party clipboard managers) and an in-memory fallback
 /// used exclusively on non-Windows hosts.
 /// </summary>
 public sealed class Win32Clipboard : IRichClipboard
 {
-    private const int OpenRetryAttempts = 8;
-    private const double OpenRetryBudgetMs = 10.0;
+    private const int DefaultOpenRetryAttempts = 6;
+    private static readonly int[] OpenRetryBackoffMs = { 1, 2, 4, 8, 12 };
     private const int MaxClipboardPayloadBytes = 256 * 1024 * 1024;
+    private const int MaxCachedCustomFormats = 256;
+    private const string FallbackCustomFormatPrefix = "win32-clipboard-format:";
 
     private const uint CfDib = 8;
     private const uint CfHDrop = 15;
@@ -30,6 +33,7 @@ public sealed class Win32Clipboard : IRichClipboard
     private const uint BiBitfields = 3;
 
     private static readonly object FormatInitLock = new();
+    private static readonly Dictionary<string, uint> s_customFormats = new(StringComparer.OrdinalIgnoreCase);
     private static uint s_pngFormat;
     private static uint s_htmlFormat;
     private static uint s_rtfFormat;
@@ -42,9 +46,6 @@ public sealed class Win32Clipboard : IRichClipboard
         public int fNC;
         public int fWide;
     }
-
-    [DllImport(Win32Native.User32, CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern uint RegisterClipboardFormatW(string lpszFormat);
 
     private readonly object _sync = new();
     private readonly IntPtr _ownerHwnd;
@@ -79,7 +80,7 @@ public sealed class Win32Clipboard : IRichClipboard
                 if (!Win32Native.IsClipboardFormatAvailable(Win32Native.CF_UNICODETEXT))
                     return null;
 
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return null;
 
                 try
@@ -113,7 +114,7 @@ public sealed class Win32Clipboard : IRichClipboard
 
             try
             {
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return;
 
                 try
@@ -164,7 +165,7 @@ public sealed class Win32Clipboard : IRichClipboard
 
             try
             {
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return null;
 
                 try
@@ -235,7 +236,7 @@ public sealed class Win32Clipboard : IRichClipboard
                     ? BuildHDropPayload(data.Files)
                     : null;
 
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return;
 
                 try
@@ -298,7 +299,7 @@ public sealed class Win32Clipboard : IRichClipboard
                 if (!IsAnyImageFormatAvailable())
                     return null;
 
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return null;
 
                 try
@@ -340,7 +341,7 @@ public sealed class Win32Clipboard : IRichClipboard
                 if (pngBytes == null && dibBytes == null)
                     return;
 
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return;
 
                 try
@@ -383,7 +384,7 @@ public sealed class Win32Clipboard : IRichClipboard
                 if (!Win32Native.IsClipboardFormatAvailable(CfHDrop))
                     return null;
 
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return null;
 
                 try
@@ -435,7 +436,7 @@ public sealed class Win32Clipboard : IRichClipboard
             try
             {
                 byte[] hdropBytes = BuildHDropPayload(normalized);
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return;
 
                 try
@@ -471,7 +472,7 @@ public sealed class Win32Clipboard : IRichClipboard
                 if (htmlFmt == 0 || !Win32Native.IsClipboardFormatAvailable(htmlFmt))
                     return null;
 
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return null;
 
                 try
@@ -490,26 +491,37 @@ public sealed class Win32Clipboard : IRichClipboard
         }
     }
 
-    /// <inheritdoc />
-    public void SetHtml(string html, string? plainTextFallback = null)
+    /// <summary>
+    /// Writes an HTML fragment to the clipboard as Windows <c>CF_HTML</c> (<c>"HTML Format"</c>)
+    /// together with a <c>CF_UNICODETEXT</c> plain-text fallback in a single <c>OpenClipboard</c> session.
+    /// Passing <see langword="null"/> for both parameters clears the clipboard.
+    /// </summary>
+    public void SetHtml(string? htmlFragment, string? plainTextFallback = null)
     {
-        string safeHtml = html ?? string.Empty;
-        string safeFallback = plainTextFallback ?? safeHtml;
+        if (htmlFragment == null && plainTextFallback == null)
+        {
+            Clear();
+            return;
+        }
 
         lock (_sync)
         {
             if (!PlatformInfo.IsWindows)
             {
-                _fallback.SetHtml(safeHtml, safeFallback);
+                if (htmlFragment == null)
+                    _fallback.SetText(plainTextFallback!);
+                else
+                    _fallback.SetHtml(htmlFragment, plainTextFallback);
                 return;
             }
 
             try
             {
-                byte[] cfHtmlBytes = BuildCfHtmlPayload(safeHtml);
-                uint htmlFmt = GetHtmlClipboardFormat();
+                byte[]? cfHtmlBytes = htmlFragment != null ? BuildCfHtmlPayload(htmlFragment) : null;
+                uint htmlFmt = cfHtmlBytes != null ? GetHtmlClipboardFormat() : 0;
+                string? textToWrite = plainTextFallback ?? htmlFragment;
 
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return;
 
                 try
@@ -517,10 +529,11 @@ public sealed class Win32Clipboard : IRichClipboard
                     if (!Win32Native.EmptyClipboard())
                         return;
 
-                    if (htmlFmt != 0)
+                    if (cfHtmlBytes != null && htmlFmt != 0)
                         TrySetClipboardBytesWhileOpen(htmlFmt, cfHtmlBytes);
 
-                    TrySetUnicodeTextWhileOpen(safeFallback);
+                    if (textToWrite != null)
+                        TrySetUnicodeTextWhileOpen(textToWrite);
                 }
                 finally
                 {
@@ -530,6 +543,366 @@ public sealed class Win32Clipboard : IRichClipboard
             catch
             {
                 // Transient Windows clipboard lock or IPC error; fail gracefully.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads Rich Text Format (<c>"Rich Text Format"</c>) content from the clipboard,
+    /// or returns <see langword="null"/> if unavailable.
+    /// </summary>
+    public string? GetRtf()
+    {
+        lock (_sync)
+        {
+            if (!PlatformInfo.IsWindows)
+                return _fallback.GetDataObject()?.Rtf;
+
+            try
+            {
+                uint rtfFmt = GetRtfClipboardFormat();
+                if (rtfFmt == 0 || !Win32Native.IsClipboardFormatAvailable(rtfFmt))
+                    return null;
+
+                if (!TryOpenClipboardWithRetry())
+                    return null;
+
+                try
+                {
+                    return ReadRtfWhileOpen();
+                }
+                finally
+                {
+                    Win32Native.CloseClipboard();
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes Rich Text Format (<c>"Rich Text Format"</c>) content to the clipboard, optionally
+    /// alongside a <c>CF_UNICODETEXT</c> plain-text fallback in a single <c>OpenClipboard</c> session.
+    /// Passing <see langword="null"/> for both parameters clears the clipboard.
+    /// </summary>
+    public void SetRtf(string? rtf, string? plainTextFallback = null)
+    {
+        if (rtf == null && plainTextFallback == null)
+        {
+            Clear();
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (!PlatformInfo.IsWindows)
+            {
+                var data = new MacDataObject();
+                if (rtf != null)
+                    data.Rtf = rtf;
+                if (plainTextFallback != null)
+                    data.Text = plainTextFallback;
+                _fallback.SetDataObject(data);
+                return;
+            }
+
+            try
+            {
+                byte[]? rtfBytes = rtf != null ? BuildNullTerminatedUtf8(rtf) : null;
+                uint rtfFmt = rtfBytes != null ? GetRtfClipboardFormat() : 0;
+
+                if (!TryOpenClipboardWithRetry())
+                    return;
+
+                try
+                {
+                    if (!Win32Native.EmptyClipboard())
+                        return;
+
+                    if (rtfBytes != null && rtfFmt != 0)
+                        TrySetClipboardBytesWhileOpen(rtfFmt, rtfBytes);
+
+                    if (plainTextFallback != null)
+                        TrySetUnicodeTextWhileOpen(plainTextFallback);
+                }
+                finally
+                {
+                    Win32Native.CloseClipboard();
+                }
+            }
+            catch
+            {
+                // Transient Windows clipboard lock or IPC error; fail gracefully.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads raw <c>"PNG"</c> clipboard bytes from the clipboard, or returns <see langword="null"/> if unavailable.
+    /// </summary>
+    public byte[]? GetPngBytes()
+    {
+        lock (_sync)
+        {
+            if (!PlatformInfo.IsWindows)
+                return ReadFallbackPngBytesLocked();
+
+            try
+            {
+                uint pngFmt = GetPngClipboardFormat();
+                if (pngFmt == 0 || !Win32Native.IsClipboardFormatAvailable(pngFmt))
+                    return null;
+
+                if (!TryOpenClipboardWithRetry())
+                    return null;
+
+                try
+                {
+                    return TryReadClipboardBytesWhileOpen(pngFmt);
+                }
+                finally
+                {
+                    Win32Native.CloseClipboard();
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes raw <c>"PNG"</c> bytes directly to the clipboard.
+    /// Passing <see langword="null"/> or an empty array clears the clipboard.
+    /// </summary>
+    public void SetPngBytes(byte[]? pngBytes)
+    {
+        if (pngBytes == null || pngBytes.Length == 0)
+        {
+            Clear();
+            return;
+        }
+
+        if (pngBytes.Length > MaxClipboardPayloadBytes)
+            return;
+
+        lock (_sync)
+        {
+            if (!PlatformInfo.IsWindows)
+            {
+                byte[] copy = CloneBytes(pngBytes);
+                var data = new MacDataObject();
+                data.SetData(BuildFallbackFormatKey("PNG"), copy);
+                if (HasPngSignature(copy))
+                    data.Image = MacImageSource.FromBytes(copy, "clipboard.png");
+                _fallback.SetDataObject(data);
+                return;
+            }
+
+            try
+            {
+                uint pngFmt = GetPngClipboardFormat();
+                if (pngFmt == 0)
+                    return;
+
+                if (!TryOpenClipboardWithRetry())
+                    return;
+
+                try
+                {
+                    if (!Win32Native.EmptyClipboard())
+                        return;
+
+                    TrySetClipboardBytesWhileOpen(pngFmt, pngBytes);
+                }
+                finally
+                {
+                    Win32Native.CloseClipboard();
+                }
+            }
+            catch
+            {
+                // Transient Windows clipboard lock or IPC error; fail gracefully.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads raw bytes for a named registered Windows clipboard format,
+    /// or returns <see langword="null"/> if unavailable or on invalid format names.
+    /// </summary>
+    public byte[]? GetCustomFormatBytes(string formatName)
+    {
+        if (string.IsNullOrWhiteSpace(formatName))
+            return null;
+
+        lock (_sync)
+        {
+            if (!PlatformInfo.IsWindows)
+                return ReadFallbackCustomFormatBytesLocked(formatName);
+
+            try
+            {
+                uint fmt = GetRegisteredClipboardFormat(formatName);
+                if (fmt == 0 || !Win32Native.IsClipboardFormatAvailable(fmt))
+                    return null;
+
+                if (!TryOpenClipboardWithRetry())
+                    return null;
+
+                try
+                {
+                    return TryReadClipboardBytesWhileOpen(fmt);
+                }
+                finally
+                {
+                    Win32Native.CloseClipboard();
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes raw bytes under a named registered Windows clipboard format.
+    /// Passing <see langword="null"/> or an empty array clears the clipboard.
+    /// </summary>
+    public void SetCustomFormatBytes(string formatName, byte[]? data)
+    {
+        if (string.IsNullOrWhiteSpace(formatName))
+            return;
+
+        if (data == null || data.Length == 0)
+        {
+            Clear();
+            return;
+        }
+
+        if (data.Length > MaxClipboardPayloadBytes)
+            return;
+
+        lock (_sync)
+        {
+            if (!PlatformInfo.IsWindows)
+            {
+                byte[] copy = CloneBytes(data);
+                var obj = new MacDataObject();
+                obj.SetData(BuildFallbackFormatKey(formatName), copy);
+
+                if (string.Equals(formatName, "PNG", StringComparison.OrdinalIgnoreCase) && HasPngSignature(copy))
+                {
+                    obj.Image = MacImageSource.FromBytes(copy, "clipboard.png");
+                }
+                else if (string.Equals(formatName, "HTML Format", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? parsedHtml = ParseCfHtmlPayload(copy);
+                    if (parsedHtml != null)
+                        obj.Html = parsedHtml;
+                }
+                else if (string.Equals(formatName, "Rich Text Format", StringComparison.OrdinalIgnoreCase))
+                {
+                    obj.Rtf = DecodeNullTerminatedUtf8(copy);
+                }
+
+                _fallback.SetDataObject(obj);
+                return;
+            }
+
+            try
+            {
+                uint fmt = GetRegisteredClipboardFormat(formatName);
+                if (fmt == 0)
+                    return;
+
+                if (!TryOpenClipboardWithRetry())
+                    return;
+
+                try
+                {
+                    if (!Win32Native.EmptyClipboard())
+                        return;
+
+                    TrySetClipboardBytesWhileOpen(fmt, data);
+                }
+                finally
+                {
+                    Win32Native.CloseClipboard();
+                }
+            }
+            catch
+            {
+                // Transient Windows clipboard lock or IPC error; fail gracefully.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns whether the clipboard currently contains Rich Text Format (<c>"Rich Text Format"</c>) data.
+    /// </summary>
+    public bool ContainsRtf()
+    {
+        lock (_sync)
+        {
+            if (!PlatformInfo.IsWindows)
+            {
+                MacDataObject? data = _fallback.GetDataObject();
+                return data != null &&
+                       (data.Rtf != null || data.ContainsFormat(BuildFallbackFormatKey("Rich Text Format")));
+            }
+
+            try
+            {
+                uint rtfFmt = GetRtfClipboardFormat();
+                return rtfFmt != 0 && Win32Native.IsClipboardFormatAvailable(rtfFmt);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns whether the clipboard currently contains data for the specified registered custom format name.
+    /// </summary>
+    public bool ContainsCustomFormat(string formatName)
+    {
+        if (string.IsNullOrWhiteSpace(formatName))
+            return false;
+
+        lock (_sync)
+        {
+            if (!PlatformInfo.IsWindows)
+            {
+                MacDataObject? data = _fallback.GetDataObject();
+                if (data == null)
+                    return false;
+                if (data.ContainsFormat(BuildFallbackFormatKey(formatName)))
+                    return true;
+                if (string.Equals(formatName, "PNG", StringComparison.OrdinalIgnoreCase))
+                    return data.Image != null;
+                if (string.Equals(formatName, "HTML Format", StringComparison.OrdinalIgnoreCase))
+                    return data.Html != null;
+                if (string.Equals(formatName, "Rich Text Format", StringComparison.OrdinalIgnoreCase))
+                    return data.Rtf != null;
+                return false;
+            }
+
+            try
+            {
+                uint fmt = GetRegisteredClipboardFormat(formatName);
+                return fmt != 0 && Win32Native.IsClipboardFormatAvailable(fmt);
+            }
+            catch
+            {
+                return false;
             }
         }
     }
@@ -605,7 +978,7 @@ public sealed class Win32Clipboard : IRichClipboard
 
             try
             {
-                if (!TryOpenClipboard())
+                if (!TryOpenClipboardWithRetry())
                     return;
 
                 try
@@ -681,9 +1054,8 @@ public sealed class Win32Clipboard : IRichClipboard
         if (rawBytes == null || rawBytes.Length == 0)
             return null;
 
-        int effectiveLen = rawBytes.Length;
-        while (effectiveLen > 0 && rawBytes[effectiveLen - 1] == 0)
-            effectiveLen--;
+        int firstNul = Array.IndexOf(rawBytes, (byte)0);
+        int effectiveLen = firstNul >= 0 ? firstNul : rawBytes.Length;
 
         if (effectiveLen == 0)
             return string.Empty;
@@ -759,7 +1131,7 @@ public sealed class Win32Clipboard : IRichClipboard
             cached = Volatile.Read(ref s_pngFormat);
             if (cached == 0)
             {
-                cached = RegisterClipboardFormatW("PNG");
+                cached = Win32Native.RegisterClipboardFormatW("PNG");
                 if (cached != 0)
                     Volatile.Write(ref s_pngFormat, cached);
             }
@@ -782,7 +1154,7 @@ public sealed class Win32Clipboard : IRichClipboard
             cached = Volatile.Read(ref s_htmlFormat);
             if (cached == 0)
             {
-                cached = RegisterClipboardFormatW("HTML Format");
+                cached = Win32Native.RegisterClipboardFormatW("HTML Format");
                 if (cached != 0)
                     Volatile.Write(ref s_htmlFormat, cached);
             }
@@ -805,13 +1177,106 @@ public sealed class Win32Clipboard : IRichClipboard
             cached = Volatile.Read(ref s_rtfFormat);
             if (cached == 0)
             {
-                cached = RegisterClipboardFormatW("Rich Text Format");
+                cached = Win32Native.RegisterClipboardFormatW("Rich Text Format");
                 if (cached != 0)
                     Volatile.Write(ref s_rtfFormat, cached);
             }
 
             return cached;
         }
+    }
+
+    private static uint GetRegisteredClipboardFormat(string formatName)
+    {
+        if (!PlatformInfo.IsWindows || string.IsNullOrWhiteSpace(formatName))
+            return 0;
+
+        if (string.Equals(formatName, "PNG", StringComparison.OrdinalIgnoreCase))
+            return GetPngClipboardFormat();
+        if (string.Equals(formatName, "HTML Format", StringComparison.OrdinalIgnoreCase))
+            return GetHtmlClipboardFormat();
+        if (string.Equals(formatName, "Rich Text Format", StringComparison.OrdinalIgnoreCase))
+            return GetRtfClipboardFormat();
+
+        lock (FormatInitLock)
+        {
+            if (s_customFormats.TryGetValue(formatName, out uint cached) && cached != 0)
+                return cached;
+
+            uint registered = Win32Native.RegisterClipboardFormatW(formatName);
+            if (registered != 0 && s_customFormats.Count < MaxCachedCustomFormats)
+                s_customFormats[formatName] = registered;
+
+            return registered;
+        }
+    }
+
+    private static string BuildFallbackFormatKey(string formatName) =>
+        FallbackCustomFormatPrefix + formatName;
+
+    private static byte[] CloneBytes(byte[] source)
+    {
+        byte[] copy = new byte[source.Length];
+        Buffer.BlockCopy(source, 0, copy, 0, source.Length);
+        return copy;
+    }
+
+    private static string DecodeNullTerminatedUtf8(byte[] raw)
+    {
+        int len = Array.IndexOf(raw, (byte)0);
+        if (len < 0)
+            len = raw.Length;
+
+        return len == 0 ? string.Empty : Encoding.UTF8.GetString(raw, 0, len);
+    }
+
+    private byte[]? ReadFallbackPngBytesLocked()
+    {
+        MacDataObject? data = _fallback.GetDataObject();
+        if (data == null)
+            return null;
+
+        byte[]? raw = data.GetData<byte[]>(BuildFallbackFormatKey("PNG"));
+        if (raw != null && raw.Length > 0)
+            return raw;
+
+        return data.Image != null ? EncodeImageToPngOnly(data.Image) : null;
+    }
+
+    private byte[]? ReadFallbackCustomFormatBytesLocked(string formatName)
+    {
+        MacDataObject? data = _fallback.GetDataObject();
+        if (data == null)
+            return null;
+
+        byte[]? raw = data.GetData<byte[]>(BuildFallbackFormatKey(formatName));
+        if (raw != null && raw.Length > 0)
+            return raw;
+
+        if (string.Equals(formatName, "PNG", StringComparison.OrdinalIgnoreCase) && data.Image != null)
+            return EncodeImageToPngOnly(data.Image);
+
+        if (string.Equals(formatName, "HTML Format", StringComparison.OrdinalIgnoreCase) && data.Html != null)
+            return BuildCfHtmlPayload(data.Html);
+
+        if (string.Equals(formatName, "Rich Text Format", StringComparison.OrdinalIgnoreCase) && data.Rtf != null)
+            return BuildNullTerminatedUtf8(data.Rtf);
+
+        return null;
+    }
+
+    private static byte[]? EncodeImageToPngOnly(MacImageSource image)
+    {
+        if (image.IsEncoded && image.EncodedBytes != null && HasPngSignature(image.EncodedBytes))
+            return CloneBytes(image.EncodedBytes);
+
+        using SKBitmap? bitmap = DecodeMacImageToBitmap(image);
+        if (bitmap == null || bitmap.Width <= 0 || bitmap.Height <= 0)
+            return null;
+
+        using SKImage skImage = SKImage.FromBitmap(bitmap);
+        using SKData? encoded = skImage.Encode(SKEncodedImageFormat.Png, 100);
+        return encoded != null && encoded.Size > 0 ? encoded.ToArray() : null;
     }
 
     private static bool IsAnyImageFormatAvailable()
@@ -864,11 +1329,7 @@ public sealed class Win32Clipboard : IRichClipboard
         if (raw == null)
             return null;
 
-        int len = raw.Length;
-        while (len > 0 && raw[len - 1] == 0)
-            len--;
-
-        return len == 0 ? string.Empty : Encoding.UTF8.GetString(raw, 0, len);
+        return DecodeNullTerminatedUtf8(raw);
     }
 
     private static MacImageSource? ReadImageWhileOpen()
@@ -977,7 +1438,9 @@ public sealed class Win32Clipboard : IRichClipboard
     {
         int charCount = text.Length + 1;
         ulong byteCount = (ulong)charCount * sizeof(char);
-        IntPtr hGlobal = Win32Native.GlobalAlloc(Win32Native.GMEM_MOVEABLE, new UIntPtr(byteCount));
+        IntPtr hGlobal = Win32Native.GlobalAlloc(
+            Win32Native.GMEM_MOVEABLE | Win32Native.GMEM_ZEROINIT,
+            new UIntPtr(byteCount));
         if (hGlobal == IntPtr.Zero)
             return false;
 
@@ -1016,7 +1479,9 @@ public sealed class Win32Clipboard : IRichClipboard
         if (format == 0 || data.Length == 0)
             return false;
 
-        IntPtr hGlobal = Win32Native.GlobalAlloc(Win32Native.GMEM_MOVEABLE, new UIntPtr((ulong)data.Length));
+        IntPtr hGlobal = Win32Native.GlobalAlloc(
+            Win32Native.GMEM_MOVEABLE | Win32Native.GMEM_ZEROINIT,
+            new UIntPtr((ulong)data.Length));
         if (hGlobal == IntPtr.Zero)
             return false;
 
@@ -1308,24 +1773,29 @@ public sealed class Win32Clipboard : IRichClipboard
 
     private IntPtr ResolveOwnerHandle()
     {
+        if (!PlatformInfo.IsWindows)
+            return IntPtr.Zero;
+
         if (_ownerHwnd != IntPtr.Zero && Win32Native.IsWindow(_ownerHwnd))
             return _ownerHwnd;
 
         return IntPtr.Zero;
     }
 
-    private bool TryOpenClipboard()
+    private bool TryOpenClipboardWithRetry(int maxAttempts = DefaultOpenRetryAttempts)
     {
-        IntPtr owner = ResolveOwnerHandle();
-        long startTicks = Stopwatch.GetTimestamp();
-        double ticksPerMs = Stopwatch.Frequency / 1000.0;
+        if (!PlatformInfo.IsWindows)
+            return false;
 
-        for (int attempt = 0; attempt < OpenRetryAttempts; attempt++)
+        int attempts = maxAttempts < 1 ? 1 : maxAttempts;
+        IntPtr owner = ResolveOwnerHandle();
+
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
             if (Win32Native.OpenClipboard(owner))
                 return true;
 
-            // If a previously valid HWND became invalid concurrently, retry unbound.
+            // If a previously valid HWND became invalid concurrently, retry unbound immediately.
             if (owner != IntPtr.Zero && !Win32Native.IsWindow(owner))
             {
                 owner = IntPtr.Zero;
@@ -1333,30 +1803,12 @@ public sealed class Win32Clipboard : IRichClipboard
                     return true;
             }
 
-            if (attempt + 1 >= OpenRetryAttempts)
-                break;
-
-            double elapsedMs = (Stopwatch.GetTimestamp() - startTicks) / ticksPerMs;
-            if (elapsedMs >= OpenRetryBudgetMs)
-                break;
-
-            // Prefer non-stalling Thread.Yield()/Sleep(0) for transient contention, then tightly
-            // bounded millisecond backoff capped strictly <= 12ms total so UI frames never stall.
-            if (attempt < 3)
+            if (attempt + 1 < attempts)
             {
-                Thread.Yield();
-            }
-            else if (attempt == 3)
-            {
-                Thread.Sleep(0);
-            }
-            else
-            {
-                int sleepMs = attempt - 3; // 1ms, 2ms, 3ms (<= 6ms nominal, strictly bounded by OpenRetryBudgetMs)
-                if (elapsedMs + sleepMs > OpenRetryBudgetMs)
-                    Thread.Yield();
-                else
-                    Thread.Sleep(sleepMs);
+                int backoffIndex = attempt < OpenRetryBackoffMs.Length
+                    ? attempt
+                    : OpenRetryBackoffMs.Length - 1;
+                Thread.Sleep(OpenRetryBackoffMs[backoffIndex]);
             }
         }
 

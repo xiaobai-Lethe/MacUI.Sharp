@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
@@ -12,9 +13,10 @@ namespace MacUI.Sharp.Win32;
 /// <summary>
 /// Borderless Win32 OS-level floating popup window (<c>WS_POPUP</c> + <c>WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED</c>)
 /// rendering premultiplied Skia BGRA surfaces via <c>UpdateLayeredWindow</c> (<c>ULW_ALPHA</c>) so Liquid Glass menus,
-/// dropdowns, and tooltips cast real soft shadows and extend seamlessly outside compact owner windows.
+/// dropdowns, and tooltips cast real soft shadows and extend seamlessly outside compact owner windows,
+/// including across mixed-DPI multi-monitor setups.
 /// </summary>
-internal sealed class Win32OsPopupWindow : IOsPopupWindow
+public sealed class Win32OsPopupWindow : IOsPopupWindow
 {
     private const int MaxPopupPixelDimension = 8192;
     private const int MaxConsecutiveRenderPasses = 3;
@@ -57,7 +59,7 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
     private IntPtr _memDc;
     private IntPtr _hBitmap;
     private IntPtr _oldBitmap;
-    private SKSurface? _dibSurface;
+    private SkiaSurfaceHost? _surfaceHost;
     private int _dibWidth;
     private int _dibHeight;
 
@@ -113,6 +115,53 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
     public event Action? PointerExited;
     public event Action? DismissRequested;
 
+    /// <summary>
+    /// Computes the physical screen pixel rectangle for a Win32 OS popup anchored relative to its owner
+    /// window's client area across mixed-DPI monitors. The anchor origin is converted using
+    /// <paramref name="ownerDpiScale"/> relative to <paramref name="ownerClientOriginPx"/>, while the
+    /// popup's physical pixel dimensions are scaled by <paramref name="popupTargetDpiScale"/> and clamped
+    /// to at least 1 physical pixel.
+    /// </summary>
+    public static MacRect ComputeMixedDpiScreenRect(
+        MacPoint ownerClientOriginPx,
+        MacRect boundsRelativeToOwnerDip,
+        float ownerDpiScale,
+        float popupTargetDpiScale)
+    {
+        float safeOwnerScale = NormalizeDpiScale(ownerDpiScale, fallback: 1f);
+        float safePopupScale = NormalizeDpiScale(popupTargetDpiScale, fallback: safeOwnerScale);
+
+        double originX = IsFinite(ownerClientOriginPx.X) ? ownerClientOriginPx.X : 0d;
+        double originY = IsFinite(ownerClientOriginPx.Y) ? ownerClientOriginPx.Y : 0d;
+        double relX = IsFinite(boundsRelativeToOwnerDip.X) ? boundsRelativeToOwnerDip.X : 0d;
+        double relY = IsFinite(boundsRelativeToOwnerDip.Y) ? boundsRelativeToOwnerDip.Y : 0d;
+        double relW = IsFinite(boundsRelativeToOwnerDip.Width) && boundsRelativeToOwnerDip.Width > 0f
+            ? boundsRelativeToOwnerDip.Width
+            : 0d;
+        double relH = IsFinite(boundsRelativeToOwnerDip.Height) && boundsRelativeToOwnerDip.Height > 0f
+            ? boundsRelativeToOwnerDip.Height
+            : 0d;
+
+        double anchorX = Math.Round(originX + relX * safeOwnerScale);
+        double anchorY = Math.Round(originY + relY * safeOwnerScale);
+
+        double rawWidth = Math.Round(relW * safePopupScale);
+        int pixelWidth = rawWidth >= MaxPopupPixelDimension
+            ? MaxPopupPixelDimension
+            : rawWidth <= 1d
+                ? 1
+                : (int)rawWidth;
+
+        double rawHeight = Math.Round(relH * safePopupScale);
+        int pixelHeight = rawHeight >= MaxPopupPixelDimension
+            ? MaxPopupPixelDimension
+            : rawHeight <= 1d
+                ? 1
+                : (int)rawHeight;
+
+        return new MacRect((float)anchorX, (float)anchorY, pixelWidth, pixelHeight);
+    }
+
     public void UpdateBounds(MacRect dipBoundsRelativeToOwner)
     {
         if (_disposed)
@@ -134,6 +183,10 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         }
         else
         {
+            if (_surfaceHost != null && !_isRendering && (_dibWidth != _pixelWidth || _dibHeight != _pixelHeight))
+                EnsureDibResources(_pixelWidth, _pixelHeight);
+
+            _needsRender = true;
             IntPtr insertAfter = ResolveDesiredZOrderInsertAfter(forceRaiseIfTopMost: false, out bool changeZOrder);
             uint flags = Win32Native.SWP_NOACTIVATE | (changeZOrder ? 0u : Win32Native.SWP_NOZORDER);
             Win32Native.SetWindowPos(
@@ -438,12 +491,15 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         if (_enablePerMonitorDpi)
         {
             float windowScale = Win32Native.QueryDpiScaleForWindow(_hwnd);
-            if (!float.IsNaN(windowScale) && !float.IsInfinity(windowScale) && windowScale > 0f &&
-                Math.Abs(windowScale - _dpiScale) > 0.001f)
+            if (IsValidDpiScale(windowScale) && Math.Abs(windowScale - _dpiScale) > 0.001f)
             {
                 _dpiScale = windowScale;
-                _pixelWidth = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Width * _dpiScale), 1, MaxPopupPixelDimension);
-                _pixelHeight = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Height * _dpiScale), 1, MaxPopupPixelDimension);
+                ApplyComputedScreenRect(ComputeMixedDpiScreenRect(
+                    QueryOwnerClientOriginPx(),
+                    _boundsRelativeToOwner,
+                    ResolveOwnerDpiScale(),
+                    _dpiScale));
+                _surfaceHost?.NotifyDpiScaleChanged(_dpiScale);
                 Win32Native.SetWindowPos(
                     _hwnd,
                     IntPtr.Zero,
@@ -475,40 +531,172 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
     private float ResolveOwnerDpiScale()
     {
         float scale = _dpiScaleProvider();
-        if (float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f)
+        if (!IsValidDpiScale(scale))
             scale = _ownerHwnd != IntPtr.Zero ? Win32Native.QueryDpiScaleForWindow(_ownerHwnd) : 1f;
-        if (float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f)
-            scale = 1f;
-        return scale;
+        return NormalizeDpiScale(scale, fallback: 1f);
     }
 
-    private void ComputePhysicalGeometry()
+    private MacPoint QueryOwnerClientOriginPx()
     {
-        float ownerScale = ResolveOwnerDpiScale();
-        float popupScale = ownerScale;
-        if (_enablePerMonitorDpi && PlatformInfo.IsWindows && _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
-        {
-            float windowScale = Win32Native.QueryDpiScaleForWindow(_hwnd);
-            if (!float.IsNaN(windowScale) && !float.IsInfinity(windowScale) && windowScale > 0f)
-                popupScale = windowScale;
-        }
-
-        _dpiScale = popupScale;
-
         var origin = new Win32Native.POINT { X = 0, Y = 0 };
         if (PlatformInfo.IsWindows && _ownerHwnd != IntPtr.Zero && Win32Native.IsWindow(_ownerHwnd))
         {
             Win32Native.ClientToScreen(_ownerHwnd, ref origin);
         }
 
-        _screenX = origin.X + (int)Math.Round(_boundsRelativeToOwner.X * ownerScale);
-        _screenY = origin.Y + (int)Math.Round(_boundsRelativeToOwner.Y * ownerScale);
-        _pixelWidth = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Width * _dpiScale), 1, MaxPopupPixelDimension);
-        _pixelHeight = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Height * _dpiScale), 1, MaxPopupPixelDimension);
+        return new MacPoint(origin.X, origin.Y);
+    }
+
+    private float ResolveTargetPopupDpiScale(
+        MacPoint ownerClientOriginPx,
+        MacRect boundsRelativeToOwnerDip,
+        float ownerScale)
+    {
+        if (!_enablePerMonitorDpi || !PlatformInfo.IsWindows)
+            return ownerScale;
+
+        try
+        {
+            MacRect probeRect = ComputeMixedDpiScreenRect(
+                ownerClientOriginPx,
+                boundsRelativeToOwnerDip,
+                ownerScale,
+                ownerScale);
+
+            if (TryQueryMonitorDpiScaleForRect(probeRect, out IntPtr hMonitor, out float monitorScale))
+            {
+                // When the popup overflows onto an adjacent monitor with a different DPI, re-probe
+                // once with target-scaled dimensions so monitor-seam placement converges cleanly
+                // without oscillating back to the owner monitor's DPI.
+                if (Math.Abs(monitorScale - ownerScale) > 0.001f)
+                {
+                    MacRect refinedRect = ComputeMixedDpiScreenRect(
+                        ownerClientOriginPx,
+                        boundsRelativeToOwnerDip,
+                        ownerScale,
+                        monitorScale);
+                    if (TryQueryMonitorDpiScaleForRect(refinedRect, out IntPtr refinedMonitor, out float refinedScale) &&
+                        refinedMonitor != hMonitor &&
+                        Math.Abs(refinedScale - ownerScale) > 0.001f)
+                    {
+                        monitorScale = refinedScale;
+                    }
+                }
+
+                return monitorScale;
+            }
+        }
+        catch
+        {
+            // Fall back to window/owner DPI on restricted or headless environments.
+        }
+
+        if (_hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd))
+        {
+            float windowScale = Win32Native.QueryDpiScaleForWindow(_hwnd);
+            if (IsValidDpiScale(windowScale))
+                return windowScale;
+        }
+
+        return ownerScale;
+    }
+
+    private static bool TryQueryMonitorDpiScaleForRect(
+        MacRect screenRectPx,
+        out IntPtr hMonitor,
+        out float dpiScale)
+    {
+        hMonitor = IntPtr.Zero;
+        dpiScale = 1f;
+
+        if (!PlatformInfo.IsWindows)
+            return false;
+
+        int left = ClampToInt(screenRectPx.Left);
+        int top = ClampToInt(screenRectPx.Top);
+        int width = MathHelper.Clamp(ClampToInt(screenRectPx.Width), 1, MaxPopupPixelDimension);
+        int height = MathHelper.Clamp(ClampToInt(screenRectPx.Height), 1, MaxPopupPixelDimension);
+
+        var rc = new Win32Native.RECT
+        {
+            Left = left,
+            Top = top,
+            Right = left <= int.MaxValue - width ? left + width : int.MaxValue,
+            Bottom = top <= int.MaxValue - height ? top + height : int.MaxValue
+        };
+
+        hMonitor = Win32Native.MonitorFromRect(ref rc, Win32Native.MONITOR_DEFAULTTONEAREST);
+        if (hMonitor == IntPtr.Zero)
+        {
+            var pt = new Win32Native.POINT { X = left, Y = top };
+            hMonitor = Win32Native.MonitorFromPoint(pt, Win32Native.MONITOR_DEFAULTTONEAREST);
+        }
+
+        if (hMonitor == IntPtr.Zero)
+            return false;
+
+        uint monitorDpi = Win32Native.TryGetDpiForMonitor(hMonitor);
+        if (monitorDpi >= 72u && monitorDpi <= 960u)
+        {
+            dpiScale = monitorDpi / 96f;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void ApplyComputedScreenRect(MacRect screenRectPx)
+    {
+        _screenX = ClampToInt(screenRectPx.X);
+        _screenY = ClampToInt(screenRectPx.Y);
+        _pixelWidth = MathHelper.Clamp(ClampToInt(screenRectPx.Width), 1, MaxPopupPixelDimension);
+        _pixelHeight = MathHelper.Clamp(ClampToInt(screenRectPx.Height), 1, MaxPopupPixelDimension);
+    }
+
+    private void NotifyDpiScaleChangeInternal(float previousScale, float newScale)
+    {
+        if (!IsValidDpiScale(newScale))
+            return;
+
+        bool hostWillBroadcast = _surfaceHost != null &&
+                                 Math.Abs(_surfaceHost.CurrentDpiScale - newScale) >= 0.05f - 1e-6f;
+        _surfaceHost?.NotifyDpiScaleChanged(newScale);
+
+        if (!hostWillBroadcast &&
+            IsValidDpiScale(previousScale) &&
+            Math.Abs(newScale - previousScale) >= 0.05f - 1e-6f)
+        {
+            SkiaResourceCaches.EnsureDpiListenerRegistered();
+            MacConfig.NotifyDpiScaleChanged(previousScale, newScale);
+            SkiaResourceCaches.OnDpiScaleChanged(previousScale, newScale);
+        }
+    }
+
+    private void ComputePhysicalGeometry()
+    {
+        float ownerScale = ResolveOwnerDpiScale();
+        MacPoint ownerOriginPx = QueryOwnerClientOriginPx();
+        float previousScale = _dpiScale;
+        float popupScale = ResolveTargetPopupDpiScale(ownerOriginPx, _boundsRelativeToOwner, ownerScale);
+
+        _dpiScale = popupScale;
+        ApplyComputedScreenRect(ComputeMixedDpiScreenRect(
+            ownerOriginPx,
+            _boundsRelativeToOwner,
+            ownerScale,
+            _dpiScale));
+
+        if (_surfaceHost != null && Math.Abs(_dpiScale - previousScale) > 0.001f)
+        {
+            NotifyDpiScaleChangeInternal(previousScale, _dpiScale);
+        }
     }
 
     private void HandleDpiChanged(IntPtr hWnd, float newScale, IntPtr suggestedRectPtr)
     {
+        if (!IsValidDpiScale(newScale))
+            return;
+
         if (_isRendering)
         {
             _dpiChangesInCurrentRender++;
@@ -516,33 +704,58 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                 return;
         }
 
+        float previousScale = _dpiScale;
         _dpiScale = newScale;
+        NotifyDpiScaleChangeInternal(previousScale, newScale);
 
         float ownerScale = ResolveOwnerDpiScale();
         if (PlatformInfo.IsWindows && _ownerHwnd != IntPtr.Zero && Win32Native.IsWindow(_ownerHwnd))
         {
-            var origin = new Win32Native.POINT { X = 0, Y = 0 };
-            Win32Native.ClientToScreen(_ownerHwnd, ref origin);
-            _screenX = origin.X + (int)Math.Round(_boundsRelativeToOwner.X * ownerScale);
-            _screenY = origin.Y + (int)Math.Round(_boundsRelativeToOwner.Y * ownerScale);
+            MacPoint ownerOriginPx = QueryOwnerClientOriginPx();
+            ApplyComputedScreenRect(ComputeMixedDpiScreenRect(
+                ownerOriginPx,
+                _boundsRelativeToOwner,
+                ownerScale,
+                _dpiScale));
         }
         else if (suggestedRectPtr != IntPtr.Zero)
         {
             var suggested = Marshal.PtrToStructure<Win32Native.RECT>(suggestedRectPtr);
-            _screenX = suggested.Left;
-            _screenY = suggested.Top;
+            var suggestedOriginPx = new MacPoint(suggested.Left, suggested.Top);
+            var originAlignedBounds = new MacRect(0f, 0f, _boundsRelativeToOwner.Width, _boundsRelativeToOwner.Height);
+            ApplyComputedScreenRect(ComputeMixedDpiScreenRect(
+                suggestedOriginPx,
+                originAlignedBounds,
+                ownerScale,
+                _dpiScale));
+        }
+        else
+        {
+            var currentOriginPx = new MacPoint(_screenX, _screenY);
+            var originAlignedBounds = new MacRect(0f, 0f, _boundsRelativeToOwner.Width, _boundsRelativeToOwner.Height);
+            ApplyComputedScreenRect(ComputeMixedDpiScreenRect(
+                currentOriginPx,
+                originAlignedBounds,
+                ownerScale,
+                _dpiScale));
         }
 
-        _pixelWidth = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Width * _dpiScale), 1, MaxPopupPixelDimension);
-        _pixelHeight = MathHelper.Clamp((int)Math.Round(_boundsRelativeToOwner.Height * _dpiScale), 1, MaxPopupPixelDimension);
+        if (_isRendering)
+        {
+            // Defer DIB reallocation and repaint until the in-flight UpdateLayeredWindow pass
+            // finishes so the active GDI HBITMAP is never freed while being read.
+            _needsRender = true;
+            return;
+        }
+
+        if (_surfaceHost != null || _isVisible)
+        {
+            EnsureDibResources(_pixelWidth, _pixelHeight);
+        }
 
         if (_isVisible)
         {
-            if (_isRendering)
-            {
-                _needsRender = true;
-            }
-            else if (!RenderAndPresent())
+            if (!RenderAndPresent())
             {
                 Win32Native.SetWindowPos(
                     hWnd,
@@ -570,8 +783,47 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
     private bool EnsureDibResources(int pixelWidth, int pixelHeight)
     {
-        if (_dibSurface != null && _dibWidth == pixelWidth && _dibHeight == pixelHeight)
+        int safeWidth = MathHelper.Clamp(pixelWidth, 1, MaxPopupPixelDimension);
+        int safeHeight = MathHelper.Clamp(pixelHeight, 1, MaxPopupPixelDimension);
+
+        if (_surfaceHost != null &&
+            _memDc != IntPtr.Zero &&
+            _hBitmap != IntPtr.Zero &&
+            _dibWidth == safeWidth &&
+            _dibHeight == safeHeight)
+        {
             return true;
+        }
+
+        if (_surfaceHost != null && _memDc != IntPtr.Zero)
+        {
+            if (TryCreateTopDownDibBitmap(_memDc, safeWidth, safeHeight, out IntPtr newBitmap, out IntPtr newBits, out int newRowBytes))
+            {
+                if (_surfaceHost.RebindSoftwareDirect(newBits, safeWidth, safeHeight, newRowBytes))
+                {
+                    IntPtr previousBitmap = Win32Native.SelectObject(_memDc, newBitmap);
+                    if (previousBitmap != IntPtr.Zero)
+                    {
+                        if (previousBitmap != _oldBitmap)
+                            Win32Native.DeleteObject(previousBitmap);
+                        _hBitmap = newBitmap;
+                        _dibWidth = safeWidth;
+                        _dibHeight = safeHeight;
+                        return true;
+                    }
+
+                    // SelectObject failed: dispose _surfaceHost BEFORE freeing newBitmap so Skia
+                    // never touches unmapped DIB pixels, then fall through to full rebuild.
+                    _surfaceHost.Dispose();
+                    _surfaceHost = null;
+                    Win32Native.DeleteObject(newBitmap);
+                }
+                else
+                {
+                    Win32Native.DeleteObject(newBitmap);
+                }
+            }
+        }
 
         ReleaseDibResources();
 
@@ -582,7 +834,49 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
             return false;
         }
 
-        int rowBytes = checked(pixelWidth * 4);
+        if (!TryCreateTopDownDibBitmap(_memDc, safeWidth, safeHeight, out _hBitmap, out IntPtr dibBits, out int rowBytes))
+        {
+            ReleaseDibResources();
+            return false;
+        }
+
+        _oldBitmap = Win32Native.SelectObject(_memDc, _hBitmap);
+        if (_oldBitmap == IntPtr.Zero)
+        {
+            ReleaseDibResources();
+            return false;
+        }
+
+        _surfaceHost = SkiaSurfaceHost.TryCreateSoftwareDirect(
+            dibBits,
+            safeWidth,
+            safeHeight,
+            rowBytes,
+            requiresPerPixelAlpha: true);
+        if (_surfaceHost == null)
+        {
+            ReleaseDibResources();
+            return false;
+        }
+
+        _surfaceHost.ApplyPerformanceMode(_performanceModeProvider());
+        _dibWidth = safeWidth;
+        _dibHeight = safeHeight;
+        return true;
+    }
+
+    private static bool TryCreateTopDownDibBitmap(
+        IntPtr hdc,
+        int pixelWidth,
+        int pixelHeight,
+        out IntPtr hBitmap,
+        out IntPtr dibBits,
+        out int rowBytes)
+    {
+        hBitmap = IntPtr.Zero;
+        dibBits = IntPtr.Zero;
+        rowBytes = checked(pixelWidth * 4);
+
         var bmi = new Win32Native.BITMAPINFO
         {
             bmiHeader = new Win32Native.BITMAPINFOHEADER
@@ -597,44 +891,32 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
             }
         };
 
-        _hBitmap = Win32Native.CreateDIBSection(
-            _memDc,
+        hBitmap = Win32Native.CreateDIBSection(
+            hdc,
             ref bmi,
             Win32Native.DIB_RGB_COLORS,
-            out IntPtr dibBits,
+            out dibBits,
             IntPtr.Zero,
             0);
 
-        if (_hBitmap == IntPtr.Zero || dibBits == IntPtr.Zero)
+        if (hBitmap == IntPtr.Zero || dibBits == IntPtr.Zero)
         {
-            ReleaseDibResources();
+            if (hBitmap != IntPtr.Zero)
+                Win32Native.DeleteObject(hBitmap);
+            hBitmap = IntPtr.Zero;
+            dibBits = IntPtr.Zero;
             return false;
         }
 
-        _oldBitmap = Win32Native.SelectObject(_memDc, _hBitmap);
-        if (_oldBitmap == IntPtr.Zero)
-        {
-            ReleaseDibResources();
-            return false;
-        }
-
-        var surfaceInfo = new SKImageInfo(pixelWidth, pixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
-        _dibSurface = SKSurface.Create(surfaceInfo, dibBits, rowBytes);
-        if (_dibSurface == null)
-        {
-            ReleaseDibResources();
-            return false;
-        }
-
-        _dibWidth = pixelWidth;
-        _dibHeight = pixelHeight;
         return true;
     }
 
     private void ReleaseDibResources()
     {
-        _dibSurface?.Dispose();
-        _dibSurface = null;
+        // Dispose SkiaSurfaceHost BEFORE deleting the backing DIB section so Skia never
+        // dereferences unmapped pixel memory during surface teardown.
+        _surfaceHost?.Dispose();
+        _surfaceHost = null;
         _dibWidth = 0;
         _dibHeight = 0;
 
@@ -681,33 +963,39 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
 
                 _needsRender = false;
 
-                if (!EnsureDibResources(_pixelWidth, _pixelHeight) || _dibSurface == null || _memDc == IntPtr.Zero)
+                if (!EnsureDibResources(_pixelWidth, _pixelHeight) || _surfaceHost == null || _memDc == IntPtr.Zero)
                     break;
 
-                SKCanvas skCanvas = _dibSurface.Canvas;
+                float renderDpiScale = NormalizeDpiScale(_dpiScale, fallback: 1f);
+                _surfaceHost.ApplyPerformanceMode(_performanceModeProvider());
+                SkiaMacCanvas canvas = _surfaceHost.BorrowCanvas();
+                SKCanvas skCanvas = canvas.NativeCanvas;
+                if (skCanvas.SaveCount > 1)
+                    skCanvas.RestoreToCount(1);
+                skCanvas.ResetMatrix();
                 skCanvas.Clear(SKColors.Transparent);
-                skCanvas.Save();
+                canvas.Save();
                 try
                 {
-                    if (Math.Abs(_dpiScale - 1f) > 0.001f)
-                        skCanvas.Scale(_dpiScale, _dpiScale);
+                    if (Math.Abs(renderDpiScale - 1f) > 0.001f)
+                        canvas.Scale(renderDpiScale, renderDpiScale);
 
                     using (SkiaFontCache.SuppressLcdSubpixel())
-                    using (var canvas = new SkiaMacCanvas(skCanvas) { PerformanceMode = _performanceModeProvider() })
                     {
                         var logicalSize = new MacSize(_boundsRelativeToOwner.Width, _boundsRelativeToOwner.Height);
-                        RenderFrame?.Invoke(canvas, logicalSize, _dpiScale);
+                        RenderFrame?.Invoke(canvas, logicalSize, renderDpiScale);
                     }
                 }
                 finally
                 {
-                    skCanvas.Restore();
+                    if (!_disposed && _surfaceHost != null)
+                        canvas.Restore();
                 }
 
-                if (_disposed || _dibSurface == null || _memDc == IntPtr.Zero || _hwnd == IntPtr.Zero)
+                if (_disposed || _surfaceHost == null || _memDc == IntPtr.Zero || _hwnd == IntPtr.Zero)
                     break;
 
-                _dibSurface.Flush();
+                _surfaceHost.Flush();
 
                 var dstPoint = new Win32Native.POINT { X = _screenX, Y = _screenY };
                 var dstSize = new Win32Native.SIZE { cx = _pixelWidth, cy = _pixelHeight };
@@ -856,7 +1144,8 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
                     float wheelSteps = Win32Native.SignedHighWord(wParam) / (float)Win32Native.WHEEL_DELTA;
                     float dx = msg == Win32Native.WM_MOUSEHWHEEL ? (wheelSteps == 0f ? 0f : -wheelSteps) : 0f;
                     float dy = msg == Win32Native.WM_MOUSEWHEEL ? wheelSteps : 0f;
-                    var pos = new MacPoint(pt.X / _dpiScale, pt.Y / _dpiScale);
+                    float scale = NormalizeDpiScale(_dpiScale, fallback: 1f);
+                    var pos = new MacPoint(pt.X / scale, pt.Y / scale);
                     ScrollWheel?.Invoke(new MacScrollEventArgs(pos, dx, dy, Win32Native.GetCurrentKeyModifiers()));
                     return IntPtr.Zero;
                 }
@@ -1027,7 +1316,8 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
     {
         int x = Win32Native.SignedLowWord(lParam);
         int y = Win32Native.SignedHighWord(lParam);
-        return new MacPoint(x / _dpiScale, y / _dpiScale);
+        float scale = NormalizeDpiScale(_dpiScale, fallback: 1f);
+        return new MacPoint(x / scale, y / scale);
     }
 
     private MacPointerButton ResolveActiveButton(IntPtr wParam)
@@ -1050,12 +1340,37 @@ internal sealed class Win32OsPopupWindow : IOsPopupWindow
         return MacPointerButton.None;
     }
 
+    private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+    private static bool IsValidDpiScale(float scale) => IsFinite(scale) && scale > 0f;
+
+    private static float NormalizeDpiScale(float scale, float fallback = 1f)
+    {
+        if (IsValidDpiScale(scale))
+            return scale;
+        return IsValidDpiScale(fallback) ? fallback : 1f;
+    }
+
+    private static int ClampToInt(double value)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            return 0;
+
+        double rounded = Math.Round(value);
+        if (rounded >= int.MaxValue)
+            return int.MaxValue;
+        if (rounded <= int.MinValue)
+            return int.MinValue;
+
+        return (int)rounded;
+    }
+
     private static MacRect SanitizeBounds(MacRect rect)
     {
-        float x = float.IsNaN(rect.X) || float.IsInfinity(rect.X) ? 0f : rect.X;
-        float y = float.IsNaN(rect.Y) || float.IsInfinity(rect.Y) ? 0f : rect.Y;
-        float w = float.IsNaN(rect.Width) || float.IsInfinity(rect.Width) || rect.Width <= 0f ? 1f : rect.Width;
-        float h = float.IsNaN(rect.Height) || float.IsInfinity(rect.Height) || rect.Height <= 0f ? 1f : rect.Height;
+        float x = !IsFinite(rect.X) ? 0f : rect.X;
+        float y = !IsFinite(rect.Y) ? 0f : rect.Y;
+        float w = !IsFinite(rect.Width) || rect.Width <= 0f ? 1f : rect.Width;
+        float h = !IsFinite(rect.Height) || rect.Height <= 0f ? 1f : rect.Height;
         return new MacRect(x, y, w, h);
     }
 }

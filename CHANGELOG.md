@@ -4,6 +4,54 @@
 
 ---
 
+## [V0.7-RC2] (0.7.0-rc.2) - 2026-12-15
+
+**MacUI.Sharp** V0.7 系列 Windows（Win32）原生体验深度打磨与自愈式图形候选版（对应 NuGet 包版本 `0.7.0-rc.2` / Series 0.7 Windows (Win32) Native Polish & Self-Healing Graphics）：围绕 Windows（Win32）桌面原生交互、高精度输入、Skia 渲染API 故障自愈及系统外壳集成进行全面升级，带来 Windows 11 贴靠布局（Snap Layouts）、最大窗口尺寸约束与任务栏提醒/角标自动恢复、高精度触控板平滑滚轮与增强型 CJK 输入法、自愈式 ANGLE / WGL 图形上下文恢复与软件 DIB 自动回退、Vista+ NativeAOT 安全 COM 文件对话框与富格式 OLE 拖放/剪贴板，以及 `NOTIFYICON_VERSION_4` 高分屏托盘图标、Win 8.1+ 逐屏 DPI 感知与高对比度/DWM 强调色检测。
+
+### Windows 原生窗口行为、尺寸约束与任务栏提醒（Win11 Snap Layouts, Size Constraints & Taskbar Attention）
+- **Windows 11 贴靠布局支持（`MacHitTestResult.MaximizeButton` → `HTMAXBUTTON`）**：
+  - 在自绘无边框标题栏命中测试路径中新增 `MacHitTestResult.MaximizeButton` 并映射至 Win32 `HTMAXBUTTON`，鼠标悬停于最大化按钮时原生触发 Windows 11 Snap Layouts 贴靠布局浮窗；
+- **最大窗口尺寸约束（`MaxWidth` / `MaxHeight` via `IWindowSizeConstraintsCapability`）**：
+  - 引入 `IWindowSizeConstraintsCapability` 平台能力并在 Win32 `WM_GETMINMAXINFO` 处理中完整接入 `MaxWidth` 与 `MaxHeight` 上限约束，配合最小尺寸限制精确控制窗口缩放边界；
+- **窗口提醒与任务栏叠加角标（`IWindowAttentionCapability`）**：
+  - 新增 `IWindowAttentionCapability` 能力接口，通过 `FlashWindowEx` 实现任务栏图标闪烁提醒，并集成 `ITaskbarList3::SetOverlayIcon` 动态显示任务栏叠加角标；
+  - 监听 `TaskbarButtonCreated` 系统广播消息，在 Windows 资源管理器（Explorer）重启后自动重新注册任务栏接口并恢复叠加角标状态。
+
+### 高精度触控板滚轮与增强型 CJK 输入法（Precision Touchpad Wheel & Rich CJK IME）
+- **高精度触控板 sub-120 增量滚轮与 `SPI_GETWHEELSCROLLLINES` 联动**：
+  - 支持精确触控板与高分辨率鼠标上报的 sub-120（小于 `WHEEL_DELTA = 120`）细粒度 `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` 滚轮增量按比例缩放，并读取 `SPI_GETWHEELSCROLLLINES` 系统配置动态校准滚动步进；
+- **丰富 CJK IME 组合输入与候选窗精准定位**：
+  - 完整解析 `GCS_COMPATTR` 与 `GCS_COMPCLAUSE` 输入法组合属性与分句信息，精准呈现未转换/目标转换/已转换分句下划线样式；
+  - 响应 `WM_IME_REQUEST` 的 `IMR_QUERYCHARPOSITION` 查询以向系统输入法返回精确字符位置，并通过 `ImmSetCompositionFontW` 同步编辑区字体度量，确保中文、日文与韩文候选窗及内联组合排版自然对齐。
+
+### 自愈式图形渲染API 恢复与软件 DIB 自动回退（Self-Healing ANGLE & WGL Recovery with Software DIB Fallback）
+- **ANGLE 设备丢失自愈（`EGL_CONTEXT_LOST` / DXGI Device Reset）**：
+  - 在 ANGLE（EGL / Direct3D）硬件加速 Skia 渲染API 路径中实时监测 `EGL_CONTEXT_LOST` 及底层 DXGI 设备重置事件，自动释放失效渲染表面与 `GRContext` 并重建图形上下文与帧缓冲资源；
+- **WGL 健壮性重置检测（`glGetGraphicsResetStatusARB`）**：
+  - 在 WGL（OpenGL）渲染API 路径接入 `glGetGraphicsResetStatusARB` 图形重置状态检测，发生 GPU 驱动重置、TDR 超时或远程桌面会话切换时自动触发无感恢复；
+- **自动软件 DIB 回退（Automatic Software DIB Fallback）**：
+  - 当硬件图形上下文无法立即重建时，自动平滑回退至 Win32 Software DIB 软渲染路径维持 Skia 渲染API 正常绘制与界面可用性，杜绝黑屏或崩溃。
+
+### NativeAOT 安全 COM 对话框、富格式 OLE 拖放与剪贴板（Vista+ COM Dialogs, Rich OLE DnD & `Win32Clipboard`）
+- **Vista+ NativeAOT 安全 COM 文件对话框（`IFileOpenDialog` & `IFileSaveDialog`）**：
+  - 基于无反射、零动态代理的 NativeAOT 安全 COM 互操作封装 Vista+ 现代 `IFileOpenDialog` 与 `IFileSaveDialog` 文件打开/保存对话框，全面兼容 `.NET 4.8` 与 `.NET 8`–`.NET 11` `PublishAot=true`；
+- **富格式 OLE 拖放与增强型 `Win32Clipboard`**：
+  - 扩展 OLE 拖放（Drag-and-Drop）与 `Win32Clipboard` 数据交换能力，原生支持 `CF_HTML`、RTF、PNG 图像及自定义剪贴板格式读写；
+  - 在 `Win32Clipboard` 中内置 `OpenClipboard` 锁竞争自动重试机制，显著提升多应用并发访问剪贴板时的稳定性。
+
+### 高分屏托盘图标、逐屏 DPI 感知与系统主题增强（HiDPI Tray Icon, Per-Monitor DPI & Theme Detection）
+- **`NOTIFYICON_VERSION_4` 高分屏 `Win32TrayIcon` 与防溢出菜单**：
+  - 将 `Win32TrayIcon` 升级至 `NOTIFYICON_VERSION_4` 协议，完善高分屏图标适配、精确回调坐标及基于显示器工作区边界裁剪（Work-Area Clamped）的弹出菜单，避免托盘菜单越出屏幕边界或被任务栏遮挡；
+- **Windows 8.1+ `GetDpiForMonitor` 逐屏 DPI 感知（`Win32ScreenProvider` & `Win32OsPopupWindow`）**：
+  - 在 `Win32ScreenProvider` 与 `Win32OsPopupWindow` 中接入 Windows 8.1+ `GetDpiForMonitor` 逐显示器 DPI 查询，确保混搭不同缩放比例多屏环境下的显示器指标、原生弹窗尺寸与锚点定位精准一致；
+- **高对比度模式与 DWM 系统强调色检测（`Win32SystemThemeProvider`）**：
+  - 升级 `Win32SystemThemeProvider`，原生检测 Windows 高对比度（High Contrast）无障碍主题状态与 DWM 系统强调色（Accent Color）变更，使应用主题配色与系统外观实时同步。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.7.0-rc.2`。
+
+---
+
 ## [V0.7-RC1] (0.7.0-rc.1) - 2026-12-15
 
 **MacUI.Sharp** V0.7 系列 Linux 原生 Wayland 生产级协议栈首个候选版（对应 NuGet 包版本 `0.7.0-rc.1` / Series 0.7 Linux Native Wayland Production Protocol Stack）：面向 Linux 原生 Wayland 桌面生态与 Skia 渲染API 完成生产级协议栈构建，带来合成器驱动帧同步（`wl_surface::frame` / `wl_callback` + `eglSwapInterval(0)`）、`IPointerCaptureLossCapability` 与 `IImeCompositionCapability` 平台能力抽象、多显示器 `wl_output` v4 与 `wp_fractional_scale_manager_v1` / `wp_viewporter` 分数倍 HiDPI 缩放及全新 `WaylandScreenProvider`，并全面实现原生光标、OS 原生弹窗、剪贴板与文件拖放、原生输入法、XDG Portal 窗口句柄导出、定时器按键重复、安全键映射与死键组合输入以及高精度平滑滚轮。

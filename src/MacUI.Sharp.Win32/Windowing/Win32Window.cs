@@ -60,6 +60,16 @@ public static class Win32ImeHelper
     public static bool ShouldUpdateImePositionOnNotify(int notifyCommand) =>
         notifyCommand == Win32Native.IMN_OPENCANDIDATE ||
         notifyCommand == Win32Native.IMN_CHANGECANDIDATE;
+
+    /// <summary>
+    /// Maps Win32 <c>GCS_COMPATTR</c> attribute bytes and <c>GCS_COMPCLAUSE</c> boundary offsets
+    /// into contiguous <see cref="MacImeClauseSpan"/> segments for inline CJK IME pre-edit rendering.
+    /// </summary>
+    public static IReadOnlyList<MacImeClauseSpan> ParseImeCompositionClauses(
+        string compositionText,
+        byte[]? compAttr,
+        int[]? compClause) =>
+        Win32Window.ParseImeCompositionClauses(compositionText, compAttr, compClause);
 }
 
 /// <summary>
@@ -76,10 +86,13 @@ public sealed class Win32Window :
     IWindowTitleBarThemeCapability,
     IImeCompositionRefreshCapability,
     IOsDragDropCapability,
-    IOsPopupHostCapability
+    IOsPopupHostCapability,
+    IWindowAttentionCapability,
+    IWindowSizeConstraintsCapability
 {
     private const float DefaultResizeBorderDip = 6f;
     private const int ScMaximize = 0xF030;
+    private const uint WmNcLButtonDblClk = 0x00A3;
     private const uint WmNcRButtonDown = 0x00A4;
     private const int CoENotInitialized = unchecked((int)0x800401F0);
     private const int MaxConsecutiveGpuContextLosses = 3;
@@ -90,6 +103,14 @@ public sealed class Win32Window :
     private const uint SpiSetFontSmoothingType = 0x200B;
     private const uint SpiGetFontSmoothingOrientation = 0x2012;
     private const uint SpiSetFontSmoothingOrientation = 0x2013;
+    private const uint SpiSetWheelScrollLines = 0x0069;
+    private const uint SpiSetWheelScrollChars = 0x006D;
+    private const uint WheelPageScroll = 0xFFFFFFFFu;
+    private const int DefaultWheelScrollLines = 3;
+    private const int PageScrollEquivalentLines = 12;
+    private const int LogFontWeightNormal = 400;
+    private const byte LogFontDefaultCharSet = 1;
+    private const byte LogFontClearTypeQuality = 5;
     private const uint FeFontSmoothingClearType = 0x0002;
     private const uint FeFontSmoothingOrientationBgr = 0x0000;
     private const uint FeFontSmoothingOrientationRgb = 0x0001;
@@ -99,22 +120,18 @@ public sealed class Win32Window :
     private static readonly object s_classLock = new();
     private static readonly ConcurrentDictionary<IntPtr, Win32Window> s_liveWindows = new();
     private static readonly Win32Native.WndProcDelegate s_sharedWndProc = SharedWndProc;
+    private static readonly uint s_taskbarButtonCreatedMsg = RegisterTaskbarButtonCreatedMessage();
     private static bool s_classRegistered;
     private static IntPtr s_registeredHInstance;
     private static int s_cachedPixelGeometry = -1;
+    private static int s_cachedWheelScrollLines = int.MinValue;
+    private static int s_cachedWheelScrollChars = int.MinValue;
     private static float s_lastNotifiedDpiScale = 1f;
-
-    [DllImport(Win32Native.User32, ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SystemParametersInfoW(
-        uint uiAction,
-        uint uiParam,
-        out uint pvParam,
-        uint fWinIni);
 
     [ThreadStatic]
     private static Win32Window? s_creatingWindow;
 
+#if !NET8_0_OR_GREATER
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate uint ComReleaseDelegate(IntPtr self);
 
@@ -126,6 +143,10 @@ public sealed class Win32Window :
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int TaskbarSetProgressStateDelegate(IntPtr self, IntPtr hwnd, uint tbpFlags);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+    private delegate int TaskbarSetOverlayIconDelegate(IntPtr self, IntPtr hwnd, IntPtr hIcon, string? pszDescription);
+#endif
 
     private readonly MacWindowOptions _windowOptions;
     private readonly MacPlatformOptions _platformOptions;
@@ -161,6 +182,9 @@ public sealed class Win32Window :
     private string _title;
     private IntPtr _currentCursorHandle;
     private bool _trackingMouse;
+    private bool _trackingNcMouse;
+    private bool _ncMaxButtonPressed;
+    private bool _hoveringNcMaxButton;
     private bool _needsRender = true;
     private bool _isRendering;
     private bool _isCapturingSnapshot;
@@ -189,6 +213,7 @@ public sealed class Win32Window :
     private bool _isApplyingImePosition;
     private bool _hasLastAppliedImeRect;
     private Win32Native.RECT _lastAppliedImeRect;
+    private float _lastAppliedImeDpiScale;
     private bool? _lastAppliedInlineImeMode;
     private MacWindowMinimizeEffect _minimizeEffect;
     private int _minimizeEffectDurationMs;
@@ -207,12 +232,22 @@ public sealed class Win32Window :
     private bool _isDarkTitleBarHint;
     private IntPtr _bigIconHandle;
     private IntPtr _smallIconHandle;
+    private IntPtr _overlayIconHandle;
     private IntPtr _taskbarList3Ptr;
     private bool _taskbarList3InitAttempted;
     private bool _comInitializedForTaskbar;
     private bool _hasPendingTaskbarProgress;
     private MacTaskbarProgressState _pendingTaskbarState;
     private double _pendingTaskbarProgress;
+    private bool _hasLastProgress;
+    private MacTaskbarProgressState _lastProgressState;
+    private double _lastProgressValue;
+    private bool _hasPendingTaskbarOverlay;
+    private bool _taskbarWakePosted;
+    private MacImageSource? _pendingTaskbarOverlayIcon;
+    private string? _pendingTaskbarOverlayDescription;
+    private MacImageSource? _lastOverlayIcon;
+    private string? _lastOverlayDescription;
     private Win32AccessibilityProvider? _uiaProvider;
     private Win32OleDropTarget? _oleDropTarget;
     private bool _isFullscreen;
@@ -226,6 +261,8 @@ public sealed class Win32Window :
     private bool _clickThrough;
     private bool _canMinimize = true;
     private bool _canMaximize = true;
+    private int _maxWidth;
+    private int _maxHeight;
     private MacPoint _lastKnownPositionDip;
 
     static Win32Window()
@@ -263,6 +300,8 @@ public sealed class Win32Window :
         _showInTaskbar = _windowOptions.ShowInTaskbar;
         _canMinimize = _windowOptions.CanMinimize;
         _canMaximize = _windowOptions.CanMaximize;
+        _maxWidth = Math.Max(0, _windowOptions.MaxWidth);
+        _maxHeight = Math.Max(0, _windowOptions.MaxHeight);
         _windowOpacity = SanitizeOpacity(_windowOptions.WindowOpacity);
         _clickThrough = _windowOptions.ClickThrough;
 
@@ -285,7 +324,7 @@ public sealed class Win32Window :
 
         // Estimate initial DPI from the owner window (when present) or primary screen before creation.
         float estimatedDpi = _platformOptions.EnablePerMonitorDpi
-            ? Win32Native.QueryDpiScaleForWindow(ownerHandle)
+            ? QueryWindowDpiScale(ownerHandle)
             : 1f;
         _dpiScale = estimatedDpi;
         int initialW = Math.Max(1, (int)Math.Round(_windowOptions.Width * _dpiScale));
@@ -403,7 +442,7 @@ public sealed class Win32Window :
             }
         }
 
-        _dpiScale = _platformOptions.EnablePerMonitorDpi ? Win32Native.QueryDpiScaleForWindow(_hwnd) : 1f;
+        _dpiScale = _platformOptions.EnablePerMonitorDpi ? QueryWindowDpiScale(_hwnd) : 1f;
         if (_platformOptions.EnablePerMonitorDpi && Math.Abs(_dpiScale - estimatedDpi) > 0.01f)
         {
             // Re-scale and re-center when created on a secondary monitor whose DPI differs from the initial estimate.
@@ -1157,6 +1196,87 @@ public sealed class Win32Window :
         }
     }
 
+    /// <summary>
+    /// Gets or sets the optional maximum logical window width in DIP (<c>0</c> = unconstrained).
+    /// </summary>
+    public int MaxWidth
+    {
+        get => _maxWidth;
+        set
+        {
+            int sanitized = value > 0 ? value : 0;
+            if (_maxWidth == sanitized)
+                return;
+
+            _maxWidth = sanitized;
+            EnforceMaxSizeConstraintsIfNeeded();
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the optional maximum logical window height in DIP (<c>0</c> = unconstrained).
+    /// </summary>
+    public int MaxHeight
+    {
+        get => _maxHeight;
+        set
+        {
+            int sanitized = value > 0 ? value : 0;
+            if (_maxHeight == sanitized)
+                return;
+
+            _maxHeight = sanitized;
+            EnforceMaxSizeConstraintsIfNeeded();
+        }
+    }
+
+    private void EnforceMaxSizeConstraintsIfNeeded()
+    {
+        if (_disposed || _isClosed || _isFullscreen || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        if (_maxWidth <= 0 && _maxHeight <= 0)
+            return;
+
+        if (Win32Native.IsIconic(_hwnd) || Win32Native.IsZoomed(_hwnd))
+            return;
+
+        if (!Win32Native.GetWindowRect(_hwnd, out Win32Native.RECT rect))
+            return;
+
+        float scale = NormalizeDpiScale(_dpiScale);
+        int minTrackW = ScaleMinTrackDimension(_windowOptions.MinWidth, scale);
+        int minTrackH = ScaleMinTrackDimension(_windowOptions.MinHeight, scale);
+        int targetW = rect.Width;
+        int targetH = rect.Height;
+
+        if (_maxWidth > 0)
+        {
+            int maxTrackW = Math.Max(minTrackW, ScaleMinTrackDimension(_maxWidth, scale));
+            if (targetW > maxTrackW)
+                targetW = maxTrackW;
+        }
+
+        if (_maxHeight > 0)
+        {
+            int maxTrackH = Math.Max(minTrackH, ScaleMinTrackDimension(_maxHeight, scale));
+            if (targetH > maxTrackH)
+                targetH = maxTrackH;
+        }
+
+        if (targetW != rect.Width || targetH != rect.Height)
+        {
+            Win32Native.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                0,
+                0,
+                Math.Max(1, targetW),
+                Math.Max(1, targetH),
+                Win32Native.SWP_NOMOVE | Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE);
+        }
+    }
+
     public MacThemeMode QueryCurrentSystemThemeMode() =>
         _systemThemeProvider.DetectSystemThemeMode();
 
@@ -1626,7 +1746,7 @@ public sealed class Win32Window :
         {
             Win32Native.SendMessageW(_hwnd, Win32Native.WM_SETICON, new IntPtr(Win32Native.ICON_BIG), IntPtr.Zero);
             Win32Native.SendMessageW(_hwnd, Win32Native.WM_SETICON, new IntPtr(Win32Native.ICON_SMALL), IntPtr.Zero);
-            DestroyOwnedIcons();
+            DestroyOwnedWindowIcons();
             return;
         }
 
@@ -1712,6 +1832,82 @@ public sealed class Win32Window :
     }
 
     /// <summary>
+    /// Flashes the window caption and/or taskbar button via <see cref="Win32Native.FlashWindowEx"/>
+    /// to request user attention.
+    /// </summary>
+    public void FlashWindow(MacWindowFlashMode mode = MacWindowFlashMode.UntilForeground, int count = 3)
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        uint flags = mode switch
+        {
+            MacWindowFlashMode.Stop => Win32Native.FLASHW_STOP,
+            MacWindowFlashMode.Caption => Win32Native.FLASHW_CAPTION,
+            MacWindowFlashMode.Tray => Win32Native.FLASHW_TRAY,
+            MacWindowFlashMode.All => Win32Native.FLASHW_ALL,
+            MacWindowFlashMode.UntilForeground => Win32Native.FLASHW_ALL | Win32Native.FLASHW_TIMERNOFG,
+            _ => Win32Native.FLASHW_ALL | Win32Native.FLASHW_TIMERNOFG
+        };
+
+        uint flashCount = mode == MacWindowFlashMode.Stop
+            ? 0u
+            : (uint)Math.Max(0, count);
+
+        try
+        {
+            var info = new Win32Native.FLASHWINFO
+            {
+                cbSize = (uint)Marshal.SizeOf<Win32Native.FLASHWINFO>(),
+                hwnd = _hwnd,
+                dwFlags = flags,
+                uCount = flashCount,
+                dwTimeout = 0u
+            };
+            Win32Native.FlashWindowEx(ref info);
+        }
+        catch
+        {
+            // Ignore on headless or restricted sessions.
+        }
+    }
+
+    /// <summary>
+    /// Sets or clears a small badge overlay icon on the Windows taskbar button via
+    /// <c>ITaskbarList3::SetOverlayIcon</c> (vtable slot 18). Marshals automatically onto the UI STA thread
+    /// and caches the badge so it is restored automatically if <c>explorer.exe</c> restarts.
+    /// </summary>
+    public void SetTaskbarOverlayIcon(MacImageSource? badgeIcon, string? description = null)
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        if (Environment.CurrentManagedThreadId != _uiThreadId)
+        {
+            bool shouldPost;
+            lock (_taskbarProgressSync)
+            {
+                _pendingTaskbarOverlayIcon = badgeIcon;
+                _pendingTaskbarOverlayDescription = description;
+                _hasPendingTaskbarOverlay = true;
+                shouldPost = !_taskbarWakePosted;
+                _taskbarWakePosted = true;
+            }
+
+            if (shouldPost)
+                PostTaskbarUpdatesToUiThread();
+            return;
+        }
+
+        lock (_taskbarProgressSync)
+        {
+            _hasPendingTaskbarOverlay = false;
+        }
+
+        ApplyTaskbarOverlayIconOnUiThread(badgeIcon, description);
+    }
+
+    /// <summary>
     /// Updates the Windows shell taskbar button progress state and normalized value (<c>0.0..1.0</c>)
     /// using the <c>ITaskbarList3</c> COM vtable interface. Marshals automatically onto the window's
     /// UI STA thread when invoked off-thread. Safely ignored in headless or non-Explorer sessions.
@@ -1728,24 +1924,13 @@ public sealed class Win32Window :
             {
                 _pendingTaskbarState = state;
                 _pendingTaskbarProgress = progress;
-                shouldPost = !_hasPendingTaskbarProgress;
                 _hasPendingTaskbarProgress = true;
+                shouldPost = !_taskbarWakePosted;
+                _taskbarWakePosted = true;
             }
 
             if (shouldPost)
-            {
-                IPlatformHost? host = MacDispatcher.CurrentHost;
-                if (host != null)
-                {
-                    host.PostToUiThread(ApplyPendingTaskbarProgressOnUiThread);
-                }
-                else
-                {
-                    IntPtr hwnd = _hwnd;
-                    if (hwnd != IntPtr.Zero)
-                        Win32Native.PostMessageW(hwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
-                }
-            }
+                PostTaskbarUpdatesToUiThread();
             return;
         }
 
@@ -1757,29 +1942,63 @@ public sealed class Win32Window :
         ApplyTaskbarProgressOnUiThread(state, progress);
     }
 
-    private void ApplyPendingTaskbarProgressOnUiThread()
+    private void PostTaskbarUpdatesToUiThread()
+    {
+        IPlatformHost? host = MacDispatcher.CurrentHost;
+        if (host != null)
+        {
+            host.PostToUiThread(ApplyPendingTaskbarUpdatesOnUiThread);
+        }
+        else
+        {
+            IntPtr hwnd = _hwnd;
+            if (hwnd != IntPtr.Zero)
+                Win32Native.PostMessageW(hwnd, Win32Native.WM_MACUI_WAKE, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    private void ApplyPendingTaskbarUpdatesOnUiThread()
     {
         if (_disposed || _isClosed || _hwnd == IntPtr.Zero || Environment.CurrentManagedThreadId != _uiThreadId)
             return;
 
+        bool applyProgress;
         MacTaskbarProgressState state;
         double progress;
+        bool applyOverlay;
+        MacImageSource? overlayIcon;
+        string? overlayDescription;
+
         lock (_taskbarProgressSync)
         {
-            if (!_hasPendingTaskbarProgress)
-                return;
+            _taskbarWakePosted = false;
+            applyProgress = _hasPendingTaskbarProgress;
             _hasPendingTaskbarProgress = false;
             state = _pendingTaskbarState;
             progress = _pendingTaskbarProgress;
+
+            applyOverlay = _hasPendingTaskbarOverlay;
+            _hasPendingTaskbarOverlay = false;
+            overlayIcon = _pendingTaskbarOverlayIcon;
+            overlayDescription = _pendingTaskbarOverlayDescription;
+            _pendingTaskbarOverlayIcon = null;
+            _pendingTaskbarOverlayDescription = null;
         }
 
-        ApplyTaskbarProgressOnUiThread(state, progress);
+        if (applyProgress)
+            ApplyTaskbarProgressOnUiThread(state, progress);
+        if (applyOverlay)
+            ApplyTaskbarOverlayIconOnUiThread(overlayIcon, overlayDescription);
     }
 
     private void ApplyTaskbarProgressOnUiThread(MacTaskbarProgressState state, double progress)
     {
         if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
             return;
+
+        _hasLastProgress = true;
+        _lastProgressState = state;
+        _lastProgressValue = progress;
 
         try
         {
@@ -1798,18 +2017,224 @@ public sealed class Win32Window :
                     : MathHelper.Clamp(progress, 0.0, 1.0);
                 ulong completed = (ulong)Math.Round(safeProgress * 10000.0);
 
-                var setValue = GetComVtableDelegate<TaskbarSetProgressValueDelegate>(taskbarPtr, 9);
-                setValue(taskbarPtr, _hwnd, completed, 10000UL);
+                InvokeTaskbarSetProgressValue(taskbarPtr, _hwnd, completed, 10000UL);
             }
 
-            var setState = GetComVtableDelegate<TaskbarSetProgressStateDelegate>(taskbarPtr, 10);
-            setState(taskbarPtr, _hwnd, tbpFlags);
+            InvokeTaskbarSetProgressState(taskbarPtr, _hwnd, tbpFlags);
         }
         catch
         {
             // Ignore COM / Explorer shell errors in headless or minimal Windows sessions.
         }
     }
+
+    private void ApplyTaskbarOverlayIconOnUiThread(MacImageSource? badgeIcon, string? description)
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        _lastOverlayIcon = badgeIcon;
+        _lastOverlayDescription = description;
+
+        if (badgeIcon == null)
+        {
+            try
+            {
+                IntPtr taskbarPtr = EnsureTaskbarList3();
+                if (taskbarPtr != IntPtr.Zero)
+                    InvokeTaskbarSetOverlayIcon(taskbarPtr, _hwnd, IntPtr.Zero, null);
+            }
+            catch
+            {
+                // Ignore COM / Explorer shell errors in headless or minimal Windows sessions.
+            }
+
+            DestroyOwnedOverlayIcon();
+            return;
+        }
+
+        IntPtr newOverlay = IntPtr.Zero;
+        try
+        {
+            IntPtr taskbarPtr = EnsureTaskbarList3();
+            if (taskbarPtr == IntPtr.Zero)
+                return;
+
+            using SKBitmap? decoded = DecodeIconBitmap(badgeIcon);
+            if (decoded == null || decoded.Width <= 0 || decoded.Height <= 0)
+                return;
+
+            uint dpi = (uint)MathHelper.Clamp((int)Math.Round(96f * NormalizeDpiScale(_dpiScale)), 72, 960);
+            int iconW = MathHelper.Clamp(Win32Native.TryGetSystemMetricsForDpi(Win32Native.SM_CXSMICON, dpi, 16), 16, 64);
+            int iconH = MathHelper.Clamp(Win32Native.TryGetSystemMetricsForDpi(Win32Native.SM_CYSMICON, dpi, 16), 16, 64);
+
+            newOverlay = CreateHIconFromBitmap(decoded, iconW, iconH);
+            if (newOverlay == IntPtr.Zero)
+                return;
+
+            InvokeTaskbarSetOverlayIcon(taskbarPtr, _hwnd, newOverlay, description);
+
+            IntPtr oldOverlay = _overlayIconHandle;
+            _overlayIconHandle = newOverlay;
+            if (oldOverlay != IntPtr.Zero)
+                Win32Native.DestroyIcon(oldOverlay);
+        }
+        catch
+        {
+            if (newOverlay != IntPtr.Zero && newOverlay != _overlayIconHandle)
+                Win32Native.DestroyIcon(newOverlay);
+        }
+    }
+
+    private void HandleTaskbarButtonCreated()
+    {
+        if (_disposed || _isClosed || _hwnd == IntPtr.Zero || !PlatformInfo.IsWindows)
+            return;
+
+        // Release any stale ITaskbarList3 pointer (e.g. after explorer.exe restarted) and recreate fresh COM state.
+        ReleaseTaskbarList3PointerOnly();
+        _taskbarList3InitAttempted = false;
+
+        ApplyPendingTaskbarUpdatesOnUiThread();
+
+        if (_hasLastProgress && _lastProgressState != MacTaskbarProgressState.None)
+            ApplyTaskbarProgressOnUiThread(_lastProgressState, _lastProgressValue);
+
+        if (_lastOverlayIcon != null)
+            ApplyTaskbarOverlayIconOnUiThread(_lastOverlayIcon, _lastOverlayDescription);
+    }
+
+    /// <summary>
+    /// Converts a Win32 <c>WM_MOUSEWHEEL</c> / <c>WM_MOUSEHWHEEL</c> delta and system scroll lines/chars setting
+    /// into normalized scroll steps while detecting Windows Precision Touchpad fractional deltas.
+    /// </summary>
+    public static (float ScaledDelta, bool IsPrecisionTouchpad) ComputeWin32WheelScroll(
+        int rawWheelDelta,
+        int systemScrollLines,
+        bool isHorizontal)
+    {
+        if (rawWheelDelta == 0)
+            return (0f, false);
+
+        bool isPrecisionTouchpad = (rawWheelDelta % Win32Native.WHEEL_DELTA) != 0;
+        float scaled = rawWheelDelta / (float)Win32Native.WHEEL_DELTA;
+
+        if (!isPrecisionTouchpad)
+        {
+            int effectiveLines = systemScrollLines == unchecked((int)WheelPageScroll)
+                ? PageScrollEquivalentLines
+                : (systemScrollLines <= 0
+                    ? DefaultWheelScrollLines
+                    : Math.Min(systemScrollLines, 100));
+            scaled *= effectiveLines / (float)DefaultWheelScrollLines;
+        }
+
+        // Win32 WM_MOUSEHWHEEL reports positive deltas when tilting right; MacUI.Sharp uses negative DeltaX
+        // to scroll right (matching X11 Button 7, Wayland, and MacDataGrid).
+        if (isHorizontal)
+            scaled = -scaled;
+
+        return (scaled, isPrecisionTouchpad);
+    }
+
+    /// <summary>
+    /// Maps Win32 <c>GCS_COMPATTR</c> attribute bytes and <c>GCS_COMPCLAUSE</c> boundary offsets
+    /// into contiguous <see cref="MacImeClauseSpan"/> segments for inline CJK IME pre-edit rendering.
+    /// </summary>
+    public static IReadOnlyList<MacImeClauseSpan> ParseImeCompositionClauses(
+        string compositionText,
+        byte[]? compAttr,
+        int[]? compClause)
+    {
+        if (string.IsNullOrEmpty(compositionText))
+            return Array.Empty<MacImeClauseSpan>();
+
+        int textLen = compositionText.Length;
+        bool hasAttr = compAttr != null && compAttr.Length > 0;
+        bool hasClause = compClause != null && compClause.Length >= 2;
+        if (!hasAttr && !hasClause)
+            return Array.Empty<MacImeClauseSpan>();
+
+        var spans = new List<MacImeClauseSpan>();
+
+        if (hasClause)
+        {
+            int coveredEnd = 0;
+            for (int i = 0; i < compClause!.Length - 1; i++)
+            {
+                int rawStart = MathHelper.Clamp(compClause[i], 0, textLen);
+                int rawEnd = MathHelper.Clamp(compClause[i + 1], 0, textLen);
+                int start = Math.Max(rawStart, coveredEnd);
+                if (rawEnd <= start)
+                    continue;
+
+                AppendImeAttributeRuns(spans, start, rawEnd, compAttr);
+                coveredEnd = rawEnd;
+                if (coveredEnd >= textLen)
+                    break;
+            }
+
+            if (spans.Count > 0)
+            {
+                if (coveredEnd < textLen)
+                    AppendImeAttributeRuns(spans, coveredEnd, textLen, compAttr);
+                return spans;
+            }
+        }
+
+        if (hasAttr)
+        {
+            AppendImeAttributeRuns(spans, 0, textLen, compAttr);
+            return spans;
+        }
+
+        return Array.Empty<MacImeClauseSpan>();
+    }
+
+    private static void AppendImeAttributeRuns(
+        List<MacImeClauseSpan> spans,
+        int start,
+        int end,
+        byte[]? compAttr)
+    {
+        if (end <= start)
+            return;
+
+        if (compAttr == null || compAttr.Length == 0)
+        {
+            spans.Add(new MacImeClauseSpan(start, end - start, MacImeClauseAttribute.Input));
+            return;
+        }
+
+        int runStart = start;
+        MacImeClauseAttribute runAttr = start < compAttr.Length
+            ? MapImeClauseAttribute(compAttr[start])
+            : MacImeClauseAttribute.Input;
+
+        for (int i = start + 1; i < end; i++)
+        {
+            MacImeClauseAttribute nextAttr = i < compAttr.Length
+                ? MapImeClauseAttribute(compAttr[i])
+                : MacImeClauseAttribute.Input;
+            if (nextAttr != runAttr)
+            {
+                spans.Add(new MacImeClauseSpan(runStart, i - runStart, runAttr));
+                runStart = i;
+                runAttr = nextAttr;
+            }
+        }
+
+        spans.Add(new MacImeClauseSpan(runStart, end - runStart, runAttr));
+    }
+
+    private static MacImeClauseAttribute MapImeClauseAttribute(byte attr) => attr switch
+    {
+        Win32Native.ATTR_TARGET_CONVERTED => MacImeClauseAttribute.TargetConverted,
+        Win32Native.ATTR_CONVERTED => MacImeClauseAttribute.Converted,
+        Win32Native.ATTR_TARGET_NOTCONVERTED => MacImeClauseAttribute.TargetNotConverted,
+        Win32Native.ATTR_INPUT_ERROR => MacImeClauseAttribute.InputError,
+        _ => MacImeClauseAttribute.Input
+    };
 
     internal void RenderNow(bool fromWmPaint = false)
     {
@@ -2276,6 +2701,12 @@ public sealed class Win32Window :
 
     private IntPtr WndProcCore(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
+        if (s_taskbarButtonCreatedMsg != 0u && msg == s_taskbarButtonCreatedMsg)
+        {
+            HandleTaskbarButtonCreated();
+            return IntPtr.Zero;
+        }
+
         switch (msg)
         {
             case Win32Native.WM_NCCALCSIZE:
@@ -2313,7 +2744,73 @@ public sealed class Win32Window :
                 }
                 break;
 
+            case Win32Native.WM_NCMOUSEMOVE:
+            {
+                int hitTest = unchecked((int)wParam.ToInt64());
+                if (hitTest == Win32Native.HTMAXBUTTON && _windowOptions.BorderlessCustomChrome)
+                {
+                    _hoveringNcMaxButton = true;
+                    EnsureNcMouseTracking(hWnd);
+                    var pt = new Win32Native.POINT
+                    {
+                        X = Win32Native.SignedLowWord(lParam),
+                        Y = Win32Native.SignedHighWord(lParam)
+                    };
+                    Win32Native.ScreenToClient(hWnd, ref pt);
+                    float scale = NormalizeDpiScale(_dpiScale);
+                    var dipPos = new MacPoint(pt.X / scale, pt.Y / scale);
+                    MacPointerButton activeBtn = _ncMaxButtonPressed ? MacPointerButton.Left : MacPointerButton.None;
+                    PointerMoved?.Invoke(new MacPointerEventArgs(dipPos, activeBtn, Win32Native.GetCurrentKeyModifiers()));
+                    return IntPtr.Zero;
+                }
+
+                if (_hoveringNcMaxButton || _ncMaxButtonPressed)
+                {
+                    _hoveringNcMaxButton = false;
+                    _ncMaxButtonPressed = false;
+                    if (!_trackingMouse)
+                        PointerExited?.Invoke();
+                }
+                break;
+            }
+
+            case Win32Native.WM_NCMOUSELEAVE:
+            {
+                _trackingNcMouse = false;
+                _ncMaxButtonPressed = false;
+                bool wasHoveringMax = _hoveringNcMaxButton;
+                _hoveringNcMaxButton = false;
+                if (wasHoveringMax || !_trackingMouse)
+                    PointerExited?.Invoke();
+                return IntPtr.Zero;
+            }
+
             case Win32Native.WM_NCLBUTTONDOWN:
+            case WmNcLButtonDblClk:
+            {
+                DismissActivePopups();
+                int hitTest = unchecked((int)wParam.ToInt64());
+                if (hitTest == Win32Native.HTMAXBUTTON && _windowOptions.BorderlessCustomChrome)
+                {
+                    _ncMaxButtonPressed = true;
+                    return IntPtr.Zero;
+                }
+                break;
+            }
+
+            case Win32Native.WM_NCLBUTTONUP:
+            {
+                int hitTest = unchecked((int)wParam.ToInt64());
+                if (hitTest == Win32Native.HTMAXBUTTON && _ncMaxButtonPressed)
+                {
+                    _ncMaxButtonPressed = false;
+                    ToggleMaximize();
+                    return IntPtr.Zero;
+                }
+                _ncMaxButtonPressed = false;
+                break;
+            }
+
             case WmNcRButtonDown:
                 DismissActivePopups();
                 break;
@@ -2508,6 +3005,8 @@ public sealed class Win32Window :
                     }
 
                     ApplyWin32ImePosition(force: true);
+                    if (_lastOverlayIcon != null)
+                        ApplyTaskbarOverlayIconOnUiThread(_lastOverlayIcon, _lastOverlayDescription);
                     Invalidate();
                 }
                 return IntPtr.Zero;
@@ -2516,8 +3015,13 @@ public sealed class Win32Window :
             case Win32Native.WM_ACTIVATE:
             {
                 bool active = Win32Native.LowWord(wParam) != 0;
-                if (!active && (lParam == IntPtr.Zero || !IsOwnedPopupHandle(lParam)))
-                    DismissActivePopups();
+                if (!active)
+                {
+                    _ncMaxButtonPressed = false;
+                    _hoveringNcMaxButton = false;
+                    if (lParam == IntPtr.Zero || !IsOwnedPopupHandle(lParam))
+                        DismissActivePopups();
+                }
 
                 if (_isActive != active)
                 {
@@ -2541,6 +3045,8 @@ public sealed class Win32Window :
 
             case Win32Native.WM_MOUSEMOVE:
             {
+                _ncMaxButtonPressed = false;
+                _hoveringNcMaxButton = false;
                 EnsureMouseTracking(hWnd);
                 MacPoint pos = ExtractClientDipPoint(lParam);
                 MacPointerButton activeButton = ResolveActivePointerButton(wParam);
@@ -2559,6 +3065,9 @@ public sealed class Win32Window :
             {
                 if (msg == Win32Native.WM_CAPTURECHANGED && lParam == hWnd)
                     break;
+
+                _ncMaxButtonPressed = false;
+                _hoveringNcMaxButton = false;
 
                 if (msg == Win32Native.WM_KILLFOCUS)
                 {
@@ -2620,12 +3129,24 @@ public sealed class Win32Window :
                     Y = Win32Native.SignedHighWord(lParam)
                 };
                 Win32Native.ScreenToClient(hWnd, ref pt);
-                float wheelSteps = Win32Native.SignedHighWord(wParam) / (float)Win32Native.WHEEL_DELTA;
-                // Win32 WM_MOUSEHWHEEL reports positive deltas when tilting right; MacUI.Sharp uses negative DeltaX to scroll right (matching X11 Button 7 and MacDataGrid).
-                float dx = msg == Win32Native.WM_MOUSEHWHEEL ? (wheelSteps == 0f ? 0f : -wheelSteps) : 0f;
-                float dy = msg == Win32Native.WM_MOUSEWHEEL ? wheelSteps : 0f;
+                bool isHorizontal = msg == Win32Native.WM_MOUSEHWHEEL;
+                int rawWheelDelta = Win32Native.SignedHighWord(wParam);
+                int systemScrollUnits = isHorizontal
+                    ? GetSystemWheelScrollChars()
+                    : GetSystemWheelScrollLines();
+                var (scaledDelta, isPrecisionTouchpad) = ComputeWin32WheelScroll(
+                    rawWheelDelta,
+                    systemScrollUnits,
+                    isHorizontal);
+                float dx = isHorizontal ? scaledDelta : 0f;
+                float dy = isHorizontal ? 0f : scaledDelta;
                 var pos = new MacPoint(pt.X / _dpiScale, pt.Y / _dpiScale);
-                ScrollWheel?.Invoke(new MacScrollEventArgs(pos, dx, dy, Win32Native.GetCurrentKeyModifiers()));
+                ScrollWheel?.Invoke(new MacScrollEventArgs(
+                    pos,
+                    dx,
+                    dy,
+                    Win32Native.GetCurrentKeyModifiers(),
+                    isPrecisionTouchpad));
                 return IntPtr.Zero;
             }
 
@@ -2705,6 +3226,13 @@ public sealed class Win32Window :
                 break;
             }
 
+            case Win32Native.WM_IME_REQUEST:
+            {
+                if (HandleImeRequest(hWnd, wParam, lParam, out IntPtr imeRequestResult))
+                    return imeRequestResult;
+                break;
+            }
+
             case Win32Native.WM_IME_STARTCOMPOSITION:
             {
                 _imeCompositionActive = true;
@@ -2767,6 +3295,14 @@ public sealed class Win32Window :
                     Invalidate();
                 }
 
+                if (spiAction == SpiSetWheelScrollLines ||
+                    spiAction == SpiSetWheelScrollChars ||
+                    spiAction == 0u)
+                {
+                    Volatile.Write(ref s_cachedWheelScrollLines, int.MinValue);
+                    Volatile.Write(ref s_cachedWheelScrollChars, int.MinValue);
+                }
+
                 if (lParam != IntPtr.Zero)
                 {
                     string? setting = Marshal.PtrToStringUni(lParam);
@@ -2793,7 +3329,7 @@ public sealed class Win32Window :
             }
 
             case Win32Native.WM_MACUI_WAKE:
-                ApplyPendingTaskbarProgressOnUiThread();
+                ApplyPendingTaskbarUpdatesOnUiThread();
                 return IntPtr.Zero;
 
             case Win32Native.WM_CLOSE:
@@ -2857,8 +3393,17 @@ public sealed class Win32Window :
         if (HitTestCallback != null)
         {
             MacHitTestResult result = HitTestCallback(dipPt);
-            if ((!_windowOptions.Resizable || _isFullscreen || Win32Native.IsZoomed(hWnd)) &&
-                result >= MacHitTestResult.ResizeLeft)
+            if (result == MacHitTestResult.MaximizeButton)
+            {
+                if (_canMaximize && _windowOptions.Resizable && !_isFullscreen)
+                    return new IntPtr(Win32Native.HTMAXBUTTON);
+
+                return new IntPtr(Win32Native.HTCLIENT);
+            }
+
+            bool isResizeEdge = result >= MacHitTestResult.ResizeLeft &&
+                                result <= MacHitTestResult.ResizeBottomRight;
+            if (isResizeEdge && (!_windowOptions.Resizable || _isFullscreen || Win32Native.IsZoomed(hWnd)))
             {
                 result = MacHitTestResult.Client;
             }
@@ -2929,6 +3474,27 @@ public sealed class Win32Window :
         // is never clamped to the primary monitor's default max tracking dimensions.
         mmi.ptMaxTrackSize.X = Math.Max(mmi.ptMaxTrackSize.X, mmi.ptMaxSize.X);
         mmi.ptMaxTrackSize.Y = Math.Max(mmi.ptMaxTrackSize.Y, mmi.ptMaxSize.Y);
+
+        // Enforce runtime MaxWidth / MaxHeight constraints only when explicitly positive (0 = unconstrained),
+        // preserving 4K multi-monitor non-clipped tracking when unconstrained and full-monitor span in fullscreen.
+        if (!_isFullscreen)
+        {
+            if (_maxWidth > 0)
+            {
+                int maxW = Math.Max(mmi.ptMinTrackSize.X, ScaleMinTrackDimension(_maxWidth, scale));
+                mmi.ptMaxTrackSize.X = maxW;
+                if (mmi.ptMaxSize.X > maxW)
+                    mmi.ptMaxSize.X = maxW;
+            }
+
+            if (_maxHeight > 0)
+            {
+                int maxH = Math.Max(mmi.ptMinTrackSize.Y, ScaleMinTrackDimension(_maxHeight, scale));
+                mmi.ptMaxTrackSize.Y = maxH;
+                if (mmi.ptMaxSize.Y > maxH)
+                    mmi.ptMaxSize.Y = maxH;
+            }
+        }
 
         Marshal.StructureToPtr<Win32Native.MINMAXINFO>(mmi, lParam, false);
     }
@@ -3208,16 +3774,34 @@ public sealed class Win32Window :
             _trackingMouse = true;
     }
 
+    private void EnsureNcMouseTracking(IntPtr hWnd)
+    {
+        if (_trackingNcMouse)
+            return;
+
+        var tme = new Win32Native.TRACKMOUSEEVENT
+        {
+            cbSize = (uint)Marshal.SizeOf<Win32Native.TRACKMOUSEEVENT>(),
+            dwFlags = Win32Native.TME_LEAVE | Win32Native.TME_NONCLIENT,
+            hwndTrack = hWnd,
+            dwHoverTime = 0
+        };
+        if (Win32Native.TrackMouseEvent(ref tme))
+            _trackingNcMouse = true;
+    }
+
     private void ApplyWin32ImePosition(bool force = false)
     {
         // Re-entrancy guard: imm32.dll synchronously dispatches WM_IME_NOTIFY during
-        // ImmSetCompositionWindow / ImmSetCandidateWindow; never re-enter on the same stack.
+        // ImmSetCompositionWindow / ImmSetCandidateWindow / ImmSetCompositionFontW; never re-enter on the same stack.
         if (_isApplyingImePosition || _disposed || _hwnd == IntPtr.Zero || !_hasImeCaretRect)
             return;
 
-        Win32Native.RECT phys = Win32ImeHelper.ComputePhysicalCaretRect(_imeCaretRectDip, _dpiScale);
+        float scale = NormalizeDpiScale(_dpiScale);
+        Win32Native.RECT phys = Win32ImeHelper.ComputePhysicalCaretRect(_imeCaretRectDip, scale);
         if (!force &&
             _hasLastAppliedImeRect &&
+            Math.Abs(_lastAppliedImeDpiScale - scale) < 0.001f &&
             _lastAppliedImeRect.Left == phys.Left &&
             _lastAppliedImeRect.Top == phys.Top &&
             _lastAppliedImeRect.Right == phys.Right &&
@@ -3256,7 +3840,22 @@ public sealed class Win32Window :
                     Win32Native.ImmSetCandidateWindow(hImc, ref candForm);
                 }
 
+                int fontHeightPx = MathHelper.Clamp(
+                    phys.Height > 4 ? phys.Height : (int)Math.Round(14f * scale),
+                    8,
+                    128);
+                var logFont = new Win32Native.LOGFONTW
+                {
+                    lfHeight = -fontHeightPx,
+                    lfWeight = LogFontWeightNormal,
+                    lfCharSet = LogFontDefaultCharSet,
+                    lfQuality = LogFontClearTypeQuality,
+                    lfFaceName = "Segoe UI"
+                };
+                Win32Native.ImmSetCompositionFontW(hImc, ref logFont);
+
                 _lastAppliedImeRect = phys;
+                _lastAppliedImeDpiScale = scale;
                 _hasLastAppliedImeRect = true;
             }
             finally
@@ -3271,6 +3870,72 @@ public sealed class Win32Window :
         finally
         {
             _isApplyingImePosition = false;
+        }
+    }
+
+    private bool HandleImeRequest(IntPtr hWnd, IntPtr wParam, IntPtr lParam, out IntPtr result)
+    {
+        result = IntPtr.Zero;
+        int requestCmd = unchecked((int)wParam.ToInt64());
+        if (requestCmd != Win32Native.IMR_QUERYCHARPOSITION || lParam == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            var charPos = Marshal.PtrToStructure<Win32Native.IMECHARPOSITION>(lParam);
+            if (charPos.dwSize == 0u)
+                charPos.dwSize = (uint)Marshal.SizeOf<Win32Native.IMECHARPOSITION>();
+
+            float scale = NormalizeDpiScale(_dpiScale);
+            Win32Native.RECT caretClient = Win32ImeHelper.ComputePhysicalCaretRect(_imeCaretRectDip, scale);
+
+            var screenPt = new Win32Native.POINT
+            {
+                X = caretClient.Left,
+                Y = caretClient.Top
+            };
+            Win32Native.ClientToScreen(hWnd, ref screenPt);
+
+            int lineHeightPx = Math.Max(
+                1,
+                caretClient.Height > 1 ? caretClient.Height : (int)Math.Round(18f * scale));
+
+            Win32Native.RECT docScreenRect;
+            if (Win32Native.GetClientRect(hWnd, out Win32Native.RECT clientRc))
+            {
+                var docTopLeft = new Win32Native.POINT { X = clientRc.Left, Y = clientRc.Top };
+                var docBottomRight = new Win32Native.POINT { X = clientRc.Right, Y = clientRc.Bottom };
+                Win32Native.ClientToScreen(hWnd, ref docTopLeft);
+                Win32Native.ClientToScreen(hWnd, ref docBottomRight);
+                docScreenRect = new Win32Native.RECT
+                {
+                    Left = docTopLeft.X,
+                    Top = docTopLeft.Y,
+                    Right = Math.Max(docTopLeft.X, docBottomRight.X),
+                    Bottom = Math.Max(docTopLeft.Y, docBottomRight.Y)
+                };
+            }
+            else
+            {
+                docScreenRect = new Win32Native.RECT
+                {
+                    Left = screenPt.X,
+                    Top = screenPt.Y,
+                    Right = screenPt.X + Math.Max(1, _pixelWidth),
+                    Bottom = screenPt.Y + Math.Max(lineHeightPx, _pixelHeight)
+                };
+            }
+
+            charPos.pt = screenPt;
+            charPos.cLineHeight = (uint)lineHeightPx;
+            charPos.rcDocument = docScreenRect;
+            Marshal.StructureToPtr<Win32Native.IMECHARPOSITION>(charPos, lParam, false);
+            result = new IntPtr(1);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -3350,7 +4015,9 @@ public sealed class Win32Window :
                     }
                 }
 
-                if ((flags & Win32Native.GCS_COMPSTR) != 0)
+                bool hasCompFlags = (flags & Win32Native.GCS_COMPSTR) != 0 ||
+                                    (!handledResult && (flags & (Win32Native.GCS_COMPATTR | Win32Native.GCS_COMPCLAUSE)) != 0);
+                if (hasCompFlags)
                 {
                     string compText = ReadImeCompositionString(hImc, Win32Native.GCS_COMPSTR);
                     int cursorPos = compText.Length;
@@ -3361,13 +4028,24 @@ public sealed class Win32Window :
                             cursorPos = Math.Min(rawCursor, compText.Length);
                     }
 
+                    byte[]? compAttr = compText.Length > 0
+                        ? ReadImeCompositionBytes(hImc, Win32Native.GCS_COMPATTR)
+                        : null;
+                    int[]? compClause = compText.Length > 0
+                        ? ReadImeCompositionClauses(hImc)
+                        : null;
+                    IReadOnlyList<MacImeClauseSpan> clauses = ParseImeCompositionClauses(compText, compAttr, compClause);
+
                     handledComp = true;
                     _imeCompositionActive = compText.Length > 0;
                     ImeComposition?.Invoke(new MacImeCompositionEventArgs(
                         compText,
                         cursorPos,
                         isActive: compText.Length > 0,
-                        isCommitted: false));
+                        isCommitted: false)
+                    {
+                        Clauses = clauses
+                    });
                 }
             }
             finally
@@ -3399,6 +4077,46 @@ public sealed class Win32Window :
 
         int validBytes = Math.Min(copied, buffer.Length) & ~1;
         return validBytes > 0 ? Encoding.Unicode.GetString(buffer, 0, validBytes) : string.Empty;
+    }
+
+    private static byte[]? ReadImeCompositionBytes(IntPtr hImc, uint index)
+    {
+        int byteCount = Win32Native.ImmGetCompositionStringW(hImc, index, null, 0);
+        if (byteCount <= 0)
+            return null;
+
+        byte[] buffer = new byte[byteCount];
+        int copied = Win32Native.ImmGetCompositionStringW(hImc, index, buffer, (uint)byteCount);
+        if (copied <= 0)
+            return null;
+
+        int validBytes = Math.Min(copied, buffer.Length);
+        if (validBytes == buffer.Length)
+            return buffer;
+
+        byte[] trimmed = new byte[validBytes];
+        Buffer.BlockCopy(buffer, 0, trimmed, 0, validBytes);
+        return trimmed;
+    }
+
+    private static int[]? ReadImeCompositionClauses(IntPtr hImc)
+    {
+        byte[]? raw = ReadImeCompositionBytes(hImc, Win32Native.GCS_COMPCLAUSE);
+        if (raw == null || raw.Length < sizeof(int) * 2)
+            return null;
+
+        int count = raw.Length / sizeof(int);
+        int[] clauses = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            int offset = i * sizeof(int);
+            clauses[i] = raw[offset] |
+                         (raw[offset + 1] << 8) |
+                         (raw[offset + 2] << 16) |
+                         (raw[offset + 3] << 24);
+        }
+
+        return clauses;
     }
 
     private bool TryPlayAnimatedMinimize()
@@ -3953,6 +4671,12 @@ public sealed class Win32Window :
 
     private void DestroyOwnedIcons()
     {
+        DestroyOwnedWindowIcons();
+        DestroyOwnedOverlayIcon();
+    }
+
+    private void DestroyOwnedWindowIcons()
+    {
         if (_bigIconHandle != IntPtr.Zero)
         {
             IntPtr hBig = _bigIconHandle;
@@ -3965,6 +4689,16 @@ public sealed class Win32Window :
             IntPtr hSmall = _smallIconHandle;
             _smallIconHandle = IntPtr.Zero;
             Win32Native.DestroyIcon(hSmall);
+        }
+    }
+
+    private void DestroyOwnedOverlayIcon()
+    {
+        if (_overlayIconHandle != IntPtr.Zero)
+        {
+            IntPtr hOverlay = _overlayIconHandle;
+            _overlayIconHandle = IntPtr.Zero;
+            Win32Native.DestroyIcon(hOverlay);
         }
     }
 
@@ -3994,12 +4728,10 @@ public sealed class Win32Window :
         if (hr < 0 || ppv == IntPtr.Zero)
             return IntPtr.Zero;
 
-        var hrInit = GetComVtableDelegate<TaskbarHrInitDelegate>(ppv, 3);
-        int initResult = hrInit(ppv);
+        int initResult = InvokeTaskbarHrInit(ppv);
         if (initResult < 0)
         {
-            var release = GetComVtableDelegate<ComReleaseDelegate>(ppv, 2);
-            release(ppv);
+            InvokeComRelease(ppv);
             return IntPtr.Zero;
         }
 
@@ -4007,7 +4739,7 @@ public sealed class Win32Window :
         return _taskbarList3Ptr;
     }
 
-    private void ReleaseTaskbarList3()
+    private void ReleaseTaskbarList3PointerOnly()
     {
         if (Environment.CurrentManagedThreadId != _uiThreadId)
             return;
@@ -4018,14 +4750,21 @@ public sealed class Win32Window :
             _taskbarList3Ptr = IntPtr.Zero;
             try
             {
-                var release = GetComVtableDelegate<ComReleaseDelegate>(ptr, 2);
-                release(ptr);
+                InvokeComRelease(ptr);
             }
             catch
             {
-                // Ignore COM release errors during shutdown.
+                // Ignore COM release errors during shutdown or Explorer restart.
             }
         }
+    }
+
+    private void ReleaseTaskbarList3()
+    {
+        if (Environment.CurrentManagedThreadId != _uiThreadId)
+            return;
+
+        ReleaseTaskbarList3PointerOnly();
 
         if (_comInitializedForTaskbar)
         {
@@ -4041,11 +4780,185 @@ public sealed class Win32Window :
         }
     }
 
+#if NET8_0_OR_GREATER
+    private static unsafe uint InvokeComRelease(IntPtr comPtr)
+    {
+        IntPtr* vtable = *(IntPtr**)comPtr;
+        if (vtable == null || vtable[2] == IntPtr.Zero)
+            return 0u;
+
+        return ((delegate* unmanaged[Stdcall]<IntPtr, uint>)vtable[2])(comPtr);
+    }
+
+    private static unsafe int InvokeTaskbarHrInit(IntPtr comPtr)
+    {
+        IntPtr* vtable = *(IntPtr**)comPtr;
+        if (vtable == null || vtable[3] == IntPtr.Zero)
+            return Win32Native.E_POINTER;
+
+        return ((delegate* unmanaged[Stdcall]<IntPtr, int>)vtable[3])(comPtr);
+    }
+
+    private static unsafe int InvokeTaskbarSetProgressValue(IntPtr comPtr, IntPtr hwnd, ulong completed, ulong total)
+    {
+        IntPtr* vtable = *(IntPtr**)comPtr;
+        if (vtable == null || vtable[9] == IntPtr.Zero)
+            return Win32Native.E_POINTER;
+
+        return ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, ulong, ulong, int>)vtable[9])(comPtr, hwnd, completed, total);
+    }
+
+    private static unsafe int InvokeTaskbarSetProgressState(IntPtr comPtr, IntPtr hwnd, uint tbpFlags)
+    {
+        IntPtr* vtable = *(IntPtr**)comPtr;
+        if (vtable == null || vtable[10] == IntPtr.Zero)
+            return Win32Native.E_POINTER;
+
+        return ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int>)vtable[10])(comPtr, hwnd, tbpFlags);
+    }
+
+    private static unsafe int InvokeTaskbarSetOverlayIcon(IntPtr comPtr, IntPtr hwnd, IntPtr hIcon, string? description)
+    {
+        IntPtr* vtable = *(IntPtr**)comPtr;
+        if (vtable == null || vtable[18] == IntPtr.Zero)
+            return Win32Native.E_POINTER;
+
+        fixed (char* descPtr = description)
+        {
+            return ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, char*, int>)vtable[18])(
+                comPtr,
+                hwnd,
+                hIcon,
+                descPtr);
+        }
+    }
+#else
+    private static uint InvokeComRelease(IntPtr comPtr) =>
+        GetComVtableDelegate<ComReleaseDelegate>(comPtr, 2)(comPtr);
+
+    private static int InvokeTaskbarHrInit(IntPtr comPtr) =>
+        GetComVtableDelegate<TaskbarHrInitDelegate>(comPtr, 3)(comPtr);
+
+    private static int InvokeTaskbarSetProgressValue(IntPtr comPtr, IntPtr hwnd, ulong completed, ulong total) =>
+        GetComVtableDelegate<TaskbarSetProgressValueDelegate>(comPtr, 9)(comPtr, hwnd, completed, total);
+
+    private static int InvokeTaskbarSetProgressState(IntPtr comPtr, IntPtr hwnd, uint tbpFlags) =>
+        GetComVtableDelegate<TaskbarSetProgressStateDelegate>(comPtr, 10)(comPtr, hwnd, tbpFlags);
+
+    private static int InvokeTaskbarSetOverlayIcon(IntPtr comPtr, IntPtr hwnd, IntPtr hIcon, string? description) =>
+        GetComVtableDelegate<TaskbarSetOverlayIconDelegate>(comPtr, 18)(comPtr, hwnd, hIcon, description);
+
     private static T GetComVtableDelegate<T>(IntPtr comPtr, int slotIndex) where T : Delegate
     {
         IntPtr vtable = Marshal.ReadIntPtr(comPtr);
         IntPtr fnPtr = Marshal.ReadIntPtr(vtable, slotIndex * IntPtr.Size);
         return Marshal.GetDelegateForFunctionPointer<T>(fnPtr);
+    }
+#endif
+
+    private static uint RegisterTaskbarButtonCreatedMessage()
+    {
+        if (!PlatformInfo.IsWindows)
+            return 0u;
+
+        try
+        {
+            return Win32Native.RegisterWindowMessageW("TaskbarButtonCreated");
+        }
+        catch
+        {
+            return 0u;
+        }
+    }
+
+    private static float QueryWindowDpiScale(IntPtr hwnd)
+    {
+        if (!PlatformInfo.IsWindows)
+            return 1f;
+
+        if (hwnd != IntPtr.Zero)
+        {
+            try
+            {
+                uint windowDpi = Win32Native.GetDpiForWindow(hwnd);
+                if (windowDpi >= 72u && windowDpi <= 960u)
+                    return windowDpi / 96f;
+            }
+            catch
+            {
+                // Fall back to Windows 8.1+ GetDpiForMonitor when GetDpiForWindow is unavailable.
+            }
+
+            try
+            {
+                IntPtr hMonitor = Win32Native.MonitorFromWindow(hwnd, Win32Native.MONITOR_DEFAULTTONEAREST);
+                uint monitorDpi = Win32Native.TryGetDpiForMonitor(hMonitor);
+                if (monitorDpi >= 72u && monitorDpi <= 960u)
+                    return monitorDpi / 96f;
+            }
+            catch
+            {
+                // Fall through to Win32Native.QueryDpiScaleForWindow (GDI LOGPIXELSX fallback).
+            }
+        }
+
+        return Win32Native.QueryDpiScaleForWindow(hwnd);
+    }
+
+    private static int GetSystemWheelScrollLines()
+    {
+        int cached = Volatile.Read(ref s_cachedWheelScrollLines);
+        if (cached != int.MinValue)
+            return cached;
+
+        int resolved = DefaultWheelScrollLines;
+        if (PlatformInfo.IsWindows)
+        {
+            try
+            {
+                if (Win32Native.SystemParametersInfoW(Win32Native.SPI_GETWHEELSCROLLLINES, 0u, out uint lines, 0u))
+                {
+                    resolved = lines == WheelPageScroll
+                        ? unchecked((int)WheelPageScroll)
+                        : (lines == 0u ? DefaultWheelScrollLines : (int)Math.Min(lines, 100u));
+                }
+            }
+            catch
+            {
+                resolved = DefaultWheelScrollLines;
+            }
+        }
+
+        Volatile.Write(ref s_cachedWheelScrollLines, resolved);
+        return resolved;
+    }
+
+    private static int GetSystemWheelScrollChars()
+    {
+        int cached = Volatile.Read(ref s_cachedWheelScrollChars);
+        if (cached != int.MinValue)
+            return cached;
+
+        int resolved = DefaultWheelScrollLines;
+        if (PlatformInfo.IsWindows)
+        {
+            try
+            {
+                if (Win32Native.SystemParametersInfoW(Win32Native.SPI_GETWHEELSCROLLCHARS, 0u, out uint chars, 0u))
+                {
+                    resolved = chars == WheelPageScroll
+                        ? unchecked((int)WheelPageScroll)
+                        : (chars == 0u ? DefaultWheelScrollLines : (int)Math.Min(chars, 100u));
+                }
+            }
+            catch
+            {
+                resolved = DefaultWheelScrollLines;
+            }
+        }
+
+        Volatile.Write(ref s_cachedWheelScrollChars, resolved);
+        return resolved;
     }
 
     private void ApplyLayeredAndClickThroughStyles()
@@ -4137,19 +5050,19 @@ public sealed class Win32Window :
 
         try
         {
-            if (!SystemParametersInfoW(SpiGetFontSmoothing, 0u, out uint fontSmoothing, 0u) ||
+            if (!Win32Native.SystemParametersInfoW(SpiGetFontSmoothing, 0u, out uint fontSmoothing, 0u) ||
                 fontSmoothing == 0u)
             {
                 return SKPixelGeometry.Unknown;
             }
 
-            if (!SystemParametersInfoW(SpiGetFontSmoothingType, 0u, out uint smoothingType, 0u) ||
+            if (!Win32Native.SystemParametersInfoW(SpiGetFontSmoothingType, 0u, out uint smoothingType, 0u) ||
                 smoothingType != FeFontSmoothingClearType)
             {
                 return SKPixelGeometry.Unknown;
             }
 
-            if (SystemParametersInfoW(SpiGetFontSmoothingOrientation, 0u, out uint orientation, 0u))
+            if (Win32Native.SystemParametersInfoW(SpiGetFontSmoothingOrientation, 0u, out uint orientation, 0u))
             {
                 if (orientation == FeFontSmoothingOrientationBgr)
                     return SKPixelGeometry.BgrHorizontal;

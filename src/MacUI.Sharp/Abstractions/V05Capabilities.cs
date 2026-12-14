@@ -296,6 +296,38 @@ public interface IAdvancedWindowCapability
 }
 
 /// <summary>
+/// Controls how a top-level desktop window flashes in the taskbar or title bar to request user attention.
+/// </summary>
+public enum MacWindowFlashMode
+{
+    Stop = 0,
+    Caption = 1,
+    Tray = 2,
+    All = 3,
+    UntilForeground = 4
+}
+
+/// <summary>
+/// Optional platform window capability exposing taskbar overlay badges and user-attention flashing
+/// (for example Windows <c>ITaskbarList3::SetOverlayIcon</c> and <c>FlashWindowEx</c>).
+/// </summary>
+public interface IWindowAttentionCapability
+{
+    void FlashWindow(MacWindowFlashMode mode = MacWindowFlashMode.UntilForeground, int count = 3);
+    void SetTaskbarOverlayIcon(MacImageSource? badgeIcon, string? description = null);
+}
+
+/// <summary>
+/// Optional platform window capability exposing dynamic runtime maximum window size constraints in logical DIPs.
+/// A value of <c>0</c> indicates no upper constraint along that axis.
+/// </summary>
+public interface IWindowSizeConstraintsCapability
+{
+    int MaxWidth { get; set; }
+    int MaxHeight { get; set; }
+}
+
+/// <summary>
 /// Immutable descriptor of a physical desktop display monitor.
 /// </summary>
 public sealed class MacScreenInfo

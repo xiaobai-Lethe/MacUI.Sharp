@@ -12,9 +12,11 @@ namespace MacUI.Sharp.Win32;
 
 /// <summary>
 /// Native Windows (Win32) file and folder picker dialog provider backed by
-/// <c>comdlg32.dll</c> (<c>GetOpenFileNameW</c>, <c>GetSaveFileNameW</c>),
-/// Vista+ COM <c>IFileOpenDialog</c> (<c>FOS_PICKFOLDERS</c>) with automatic STA apartment marshaling,
-/// and <c>shell32.dll</c> (<c>SHBrowseForFolderW</c>) as an emergency fallback.
+/// Vista+ COM <c>IFileOpenDialog</c> (open file &amp; <c>FOS_PICKFOLDERS</c> folder picker) and
+/// <c>IFileSaveDialog</c> (save file) with NativeAOT-safe manual COM vtable dispatch and automatic
+/// STA apartment marshaling, falling back cleanly to legacy <c>comdlg32.dll</c>
+/// (<c>GetOpenFileNameW</c>, <c>GetSaveFileNameW</c>) and <c>shell32.dll</c>
+/// (<c>SHBrowseForFolderW</c>) only if COM activation fails.
 /// </summary>
 public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
 {
@@ -24,10 +26,14 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
     private const int RpcEChangedMode = unchecked((int)0x80010106);
     private const int HresultErrorCancelled = unchecked((int)0x800704C7);
 
+    private const uint FosOverwritePrompt = 0x00000002;
     private const uint FosNoChangeDir = 0x00000008;
     private const uint FosPickFolders = 0x00000020;
     private const uint FosForceFileSystem = 0x00000040;
+    private const uint FosAllowMultiSelect = 0x00000200;
     private const uint FosPathMustExist = 0x00000800;
+    private const uint FosFileMustExist = 0x00001000;
+    private const uint FosNoReadOnlyReturn = 0x00008000;
     private const uint SigdnFileSysPath = 0x80058000;
     private const uint MwmoInputAvailable = 0x0004;
     private const uint WaitFailed = 0xFFFFFFFF;
@@ -35,7 +41,20 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
 
     private static readonly Guid ClsidFileOpenDialog = new("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7");
     private static readonly Guid IidFileOpenDialog = new("d57c7288-d4ad-4768-be02-9d969532d960");
+    private static readonly Guid ClsidFileSaveDialog = new("C0B4E2F3-BA21-4773-8DBA-335EC946EB8B");
+    private static readonly Guid IidFileSaveDialog = new("84bccd23-5fde-4cdb-aea4-af64b83d78ab");
     private static readonly Guid IidShellItem = new("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+    private static readonly (string DisplayName, string Spec)[] DefaultComFilterSpecs =
+    {
+        ("All Files (*.*)", "*.*")
+    };
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ComDlgFilterSpec
+    {
+        public IntPtr pszName;
+        public IntPtr pszSpec;
+    }
 
 #if !NET8_0_OR_GREATER
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -43,6 +62,12 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int ModalWindowShowDelegate(IntPtr self, IntPtr hwndOwner);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int FileDialogSetFileTypesDelegate(IntPtr self, uint cFileTypes, IntPtr rgFilterSpec);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int FileDialogSetFileTypeIndexDelegate(IntPtr self, uint iFileType);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int FileDialogSetOptionsDelegate(IntPtr self, uint fos);
@@ -54,13 +79,28 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
     private delegate int FileDialogSetFolderDelegate(IntPtr self, IntPtr psi);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+    private delegate int FileDialogSetFileNameDelegate(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string pszName);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
     private delegate int FileDialogSetTitleDelegate(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int FileDialogGetResultDelegate(IntPtr self, out IntPtr ppsi);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+    private delegate int FileDialogSetDefaultExtensionDelegate(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int FileOpenDialogGetResultsDelegate(IntPtr self, out IntPtr ppenum);
+
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int ShellItemGetDisplayNameDelegate(IntPtr self, uint sigdnName, out IntPtr ppszName);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ShellItemArrayGetCountDelegate(IntPtr self, out uint pdwNumItems);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ShellItemArrayGetItemAtDelegate(IntPtr self, uint dwIndex, out IntPtr ppsi);
 #endif
 
 #if NET8_0_OR_GREATER
@@ -132,16 +172,18 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
 #endif
 
     /// <summary>
-    /// Converts a sequence of <see cref="MacFileDialogFilter"/> entries into a Win32 double-null-terminated
-    /// <c>OPENFILENAMEW.lpstrFilter</c> string (e.g. <c>"Images (*.png;*.jpg)\0*.png;*.jpg\0\0"</c>).
-    /// Falls back to <c>"All Files (*.*)\0*.*\0\0"</c> when no filters are supplied.
+    /// Converts a sequence of <see cref="MacFileDialogFilter"/> entries into Vista+ COM
+    /// <c>COMDLG_FILTERSPEC</c> display-name and semicolon-delimited pattern pairs
+    /// (e.g. <c>("Images (*.png;*.jpg)", "*.png;*.jpg")</c>).
+    /// Falls back to <c>[("All Files (*.*)", "*.*")]</c> when no filters are supplied.
     /// </summary>
-    public static string BuildFilterString(IReadOnlyList<MacFileDialogFilter>? filters)
+    public static IReadOnlyList<(string DisplayName, string Spec)> BuildComFilterSpecs(
+        IReadOnlyList<MacFileDialogFilter>? filters)
     {
         if (filters == null || filters.Count == 0)
-            return "All Files (*.*)\0*.*\0\0";
+            return DefaultComFilterSpecs;
 
-        var builder = new StringBuilder();
+        var specs = new List<(string DisplayName, string Spec)>(filters.Count);
         var seenPatterns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < filters.Count; i++)
@@ -172,14 +214,31 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
                 ? baseName
                 : $"{baseName} ({patternSpec})";
 
-            builder.Append(displayLabel);
-            builder.Append('\0');
-            builder.Append(patternSpec);
-            builder.Append('\0');
+            specs.Add((displayLabel, patternSpec));
         }
 
-        if (builder.Length == 0)
-            return "All Files (*.*)\0*.*\0\0";
+        if (specs.Count == 0)
+            return DefaultComFilterSpecs;
+
+        return specs;
+    }
+
+    /// <summary>
+    /// Converts a sequence of <see cref="MacFileDialogFilter"/> entries into a Win32 double-null-terminated
+    /// <c>OPENFILENAMEW.lpstrFilter</c> string (e.g. <c>"Images (*.png;*.jpg)\0*.png;*.jpg\0\0"</c>).
+    /// Falls back to <c>"All Files (*.*)\0*.*\0\0"</c> when no filters are supplied.
+    /// </summary>
+    public static string BuildFilterString(IReadOnlyList<MacFileDialogFilter>? filters)
+    {
+        IReadOnlyList<(string DisplayName, string Spec)> specs = BuildComFilterSpecs(filters);
+        var builder = new StringBuilder();
+        for (int i = 0; i < specs.Count; i++)
+        {
+            builder.Append(specs[i].DisplayName);
+            builder.Append('\0');
+            builder.Append(specs[i].Spec);
+            builder.Append('\0');
+        }
 
         builder.Append('\0');
         return builder.ToString();
@@ -243,63 +302,13 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
         if (!PlatformInfo.IsWindows)
             return MacFileDialogResult.Cancelled;
 
-        string filterString = BuildFilterString(options.Filters);
-        IntPtr fileBufferPtr = IntPtr.Zero;
-        IntPtr filterPtr = IntPtr.Zero;
-        IntPtr initialDirPtr = IntPtr.Zero;
-        IntPtr titlePtr = IntPtr.Zero;
-
-        try
-        {
-            fileBufferPtr = AllocateZeroedUnicodeBuffer(OpenFileBufferChars);
-            filterPtr = AllocateRawUnicodeString(filterString);
-            if (!string.IsNullOrWhiteSpace(options.InitialDirectory))
-                initialDirPtr = Marshal.StringToHGlobalUni(options.InitialDirectory);
-            if (!string.IsNullOrWhiteSpace(options.Title))
-                titlePtr = Marshal.StringToHGlobalUni(options.Title);
-
-            uint flags = Win32Native.OFN_EXPLORER |
-                         Win32Native.OFN_FILEMUSTEXIST |
-                         Win32Native.OFN_PATHMUSTEXIST |
-                         Win32Native.OFN_NOCHANGEDIR |
-                         Win32Native.OFN_HIDEREADONLY;
-
-            if (options.AllowMultiple)
-                flags |= Win32Native.OFN_ALLOWMULTISELECT;
-
-            var ofn = new Win32Native.OPENFILENAMEW
-            {
-                lStructSize = GetOpenFileNameStructSize(),
-                hwndOwner = ResolveValidOwner(options.OwnerHandle),
-                lpstrFilter = filterPtr,
-                nFilterIndex = 1,
-                lpstrFile = fileBufferPtr,
-                nMaxFile = OpenFileBufferChars,
-                lpstrInitialDir = initialDirPtr,
-                lpstrTitle = titlePtr,
-                Flags = flags
-            };
-
-            if (!Win32Native.GetOpenFileNameW(ref ofn))
-                return MacFileDialogResult.Cancelled;
-
-            string rawBuffer = ReadDoubleNullTerminatedBuffer(fileBufferPtr, OpenFileBufferChars);
-            IReadOnlyList<string> paths = ParseOpenFileBuffer(rawBuffer);
-            return paths.Count > 0
-                ? new MacFileDialogResult(true, paths)
-                : MacFileDialogResult.Cancelled;
-        }
-        catch
-        {
-            return MacFileDialogResult.Cancelled;
-        }
-        finally
-        {
-            FreeHGlobalIfSet(fileBufferPtr);
-            FreeHGlobalIfSet(filterPtr);
-            FreeHGlobalIfSet(initialDirPtr);
-            FreeHGlobalIfSet(titlePtr);
-        }
+        return ExecuteOnStaThread(
+            options.OwnerHandle,
+            "MacUI.Sharp.Win32.OpenFileDialogSTA",
+            isStaCompatible => isStaCompatible && TryShowVistaOpenFileDialog(options, out MacFileDialogResult vistaResult)
+                ? vistaResult
+                : ShowLegacyOpenFileDialog(options),
+            () => ShowLegacyOpenFileDialog(options));
     }
 
     /// <inheritdoc />
@@ -311,80 +320,13 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
         if (!PlatformInfo.IsWindows)
             return MacFileDialogResult.Cancelled;
 
-        string filterString = BuildFilterString(options.Filters);
-        IntPtr fileBufferPtr = IntPtr.Zero;
-        IntPtr filterPtr = IntPtr.Zero;
-        IntPtr initialDirPtr = IntPtr.Zero;
-        IntPtr titlePtr = IntPtr.Zero;
-        IntPtr defExtPtr = IntPtr.Zero;
-
-        try
-        {
-            fileBufferPtr = AllocateZeroedUnicodeBuffer(SaveFileBufferChars);
-
-            if (!string.IsNullOrWhiteSpace(options.SuggestedFileName))
-            {
-                string suggested = options.SuggestedFileName!.Trim();
-                int copyLen = Math.Min(suggested.Length, SaveFileBufferChars - 1);
-                if (copyLen > 0)
-                {
-                    char[] initialChars = new char[copyLen + 1];
-                    suggested.CopyTo(0, initialChars, 0, copyLen);
-                    initialChars[copyLen] = '\0';
-                    Marshal.Copy(initialChars, 0, fileBufferPtr, initialChars.Length);
-                }
-            }
-
-            filterPtr = AllocateRawUnicodeString(filterString);
-            if (!string.IsNullOrWhiteSpace(options.InitialDirectory))
-                initialDirPtr = Marshal.StringToHGlobalUni(options.InitialDirectory);
-            if (!string.IsNullOrWhiteSpace(options.Title))
-                titlePtr = Marshal.StringToHGlobalUni(options.Title);
-
-            string? defaultExt = NormalizeDefaultExtension(options.DefaultExtension);
-            if (!string.IsNullOrEmpty(defaultExt))
-                defExtPtr = Marshal.StringToHGlobalUni(defaultExt);
-
-            uint flags = Win32Native.OFN_EXPLORER |
-                         Win32Native.OFN_OVERWRITEPROMPT |
-                         Win32Native.OFN_PATHMUSTEXIST |
-                         Win32Native.OFN_NOCHANGEDIR |
-                         Win32Native.OFN_HIDEREADONLY;
-
-            var ofn = new Win32Native.OPENFILENAMEW
-            {
-                lStructSize = GetOpenFileNameStructSize(),
-                hwndOwner = ResolveValidOwner(options.OwnerHandle),
-                lpstrFilter = filterPtr,
-                nFilterIndex = 1,
-                lpstrFile = fileBufferPtr,
-                nMaxFile = SaveFileBufferChars,
-                lpstrInitialDir = initialDirPtr,
-                lpstrTitle = titlePtr,
-                lpstrDefExt = defExtPtr,
-                Flags = flags
-            };
-
-            if (!Win32Native.GetSaveFileNameW(ref ofn))
-                return MacFileDialogResult.Cancelled;
-
-            string? selectedPath = Marshal.PtrToStringUni(fileBufferPtr);
-            return !string.IsNullOrWhiteSpace(selectedPath)
-                ? new MacFileDialogResult(true, new[] { selectedPath! })
-                : MacFileDialogResult.Cancelled;
-        }
-        catch
-        {
-            return MacFileDialogResult.Cancelled;
-        }
-        finally
-        {
-            FreeHGlobalIfSet(fileBufferPtr);
-            FreeHGlobalIfSet(filterPtr);
-            FreeHGlobalIfSet(initialDirPtr);
-            FreeHGlobalIfSet(titlePtr);
-            FreeHGlobalIfSet(defExtPtr);
-        }
+        return ExecuteOnStaThread(
+            options.OwnerHandle,
+            "MacUI.Sharp.Win32.SaveFileDialogSTA",
+            isStaCompatible => isStaCompatible && TryShowVistaSaveFileDialog(options, out MacFileDialogResult vistaResult)
+                ? vistaResult
+                : ShowLegacySaveFileDialog(options),
+            () => ShowLegacySaveFileDialog(options));
     }
 
     /// <inheritdoc />
@@ -396,13 +338,30 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
         if (!PlatformInfo.IsWindows)
             return MacFileDialogResult.Cancelled;
 
-        // Modern Vista+ IFileOpenDialog requires an STA thread. On .NET 8+ apps without [STAThread]
-        // (or calls from background/ThreadPool MTA threads), run on a dedicated STA thread while
-        // pumping Win32 messages on the caller thread so cross-thread owner HWND messages never deadlock.
+        return ExecuteOnStaThread(
+            options.OwnerHandle,
+            "MacUI.Sharp.Win32.FolderDialogSTA",
+            isStaCompatible => ShowFolderPickerOnInitializedStaThread(options, isStaCompatible),
+            () => ShowLegacyBrowseFolderDialog(options, isStaCompatible: false));
+    }
+
+    private static MacFileDialogResult ExecuteOnStaThread(
+        IntPtr ownerHandle,
+        string staThreadName,
+        Func<bool, MacFileDialogResult> onInitializedStaThread,
+        Func<MacFileDialogResult> onCoInitializeFailure)
+    {
+        // Modern Vista+ IFileOpenDialog / IFileSaveDialog require an STA thread. On .NET 8+ apps
+        // without [STAThread] (or calls from background/ThreadPool MTA threads), run on a dedicated
+        // STA thread while pumping Win32 messages on the caller thread so cross-thread owner HWND
+        // messages never deadlock.
         if (Thread.CurrentThread.IsThreadPoolThread ||
             Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
         {
-            return RunOnDedicatedStaThread(options.OwnerHandle, () => ShowFolderPickerOnStaThread(options));
+            return RunOnDedicatedStaThread(
+                ownerHandle,
+                staThreadName,
+                () => RunWithComStaInit(onInitializedStaThread, onCoInitializeFailure));
         }
 
         int comHr;
@@ -412,19 +371,53 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
         }
         catch
         {
-            return ShowLegacyBrowseFolderDialog(options, isStaCompatible: false);
+            return onCoInitializeFailure();
         }
 
         if (comHr == RpcEChangedMode)
         {
             // Current thread is already initialized as COM MTA at the OS level; marshal to dedicated STA.
-            return RunOnDedicatedStaThread(options.OwnerHandle, () => ShowFolderPickerOnStaThread(options));
+            return RunOnDedicatedStaThread(
+                ownerHandle,
+                staThreadName,
+                () => RunWithComStaInit(onInitializedStaThread, onCoInitializeFailure));
         }
 
         bool shouldUninitializeCom = comHr == 0 || comHr == 1;
         try
         {
-            return ShowFolderPickerOnInitializedStaThread(options, isStaCompatible: shouldUninitializeCom);
+            return onInitializedStaThread(shouldUninitializeCom);
+        }
+        finally
+        {
+            if (shouldUninitializeCom)
+            {
+                try
+                {
+                    Win32Native.CoUninitialize();
+                }
+                catch
+                {
+                    // Ignore COM teardown errors.
+                }
+            }
+        }
+    }
+
+    private static MacFileDialogResult RunWithComStaInit(
+        Func<bool, MacFileDialogResult> onInitializedStaThread,
+        Func<MacFileDialogResult> onCoInitializeFailure)
+    {
+        bool shouldUninitializeCom = false;
+        try
+        {
+            int comHr = Win32Native.CoInitializeEx(IntPtr.Zero, Win32Native.COINIT_APARTMENTTHREADED);
+            shouldUninitializeCom = comHr == 0 || comHr == 1;
+            return onInitializedStaThread(shouldUninitializeCom);
+        }
+        catch
+        {
+            return onCoInitializeFailure();
         }
         finally
         {
@@ -444,6 +437,7 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
 
     private static MacFileDialogResult RunOnDedicatedStaThread(
         IntPtr ownerHandle,
+        string staThreadName,
         Func<MacFileDialogResult> dialogFunc)
     {
         IntPtr validOwner = ResolveValidOwner(ownerHandle);
@@ -523,7 +517,7 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
             })
             {
                 IsBackground = true,
-                Name = "MacUI.Sharp.Win32.FolderDialogSTA"
+                Name = staThreadName
             };
 
 #if NET8_0_OR_GREATER
@@ -572,7 +566,7 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
             {
                 // Fallback when CreateEventW returned IntPtr.Zero (or kernel-handle wait failed):
                 // keep pumping Win32 messages with a short timeout until ManualResetEventSlim signals
-                // completion so IFileOpenDialog::Show(validOwner) can never deadlock against staThread.Join().
+                // completion so IModalWindow::Show(validOwner) can never deadlock against staThread.Join().
                 while (!doneSignal.IsSet)
                 {
                     PumpPendingMessages(ref sawQuitMessage, ref quitExitCode);
@@ -657,35 +651,6 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
         }
     }
 
-    private static MacFileDialogResult ShowFolderPickerOnStaThread(MacFolderPickerOptions options)
-    {
-        bool shouldUninitializeCom = false;
-        try
-        {
-            int comHr = Win32Native.CoInitializeEx(IntPtr.Zero, Win32Native.COINIT_APARTMENTTHREADED);
-            shouldUninitializeCom = comHr == 0 || comHr == 1;
-            return ShowFolderPickerOnInitializedStaThread(options, isStaCompatible: comHr != RpcEChangedMode);
-        }
-        catch
-        {
-            return MacFileDialogResult.Cancelled;
-        }
-        finally
-        {
-            if (shouldUninitializeCom)
-            {
-                try
-                {
-                    Win32Native.CoUninitialize();
-                }
-                catch
-                {
-                    // Ignore COM teardown errors.
-                }
-            }
-        }
-    }
-
     private static MacFileDialogResult ShowFolderPickerOnInitializedStaThread(
         MacFolderPickerOptions options,
         bool isStaCompatible)
@@ -696,13 +661,228 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
         return ShowLegacyBrowseFolderDialog(options, isStaCompatible);
     }
 
+    private static bool TryShowVistaOpenFileDialog(MacOpenFileOptions options, out MacFileDialogResult result)
+    {
+        result = MacFileDialogResult.Cancelled;
+        IntPtr dialogPtr = IntPtr.Zero;
+        IntPtr initialFolderItem = IntPtr.Zero;
+        IntPtr resultItem = IntPtr.Zero;
+        IntPtr resultsArray = IntPtr.Zero;
+        bool showAttempted = false;
+
+        try
+        {
+            Guid clsid = ClsidFileOpenDialog;
+            Guid iid = IidFileOpenDialog;
+            int hr = Win32Native.CoCreateInstance(
+                ref clsid,
+                IntPtr.Zero,
+                Win32Native.CLSCTX_INPROC_SERVER,
+                ref iid,
+                out dialogPtr);
+
+            if (hr < 0 || dialogPtr == IntPtr.Zero)
+                return false;
+
+            hr = FileDialogGetOptions(dialogPtr, out uint currentOptions);
+            if (hr < 0)
+                return false;
+
+            uint desiredOptions = (currentOptions & ~FosPickFolders) |
+                                  FosForceFileSystem |
+                                  FosFileMustExist |
+                                  FosPathMustExist |
+                                  FosNoChangeDir;
+            if (options.AllowMultiple)
+                desiredOptions |= FosAllowMultiSelect;
+            else
+                desiredOptions &= ~FosAllowMultiSelect;
+
+            hr = FileDialogSetOptions(dialogPtr, desiredOptions);
+            if (hr < 0)
+                return false;
+
+            if (!string.IsNullOrWhiteSpace(options.Title))
+            {
+                FileDialogSetTitle(dialogPtr, options.Title!);
+            }
+
+            ApplyFileTypes(dialogPtr, options.Filters);
+            TrySetInitialFolder(dialogPtr, options.InitialDirectory, out initialFolderItem);
+
+            showAttempted = true;
+            int showHr = ModalWindowShow(dialogPtr, ResolveValidOwner(options.OwnerHandle));
+            if (showHr == HresultErrorCancelled || showHr != 0)
+            {
+                result = MacFileDialogResult.Cancelled;
+                return true;
+            }
+
+            if (options.AllowMultiple)
+            {
+                hr = FileOpenDialogGetResults(dialogPtr, out resultsArray);
+                if (hr < 0 || resultsArray == IntPtr.Zero)
+                {
+                    result = MacFileDialogResult.Cancelled;
+                    return true;
+                }
+
+                hr = ShellItemArrayGetCount(resultsArray, out uint itemCount);
+                if (hr < 0 || itemCount == 0)
+                {
+                    result = MacFileDialogResult.Cancelled;
+                    return true;
+                }
+
+                var paths = new List<string>(itemCount <= 4096u ? (int)itemCount : 4096);
+                for (uint i = 0; i < itemCount; i++)
+                {
+                    IntPtr itemPtr = IntPtr.Zero;
+                    try
+                    {
+                        if (ShellItemArrayGetItemAt(resultsArray, i, out itemPtr) == 0 &&
+                            itemPtr != IntPtr.Zero &&
+                            TryGetShellItemFileSystemPath(itemPtr, out string? itemPath) &&
+                            !string.IsNullOrWhiteSpace(itemPath))
+                        {
+                            paths.Add(itemPath!);
+                        }
+                    }
+                    finally
+                    {
+                        ReleaseComObject(itemPtr);
+                    }
+                }
+
+                result = paths.Count > 0
+                    ? new MacFileDialogResult(true, paths)
+                    : MacFileDialogResult.Cancelled;
+                return true;
+            }
+
+            hr = FileDialogGetResult(dialogPtr, out resultItem);
+            if (hr < 0 || resultItem == IntPtr.Zero)
+            {
+                result = MacFileDialogResult.Cancelled;
+                return true;
+            }
+
+            result = TryGetShellItemFileSystemPath(resultItem, out string? selectedPath) &&
+                     !string.IsNullOrWhiteSpace(selectedPath)
+                ? new MacFileDialogResult(true, new[] { selectedPath! })
+                : MacFileDialogResult.Cancelled;
+            return true;
+        }
+        catch
+        {
+            result = MacFileDialogResult.Cancelled;
+            return showAttempted;
+        }
+        finally
+        {
+            ReleaseComObject(resultsArray);
+            ReleaseComObject(resultItem);
+            ReleaseComObject(initialFolderItem);
+            ReleaseComObject(dialogPtr);
+        }
+    }
+
+    private static bool TryShowVistaSaveFileDialog(MacSaveFileOptions options, out MacFileDialogResult result)
+    {
+        result = MacFileDialogResult.Cancelled;
+        IntPtr dialogPtr = IntPtr.Zero;
+        IntPtr initialFolderItem = IntPtr.Zero;
+        IntPtr resultItem = IntPtr.Zero;
+        bool showAttempted = false;
+
+        try
+        {
+            Guid clsid = ClsidFileSaveDialog;
+            Guid iid = IidFileSaveDialog;
+            int hr = Win32Native.CoCreateInstance(
+                ref clsid,
+                IntPtr.Zero,
+                Win32Native.CLSCTX_INPROC_SERVER,
+                ref iid,
+                out dialogPtr);
+
+            if (hr < 0 || dialogPtr == IntPtr.Zero)
+                return false;
+
+            hr = FileDialogGetOptions(dialogPtr, out uint currentOptions);
+            if (hr < 0)
+                return false;
+
+            uint desiredOptions = (currentOptions & ~(FosPickFolders | FosAllowMultiSelect)) |
+                                  FosForceFileSystem |
+                                  FosOverwritePrompt |
+                                  FosPathMustExist |
+                                  FosNoReadOnlyReturn |
+                                  FosNoChangeDir;
+            hr = FileDialogSetOptions(dialogPtr, desiredOptions);
+            if (hr < 0)
+                return false;
+
+            if (!string.IsNullOrWhiteSpace(options.Title))
+            {
+                FileDialogSetTitle(dialogPtr, options.Title!);
+            }
+
+            ApplyFileTypes(dialogPtr, options.Filters);
+
+            string? defaultExt = NormalizeDefaultExtension(options.DefaultExtension);
+            if (!string.IsNullOrEmpty(defaultExt))
+            {
+                FileDialogSetDefaultExtension(dialogPtr, defaultExt!);
+            }
+
+            if (!string.IsNullOrWhiteSpace(options.SuggestedFileName))
+            {
+                FileDialogSetFileName(dialogPtr, options.SuggestedFileName!.Trim());
+            }
+
+            TrySetInitialFolder(dialogPtr, options.InitialDirectory, out initialFolderItem);
+
+            showAttempted = true;
+            int showHr = ModalWindowShow(dialogPtr, ResolveValidOwner(options.OwnerHandle));
+            if (showHr == HresultErrorCancelled || showHr != 0)
+            {
+                result = MacFileDialogResult.Cancelled;
+                return true;
+            }
+
+            hr = FileDialogGetResult(dialogPtr, out resultItem);
+            if (hr < 0 || resultItem == IntPtr.Zero)
+            {
+                result = MacFileDialogResult.Cancelled;
+                return true;
+            }
+
+            result = TryGetShellItemFileSystemPath(resultItem, out string? selectedPath) &&
+                     !string.IsNullOrWhiteSpace(selectedPath)
+                ? new MacFileDialogResult(true, new[] { selectedPath! })
+                : MacFileDialogResult.Cancelled;
+            return true;
+        }
+        catch
+        {
+            result = MacFileDialogResult.Cancelled;
+            return showAttempted;
+        }
+        finally
+        {
+            ReleaseComObject(resultItem);
+            ReleaseComObject(initialFolderItem);
+            ReleaseComObject(dialogPtr);
+        }
+    }
+
     private static bool TryShowVistaFolderDialog(MacFolderPickerOptions options, out MacFileDialogResult result)
     {
         result = MacFileDialogResult.Cancelled;
         IntPtr dialogPtr = IntPtr.Zero;
         IntPtr initialFolderItem = IntPtr.Zero;
         IntPtr resultItem = IntPtr.Zero;
-        IntPtr displayNamePtr = IntPtr.Zero;
 
         try
         {
@@ -736,16 +916,7 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
                 FileDialogSetTitle(dialogPtr, options.Title!);
             }
 
-            if (!string.IsNullOrWhiteSpace(options.InitialDirectory))
-            {
-                string trimmedDir = options.InitialDirectory!.Trim();
-                Guid shellItemIid = IidShellItem;
-                if (SHCreateItemFromParsingName(trimmedDir, IntPtr.Zero, ref shellItemIid, out initialFolderItem) == 0 &&
-                    initialFolderItem != IntPtr.Zero)
-                {
-                    FileDialogSetFolder(dialogPtr, initialFolderItem);
-                }
-            }
+            TrySetInitialFolder(dialogPtr, options.InitialDirectory, out initialFolderItem);
 
             int showHr = ModalWindowShow(dialogPtr, ResolveValidOwner(options.OwnerHandle));
             if (showHr == HresultErrorCancelled)
@@ -764,15 +935,8 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
                 return true;
             }
 
-            hr = ShellItemGetDisplayName(resultItem, SigdnFileSysPath, out displayNamePtr);
-            if (hr < 0 || displayNamePtr == IntPtr.Zero)
-            {
-                result = MacFileDialogResult.Cancelled;
-                return true;
-            }
-
-            string? selectedPath = Marshal.PtrToStringUni(displayNamePtr);
-            result = !string.IsNullOrWhiteSpace(selectedPath)
+            result = TryGetShellItemFileSystemPath(resultItem, out string? selectedPath) &&
+                     !string.IsNullOrWhiteSpace(selectedPath)
                 ? new MacFileDialogResult(true, new[] { selectedPath! })
                 : MacFileDialogResult.Cancelled;
             return true;
@@ -783,12 +947,259 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
         }
         finally
         {
-            if (displayNamePtr != IntPtr.Zero)
-                Win32Native.CoTaskMemFree(displayNamePtr);
-
             ReleaseComObject(resultItem);
             ReleaseComObject(initialFolderItem);
             ReleaseComObject(dialogPtr);
+        }
+    }
+
+    private static void ApplyFileTypes(
+        IntPtr dialogPtr,
+        IReadOnlyList<MacFileDialogFilter>? filters)
+    {
+        IReadOnlyList<(string DisplayName, string Spec)> specs = BuildComFilterSpecs(filters);
+        int hr = SetComFilterSpecs(dialogPtr, specs);
+        if (hr < 0 && !ReferenceEquals(specs, DefaultComFilterSpecs))
+        {
+            hr = SetComFilterSpecs(dialogPtr, DefaultComFilterSpecs);
+        }
+
+        if (hr >= 0)
+        {
+            FileDialogSetFileTypeIndex(dialogPtr, 1);
+        }
+    }
+
+    private static unsafe int SetComFilterSpecs(
+        IntPtr dialogPtr,
+        IReadOnlyList<(string DisplayName, string Spec)> specs)
+    {
+        if (specs.Count == 0)
+            return 0;
+
+        int count = specs.Count;
+        var nativeSpecs = new ComDlgFilterSpec[count];
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                nativeSpecs[i].pszName = Marshal.StringToCoTaskMemUni(specs[i].DisplayName);
+                nativeSpecs[i].pszSpec = Marshal.StringToCoTaskMemUni(specs[i].Spec);
+            }
+
+            fixed (ComDlgFilterSpec* specsPtr = nativeSpecs)
+            {
+                return FileDialogSetFileTypes(dialogPtr, (uint)count, (IntPtr)specsPtr);
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (nativeSpecs[i].pszName != IntPtr.Zero)
+                    Marshal.FreeCoTaskMem(nativeSpecs[i].pszName);
+                if (nativeSpecs[i].pszSpec != IntPtr.Zero)
+                    Marshal.FreeCoTaskMem(nativeSpecs[i].pszSpec);
+            }
+        }
+    }
+
+    private static void TrySetInitialFolder(IntPtr dialogPtr, string? initialDirectory, out IntPtr initialFolderItem)
+    {
+        initialFolderItem = IntPtr.Zero;
+        if (string.IsNullOrWhiteSpace(initialDirectory))
+            return;
+
+        string trimmedDir = initialDirectory!.Trim();
+        string candidatePath = trimmedDir;
+        if (!candidatePath.StartsWith("::", StringComparison.Ordinal))
+        {
+            try
+            {
+                candidatePath = Path.GetFullPath(candidatePath);
+            }
+            catch
+            {
+                candidatePath = trimmedDir.Replace('/', '\\');
+            }
+        }
+
+        Guid shellItemIid = IidShellItem;
+        int hr = SHCreateItemFromParsingName(candidatePath, IntPtr.Zero, ref shellItemIid, out IntPtr folderItem);
+        if (hr == 0 && folderItem != IntPtr.Zero)
+        {
+            initialFolderItem = folderItem;
+            FileDialogSetFolder(dialogPtr, initialFolderItem);
+        }
+        else if (folderItem != IntPtr.Zero)
+        {
+            ReleaseComObject(folderItem);
+        }
+    }
+
+    private static bool TryGetShellItemFileSystemPath(IntPtr shellItem, out string? path)
+    {
+        path = null;
+        if (shellItem == IntPtr.Zero)
+            return false;
+
+        IntPtr displayNamePtr = IntPtr.Zero;
+        try
+        {
+            int hr = ShellItemGetDisplayName(shellItem, SigdnFileSysPath, out displayNamePtr);
+            if (hr < 0 || displayNamePtr == IntPtr.Zero)
+                return false;
+
+            string? resolved = Marshal.PtrToStringUni(displayNamePtr);
+            if (string.IsNullOrWhiteSpace(resolved))
+                return false;
+
+            path = resolved;
+            return true;
+        }
+        finally
+        {
+            if (displayNamePtr != IntPtr.Zero)
+                Win32Native.CoTaskMemFree(displayNamePtr);
+        }
+    }
+
+    private static MacFileDialogResult ShowLegacyOpenFileDialog(MacOpenFileOptions options)
+    {
+        string filterString = BuildFilterString(options.Filters);
+        IntPtr fileBufferPtr = IntPtr.Zero;
+        IntPtr filterPtr = IntPtr.Zero;
+        IntPtr initialDirPtr = IntPtr.Zero;
+        IntPtr titlePtr = IntPtr.Zero;
+
+        try
+        {
+            fileBufferPtr = AllocateZeroedUnicodeBuffer(OpenFileBufferChars);
+            filterPtr = AllocateRawUnicodeString(filterString);
+            if (!string.IsNullOrWhiteSpace(options.InitialDirectory))
+                initialDirPtr = Marshal.StringToHGlobalUni(options.InitialDirectory);
+            if (!string.IsNullOrWhiteSpace(options.Title))
+                titlePtr = Marshal.StringToHGlobalUni(options.Title);
+
+            uint flags = Win32Native.OFN_EXPLORER |
+                         Win32Native.OFN_FILEMUSTEXIST |
+                         Win32Native.OFN_PATHMUSTEXIST |
+                         Win32Native.OFN_NOCHANGEDIR |
+                         Win32Native.OFN_HIDEREADONLY;
+
+            if (options.AllowMultiple)
+                flags |= Win32Native.OFN_ALLOWMULTISELECT;
+
+            var ofn = new Win32Native.OPENFILENAMEW
+            {
+                lStructSize = GetOpenFileNameStructSize(),
+                hwndOwner = ResolveValidOwner(options.OwnerHandle),
+                lpstrFilter = filterPtr,
+                nFilterIndex = 1,
+                lpstrFile = fileBufferPtr,
+                nMaxFile = OpenFileBufferChars,
+                lpstrInitialDir = initialDirPtr,
+                lpstrTitle = titlePtr,
+                Flags = flags
+            };
+
+            if (!Win32Native.GetOpenFileNameW(ref ofn))
+                return MacFileDialogResult.Cancelled;
+
+            string rawBuffer = ReadDoubleNullTerminatedBuffer(fileBufferPtr, OpenFileBufferChars);
+            IReadOnlyList<string> paths = ParseOpenFileBuffer(rawBuffer);
+            return paths.Count > 0
+                ? new MacFileDialogResult(true, paths)
+                : MacFileDialogResult.Cancelled;
+        }
+        catch
+        {
+            return MacFileDialogResult.Cancelled;
+        }
+        finally
+        {
+            FreeHGlobalIfSet(fileBufferPtr);
+            FreeHGlobalIfSet(filterPtr);
+            FreeHGlobalIfSet(initialDirPtr);
+            FreeHGlobalIfSet(titlePtr);
+        }
+    }
+
+    private static MacFileDialogResult ShowLegacySaveFileDialog(MacSaveFileOptions options)
+    {
+        string filterString = BuildFilterString(options.Filters);
+        IntPtr fileBufferPtr = IntPtr.Zero;
+        IntPtr filterPtr = IntPtr.Zero;
+        IntPtr initialDirPtr = IntPtr.Zero;
+        IntPtr titlePtr = IntPtr.Zero;
+        IntPtr defExtPtr = IntPtr.Zero;
+
+        try
+        {
+            fileBufferPtr = AllocateZeroedUnicodeBuffer(SaveFileBufferChars);
+
+            if (!string.IsNullOrWhiteSpace(options.SuggestedFileName))
+            {
+                string suggested = options.SuggestedFileName!.Trim();
+                int copyLen = Math.Min(suggested.Length, SaveFileBufferChars - 1);
+                if (copyLen > 0)
+                {
+                    char[] initialChars = new char[copyLen + 1];
+                    suggested.CopyTo(0, initialChars, 0, copyLen);
+                    initialChars[copyLen] = '\0';
+                    Marshal.Copy(initialChars, 0, fileBufferPtr, initialChars.Length);
+                }
+            }
+
+            filterPtr = AllocateRawUnicodeString(filterString);
+            if (!string.IsNullOrWhiteSpace(options.InitialDirectory))
+                initialDirPtr = Marshal.StringToHGlobalUni(options.InitialDirectory);
+            if (!string.IsNullOrWhiteSpace(options.Title))
+                titlePtr = Marshal.StringToHGlobalUni(options.Title);
+
+            string? defaultExt = NormalizeDefaultExtension(options.DefaultExtension);
+            if (!string.IsNullOrEmpty(defaultExt))
+                defExtPtr = Marshal.StringToHGlobalUni(defaultExt);
+
+            uint flags = Win32Native.OFN_EXPLORER |
+                         Win32Native.OFN_OVERWRITEPROMPT |
+                         Win32Native.OFN_PATHMUSTEXIST |
+                         Win32Native.OFN_NOCHANGEDIR |
+                         Win32Native.OFN_HIDEREADONLY;
+
+            var ofn = new Win32Native.OPENFILENAMEW
+            {
+                lStructSize = GetOpenFileNameStructSize(),
+                hwndOwner = ResolveValidOwner(options.OwnerHandle),
+                lpstrFilter = filterPtr,
+                nFilterIndex = 1,
+                lpstrFile = fileBufferPtr,
+                nMaxFile = SaveFileBufferChars,
+                lpstrInitialDir = initialDirPtr,
+                lpstrTitle = titlePtr,
+                lpstrDefExt = defExtPtr,
+                Flags = flags
+            };
+
+            if (!Win32Native.GetSaveFileNameW(ref ofn))
+                return MacFileDialogResult.Cancelled;
+
+            string? selectedPath = Marshal.PtrToStringUni(fileBufferPtr);
+            return !string.IsNullOrWhiteSpace(selectedPath)
+                ? new MacFileDialogResult(true, new[] { selectedPath! })
+                : MacFileDialogResult.Cancelled;
+        }
+        catch
+        {
+            return MacFileDialogResult.Cancelled;
+        }
+        finally
+        {
+            FreeHGlobalIfSet(fileBufferPtr);
+            FreeHGlobalIfSet(filterPtr);
+            FreeHGlobalIfSet(initialDirPtr);
+            FreeHGlobalIfSet(titlePtr);
+            FreeHGlobalIfSet(defExtPtr);
         }
     }
 
@@ -900,6 +1311,22 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
             : Win32Native.E_POINTER;
     }
 
+    private static unsafe int FileDialogSetFileTypes(IntPtr dialogPtr, uint cFileTypes, IntPtr rgFilterSpec)
+    {
+        IntPtr fn = GetComVtableSlot(dialogPtr, 4);
+        return fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, int>)fn)(dialogPtr, cFileTypes, rgFilterSpec)
+            : Win32Native.E_POINTER;
+    }
+
+    private static unsafe int FileDialogSetFileTypeIndex(IntPtr dialogPtr, uint iFileType)
+    {
+        IntPtr fn = GetComVtableSlot(dialogPtr, 5);
+        return fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, uint, int>)fn)(dialogPtr, iFileType)
+            : Win32Native.E_POINTER;
+    }
+
     private static unsafe int FileDialogSetOptions(IntPtr dialogPtr, uint fos)
     {
         IntPtr fn = GetComVtableSlot(dialogPtr, 9);
@@ -927,6 +1354,18 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
             : Win32Native.E_POINTER;
     }
 
+    private static unsafe int FileDialogSetFileName(IntPtr dialogPtr, string name)
+    {
+        IntPtr fn = GetComVtableSlot(dialogPtr, 15);
+        if (fn == IntPtr.Zero)
+            return Win32Native.E_POINTER;
+
+        fixed (char* namePtr = name)
+        {
+            return ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)fn)(dialogPtr, (IntPtr)namePtr);
+        }
+    }
+
     private static unsafe int FileDialogSetTitle(IntPtr dialogPtr, string title)
     {
         IntPtr fn = GetComVtableSlot(dialogPtr, 17);
@@ -950,6 +1389,29 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
         return hr;
     }
 
+    private static unsafe int FileDialogSetDefaultExtension(IntPtr dialogPtr, string defaultExtension)
+    {
+        IntPtr fn = GetComVtableSlot(dialogPtr, 22);
+        if (fn == IntPtr.Zero)
+            return Win32Native.E_POINTER;
+
+        fixed (char* extPtr = defaultExtension)
+        {
+            return ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)fn)(dialogPtr, (IntPtr)extPtr);
+        }
+    }
+
+    private static unsafe int FileOpenDialogGetResults(IntPtr dialogPtr, out IntPtr ppenum)
+    {
+        IntPtr arrayPtr = IntPtr.Zero;
+        IntPtr fn = GetComVtableSlot(dialogPtr, 27);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)fn)(dialogPtr, &arrayPtr)
+            : Win32Native.E_POINTER;
+        ppenum = arrayPtr;
+        return hr;
+    }
+
     private static unsafe int ShellItemGetDisplayName(IntPtr shellItem, uint sigdnName, out IntPtr ppszName)
     {
         IntPtr namePtr = IntPtr.Zero;
@@ -958,6 +1420,28 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
             ? ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)fn)(shellItem, sigdnName, &namePtr)
             : Win32Native.E_POINTER;
         ppszName = namePtr;
+        return hr;
+    }
+
+    private static unsafe int ShellItemArrayGetCount(IntPtr shellItemArray, out uint pdwNumItems)
+    {
+        uint count = 0;
+        IntPtr fn = GetComVtableSlot(shellItemArray, 7);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, uint*, int>)fn)(shellItemArray, &count)
+            : Win32Native.E_POINTER;
+        pdwNumItems = count;
+        return hr;
+    }
+
+    private static unsafe int ShellItemArrayGetItemAt(IntPtr shellItemArray, uint dwIndex, out IntPtr ppsi)
+    {
+        IntPtr itemPtr = IntPtr.Zero;
+        IntPtr fn = GetComVtableSlot(shellItemArray, 8);
+        int hr = fn != IntPtr.Zero
+            ? ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)fn)(shellItemArray, dwIndex, &itemPtr)
+            : Win32Native.E_POINTER;
+        ppsi = itemPtr;
         return hr;
     }
 
@@ -994,6 +1478,12 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
     private static int ModalWindowShow(IntPtr dialogPtr, IntPtr hwndOwner) =>
         GetComVtableDelegate<ModalWindowShowDelegate>(dialogPtr, 3)(dialogPtr, hwndOwner);
 
+    private static int FileDialogSetFileTypes(IntPtr dialogPtr, uint cFileTypes, IntPtr rgFilterSpec) =>
+        GetComVtableDelegate<FileDialogSetFileTypesDelegate>(dialogPtr, 4)(dialogPtr, cFileTypes, rgFilterSpec);
+
+    private static int FileDialogSetFileTypeIndex(IntPtr dialogPtr, uint iFileType) =>
+        GetComVtableDelegate<FileDialogSetFileTypeIndexDelegate>(dialogPtr, 5)(dialogPtr, iFileType);
+
     private static int FileDialogSetOptions(IntPtr dialogPtr, uint fos) =>
         GetComVtableDelegate<FileDialogSetOptionsDelegate>(dialogPtr, 9)(dialogPtr, fos);
 
@@ -1003,14 +1493,29 @@ public sealed partial class Win32FileDialogProvider : IMacFileDialogProvider
     private static int FileDialogSetFolder(IntPtr dialogPtr, IntPtr psi) =>
         GetComVtableDelegate<FileDialogSetFolderDelegate>(dialogPtr, 12)(dialogPtr, psi);
 
+    private static int FileDialogSetFileName(IntPtr dialogPtr, string name) =>
+        GetComVtableDelegate<FileDialogSetFileNameDelegate>(dialogPtr, 15)(dialogPtr, name);
+
     private static int FileDialogSetTitle(IntPtr dialogPtr, string title) =>
         GetComVtableDelegate<FileDialogSetTitleDelegate>(dialogPtr, 17)(dialogPtr, title);
 
     private static int FileDialogGetResult(IntPtr dialogPtr, out IntPtr ppsi) =>
         GetComVtableDelegate<FileDialogGetResultDelegate>(dialogPtr, 20)(dialogPtr, out ppsi);
 
+    private static int FileDialogSetDefaultExtension(IntPtr dialogPtr, string defaultExtension) =>
+        GetComVtableDelegate<FileDialogSetDefaultExtensionDelegate>(dialogPtr, 22)(dialogPtr, defaultExtension);
+
+    private static int FileOpenDialogGetResults(IntPtr dialogPtr, out IntPtr ppenum) =>
+        GetComVtableDelegate<FileOpenDialogGetResultsDelegate>(dialogPtr, 27)(dialogPtr, out ppenum);
+
     private static int ShellItemGetDisplayName(IntPtr shellItem, uint sigdnName, out IntPtr ppszName) =>
         GetComVtableDelegate<ShellItemGetDisplayNameDelegate>(shellItem, 5)(shellItem, sigdnName, out ppszName);
+
+    private static int ShellItemArrayGetCount(IntPtr shellItemArray, out uint pdwNumItems) =>
+        GetComVtableDelegate<ShellItemArrayGetCountDelegate>(shellItemArray, 7)(shellItemArray, out pdwNumItems);
+
+    private static int ShellItemArrayGetItemAt(IntPtr shellItemArray, uint dwIndex, out IntPtr ppsi) =>
+        GetComVtableDelegate<ShellItemArrayGetItemAtDelegate>(shellItemArray, 8)(shellItemArray, dwIndex, out ppsi);
 
     private static T GetComVtableDelegate<T>(IntPtr comPtr, int slotIndex) where T : Delegate
     {

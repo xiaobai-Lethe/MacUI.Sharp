@@ -65,6 +65,8 @@ public class MacWindowRoot : MacElement
     private bool _canMaximize = true;
     private bool _canMaximizeSet;
     private bool _resizable = true;
+    private bool _enableSnapLayoutHitTest = true;
+    private bool _isZoomButtonHoveredFromOs;
 
     private int _totalRenderedFrames;
     private long _lastRenderCompletedTimestamp;
@@ -120,6 +122,9 @@ public class MacWindowRoot : MacElement
 
         PopupLayer.PopupOpened += entry =>
         {
+            if (_isZoomButtonHoveredFromOs)
+                SetOsMaximizeButtonHover(false);
+
             if (entry.IsModal)
             {
                 FocusManager.SaveFocus();
@@ -482,6 +487,8 @@ public class MacWindowRoot : MacElement
             _canMaximizeSet = true;
             if (_attachedWindow is IAdvancedWindowCapability adv)
                 adv.CanMaximize = value;
+            if (!value && _isZoomButtonHoveredFromOs)
+                SetOsMaximizeButtonHover(false);
             TitleBar.TrafficLights.InvalidateVisual();
         }
     }
@@ -494,7 +501,82 @@ public class MacWindowRoot : MacElement
     public bool Resizable
     {
         get => _resizable;
-        set => _resizable = value;
+        set
+        {
+            _resizable = value;
+            if (!value && _isZoomButtonHoveredFromOs)
+                SetOsMaximizeButtonHover(false);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether <see cref="HitTestWindowChrome(MacPoint)"/> returns
+    /// <see cref="MacHitTestResult.MaximizeButton"/> over the green maximize/zoom traffic-light button
+    /// when maximizing is allowed, enabling native Windows 11 Snap Layouts flyout support
+    /// (default <see langword="true"/>).
+    /// </summary>
+    public bool EnableSnapLayoutHitTest
+    {
+        get => _enableSnapLayoutHitTest;
+        set
+        {
+            if (_enableSnapLayoutHitTest == value)
+                return;
+
+            _enableSnapLayoutHitTest = value;
+            if (!value && _isZoomButtonHoveredFromOs)
+                SetOsMaximizeButtonHover(false);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether the host OS is currently hovering the non-client maximize/zoom button
+    /// (for example Win32 <c>WM_NCMOUSEMOVE</c> / <c>WM_NCMOUSELEAVE</c> on <c>HTMAXBUTTON</c>),
+    /// keeping <see cref="MacTitleBar.TrafficLights"/> hover visuals illuminated seamlessly.
+    /// </summary>
+    public bool IsZoomButtonHoveredFromOs
+    {
+        get => _isZoomButtonHoveredFromOs;
+        set => SetOsMaximizeButtonHover(value);
+    }
+
+    /// <summary>
+    /// Synchronizes OS non-client hover state over the green maximize/zoom traffic-light button
+    /// (such as Win32 <c>WM_NCMOUSEMOVE</c> / <c>WM_NCMOUSELEAVE</c> on <c>HTMAXBUTTON</c>)
+    /// with <see cref="MacTitleBar.TrafficLights"/> hover visuals without disrupting normal client hover tracking.
+    /// </summary>
+    public void SetOsMaximizeButtonHover(bool hovered)
+    {
+        bool effectiveHover = hovered &&
+            TitleBar.IsVisible &&
+            TitleBar.ShowTrafficLights &&
+            TitleBar.TrafficLights.IsVisible &&
+            TitleBar.TrafficLights.IsEffectivelyEnabled;
+
+        if (_isZoomButtonHoveredFromOs == effectiveHover)
+        {
+            if (effectiveHover && !TitleBar.TrafficLights.IsHovered)
+            {
+                TitleBar.TrafficLights.IsHovered = true;
+                TitleBar.TrafficLights.InvalidateVisual();
+            }
+            return;
+        }
+
+        _isZoomButtonHoveredFromOs = effectiveHover;
+
+        if (effectiveHover)
+        {
+            if (!TitleBar.TrafficLights.IsHovered)
+                TitleBar.TrafficLights.IsHovered = true;
+            TitleBar.TrafficLights.InvalidateVisual();
+        }
+        else if (!IsDescendantOrSelf(PointerRouter.HoveredElement, TitleBar.TrafficLights) &&
+                 TitleBar.TrafficLights.IsHovered)
+        {
+            TitleBar.TrafficLights.IsHovered = false;
+            TitleBar.TrafficLights.InvalidateVisual();
+        }
     }
 
     /// <summary>
@@ -811,6 +893,8 @@ public class MacWindowRoot : MacElement
 
         PopupLayer.DismissAllLightDismiss();
         PointerRouter.CancelCapture();
+        if (_isZoomButtonHoveredFromOs)
+            SetOsMaximizeButtonHover(false);
 
         // Immediately cancel any fading-out overlay before presenting a new one.
         CancelExitingOverlay();
@@ -886,6 +970,8 @@ public class MacWindowRoot : MacElement
 
         PopupLayer.DismissAllLightDismiss();
         PointerRouter.CancelCapture();
+        if (_isZoomButtonHoveredFromOs)
+            SetOsMaximizeButtonHover(false);
 
         _detachOverlayDismiss?.Invoke();
         _detachOverlayDismiss = null;
@@ -1105,6 +1191,8 @@ public class MacWindowRoot : MacElement
         _attachedWindow = null;
         _lastReportedImeRect = null;
         PointerRouter.CancelCapture();
+        if (_isZoomButtonHoveredFromOs)
+            SetOsMaximizeButtonHover(false);
 
         if (detachVisualTree)
         {
@@ -1228,6 +1316,8 @@ public class MacWindowRoot : MacElement
             onCaptureLost = () =>
             {
                 PointerRouter.CancelCapture();
+                if (_isZoomButtonHoveredFromOs)
+                    SetOsMaximizeButtonHover(false);
                 InvalidateVisual();
             };
             captureCap.PointerCaptureLost += onCaptureLost;
@@ -1355,58 +1445,90 @@ public class MacWindowRoot : MacElement
             InvalidateVisual(null);
         };
 
-        Action<MacPointerEventArgs> onMove = e => PointerRouter.RouteMove(this, e);
+        Action<MacPointerEventArgs> onMove = e =>
+        {
+            bool wasOsZoomHovered = _isZoomButtonHoveredFromOs;
+            if (wasOsZoomHovered)
+                _isZoomButtonHoveredFromOs = false;
+
+            PointerRouter.RouteMove(this, e);
+            SyncTrafficLightsHoverAfterClientPointer(wasOsZoomHovered);
+        };
         Action<MacPointerEventArgs> onPress = e =>
         {
-            bool clickedPopupContent = false;
-            if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
-            {
-                MacElement? popupHit = PopupLayer.HitTest(e.Position);
-                clickedPopupContent = popupHit != null && !ReferenceEquals(popupHit, PopupLayer);
-                if (!clickedPopupContent)
-                {
-                    // Click landed outside all open popup contents (null or PopupLayer light-dismiss backdrop).
-                    // Dismiss light-dismiss popups FIRST and consume the click cleanly without dismissing _activeOverlay.
-                    if (PopupLayer.HandlePointerPressed(e.Position))
-                    {
-                        PointerRouter.CancelCapture();
-                        e.Handled = true;
-                        SyncImeCaretRect();
-                        return;
-                    }
+            bool wasOsZoomHovered = _isZoomButtonHoveredFromOs;
+            if (wasOsZoomHovered)
+                _isZoomButtonHoveredFromOs = false;
 
-                    if (ReferenceEquals(popupHit, PopupLayer))
+            try
+            {
+                bool clickedPopupContent = false;
+                if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
+                {
+                    MacElement? popupHit = PopupLayer.HitTest(e.Position);
+                    clickedPopupContent = popupHit != null && !ReferenceEquals(popupHit, PopupLayer);
+                    if (!clickedPopupContent)
                     {
-                        // Modal non-light-dismiss popup backdrop consumes clicks outside its bounds.
-                        e.Handled = true;
-                        return;
+                        // Click landed outside all open popup contents (null or PopupLayer light-dismiss backdrop).
+                        // Dismiss light-dismiss popups FIRST and consume the click cleanly without dismissing _activeOverlay.
+                        if (PopupLayer.HandlePointerPressed(e.Position))
+                        {
+                            PointerRouter.CancelCapture();
+                            e.Handled = true;
+                            SyncImeCaretRect();
+                            return;
+                        }
+
+                        if (ReferenceEquals(popupHit, PopupLayer))
+                        {
+                            // Modal non-light-dismiss popup backdrop consumes clicks outside its bounds.
+                            e.Handled = true;
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        // Click landed inside a lower nested popup; dismiss light-dismiss popups stacked above it
+                        // before RoutePress runs (in case the clicked item sets e.Handled = true).
+                        PopupLayer.TrimLightDismissPopupsAbove(e.Position);
                     }
                 }
-                else
+
+                bool clickedFeedbackOverlay = _feedbackOverlay != null &&
+                                              _feedbackOverlay.IsVisible &&
+                                              _feedbackOverlay.HitTest(e.Position) != null;
+
+                if (!clickedPopupContent && !clickedFeedbackOverlay && _activeOverlay != null && !_activeOverlay.Bounds.Contains(e.Position))
                 {
-                    // Click landed inside a lower nested popup; dismiss light-dismiss popups stacked above it
-                    // before RoutePress runs (in case the clicked item sets e.Handled = true).
-                    PopupLayer.TrimLightDismissPopupsAbove(e.Position);
+                    if (DismissOverlayOnBackdropClick && _activeOverlay is not MacAlertDialog)
+                        RequestDismissActiveOverlay(fromEscape: false);
+                    e.Handled = true;
+                    return;
                 }
+
+                PointerRouter.RoutePress(this, e, FocusManager);
+                SyncImeCaretRect();
             }
-
-            bool clickedFeedbackOverlay = _feedbackOverlay != null &&
-                                          _feedbackOverlay.IsVisible &&
-                                          _feedbackOverlay.HitTest(e.Position) != null;
-
-            if (!clickedPopupContent && !clickedFeedbackOverlay && _activeOverlay != null && !_activeOverlay.Bounds.Contains(e.Position))
+            finally
             {
-                if (DismissOverlayOnBackdropClick && _activeOverlay is not MacAlertDialog)
-                    RequestDismissActiveOverlay(fromEscape: false);
-                e.Handled = true;
-                return;
+                SyncTrafficLightsHoverAfterClientPointer(wasOsZoomHovered);
             }
-
-            PointerRouter.RoutePress(this, e, FocusManager);
-            SyncImeCaretRect();
         };
         Action<MacPointerEventArgs> onRelease = e => PointerRouter.RouteRelease(this, e);
-        Action onExit = () => PointerRouter.RouteExit(this);
+        Action onExit = () =>
+        {
+            PointerRouter.RouteExit(this);
+            if (_isZoomButtonHoveredFromOs &&
+                TitleBar.IsVisible &&
+                TitleBar.ShowTrafficLights &&
+                TitleBar.TrafficLights.IsVisible &&
+                TitleBar.TrafficLights.IsEffectivelyEnabled)
+            {
+                if (!TitleBar.TrafficLights.IsHovered)
+                    TitleBar.TrafficLights.IsHovered = true;
+                TitleBar.TrafficLights.InvalidateVisual();
+            }
+        };
         Action<MacScrollEventArgs> onScroll = e => PointerRouter.RouteScroll(this, e);
 
         Action<MacKeyEventArgs> onKeyDown = e =>
@@ -2559,12 +2681,35 @@ public class MacWindowRoot : MacElement
             or MacNumericUpDown;
     }
 
-    private MacHitTestResult EvaluateWindowHitTest(IPlatformWindow window, MacPoint point)
-    {
-        bool isFullscreen = (window as IAdvancedWindowCapability)?.IsFullscreen
-            ?? (window.WindowState == MacWindowState.Fullscreen);
+    /// <summary>
+    /// Evaluates custom window chrome hit-testing (resize borders, Windows 11 Snap Layouts
+    /// maximize/zoom button, draggable titlebar caption, or client surface) for a point in window DIP coordinates.
+    /// </summary>
+    public MacHitTestResult HitTestWindowChrome(MacPoint dipPoint) =>
+        EvaluateWindowHitTest(_attachedWindow, dipPoint);
 
-        if (_resizable && !isFullscreen && window.WindowState == MacWindowState.Normal && !Bounds.IsEmpty)
+    private void SyncTrafficLightsHoverAfterClientPointer(bool wasOsZoomHovered)
+    {
+        if (wasOsZoomHovered &&
+            !_isZoomButtonHoveredFromOs &&
+            !IsDescendantOrSelf(PointerRouter.HoveredElement, TitleBar.TrafficLights) &&
+            TitleBar.TrafficLights.IsHovered)
+        {
+            TitleBar.TrafficLights.IsHovered = false;
+            TitleBar.TrafficLights.InvalidateVisual();
+        }
+    }
+
+    private MacHitTestResult EvaluateWindowHitTest(IPlatformWindow? window, MacPoint point)
+    {
+        if (float.IsNaN(point.X) || float.IsNaN(point.Y) || float.IsInfinity(point.X) || float.IsInfinity(point.Y))
+            return MacHitTestResult.Client;
+
+        bool isFullscreen = window != null &&
+            ((window as IAdvancedWindowCapability)?.IsFullscreen ?? (window.WindowState == MacWindowState.Fullscreen));
+        MacWindowState windowState = window?.WindowState ?? MacWindowState.Normal;
+
+        if (_resizable && !isFullscreen && windowState == MacWindowState.Normal && !Bounds.IsEmpty)
         {
             bool left = point.X <= Bounds.Left + ResizeBorderThickness;
             bool right = point.X >= Bounds.Right - ResizeBorderThickness;
@@ -2581,14 +2726,72 @@ public class MacWindowRoot : MacElement
             if (bottom) return MacHitTestResult.ResizeBottom;
         }
 
-        if (_activeOverlay == null &&
+        bool chromeUnobstructed =
+            _activeOverlay == null &&
             !PopupLayer.HasOpenPopups &&
-            (_feedbackOverlay == null || !_feedbackOverlay.IsVisible || _feedbackOverlay.HitTest(point) == null) &&
-            TitleBar.IsPointInDraggableCaption(point))
+            (_feedbackOverlay == null || !_feedbackOverlay.IsVisible || _feedbackOverlay.HitTest(point) == null);
+
+        if (chromeUnobstructed)
         {
-            return MacHitTestResult.Caption;
+            bool allowMaximize =
+                _enableSnapLayoutHitTest &&
+                _resizable &&
+                _canMaximize &&
+                !isFullscreen &&
+                windowState != MacWindowState.Minimized &&
+                ((window as IAdvancedWindowCapability)?.CanMaximize ?? true);
+
+            if (allowMaximize && IsPointInMaximizeTrafficLight(point))
+            {
+                return MacHitTestResult.MaximizeButton;
+            }
+
+            if (TitleBar.IsPointInDraggableCaption(point))
+            {
+                return MacHitTestResult.Caption;
+            }
         }
 
         return MacHitTestResult.Client;
+    }
+
+    private bool IsPointInMaximizeTrafficLight(MacPoint dipPoint)
+    {
+        if (!TitleBar.IsVisible ||
+            !TitleBar.IsHitTestVisible ||
+            !TitleBar.ShowTrafficLights ||
+            TitleBar.Bounds.IsEmpty)
+        {
+            return false;
+        }
+
+        MacTrafficLights lights = TitleBar.TrafficLights;
+        if (!lights.IsVisible ||
+            !lights.IsHitTestVisible ||
+            !lights.IsEffectivelyEnabled ||
+            !lights.CanMaximize ||
+            lights.Bounds.IsEmpty)
+        {
+            return false;
+        }
+
+        MacElement? titleHit = TitleBar.HitTest(dipPoint);
+        if (titleHit == null || (!ReferenceEquals(titleHit, TitleBar) && !ReferenceEquals(titleHit, lights)))
+        {
+            return false;
+        }
+
+        if (!lights.TryPointFromWindow(dipPoint, out MacPoint localPoint))
+        {
+            return false;
+        }
+
+        MacRect tlBounds = lights.Bounds;
+        float diameter = MacTrafficLights.CircleDiameter;
+        float spacing = MacTrafficLights.CircleSpacing;
+        float y = tlBounds.Y + (tlBounds.Height - diameter) * 0.5f;
+        float x = tlBounds.X + 2f * (diameter + spacing);
+        MacRect zoomHitRect = new MacRect(x, y, diameter, diameter).Inflate(2f, 2f);
+        return zoomHitRect.Contains(localPoint);
     }
 }

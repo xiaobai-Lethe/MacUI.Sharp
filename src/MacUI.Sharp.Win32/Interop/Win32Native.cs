@@ -101,7 +101,9 @@ public static class Win32Native
     public const uint WM_NCCALCSIZE = 0x0083;
     public const uint WM_NCHITTEST = 0x0084;
     public const uint WM_NCACTIVATE = 0x0086;
+    public const uint WM_NCMOUSEMOVE = 0x00A0;
     public const uint WM_NCLBUTTONDOWN = 0x00A1;
+    public const uint WM_NCLBUTTONUP = 0x00A2;
     public const uint WM_KEYDOWN = 0x0100;
     public const uint WM_KEYUP = 0x0101;
     public const uint WM_CHAR = 0x0102;
@@ -129,6 +131,8 @@ public static class Win32Native
     public const uint WM_DROPFILES = 0x0233;
     public const uint WM_IME_SETCONTEXT = 0x0281;
     public const uint WM_IME_NOTIFY = 0x0282;
+    public const uint WM_IME_REQUEST = 0x0288;
+    public const uint WM_NCMOUSELEAVE = 0x02A2;
     public const uint WM_MOUSELEAVE = 0x02A3;
     public const uint WM_DPICHANGED = 0x02E0;
     public const uint WM_APP = 0x8000;
@@ -144,6 +148,7 @@ public static class Win32Native
     public const int HTTRANSPARENT = -1;
     public const int HTCLIENT = 1;
     public const int HTCAPTION = 2;
+    public const int HTMAXBUTTON = 9;
     public const int HTLEFT = 10;
     public const int HTRIGHT = 11;
     public const int HTTOP = 12;
@@ -171,6 +176,21 @@ public static class Win32Native
 
     // TrackMouseEvent flags
     public const uint TME_LEAVE = 0x00000002;
+    public const uint TME_NONCLIENT = 0x00000010;
+
+    // SystemParametersInfo actions & High Contrast flags
+    public const uint SPI_GETHIGHCONTRAST = 0x0042;
+    public const uint SPI_GETWHEELSCROLLLINES = 0x0068;
+    public const uint SPI_GETWHEELSCROLLCHARS = 0x006C;
+    public const uint HCF_HIGHCONTRASTON = 0x00000001;
+
+    // FlashWindowEx flags (User Attention)
+    public const uint FLASHW_STOP = 0;
+    public const uint FLASHW_CAPTION = 1;
+    public const uint FLASHW_TRAY = 2;
+    public const uint FLASHW_ALL = 3;
+    public const uint FLASHW_TIMER = 4;
+    public const uint FLASHW_TIMERNOFG = 12;
 
     // SystemMetrics / Monitor
     public const int SM_CXSCREEN = 0;
@@ -297,8 +317,26 @@ public static class Win32Native
 
     // IME Composition & Candidate Constants (imm32)
     public const uint GCS_COMPSTR = 0x0008;
+    public const uint GCS_COMPATTR = 0x0010;
+    public const uint GCS_COMPCLAUSE = 0x0020;
     public const uint GCS_CURSORPOS = 0x0080;
     public const uint GCS_RESULTSTR = 0x0800;
+
+    // IME Composition String Attribute values (GCS_COMPATTR)
+    public const byte ATTR_INPUT = 0x00;
+    public const byte ATTR_TARGET_CONVERTED = 0x01;
+    public const byte ATTR_CONVERTED = 0x02;
+    public const byte ATTR_TARGET_NOTCONVERTED = 0x03;
+    public const byte ATTR_INPUT_ERROR = 0x04;
+
+    // WM_IME_REQUEST wParam command codes (imm.h)
+    public const int IMR_COMPOSITIONWINDOW = 0x0001;
+    public const int IMR_CANDIDATEWINDOW = 0x0002;
+    public const int IMR_COMPOSITIONFONT = 0x0003;
+    public const int IMR_RECONVERTSTRING = 0x0004;
+    public const int IMR_CONFIRMRECONVERTSTRING = 0x0005;
+    public const int IMR_QUERYCHARPOSITION = 0x0006;
+    public const int IMR_DOCUMENTFEED = 0x0007;
 
     public const uint CFS_DEFAULT = 0x0000;
     public const uint CFS_RECT = 0x0001;
@@ -336,6 +374,11 @@ public static class Win32Native
     public const uint NIM_ADD = 0x00000000;
     public const uint NIM_MODIFY = 0x00000001;
     public const uint NIM_DELETE = 0x00000002;
+    public const uint NIM_SETVERSION = 0x00000004;
+
+    public const uint NOTIFYICON_VERSION_4 = 4;
+    public const uint NIN_SELECT = 0x0400;
+    public const uint NIN_KEYSELECT = 0x0401;
 
     public const uint NIF_MESSAGE = 0x00000001;
     public const uint NIF_ICON = 0x00000002;
@@ -369,10 +412,15 @@ public static class Win32Native
     public const byte PFD_TYPE_RGBA = 0;
     public const byte PFD_MAIN_PLANE = 0;
 
-    // OpenGL constants
+    // OpenGL / EGL constants
     public const uint GL_VENDOR = 0x1F00;
     public const uint GL_RENDERER = 0x1F01;
     public const uint GL_VERSION = 0x1F02;
+    public const int EGL_CONTEXT_LOST = 0x300E;
+    public const uint GL_NO_ERROR = 0;
+    public const uint GL_GUILTY_CONTEXT_RESET_ARB = 0x8253;
+    public const uint GL_INNOCENT_CONTEXT_RESET_ARB = 0x8254;
+    public const uint GL_UNKNOWN_CONTEXT_RESET_ARB = 0x8255;
 
     // Virtual Key Codes
     public const int VK_BACK = 0x08;
@@ -764,6 +812,54 @@ public static class Win32Native
         public RECT rcArea;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IMECHARPOSITION
+    {
+        public uint dwSize;
+        public uint dwCharPos;
+        public POINT pt;
+        public uint cLineHeight;
+        public RECT rcDocument;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct LOGFONTW
+    {
+        public int lfHeight;
+        public int lfWidth;
+        public int lfEscapement;
+        public int lfOrientation;
+        public int lfWeight;
+        public byte lfItalic;
+        public byte lfUnderline;
+        public byte lfStrikeOut;
+        public byte lfCharSet;
+        public byte lfOutPrecision;
+        public byte lfClipPrecision;
+        public byte lfQuality;
+        public byte lfPitchAndFamily;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string? lfFaceName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FLASHWINFO
+    {
+        public uint cbSize;
+        public IntPtr hwnd;
+        public uint dwFlags;
+        public uint uCount;
+        public uint dwTimeout;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HIGHCONTRASTW
+    {
+        public uint cbSize;
+        public uint dwFlags;
+        public IntPtr lpszDefaultScheme;
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct NOTIFYICONDATAW
     {
@@ -1114,6 +1210,28 @@ public static class Win32Native
     [DllImport(User32)]
     public static extern int GetSystemMetrics(int nIndex);
 
+    [DllImport(User32, ExactSpelling = true)]
+    public static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+    [DllImport(User32, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
+
+    [DllImport(User32, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport(User32, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, out uint pvParam, uint fWinIni);
+
+    [DllImport(User32, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, ref HIGHCONTRASTW pvParam, uint fWinIni);
+
+    [DllImport(User32, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
     [DllImport(User32, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool EnumDisplayMonitors(
@@ -1293,6 +1411,11 @@ public static class Win32Native
     [DllImport(DwmApi)]
     public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
 
+    [DllImport(DwmApi, ExactSpelling = true)]
+    public static extern int DwmGetColorizationColor(
+        out uint pcrColorization,
+        [MarshalAs(UnmanagedType.Bool)] out bool pfOpaqueBlend);
+
     // OpenGL32 (WGL)
     [DllImport(OpenGl32, SetLastError = true)]
     public static extern IntPtr wglCreateContext(IntPtr hdc);
@@ -1310,6 +1433,9 @@ public static class Win32Native
 
     [DllImport(OpenGl32, ExactSpelling = true)]
     public static extern IntPtr glGetString(uint name);
+
+    [DllImport(OpenGl32, ExactSpelling = true)]
+    public static extern uint glGetError();
 
     [DllImport(OpenGl32, ExactSpelling = true)]
     public static extern void glViewport(int x, int y, int width, int height);
@@ -1335,6 +1461,10 @@ public static class Win32Native
     [DllImport(Imm32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ImmSetCandidateWindow(IntPtr hIMC, ref CANDIDATEFORM lpCandidate);
+
+    [DllImport(Imm32, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ImmSetCompositionFontW(IntPtr hImc, ref LOGFONTW lplf);
 
     [DllImport(Imm32)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1450,8 +1580,90 @@ public static class Win32Native
     [DllImport(Shcore)]
     private static extern int SetProcessDpiAwareness(int awareness);
 
-    [DllImport(Shcore)]
+    [DllImport(Shcore, ExactSpelling = true)]
     public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    /// <summary>
+    /// Queries the effective DPI for <paramref name="hMonitor"/> via
+    /// <c>shcore.dll!GetDpiForMonitor</c> (Windows 8.1+). Returns <c>0</c> on non-Windows hosts,
+    /// pre-Windows 8.1 builds, or invalid monitor handles.
+    /// </summary>
+    public static uint TryGetDpiForMonitor(IntPtr hMonitor)
+    {
+        if (!PlatformInfo.IsWindows || hMonitor == IntPtr.Zero)
+            return 0u;
+
+        try
+        {
+            if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out uint dpiX, out uint dpiY) == S_OK)
+            {
+                uint dpi = dpiX > 0u ? dpiX : dpiY;
+                if (dpi >= 72u && dpi <= 960u)
+                    return dpi;
+            }
+        }
+        catch (DllNotFoundException)
+        {
+            // Pre-Windows 8.1 or environment without shcore.dll.
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // GetDpiForMonitor entry point unavailable.
+        }
+        catch
+        {
+            // Defensive fallback on restricted or headless environments.
+        }
+
+        return 0u;
+    }
+
+    /// <summary>
+    /// Queries a DPI-scaled Win32 system metric via <c>user32.dll!GetSystemMetricsForDpi</c>
+    /// (Windows 10 1607+), falling back to <see cref="GetSystemMetrics"/> on older Windows builds
+    /// and to <paramref name="fallback"/> on non-Windows hosts or failure.
+    /// </summary>
+    public static int TryGetSystemMetricsForDpi(int index, uint dpi, int fallback)
+    {
+        if (!PlatformInfo.IsWindows)
+            return fallback;
+
+        if (dpi > 0u)
+        {
+            uint safeDpi = dpi >= 72u && dpi <= 960u ? dpi : 96u;
+            try
+            {
+                int value = GetSystemMetricsForDpi(index, safeDpi);
+                if (value > 0)
+                    return value;
+            }
+            catch (DllNotFoundException)
+            {
+                return fallback;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Pre-Windows 10 1607; fall back to GetSystemMetrics below.
+            }
+            catch
+            {
+                // Fall back to GetSystemMetrics below.
+            }
+        }
+
+        try
+        {
+            int value = GetSystemMetrics(index);
+            if (value > 0)
+                return value;
+        }
+        catch
+        {
+            // Ignore on unsupported or headless environments.
+        }
+
+        return fallback;
+    }
 
 #if !NET8_0_OR_GREATER
     // UIAUTOMATIONCORE (Accessibility Provider Lifecycle - legacy built-in COM on .NET Framework 4.8)
@@ -1526,6 +1738,9 @@ public static class Win32Native
 
     public static float QueryDpiScaleForWindow(IntPtr hwnd)
     {
+        if (!PlatformInfo.IsWindows)
+            return 1f;
+
         if (hwnd != IntPtr.Zero)
         {
             try
@@ -1533,6 +1748,18 @@ public static class Win32Native
                 uint dpi = GetDpiForWindow(hwnd);
                 if (dpi >= 72 && dpi <= 960)
                     return dpi / 96f;
+            }
+            catch
+            {
+                // Fallback to Win 8.1+ GetDpiForMonitor / GDI GetDeviceCaps.
+            }
+
+            try
+            {
+                IntPtr hMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                uint monitorDpi = TryGetDpiForMonitor(hMonitor);
+                if (monitorDpi >= 72 && monitorDpi <= 960)
+                    return monitorDpi / 96f;
             }
             catch
             {
@@ -2246,6 +2473,7 @@ public static class Win32Native
     public static int MapHitTestResult(MacHitTestResult result) => result switch
     {
         MacHitTestResult.Caption => HTCAPTION,
+        MacHitTestResult.MaximizeButton => HTMAXBUTTON,
         MacHitTestResult.ResizeLeft => HTLEFT,
         MacHitTestResult.ResizeRight => HTRIGHT,
         MacHitTestResult.ResizeTop => HTTOP,

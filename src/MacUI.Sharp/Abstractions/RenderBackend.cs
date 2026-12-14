@@ -38,7 +38,11 @@ public enum MacHitTestResult
     ResizeTopLeft = 6,
     ResizeTopRight = 7,
     ResizeBottomLeft = 8,
-    ResizeBottomRight = 9
+    ResizeBottomRight = 9,
+    /// <summary>
+    /// Window maximize / zoom button (<c>HTMAXBUTTON</c> on Windows 11 enabling native Snap Layouts flyout).
+    /// </summary>
+    MaximizeButton = 10
 }
 
 public sealed class MacWindowOptions
@@ -48,6 +52,16 @@ public sealed class MacWindowOptions
     public int Height { get; set; } = 740;
     public int MinWidth { get; set; } = 640;
     public int MinHeight { get; set; } = 420;
+
+    /// <summary>
+    /// Optional maximum logical window width in DIP (<c>0</c> = unconstrained).
+    /// </summary>
+    public int MaxWidth { get; set; }
+
+    /// <summary>
+    /// Optional maximum logical window height in DIP (<c>0</c> = unconstrained).
+    /// </summary>
+    public int MaxHeight { get; set; }
     public bool BorderlessCustomChrome { get; set; } = true;
     public bool Resizable { get; set; } = true;
     public bool StartCentered { get; set; } = true;

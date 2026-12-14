@@ -153,5 +153,29 @@ public sealed class MacImeCompositionEventArgs
     /// </summary>
     public bool IsCommitted { get; }
 
+    /// <summary>
+    /// Optional per-clause composition attributes (e.g. Win32 <c>GCS_COMPATTR</c> / <c>GCS_COMPCLAUSE</c>
+    /// target-converted highlight segments for CJK IME rendering).
+    /// </summary>
+    public IReadOnlyList<MacImeClauseSpan> Clauses { get; init; } = Array.Empty<MacImeClauseSpan>();
+
     public bool Handled { get; set; }
 }
+
+/// <summary>
+/// Semantic attribute for a character span inside an active IME pre-edit composition string.
+/// Mirrors Win32 <c>ATTR_*</c> composition attribute values.
+/// </summary>
+public enum MacImeClauseAttribute
+{
+    Input = 0,
+    TargetConverted = 1,
+    Converted = 2,
+    TargetNotConverted = 3,
+    InputError = 4
+}
+
+/// <summary>
+/// Describes a contiguous UTF-16 character span inside an active IME composition string and its conversion attribute.
+/// </summary>
+public readonly record struct MacImeClauseSpan(int StartIndex, int Length, MacImeClauseAttribute Attribute);

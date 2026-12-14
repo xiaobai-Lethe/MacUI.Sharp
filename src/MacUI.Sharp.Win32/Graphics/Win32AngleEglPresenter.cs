@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 #if NET8_0_OR_GREATER
@@ -13,12 +14,19 @@ namespace MacUI.Sharp.Win32;
 
 /// <summary>
 /// Hardware-accelerated Win32 surface presenter using ANGLE (Direct3D 11 via <c>av_libGLESv2.dll</c>) and Skia GPU.
+/// Supports bounded self-healing GPU context/surface recovery after driver resets (TDR), RDP reconnects,
+/// sleep/resume transitions, or display updates, and signals unrecoverable device loss for transparent fallback
+/// to <see cref="Win32SoftwarePresenter"/>.
 /// </summary>
 public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurfaceCapability
 {
     private const int EGL_TRUE = 1;
     private const int EGL_SUCCESS = 0x3000;
+    private const int EGL_NOT_INITIALIZED = 0x3001;
+    private const int EGL_BAD_ACCESS = 0x3002;
+    private const int EGL_BAD_ALLOC = 0x3003;
     private const int EGL_BAD_CONTEXT = 0x3006;
+    private const int EGL_BAD_DISPLAY = 0x3008;
     private const int EGL_BAD_NATIVE_WINDOW = 0x300B;
     private const int EGL_BAD_SURFACE = 0x300D;
     private const int EGL_CONTEXT_LOST = 0x300E;
@@ -41,6 +49,56 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     private const int EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE = 0x3208;
     private const int EGL_PLATFORM_ANGLE_TYPE_D3D9_ANGLE = 0x3207;
     private const int EGL_DIRECT_COMPOSITION_ANGLE = 0x33A5;
+
+    private const int MaxRecoveryAttemptsPerWindow = 3;
+    private static readonly long RecoveryWindowTicks = Stopwatch.Frequency * 10L;
+
+    private static readonly int[] s_d3d11DisplayAttribs =
+    {
+        EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
+        EGL_NONE
+    };
+
+    private static readonly int[] s_d3d9DisplayAttribs =
+    {
+        EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D9_ANGLE,
+        EGL_NONE
+    };
+
+    private static readonly int[] s_es3ConfigAttribs =
+    {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 0,
+        EGL_STENCIL_SIZE, 8,
+        EGL_NONE
+    };
+
+    private static readonly int[] s_es2ConfigAttribs =
+    {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 0,
+        EGL_STENCIL_SIZE, 8,
+        EGL_NONE
+    };
+
+    private static readonly int[] s_directCompositionSurfaceAttribs =
+    {
+        EGL_DIRECT_COMPOSITION_ANGLE, EGL_TRUE,
+        EGL_NONE
+    };
+
+    private static readonly int[] s_es3ContextAttribs = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+    private static readonly int[] s_es2ContextAttribs = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
 
 #if !NET8_0_OR_GREATER
     [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Ansi)]
@@ -92,16 +150,99 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     private delegate IntPtr GlGetStringDelegate(uint name);
 #endif
 
+#if NET8_0_OR_GREATER
+    private readonly struct EglRecoveryEntryPoints
+    {
+        public readonly IntPtr GetProcAddress;
+        public readonly IntPtr GetPlatformDisplayExt;
+        public readonly IntPtr GetDisplay;
+        public readonly IntPtr Initialize;
+        public readonly IntPtr BindApi;
+        public readonly IntPtr ChooseConfig;
+        public readonly IntPtr CreateWindowSurface;
+        public readonly IntPtr CreateContext;
+        public readonly IntPtr GlGetString;
+
+        public EglRecoveryEntryPoints(
+            IntPtr getProcAddress,
+            IntPtr getPlatformDisplayExt,
+            IntPtr getDisplay,
+            IntPtr initialize,
+            IntPtr bindApi,
+            IntPtr chooseConfig,
+            IntPtr createWindowSurface,
+            IntPtr createContext,
+            IntPtr glGetString)
+        {
+            GetProcAddress = getProcAddress;
+            GetPlatformDisplayExt = getPlatformDisplayExt;
+            GetDisplay = getDisplay;
+            Initialize = initialize;
+            BindApi = bindApi;
+            ChooseConfig = chooseConfig;
+            CreateWindowSurface = createWindowSurface;
+            CreateContext = createContext;
+            GlGetString = glGetString;
+        }
+    }
+#else
+    private readonly struct EglRecoveryEntryPoints
+    {
+        public readonly EglGetProcAddressDelegate GetProcAddress;
+        public readonly EglGetPlatformDisplayExtDelegate? GetPlatformDisplayExt;
+        public readonly EglGetDisplayDelegate? GetDisplay;
+        public readonly EglInitializeDelegate Initialize;
+        public readonly EglBindApiDelegate BindApi;
+        public readonly EglChooseConfigDelegate ChooseConfig;
+        public readonly EglCreateWindowSurfaceDelegate CreateWindowSurface;
+        public readonly EglCreateContextDelegate CreateContext;
+        public readonly GlGetStringDelegate? GlGetString;
+
+        public EglRecoveryEntryPoints(
+            EglGetProcAddressDelegate getProcAddress,
+            EglGetPlatformDisplayExtDelegate? getPlatformDisplayExt,
+            EglGetDisplayDelegate? getDisplay,
+            EglInitializeDelegate initialize,
+            EglBindApiDelegate bindApi,
+            EglChooseConfigDelegate chooseConfig,
+            EglCreateWindowSurfaceDelegate createWindowSurface,
+            EglCreateContextDelegate createContext,
+            GlGetStringDelegate? glGetString)
+        {
+            GetProcAddress = getProcAddress;
+            GetPlatformDisplayExt = getPlatformDisplayExt;
+            GetDisplay = getDisplay;
+            Initialize = initialize;
+            BindApi = bindApi;
+            ChooseConfig = chooseConfig;
+            CreateWindowSurface = createWindowSurface;
+            CreateContext = createContext;
+            GlGetString = glGetString;
+        }
+    }
+#endif
+
     private static readonly object s_displayRefLock = new();
     private static readonly Dictionary<IntPtr, int> s_displayRefCounts = new();
 
     private readonly int _ownerThreadId;
     private readonly IntPtr _hwnd;
-    private readonly IntPtr _hdc;
+    private IntPtr _hdc;
     private readonly IntPtr _angleModule;
-    private readonly IntPtr _display;
-    private readonly IntPtr _surface;
-    private readonly IntPtr _context;
+    private readonly bool _preferDirectComposition;
+    private readonly bool _enableDriverBlacklist;
+    private readonly string[] _additionalBlacklistedRenderers;
+    private readonly EglRecoveryEntryPoints _recoveryApi;
+
+    private IntPtr _display;
+    private bool _displayRefAcquired;
+    private IntPtr _config;
+    private bool _es3Supported;
+    private string _angleBackendName;
+    private int _eglMajor;
+    private int _eglMinor;
+    private IntPtr _surface;
+    private IntPtr _context;
 #if NET8_0_OR_GREATER
     private readonly unsafe delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, int> _eglMakeCurrent;
     private readonly unsafe delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int> _eglSwapBuffers;
@@ -119,17 +260,21 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     private readonly EglDestroyContextDelegate _eglDestroyContext;
     private readonly EglTerminateDelegate _eglTerminate;
 #endif
-    private readonly GRGlInterface _glInterface;
-    private readonly SkiaSurfaceHost _surfaceHost;
+    private GRGlInterface? _glInterface;
+    private SkiaSurfaceHost? _surfaceHost;
 
+    private readonly Queue<long> _recoveryAttemptTimestamps = new(MaxRecoveryAttemptsPerWindow);
     private int _width;
     private int _height;
+    private bool _requiresPerPixelAlpha;
     private volatile bool _desiredVsyncEnabled;
     private bool _appliedVsyncEnabled;
     private volatile int _desiredPerformanceMode;
     private MacPerformanceMode _appliedPerformanceMode;
     private SkiaMacCanvas? _activeCanvas;
     private volatile bool _needsSurfaceReset;
+    private bool _isRecovering;
+    private bool _unrecoverableLossNotified;
     private int _disposedFlag;
     private volatile bool _disposed;
 
@@ -139,13 +284,22 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         IntPtr hdc,
         IntPtr angleModule,
         IntPtr display,
+        IntPtr config,
+        bool es3Supported,
+        string angleBackendName,
+        int eglMajor,
+        int eglMinor,
         IntPtr surface,
         IntPtr context,
+        EglRecoveryEntryPoints recoveryApi,
         IntPtr eglMakeCurrentPtr,
         IntPtr eglSwapBuffersPtr,
         IntPtr eglSwapIntervalPtr,
         IntPtr eglGetErrorPtr,
+        bool preferDirectComposition,
         bool isDirectCompositionActive,
+        bool enableDriverBlacklist,
+        string[] additionalBlacklistedRenderers,
         bool vsyncEnabled,
         MacPerformanceMode performanceMode,
         IntPtr eglDestroySurfacePtr,
@@ -161,7 +315,17 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         _hwnd = hwnd;
         _hdc = hdc;
         _angleModule = angleModule;
+        _preferDirectComposition = preferDirectComposition;
+        _enableDriverBlacklist = enableDriverBlacklist;
+        _additionalBlacklistedRenderers = additionalBlacklistedRenderers;
+        _recoveryApi = recoveryApi;
         _display = display;
+        _displayRefAcquired = display != IntPtr.Zero;
+        _config = config;
+        _es3Supported = es3Supported;
+        _angleBackendName = angleBackendName;
+        _eglMajor = eglMajor;
+        _eglMinor = eglMinor;
         _surface = surface;
         _context = context;
         unsafe
@@ -175,6 +339,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             _eglTerminate = (delegate* unmanaged[Stdcall]<IntPtr, int>)eglTerminatePtr;
         }
         IsDirectCompositionActive = isDirectCompositionActive;
+        _requiresPerPixelAlpha = preferDirectComposition;
         _desiredVsyncEnabled = vsyncEnabled;
         _appliedVsyncEnabled = vsyncEnabled;
         _desiredPerformanceMode = (int)performanceMode;
@@ -191,13 +356,22 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         IntPtr hdc,
         IntPtr angleModule,
         IntPtr display,
+        IntPtr config,
+        bool es3Supported,
+        string angleBackendName,
+        int eglMajor,
+        int eglMinor,
         IntPtr surface,
         IntPtr context,
+        EglRecoveryEntryPoints recoveryApi,
         EglMakeCurrentDelegate eglMakeCurrent,
         EglSwapBuffersDelegate eglSwapBuffers,
         EglSwapIntervalDelegate? eglSwapInterval,
         EglGetErrorDelegate? eglGetError,
+        bool preferDirectComposition,
         bool isDirectCompositionActive,
+        bool enableDriverBlacklist,
+        string[] additionalBlacklistedRenderers,
         bool vsyncEnabled,
         MacPerformanceMode performanceMode,
         EglDestroySurfaceDelegate eglDestroySurface,
@@ -213,7 +387,17 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         _hwnd = hwnd;
         _hdc = hdc;
         _angleModule = angleModule;
+        _preferDirectComposition = preferDirectComposition;
+        _enableDriverBlacklist = enableDriverBlacklist;
+        _additionalBlacklistedRenderers = additionalBlacklistedRenderers;
+        _recoveryApi = recoveryApi;
         _display = display;
+        _displayRefAcquired = display != IntPtr.Zero;
+        _config = config;
+        _es3Supported = es3Supported;
+        _angleBackendName = angleBackendName;
+        _eglMajor = eglMajor;
+        _eglMinor = eglMinor;
         _surface = surface;
         _context = context;
         _eglMakeCurrent = eglMakeCurrent;
@@ -221,6 +405,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         _eglSwapInterval = eglSwapInterval;
         _eglGetError = eglGetError;
         IsDirectCompositionActive = isDirectCompositionActive;
+        _requiresPerPixelAlpha = preferDirectComposition;
         _desiredVsyncEnabled = vsyncEnabled;
         _appliedVsyncEnabled = vsyncEnabled;
         _desiredPerformanceMode = (int)performanceMode;
@@ -237,13 +422,54 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 #endif
 
     public RenderBackendType BackendType => RenderBackendType.AngleEgl;
-    public string RendererDescription { get; }
-    public bool IsDirectCompositionActive { get; }
-    public bool NeedsSurfaceReset => _needsSurfaceReset || (!_disposed && _surfaceHost.IsGpuContextLost);
-    public bool IsContextLost => NeedsSurfaceReset;
-    public bool SupportsPreservedBackBuffer => !_disposed && !NeedsSurfaceReset && _surfaceHost.SupportsPreservedBackBuffer;
-    public bool IsRetainedGpuLayerActive => !_disposed && !NeedsSurfaceReset && _surfaceHost.IsRetainedGpuLayerActive;
-    public long GpuResourceCacheBytes => _disposed || NeedsSurfaceReset ? 0L : _surfaceHost.GpuResourceCacheBytes;
+    public string RendererDescription { get; private set; }
+    public bool IsDirectCompositionActive { get; private set; }
+    public bool NeedsSurfaceReset => _needsSurfaceReset || IsContextLost || (!_disposed && (_surfaceHost is not { } host || host.IsGpuContextLost));
+
+    /// <summary>
+    /// Gets the total number of successful self-healing ANGLE GPU context/surface recoveries
+    /// performed by this presenter instance.
+    /// </summary>
+    public int DeviceResetCount { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether the ANGLE EGL GPU context is currently lost.
+    /// Cleared automatically if bounded self-healing recovery succeeds; remains <see langword="true"/>
+    /// after an unrecoverable failure so callers can switch to <see cref="Win32SoftwarePresenter"/>.
+    /// </summary>
+    public bool IsContextLost { get; private set; }
+
+    /// <summary>
+    /// Gets the most recent ANGLE EGL graphics error or recovery diagnostic message recorded by this presenter.
+    /// </summary>
+    public string? LastGraphicsError { get; private set; }
+
+    /// <summary>
+    /// Raised after an ANGLE EGL context or surface loss (such as a GPU TDR reset, RDP reconnect,
+    /// sleep/resume, or driver update) is transparently recovered in-place.
+    /// </summary>
+    public event Action<string>? DeviceLossRecovered;
+
+    /// <summary>
+    /// Raised when ANGLE EGL context or surface loss cannot be recovered (or exceeds the bounded
+    /// retry budget), allowing <see cref="Win32Window"/> and <see cref="Win32PresenterFactory"/>
+    /// to switch transparently to <see cref="Win32SoftwarePresenter"/> without crashing.
+    /// </summary>
+    public event Action<string>? UnrecoverableDeviceLoss;
+
+    public bool SupportsPreservedBackBuffer => !_disposed && !NeedsSurfaceReset && _surfaceHost is { } host && host.SupportsPreservedBackBuffer;
+    public bool IsRetainedGpuLayerActive => !_disposed && !NeedsSurfaceReset && _surfaceHost is { } host && host.IsRetainedGpuLayerActive;
+    public long GpuResourceCacheBytes => !_disposed && !NeedsSurfaceReset && _surfaceHost is { } host ? host.GpuResourceCacheBytes : 0L;
+
+    /// <summary>
+    /// Determines whether an EGL error code returned by <c>eglGetError</c> represents a recoverable
+    /// GPU context or surface loss (<c>EGL_CONTEXT_LOST = 0x300E</c>, <c>EGL_BAD_SURFACE = 0x300D</c>,
+    /// or <c>EGL_BAD_CONTEXT = 0x3006</c>) that warrants bounded self-healing reconstruction.
+    /// </summary>
+    public static bool IsRecoverableEglError(int eglError) =>
+        eglError == EGL_CONTEXT_LOST ||
+        eglError == EGL_BAD_SURFACE ||
+        eglError == EGL_BAD_CONTEXT;
 
     public static (Win32AngleEglPresenter? Presenter, string Description, string? FailureReason) TryCreate(
         IntPtr hwnd,
@@ -379,21 +605,11 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 #if NET8_0_OR_GREATER
             if (eglGetPlatformDisplayExtPtr != IntPtr.Zero)
             {
-                int[] d3d11Attrs =
-                {
-                    EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
-                    EGL_NONE
-                };
-                display = InvokeEglGetPlatformDisplayExt(eglGetPlatformDisplayExtPtr, EGL_PLATFORM_ANGLE_ANGLE, hdc, d3d11Attrs);
+                display = InvokeEglGetPlatformDisplayExt(eglGetPlatformDisplayExtPtr, EGL_PLATFORM_ANGLE_ANGLE, hdc, s_d3d11DisplayAttribs);
                 if (display == IntPtr.Zero)
                 {
                     angleBackendName = "D3D9";
-                    int[] d3d9Attrs =
-                    {
-                        EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D9_ANGLE,
-                        EGL_NONE
-                    };
-                    display = InvokeEglGetPlatformDisplayExt(eglGetPlatformDisplayExtPtr, EGL_PLATFORM_ANGLE_ANGLE, hdc, d3d9Attrs);
+                    display = InvokeEglGetPlatformDisplayExt(eglGetPlatformDisplayExtPtr, EGL_PLATFORM_ANGLE_ANGLE, hdc, s_d3d9DisplayAttribs);
                 }
             }
 
@@ -405,21 +621,11 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 #else
             if (eglGetPlatformDisplayExt != null)
             {
-                int[] d3d11Attrs =
-                {
-                    EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
-                    EGL_NONE
-                };
-                display = eglGetPlatformDisplayExt(EGL_PLATFORM_ANGLE_ANGLE, hdc, d3d11Attrs);
+                display = eglGetPlatformDisplayExt(EGL_PLATFORM_ANGLE_ANGLE, hdc, s_d3d11DisplayAttribs);
                 if (display == IntPtr.Zero)
                 {
                     angleBackendName = "D3D9";
-                    int[] d3d9Attrs =
-                    {
-                        EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D9_ANGLE,
-                        EGL_NONE
-                    };
-                    display = eglGetPlatformDisplayExt(EGL_PLATFORM_ANGLE_ANGLE, hdc, d3d9Attrs);
+                    display = eglGetPlatformDisplayExt(EGL_PLATFORM_ANGLE_ANGLE, hdc, s_d3d9DisplayAttribs);
                 }
             }
 
@@ -431,7 +637,14 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 #endif
 
             if (display == IntPtr.Zero)
-                return Cleanup("Failed to acquire ANGLE EGLDisplay.");
+            {
+#if NET8_0_OR_GREATER
+                int err = InvokeEglGetError(eglGetErrorPtr);
+#else
+                int err = eglGetError != null ? eglGetError() : 0;
+#endif
+                return Cleanup($"Failed to acquire ANGLE EGLDisplay ({FormatEglError(err)}).");
+            }
 
             int major;
             int minor;
@@ -458,54 +671,57 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 #else
                 int err = eglGetError != null ? eglGetError() : 0;
 #endif
-                return Cleanup($"eglInitialize failed (0x{err:X}).");
+                return Cleanup($"eglInitialize failed ({FormatEglError(err)}).");
             }
 
 #if NET8_0_OR_GREATER
-            InvokeEglBindApi(eglBindApiPtr, EGL_OPENGL_ES_API);
+            if (InvokeEglBindApi(eglBindApiPtr, EGL_OPENGL_ES_API) == 0)
+            {
+                int err = InvokeEglGetError(eglGetErrorPtr);
+                return Cleanup($"eglBindAPI failed ({FormatEglError(err)}).");
+            }
 #else
-            eglBindApi(EGL_OPENGL_ES_API);
+            if (eglBindApi(EGL_OPENGL_ES_API) == 0)
+            {
+                int err = eglGetError != null ? eglGetError() : 0;
+                return Cleanup($"eglBindAPI failed ({FormatEglError(err)}).");
+            }
 #endif
 
             IntPtr[] configs = new IntPtr[1];
-            int[] es3ConfigAttribs =
-            {
-                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-                EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-                EGL_RED_SIZE, 8,
-                EGL_GREEN_SIZE, 8,
-                EGL_BLUE_SIZE, 8,
-                EGL_ALPHA_SIZE, 8,
-                EGL_DEPTH_SIZE, 0,
-                EGL_STENCIL_SIZE, 8,
-                EGL_NONE
-            };
-
 #if NET8_0_OR_GREATER
-            bool es3Supported = InvokeEglChooseConfig(eglChooseConfigPtr, display, es3ConfigAttribs, configs, 1, out int numConfigs) != 0 && numConfigs > 0;
+            int es3ConfigResult = InvokeEglChooseConfig(eglChooseConfigPtr, display, s_es3ConfigAttribs, configs, 1, out int numConfigs);
+            bool es3Supported = es3ConfigResult != 0 && numConfigs > 0;
+            if (es3ConfigResult == 0)
+            {
+                int es3CfgErr = InvokeEglGetError(eglGetErrorPtr);
+                if (IsRecoverableEglError(es3CfgErr))
+                    return Cleanup($"eglChooseConfig (ES3) failed ({FormatEglError(es3CfgErr)}).");
+            }
 #else
-            bool es3Supported = eglChooseConfig(display, es3ConfigAttribs, configs, 1, out int numConfigs) != 0 && numConfigs > 0;
+            int es3ConfigResult = eglChooseConfig(display, s_es3ConfigAttribs, configs, 1, out int numConfigs);
+            bool es3Supported = es3ConfigResult != 0 && numConfigs > 0;
+            if (es3ConfigResult == 0)
+            {
+                int es3CfgErr = eglGetError != null ? eglGetError() : 0;
+                if (IsRecoverableEglError(es3CfgErr))
+                    return Cleanup($"eglChooseConfig (ES3) failed ({FormatEglError(es3CfgErr)}).");
+            }
 #endif
             if (!es3Supported)
             {
-                int[] es2ConfigAttribs =
-                {
-                    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-                    EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                    EGL_RED_SIZE, 8,
-                    EGL_GREEN_SIZE, 8,
-                    EGL_BLUE_SIZE, 8,
-                    EGL_ALPHA_SIZE, 8,
-                    EGL_DEPTH_SIZE, 0,
-                    EGL_STENCIL_SIZE, 8,
-                    EGL_NONE
-                };
 #if NET8_0_OR_GREATER
-                if (InvokeEglChooseConfig(eglChooseConfigPtr, display, es2ConfigAttribs, configs, 1, out numConfigs) == 0 || numConfigs <= 0)
-                    return Cleanup("eglChooseConfig failed to locate an RGBA8888 stencil-8 config.");
+                if (InvokeEglChooseConfig(eglChooseConfigPtr, display, s_es2ConfigAttribs, configs, 1, out numConfigs) == 0 || numConfigs <= 0)
+                {
+                    int err = InvokeEglGetError(eglGetErrorPtr);
+                    return Cleanup($"eglChooseConfig failed to locate an RGBA8888 stencil-8 config ({FormatEglError(err)}).");
+                }
 #else
-                if (eglChooseConfig(display, es2ConfigAttribs, configs, 1, out numConfigs) == 0 || numConfigs <= 0)
-                    return Cleanup("eglChooseConfig failed to locate an RGBA8888 stencil-8 config.");
+                if (eglChooseConfig(display, s_es2ConfigAttribs, configs, 1, out numConfigs) == 0 || numConfigs <= 0)
+                {
+                    int err = eglGetError != null ? eglGetError() : 0;
+                    return Cleanup($"eglChooseConfig failed to locate an RGBA8888 stencil-8 config ({FormatEglError(err)}).");
+                }
 #endif
             }
 
@@ -513,15 +729,22 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             bool usingDirectComposition = false;
             if (preferDirectComposition)
             {
-                int[] directCompositionAttribs =
-                {
-                    EGL_DIRECT_COMPOSITION_ANGLE, EGL_TRUE,
-                    EGL_NONE
-                };
 #if NET8_0_OR_GREATER
-                surface = InvokeEglCreateWindowSurface(eglCreateWindowSurfacePtr, display, config, hwnd, directCompositionAttribs);
+                surface = InvokeEglCreateWindowSurface(eglCreateWindowSurfacePtr, display, config, hwnd, s_directCompositionSurfaceAttribs);
+                if (surface == IntPtr.Zero)
+                {
+                    int dcompErr = InvokeEglGetError(eglGetErrorPtr);
+                    if (IsRecoverableEglError(dcompErr) || dcompErr == EGL_BAD_NATIVE_WINDOW)
+                        return Cleanup($"eglCreateWindowSurface (DirectComposition) failed ({FormatEglError(dcompErr)}).");
+                }
 #else
-                surface = eglCreateWindowSurface(display, config, hwnd, directCompositionAttribs);
+                surface = eglCreateWindowSurface(display, config, hwnd, s_directCompositionSurfaceAttribs);
+                if (surface == IntPtr.Zero)
+                {
+                    int dcompErr = eglGetError != null ? eglGetError() : 0;
+                    if (IsRecoverableEglError(dcompErr) || dcompErr == EGL_BAD_NATIVE_WINDOW)
+                        return Cleanup($"eglCreateWindowSurface (DirectComposition) failed ({FormatEglError(dcompErr)}).");
+                }
 #endif
                 usingDirectComposition = surface != IntPtr.Zero;
             }
@@ -542,26 +765,36 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 #else
                 int err = eglGetError != null ? eglGetError() : 0;
 #endif
-                return Cleanup($"eglCreateWindowSurface failed (0x{err:X}).");
+                return Cleanup($"eglCreateWindowSurface failed ({FormatEglError(err)}).");
             }
 
             if (es3Supported)
             {
-                int[] es3ContextAttribs = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
 #if NET8_0_OR_GREATER
-                context = InvokeEglCreateContext(eglCreateContextPtr, display, config, IntPtr.Zero, es3ContextAttribs);
+                context = InvokeEglCreateContext(eglCreateContextPtr, display, config, IntPtr.Zero, s_es3ContextAttribs);
+                if (context == IntPtr.Zero)
+                {
+                    int es3Err = InvokeEglGetError(eglGetErrorPtr);
+                    if (IsRecoverableEglError(es3Err))
+                        return Cleanup($"eglCreateContext (ES3) failed ({FormatEglError(es3Err)}).");
+                }
 #else
-                context = eglCreateContext(display, config, IntPtr.Zero, es3ContextAttribs);
+                context = eglCreateContext(display, config, IntPtr.Zero, s_es3ContextAttribs);
+                if (context == IntPtr.Zero)
+                {
+                    int es3Err = eglGetError != null ? eglGetError() : 0;
+                    if (IsRecoverableEglError(es3Err))
+                        return Cleanup($"eglCreateContext (ES3) failed ({FormatEglError(es3Err)}).");
+                }
 #endif
             }
 
             if (context == IntPtr.Zero)
             {
-                int[] es2ContextAttribs = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
 #if NET8_0_OR_GREATER
-                context = InvokeEglCreateContext(eglCreateContextPtr, display, config, IntPtr.Zero, es2ContextAttribs);
+                context = InvokeEglCreateContext(eglCreateContextPtr, display, config, IntPtr.Zero, s_es2ContextAttribs);
 #else
-                context = eglCreateContext(display, config, IntPtr.Zero, es2ContextAttribs);
+                context = eglCreateContext(display, config, IntPtr.Zero, s_es2ContextAttribs);
 #endif
             }
 
@@ -572,20 +805,20 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 #else
                 int err = eglGetError != null ? eglGetError() : 0;
 #endif
-                return Cleanup($"eglCreateContext failed (0x{err:X}).");
+                return Cleanup($"eglCreateContext failed ({FormatEglError(err)}).");
             }
 
 #if NET8_0_OR_GREATER
             if (InvokeEglMakeCurrent(eglMakeCurrentPtr, display, surface, surface, context) == 0)
             {
                 int err = InvokeEglGetError(eglGetErrorPtr);
-                return Cleanup($"eglMakeCurrent failed (0x{err:X}).");
+                return Cleanup($"eglMakeCurrent failed ({FormatEglError(err)}).");
             }
 #else
             if (eglMakeCurrent(display, surface, surface, context) == 0)
             {
                 int err = eglGetError != null ? eglGetError() : 0;
-                return Cleanup($"eglMakeCurrent failed (0x{err:X}).");
+                return Cleanup($"eglMakeCurrent failed ({FormatEglError(err)}).");
             }
 #endif
             contextMadeCurrent = true;
@@ -595,8 +828,9 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 #else
             string renderer = ReadGlString(glGetString, Win32Native.GL_RENDERER) ?? "ANGLE OpenGL ES";
 #endif
+            string[] additionalBlacklist = CopyStringList(options.AdditionalBlacklistedRenderers);
             if (options.EnableDriverBlacklist &&
-                GpuDriverBlacklist.IsBlacklisted(renderer, options.AdditionalBlacklistedRenderers))
+                GpuDriverBlacklist.IsBlacklisted(renderer, additionalBlacklist))
             {
                 return Cleanup($"ANGLE GPU renderer '{renderer}' is blacklisted.");
             }
@@ -630,20 +864,59 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                 normalizedFps,
                 Win32Native.QueryMonitorRefreshRate(hwnd));
 #if NET8_0_OR_GREATER
-            InvokeEglSwapInterval(eglSwapIntervalPtr, display, initialVsync ? 1 : 0);
+            if (InvokeEglSwapInterval(eglSwapIntervalPtr, display, initialVsync ? 1 : 0) == 0)
+            {
+                int swapIntErr = InvokeEglGetError(eglGetErrorPtr);
+                if (IsRecoverableEglError(swapIntErr))
+                    return Cleanup($"eglSwapInterval failed ({FormatEglError(swapIntErr)}).");
+            }
 #else
-            eglSwapInterval?.Invoke(display, initialVsync ? 1 : 0);
+            if (eglSwapInterval != null && eglSwapInterval(display, initialVsync ? 1 : 0) == 0)
+            {
+                int swapIntErr = eglGetError != null ? eglGetError() : 0;
+                if (IsRecoverableEglError(swapIntErr))
+                    return Cleanup($"eglSwapInterval failed ({FormatEglError(swapIntErr)}).");
+            }
 #endif
 
             string dcompTag = usingDirectComposition ? " DirectComposition" : string.Empty;
             string description = $"ANGLE {angleBackendName}{dcompTag} EGL {major}.{minor} ({renderer})";
+#if NET8_0_OR_GREATER
+            var recoveryApi = new EglRecoveryEntryPoints(
+                getProcPtr,
+                eglGetPlatformDisplayExtPtr,
+                eglGetDisplayPtr,
+                eglInitializePtr,
+                eglBindApiPtr,
+                eglChooseConfigPtr,
+                eglCreateWindowSurfacePtr,
+                eglCreateContextPtr,
+                glGetStringPtr);
+#else
+            var recoveryApi = new EglRecoveryEntryPoints(
+                getProc,
+                eglGetPlatformDisplayExt,
+                eglGetDisplay,
+                eglInitialize,
+                eglBindApi,
+                eglChooseConfig,
+                eglCreateWindowSurface,
+                eglCreateContext,
+                glGetString);
+#endif
             var presenter = new Win32AngleEglPresenter(
                 hwnd,
                 hdc,
                 module,
                 display,
+                config,
+                es3Supported,
+                angleBackendName,
+                major,
+                minor,
                 surface,
                 context,
+                recoveryApi,
 #if NET8_0_OR_GREATER
                 eglMakeCurrentPtr,
                 eglSwapBuffersPtr,
@@ -655,7 +928,10 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
                 eglSwapInterval,
                 eglGetError,
 #endif
+                preferDirectComposition,
                 usingDirectComposition,
+                options.EnableDriverBlacklist,
+                additionalBlacklist,
                 initialVsync,
                 options.PerformanceMode,
 #if NET8_0_OR_GREATER
@@ -754,51 +1030,99 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
     public IMacCanvas? BeginFrame(int pixelWidth, int pixelHeight, float dpiScale)
     {
-        if (_disposed || NeedsSurfaceReset)
+        if (_disposed || _needsSurfaceReset || IsContextLost)
             return null;
 
         int safeW = Math.Max(1, pixelWidth);
         int safeH = Math.Max(1, pixelHeight);
 
-        if (MakeCurrent(_display, _surface, _surface, _context) == 0)
+        if (_surfaceHost == null || _surfaceHost.IsGpuContextLost)
         {
-            CheckEglContextLoss();
-            return null;
+            if (!TryRecoverFromDeviceLoss("Skia GPU context lost (BeginFrame)", EGL_CONTEXT_LOST, safeW, safeH))
+                return null;
         }
 
+        if (MakeCurrent(_display, _surface, _surface, _context) == 0)
+        {
+            int eglError = GetEglError();
+            if (!HandleEglFailure("eglMakeCurrent (BeginFrame)", eglError, safeW, safeH, treatUnknownErrorAsLost: false))
+                return null;
+        }
+
+        if (_disposed || _needsSurfaceReset || IsContextLost || _surfaceHost == null)
+            return null;
+
         ApplyPendingContextStateOnCurrentThread();
+        if (_disposed || _needsSurfaceReset || IsContextLost || _surfaceHost == null)
+            return null;
 
         if (safeW != _width || safeH != _height)
         {
             _width = safeW;
             _height = safeH;
+            SkiaSurfaceHost? resizeHost = _surfaceHost;
+            if (resizeHost != null)
+            {
+                try
+                {
+                    resizeHost.Resize(safeW, safeH, 0);
+                }
+                catch (Exception ex)
+                {
+                    if (!TryRecoverFromDeviceLoss($"SkiaSurfaceHost.Resize ({ex.Message})", EGL_CONTEXT_LOST, safeW, safeH))
+                        return null;
+                }
+            }
+        }
+
+        if (_disposed || _needsSurfaceReset || IsContextLost)
+            return null;
+
+        if (_surfaceHost == null || _surfaceHost.IsGpuContextLost)
+        {
+            if (!TryRecoverFromDeviceLoss("Skia GPU context lost after Resize", EGL_CONTEXT_LOST, safeW, safeH))
+                return null;
+        }
+
+        SkiaSurfaceHost? host = _surfaceHost;
+        if (_disposed || _needsSurfaceReset || IsContextLost || host == null)
+            return null;
+
+        SkiaMacCanvas canvas;
+        try
+        {
+            canvas = host.BorrowCanvas();
+        }
+        catch (Exception ex)
+        {
+            if (!TryRecoverFromDeviceLoss($"SkiaSurfaceHost.BorrowCanvas ({ex.Message})", EGL_CONTEXT_LOST, safeW, safeH))
+                return null;
+
+            SkiaSurfaceHost? recoveredHost = _surfaceHost;
+            if (_disposed || _needsSurfaceReset || IsContextLost || recoveredHost == null)
+                return null;
+
             try
             {
-                _surfaceHost.Resize(safeW, safeH, 0);
+                canvas = recoveredHost.BorrowCanvas();
             }
-            catch
+            catch (Exception retryEx)
             {
-                MarkContextLost();
+                MarkUnrecoverableDeviceLoss($"SkiaSurfaceHost.BorrowCanvas failed after recovery: {retryEx.Message}");
                 return null;
             }
         }
 
-        if (_surfaceHost.IsGpuContextLost)
-        {
-            MarkContextLost();
-            return null;
-        }
-
-        _activeCanvas = _surfaceHost.BorrowCanvas();
-        SKCanvas nativeCanvas = _activeCanvas.NativeCanvas;
+        _activeCanvas = canvas;
+        SKCanvas nativeCanvas = canvas.NativeCanvas;
         if (nativeCanvas.SaveCount > 1)
             nativeCanvas.RestoreToCount(1);
         nativeCanvas.ResetMatrix();
-        _activeCanvas.Save();
+        canvas.Save();
         if (dpiScale > 0f && Math.Abs(dpiScale - 1f) > 0.001f)
-            _activeCanvas.Scale(dpiScale, dpiScale);
+            canvas.Scale(dpiScale, dpiScale);
 
-        return _activeCanvas;
+        return canvas;
     }
 
     public void EndFrame()
@@ -806,25 +1130,63 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         if (_disposed)
             return;
 
-        if (_activeCanvas != null)
+        SkiaMacCanvas? activeCanvas = _activeCanvas;
+        _activeCanvas = null;
+        if (activeCanvas != null)
         {
-            _activeCanvas.Restore();
-            _activeCanvas = null;
+            try
+            {
+                activeCanvas.Restore();
+            }
+            catch
+            {
+                // Ignore canvas state restore errors if GPU context was lost mid-frame.
+            }
         }
 
-        if (NeedsSurfaceReset)
+        if (_needsSurfaceReset || IsContextLost)
             return;
+
+        if (_surfaceHost == null || _surfaceHost.IsGpuContextLost)
+        {
+            TryRecoverFromDeviceLoss("Skia GPU context lost (EndFrame)", EGL_CONTEXT_LOST, _width, _height, invalidateOnRecovery: true);
+            return;
+        }
 
         if (MakeCurrent(_display, _surface, _surface, _context) == 0)
         {
-            CheckEglContextLoss();
+            int eglError = GetEglError();
+            HandleEglFailure("eglMakeCurrent (EndFrame)", eglError, _width, _height, treatUnknownErrorAsLost: true, invalidateOnRecovery: true);
             return;
         }
 
-        _surfaceHost.Flush();
+        SkiaSurfaceHost? host = _surfaceHost;
+        if (host == null)
+        {
+            TryRecoverFromDeviceLoss("Skia surface host missing (EndFrame)", EGL_CONTEXT_LOST, _width, _height, invalidateOnRecovery: true);
+            return;
+        }
+
+        try
+        {
+            host.Flush();
+        }
+        catch (Exception ex)
+        {
+            TryRecoverFromDeviceLoss($"SkiaSurfaceHost.Flush ({ex.Message})", EGL_CONTEXT_LOST, _width, _height, invalidateOnRecovery: true);
+            return;
+        }
+
+        if (host.IsGpuContextLost)
+        {
+            TryRecoverFromDeviceLoss("Skia GPU context lost during Flush", EGL_CONTEXT_LOST, _width, _height, invalidateOnRecovery: true);
+            return;
+        }
+
         if (SwapBuffers(_display, _surface) == 0)
         {
-            CheckEglContextLoss(treatUnknownErrorAsLost: true);
+            int eglError = GetEglError();
+            HandleEglFailure("eglSwapBuffers", eglError, _width, _height, treatUnknownErrorAsLost: true, invalidateOnRecovery: true);
         }
     }
 
@@ -834,7 +1196,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             return;
 
         _desiredPerformanceMode = (int)mode;
-        if (Environment.CurrentManagedThreadId != _ownerThreadId || NeedsSurfaceReset)
+        if (Environment.CurrentManagedThreadId != _ownerThreadId || _needsSurfaceReset || IsContextLost || _surfaceHost == null)
             return;
 
         if (_appliedPerformanceMode == mode)
@@ -842,11 +1204,12 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
         if (MakeCurrent(_display, _surface, _surface, _context) == 0)
         {
-            CheckEglContextLoss();
+            int eglError = GetEglError();
+            HandleEglFailure("eglMakeCurrent (ApplyPerformanceMode)", eglError, _width, _height, treatUnknownErrorAsLost: false, invalidateOnRecovery: true);
             return;
         }
 
-        _surfaceHost.ApplyPerformanceMode(mode);
+        _surfaceHost?.ApplyPerformanceMode(mode);
         _appliedPerformanceMode = mode;
     }
 
@@ -856,7 +1219,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             return;
 
         _desiredVsyncEnabled = enabled;
-        if (Environment.CurrentManagedThreadId != _ownerThreadId || NeedsSurfaceReset)
+        if (Environment.CurrentManagedThreadId != _ownerThreadId || _needsSurfaceReset || IsContextLost || _surfaceHost == null)
             return;
 
         if (_appliedVsyncEnabled == enabled)
@@ -870,60 +1233,93 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
         if (MakeCurrent(_display, _surface, _surface, _context) != 0)
         {
-            SetSwapInterval(_display, enabled ? 1 : 0);
+            if (SetSwapInterval(_display, enabled ? 1 : 0) == 0)
+            {
+                int err = GetEglError();
+                if (IsRecoverableEglError(err))
+                {
+                    TryRecoverFromDeviceLoss("eglSwapInterval", err, _width, _height, invalidateOnRecovery: true);
+                    return;
+                }
+            }
+
             _appliedVsyncEnabled = enabled;
         }
         else
         {
-            CheckEglContextLoss();
+            int eglError = GetEglError();
+            HandleEglFailure("eglMakeCurrent (SetVSyncEnabled)", eglError, _width, _height, treatUnknownErrorAsLost: false, invalidateOnRecovery: true);
         }
     }
 
     public void PurgeIdleResources()
     {
-        if (_disposed || NeedsSurfaceReset || Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (_disposed || _needsSurfaceReset || IsContextLost || _surfaceHost == null || Environment.CurrentManagedThreadId != _ownerThreadId)
             return;
 
         if (MakeCurrent(_display, _surface, _surface, _context) != 0)
-            _surfaceHost.PurgeIdleResources();
+        {
+            _surfaceHost?.PurgeIdleResources();
+        }
         else
-            CheckEglContextLoss();
+        {
+            int eglError = GetEglError();
+            HandleEglFailure("eglMakeCurrent (PurgeIdleResources)", eglError, _width, _height, treatUnknownErrorAsLost: false, invalidateOnRecovery: true);
+        }
     }
 
     internal void SetRequiresPerPixelAlpha(bool requiresPerPixelAlpha)
     {
-        if (_disposed || NeedsSurfaceReset || Environment.CurrentManagedThreadId != _ownerThreadId)
+        if (_disposed)
+            return;
+
+        _requiresPerPixelAlpha = requiresPerPixelAlpha;
+        if (_needsSurfaceReset || IsContextLost || _surfaceHost == null || Environment.CurrentManagedThreadId != _ownerThreadId)
             return;
 
         if (MakeCurrent(_display, _surface, _surface, _context) == 0)
         {
-            CheckEglContextLoss();
+            int eglError = GetEglError();
+            HandleEglFailure("eglMakeCurrent (SetRequiresPerPixelAlpha)", eglError, _width, _height, treatUnknownErrorAsLost: false, invalidateOnRecovery: true);
             return;
         }
 
-        _surfaceHost.SetRequiresPerPixelAlpha(requiresPerPixelAlpha);
+        _surfaceHost?.SetRequiresPerPixelAlpha(requiresPerPixelAlpha);
     }
 
     private void ApplyPendingContextStateOnCurrentThread()
     {
+        SkiaSurfaceHost? host = _surfaceHost;
+        if (host == null)
+            return;
+
         var desiredMode = (MacPerformanceMode)_desiredPerformanceMode;
         if (_appliedPerformanceMode != desiredMode)
         {
-            _surfaceHost.ApplyPerformanceMode(desiredMode);
+            host.ApplyPerformanceMode(desiredMode);
             _appliedPerformanceMode = desiredMode;
         }
 
         bool desiredVsync = _desiredVsyncEnabled;
         if (_appliedVsyncEnabled != desiredVsync)
         {
-            SetSwapInterval(_display, desiredVsync ? 1 : 0);
+            if (SetSwapInterval(_display, desiredVsync ? 1 : 0) == 0)
+            {
+                int err = GetEglError();
+                if (IsRecoverableEglError(err))
+                {
+                    TryRecoverFromDeviceLoss("eglSwapInterval", err, _width, _height);
+                    return;
+                }
+            }
+
             _appliedVsyncEnabled = desiredVsync;
         }
     }
 
     public void Resize(int pixelWidth, int pixelHeight)
     {
-        if (_disposed || NeedsSurfaceReset)
+        if (_disposed || _needsSurfaceReset || IsContextLost)
             return;
 
         int safeW = Math.Max(1, pixelWidth);
@@ -931,46 +1327,629 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         if (safeW == _width && safeH == _height)
             return;
 
+        SkiaSurfaceHost? host = _surfaceHost;
+        if (host == null || host.IsGpuContextLost)
+        {
+            _width = safeW;
+            _height = safeH;
+            TryRecoverFromDeviceLoss("Skia GPU context lost (Resize)", EGL_CONTEXT_LOST, safeW, safeH, invalidateOnRecovery: true);
+            return;
+        }
+
         if (MakeCurrent(_display, _surface, _surface, _context) != 0)
         {
             try
             {
-                _surfaceHost.Resize(safeW, safeH, 0);
+                host.Resize(safeW, safeH, 0);
                 _width = safeW;
                 _height = safeH;
+                if (host.IsGpuContextLost)
+                {
+                    TryRecoverFromDeviceLoss("Skia GPU context lost during Resize", EGL_CONTEXT_LOST, safeW, safeH, invalidateOnRecovery: true);
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                MarkContextLost();
+                _width = safeW;
+                _height = safeH;
+                TryRecoverFromDeviceLoss($"SkiaSurfaceHost.Resize ({ex.Message})", EGL_CONTEXT_LOST, safeW, safeH, invalidateOnRecovery: true);
             }
         }
         else
         {
-            CheckEglContextLoss();
+            _width = safeW;
+            _height = safeH;
+            int eglError = GetEglError();
+            HandleEglFailure("eglMakeCurrent (Resize)", eglError, safeW, safeH, treatUnknownErrorAsLost: false, invalidateOnRecovery: true);
         }
     }
 
-    private void CheckEglContextLoss(bool treatUnknownErrorAsLost = false)
+    private bool HandleEglFailure(
+        string operation,
+        int eglError,
+        int targetWidth,
+        int targetHeight,
+        bool treatUnknownErrorAsLost,
+        bool invalidateOnRecovery = false)
     {
-        int err = GetEglError();
-        if (err == EGL_CONTEXT_LOST ||
-            err == EGL_BAD_SURFACE ||
-            err == EGL_BAD_CONTEXT ||
-            err == EGL_BAD_NATIVE_WINDOW ||
-            (treatUnknownErrorAsLost && (err == 0 || err != EGL_SUCCESS)))
+        if (_disposed)
+            return false;
+
+        if (IsRecoverableEglError(eglError))
         {
-            MarkContextLost();
+            return TryRecoverFromDeviceLoss(operation, eglError, targetWidth, targetHeight, invalidateOnRecovery);
+        }
+
+        if (eglError == EGL_BAD_NATIVE_WINDOW ||
+            eglError == EGL_NOT_INITIALIZED ||
+            eglError == EGL_BAD_DISPLAY ||
+            (treatUnknownErrorAsLost && (eglError == 0 || eglError != EGL_SUCCESS)))
+        {
+            MarkUnrecoverableDeviceLoss($"Unrecoverable ANGLE EGL failure during {operation}: {FormatEglError(eglError)}.");
+            return false;
+        }
+
+        LastGraphicsError = $"ANGLE EGL call {operation} failed: {FormatEglError(eglError)}.";
+        return false;
+    }
+
+    private bool TryRecoverFromDeviceLoss(
+        string triggerOperation,
+        int triggerEglError,
+        int targetWidth,
+        int targetHeight,
+        bool invalidateOnRecovery = false)
+    {
+        if (_disposed || _needsSurfaceReset || _isRecovering)
+            return false;
+
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        {
+            MarkUnrecoverableDeviceLoss(
+                $"ANGLE EGL device loss during {triggerOperation} ({FormatEglError(triggerEglError)}) detected off owner thread; cannot rebuild EGL context cross-thread.",
+                allowNativeTeardown: false);
+            return false;
+        }
+
+        bool recovered = false;
+        string? recoveryEventMessage = null;
+        string? unrecoverableEventMessage = null;
+
+        _isRecovering = true;
+        try
+        {
+            IsContextLost = true;
+            _activeCanvas = null;
+
+            bool windowAlive = _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd);
+            if (!windowAlive)
+            {
+                TeardownDeadGpuResources(releaseDisplay: true, allowNativeTeardown: true);
+                unrecoverableEventMessage =
+                    $"ANGLE EGL context lost during {triggerOperation} ({FormatEglError(triggerEglError)}) after target HWND was destroyed.";
+                FinalizeUnrecoverableState(unrecoverableEventMessage);
+            }
+            else
+            {
+                int rebuildW = Math.Max(1, targetWidth > 0 ? targetWidth : _width);
+                int rebuildH = Math.Max(1, targetHeight > 0 ? targetHeight : _height);
+                if ((targetWidth <= 0 || targetHeight <= 0) &&
+                    Win32Native.GetClientRect(_hwnd, out Win32Native.RECT clientRect) &&
+                    clientRect.Width > 0 &&
+                    clientRect.Height > 0)
+                {
+                    rebuildW = clientRect.Width;
+                    rebuildH = clientRect.Height;
+                }
+
+                // On EGL_CONTEXT_LOST (e.g., D3D11 TDR/device removed), release our shared EGLDisplay ref
+                // immediately so ANGLE can recreate its underlying D3D11 device when this presenter holds
+                // the last ref. For EGL_BAD_SURFACE / EGL_BAD_CONTEXT, try keeping the shared EGLDisplay
+                // on the first attempt and only reinitialize the display if that fails.
+                bool forceDisplayReinit = triggerEglError == EGL_CONTEXT_LOST ||
+                                          _display == IntPtr.Zero ||
+                                          _config == IntPtr.Zero;
+                TeardownDeadGpuResources(releaseDisplay: forceDisplayReinit, allowNativeTeardown: true);
+
+                long nowTicks = Stopwatch.GetTimestamp();
+                PruneExpiredRecoveryTimestamps(nowTicks);
+
+                if (_recoveryAttemptTimestamps.Count >= MaxRecoveryAttemptsPerWindow)
+                {
+                    TeardownDeadGpuResources(releaseDisplay: true, allowNativeTeardown: true);
+                    unrecoverableEventMessage =
+                        $"ANGLE EGL recovery budget exhausted ({MaxRecoveryAttemptsPerWindow} attempts within 10s) after {triggerOperation} ({FormatEglError(triggerEglError)}).";
+                    FinalizeUnrecoverableState(unrecoverableEventMessage);
+                }
+                else
+                {
+                    string? lastAttemptFailure = null;
+                    int attemptsUsedThisEvent = 0;
+
+                    while (!_disposed && _recoveryAttemptTimestamps.Count < MaxRecoveryAttemptsPerWindow)
+                    {
+                        if (attemptsUsedThisEvent > 0)
+                        {
+                            Thread.Yield();
+                            if (!Win32Native.IsWindow(_hwnd))
+                            {
+                                lastAttemptFailure = "Target HWND was destroyed during recovery.";
+                                break;
+                            }
+                        }
+
+                        attemptsUsedThisEvent++;
+                        long attemptTicks = Stopwatch.GetTimestamp();
+                        PruneExpiredRecoveryTimestamps(attemptTicks);
+                        if (_recoveryAttemptTimestamps.Count >= MaxRecoveryAttemptsPerWindow)
+                            break;
+
+                        _recoveryAttemptTimestamps.Enqueue(attemptTicks);
+
+                        bool reinitDisplayThisAttempt = forceDisplayReinit ||
+                                                        attemptsUsedThisEvent > 1 ||
+                                                        _display == IntPtr.Zero ||
+                                                        _config == IntPtr.Zero;
+                        if (reinitDisplayThisAttempt && _display != IntPtr.Zero)
+                        {
+                            TeardownDeadGpuResources(releaseDisplay: true, allowNativeTeardown: true);
+                        }
+
+                        var (rebuilt, attemptFailure, attemptEglError) = TryRebuildContextAndSurface(
+                            rebuildW,
+                            rebuildH,
+                            reinitDisplay: reinitDisplayThisAttempt);
+                        if (rebuilt)
+                        {
+                            _width = rebuildW;
+                            _height = rebuildH;
+                            _needsSurfaceReset = false;
+                            IsContextLost = false;
+                            DeviceResetCount++;
+                            recoveryEventMessage =
+                                $"Recovered ANGLE EGL context after {triggerOperation} ({FormatEglError(triggerEglError)}) [reset #{DeviceResetCount}].";
+                            LastGraphicsError = recoveryEventMessage;
+                            recovered = true;
+                            break;
+                        }
+
+                        lastAttemptFailure = attemptFailure;
+                        if (attemptEglError == EGL_BAD_NATIVE_WINDOW)
+                            break;
+
+                        forceDisplayReinit = true;
+                    }
+
+                    if (!recovered)
+                    {
+                        TeardownDeadGpuResources(releaseDisplay: true, allowNativeTeardown: true);
+                        string detail = lastAttemptFailure is { Length: > 0 } nonEmptyFailure
+                            ? nonEmptyFailure
+                            : "retry budget exhausted";
+                        unrecoverableEventMessage =
+                            $"Unrecoverable ANGLE EGL device loss after {triggerOperation} ({FormatEglError(triggerEglError)}): {detail}";
+                        FinalizeUnrecoverableState(unrecoverableEventMessage);
+                    }
+                    else if (invalidateOnRecovery && !_disposed && Win32Native.IsWindow(_hwnd))
+                    {
+                        Win32Native.InvalidateRect(_hwnd, IntPtr.Zero, false);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            TeardownDeadGpuResources(releaseDisplay: true, allowNativeTeardown: true);
+            unrecoverableEventMessage =
+                $"Unrecoverable ANGLE EGL recovery exception after {triggerOperation} ({FormatEglError(triggerEglError)}): {ex.Message}";
+            FinalizeUnrecoverableState(unrecoverableEventMessage);
+            recovered = false;
+            recoveryEventMessage = null;
+        }
+        finally
+        {
+            _isRecovering = false;
+        }
+
+        if (recovered && recoveryEventMessage != null)
+        {
+            DeviceLossRecovered?.Invoke(recoveryEventMessage);
+        }
+        else if (!recovered && unrecoverableEventMessage != null && !_unrecoverableLossNotified)
+        {
+            _unrecoverableLossNotified = true;
+            UnrecoverableDeviceLoss?.Invoke(unrecoverableEventMessage);
+        }
+
+        return recovered;
+    }
+
+    private (bool Succeeded, string? FailureReason, int FailureEglError) TryRebuildContextAndSurface(
+        int width,
+        int height,
+        bool reinitDisplay)
+    {
+        IntPtr activeDisplay = _display;
+        bool acquiredNewDisplayRef = false;
+        IntPtr activeConfig = _config;
+        bool es3Supported = _es3Supported;
+        string backendName = _angleBackendName;
+        int major = _eglMajor;
+        int minor = _eglMinor;
+        IntPtr newSurface = IntPtr.Zero;
+        IntPtr newContext = IntPtr.Zero;
+        bool contextMadeCurrent = false;
+        GRGlInterface? newGlInterface = null;
+        SkiaSurfaceHost? newSurfaceHost = null;
+
+        try
+        {
+            if (_hdc == IntPtr.Zero)
+            {
+                _hdc = Win32Native.GetDC(_hwnd);
+                if (_hdc == IntPtr.Zero)
+                    return CleanupAttempt("GetDC failed for target HWND during recovery.", 0);
+            }
+
+            if (reinitDisplay || activeDisplay == IntPtr.Zero)
+            {
+                activeDisplay = AcquirePlatformDisplay(out backendName);
+                if (activeDisplay == IntPtr.Zero)
+                {
+                    int err = GetEglError();
+                    return CleanupAttempt($"Failed to acquire ANGLE EGLDisplay ({FormatEglError(err)}).", err);
+                }
+
+                if (!InitializeDisplayWithRef(activeDisplay, out major, out minor))
+                {
+                    int err = GetEglError();
+                    return CleanupAttempt($"eglInitialize failed ({FormatEglError(err)}).", err);
+                }
+                acquiredNewDisplayRef = true;
+
+                if (BindEglApi(EGL_OPENGL_ES_API) == 0)
+                {
+                    int err = GetEglError();
+                    return CleanupAttempt($"eglBindAPI failed ({FormatEglError(err)}).", err);
+                }
+
+                IntPtr[] configs = new IntPtr[1];
+                int es3ConfigResult = ChooseEglConfig(activeDisplay, s_es3ConfigAttribs, configs, 1, out int numConfigs);
+                es3Supported = es3ConfigResult != 0 && numConfigs > 0;
+                if (es3ConfigResult == 0)
+                {
+                    int es3CfgErr = GetEglError();
+                    if (IsRecoverableEglError(es3CfgErr) || es3CfgErr == EGL_NOT_INITIALIZED || es3CfgErr == EGL_BAD_DISPLAY)
+                        return CleanupAttempt($"eglChooseConfig (ES3) failed ({FormatEglError(es3CfgErr)}).", es3CfgErr);
+                }
+
+                if (!es3Supported)
+                {
+                    if (ChooseEglConfig(activeDisplay, s_es2ConfigAttribs, configs, 1, out numConfigs) == 0 || numConfigs <= 0)
+                    {
+                        int err = GetEglError();
+                        return CleanupAttempt($"eglChooseConfig failed to locate an RGBA8888 stencil-8 config ({FormatEglError(err)}).", err);
+                    }
+                }
+
+                activeConfig = configs[0];
+            }
+
+            bool usingDirectComposition = false;
+            if (_preferDirectComposition)
+            {
+                newSurface = CreateEglWindowSurface(activeDisplay, activeConfig, _hwnd, s_directCompositionSurfaceAttribs);
+                if (newSurface != IntPtr.Zero)
+                {
+                    usingDirectComposition = true;
+                }
+                else
+                {
+                    int dcompErr = GetEglError();
+                    if (IsRecoverableEglError(dcompErr) || dcompErr == EGL_BAD_NATIVE_WINDOW)
+                        return CleanupAttempt($"eglCreateWindowSurface (DirectComposition) failed ({FormatEglError(dcompErr)}).", dcompErr);
+                }
+            }
+
+            if (newSurface == IntPtr.Zero)
+            {
+                newSurface = CreateEglWindowSurface(activeDisplay, activeConfig, _hwnd, null);
+                if (newSurface == IntPtr.Zero)
+                {
+                    int surfErr = GetEglError();
+                    return CleanupAttempt($"eglCreateWindowSurface failed ({FormatEglError(surfErr)}).", surfErr);
+                }
+            }
+
+            if (es3Supported)
+            {
+                newContext = CreateEglContext(activeDisplay, activeConfig, IntPtr.Zero, s_es3ContextAttribs);
+                if (newContext == IntPtr.Zero)
+                {
+                    int es3Err = GetEglError();
+                    if (IsRecoverableEglError(es3Err))
+                        return CleanupAttempt($"eglCreateContext (ES3) failed ({FormatEglError(es3Err)}).", es3Err);
+                }
+            }
+
+            if (newContext == IntPtr.Zero)
+            {
+                newContext = CreateEglContext(activeDisplay, activeConfig, IntPtr.Zero, s_es2ContextAttribs);
+                if (newContext == IntPtr.Zero)
+                {
+                    int ctxErr = GetEglError();
+                    return CleanupAttempt($"eglCreateContext failed ({FormatEglError(ctxErr)}).", ctxErr);
+                }
+            }
+
+            if (MakeCurrent(activeDisplay, newSurface, newSurface, newContext) == 0)
+            {
+                int makeCurrentErr = GetEglError();
+                return CleanupAttempt($"eglMakeCurrent failed ({FormatEglError(makeCurrentErr)}).", makeCurrentErr);
+            }
+            contextMadeCurrent = true;
+
+            string renderer = ReadGlRendererString() ?? "ANGLE OpenGL ES";
+            if (_enableDriverBlacklist &&
+                GpuDriverBlacklist.IsBlacklisted(renderer, _additionalBlacklistedRenderers))
+            {
+                return CleanupAttempt($"Recovered ANGLE GPU renderer '{renderer}' is blacklisted.", 0);
+            }
+
+            newGlInterface = GRGlInterface.CreateAngle(ResolveProc) ?? GRGlInterface.CreateGles(ResolveProc);
+            if (newGlInterface == null || !newGlInterface.Validate())
+                return CleanupAttempt("Skia GRGlInterface could not be created or validated during recovery.", 0);
+
+            newSurfaceHost = SkiaSurfaceHost.TryCreateGl(
+                newGlInterface,
+                0,
+                width,
+                height,
+                samples: 0,
+                stencilBits: 8,
+                enableRetainedLayer: true,
+                requiresPerPixelAlpha: _requiresPerPixelAlpha);
+            if (newSurfaceHost == null)
+                return CleanupAttempt("SkiaSurfaceHost.TryCreateGl failed during recovery.", 0);
+
+            var desiredMode = (MacPerformanceMode)_desiredPerformanceMode;
+            newSurfaceHost.ApplyPerformanceMode(desiredMode);
+
+            bool desiredVsync = _desiredVsyncEnabled;
+            if (HasSwapInterval && SetSwapInterval(activeDisplay, desiredVsync ? 1 : 0) == 0)
+            {
+                int swapIntErr = GetEglError();
+                if (IsRecoverableEglError(swapIntErr))
+                    return CleanupAttempt($"eglSwapInterval failed ({FormatEglError(swapIntErr)}).", swapIntErr);
+            }
+
+            // Commit rebuilt GPU resources atomically to this presenter instance.
+            _display = activeDisplay;
+            if (acquiredNewDisplayRef)
+                _displayRefAcquired = true;
+            _config = activeConfig;
+            _es3Supported = es3Supported;
+            _angleBackendName = backendName;
+            _eglMajor = major;
+            _eglMinor = minor;
+            _surface = newSurface;
+            _context = newContext;
+            _glInterface = newGlInterface;
+            _surfaceHost = newSurfaceHost;
+            _appliedPerformanceMode = desiredMode;
+            _appliedVsyncEnabled = desiredVsync;
+            IsDirectCompositionActive = usingDirectComposition;
+
+            string dcompTag = usingDirectComposition ? " DirectComposition" : string.Empty;
+            RendererDescription = $"ANGLE {backendName}{dcompTag} EGL {major}.{minor} ({renderer})";
+            return (true, null, EGL_SUCCESS);
+        }
+        catch (Exception ex)
+        {
+            return CleanupAttempt($"ANGLE recovery exception: {ex.Message}", 0);
+        }
+
+        (bool, string?, int) CleanupAttempt(string reason, int eglError)
+        {
+            if (newSurfaceHost != null)
+            {
+                newSurfaceHost.AbandonGpuContext();
+                try { newSurfaceHost.Dispose(); } catch { }
+            }
+
+            if (newGlInterface != null)
+            {
+                try { newGlInterface.Dispose(); } catch { }
+            }
+
+            if (activeDisplay != IntPtr.Zero)
+            {
+                if (contextMadeCurrent)
+                {
+                    try { MakeCurrent(activeDisplay, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); } catch { }
+                }
+                if (newContext != IntPtr.Zero)
+                {
+                    try { DestroyContext(activeDisplay, newContext); } catch { }
+                }
+                if (newSurface != IntPtr.Zero)
+                {
+                    try { DestroySurface(activeDisplay, newSurface); } catch { }
+                }
+                if (acquiredNewDisplayRef)
+                {
+                    try { ReleaseDisplayAndTerminateIfLast(activeDisplay); } catch { }
+                }
+            }
+
+            return (false, reason, eglError);
         }
     }
 
-    private void MarkContextLost()
+    private void TeardownDeadGpuResources(bool releaseDisplay, bool allowNativeTeardown)
     {
-        if (_needsSurfaceReset)
+        _activeCanvas = null;
+
+        SkiaSurfaceHost? host = _surfaceHost;
+        _surfaceHost = null;
+        if (host != null)
+        {
+            // Never invoke GL deletion commands on a dead/lost EGL context or off-thread.
+            host.AbandonGpuContext();
+            try
+            {
+                host.Dispose();
+            }
+            catch
+            {
+                // Ignore teardown errors from an abandoned Skia GPU host.
+            }
+        }
+
+        GRGlInterface? glInterface = _glInterface;
+        _glInterface = null;
+        if (glInterface != null)
+        {
+            try
+            {
+                glInterface.Dispose();
+            }
+            catch
+            {
+                // Ignore native interface disposal errors during recovery/teardown.
+            }
+        }
+
+        IntPtr display = _display;
+        IntPtr context = _context;
+        IntPtr surface = _surface;
+        _context = IntPtr.Zero;
+        _surface = IntPtr.Zero;
+
+        if (allowNativeTeardown && display != IntPtr.Zero)
+        {
+            try
+            {
+                MakeCurrent(display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch
+            {
+                // Ignore driver errors when unbinding a lost context.
+            }
+
+            if (context != IntPtr.Zero)
+            {
+                try
+                {
+                    DestroyContext(display, context);
+                }
+                catch
+                {
+                    // Ignore driver errors when destroying a dead EGLContext.
+                }
+            }
+
+            if (surface != IntPtr.Zero)
+            {
+                try
+                {
+                    DestroySurface(display, surface);
+                }
+                catch
+                {
+                    // Ignore driver errors when destroying a dead EGLSurface.
+                }
+            }
+        }
+
+        if (releaseDisplay && display != IntPtr.Zero)
+        {
+            _display = IntPtr.Zero;
+            _config = IntPtr.Zero;
+            if (_displayRefAcquired)
+            {
+                _displayRefAcquired = false;
+                if (allowNativeTeardown)
+                {
+                    try
+                    {
+                        ReleaseDisplayAndTerminateIfLast(display);
+                    }
+                    catch
+                    {
+                        // Ignore driver errors during eglTerminate on a dead display.
+                    }
+                }
+                else
+                {
+                    ReleaseDisplayRef(display);
+                }
+            }
+        }
+    }
+
+    private void MarkUnrecoverableDeviceLoss(string reason, bool allowNativeTeardown = true)
+    {
+        if (_disposed)
             return;
 
+        if (!_needsSurfaceReset || !IsContextLost)
+        {
+            TeardownDeadGpuResources(releaseDisplay: true, allowNativeTeardown: allowNativeTeardown);
+            FinalizeUnrecoverableState(reason);
+        }
+        else if (LastGraphicsError is not { Length: > 0 })
+        {
+            LastGraphicsError = reason;
+        }
+
+        if (!_unrecoverableLossNotified)
+        {
+            _unrecoverableLossNotified = true;
+            UnrecoverableDeviceLoss?.Invoke(reason);
+        }
+    }
+
+    private void FinalizeUnrecoverableState(string reason)
+    {
+        _activeCanvas = null;
         _needsSurfaceReset = true;
-        if (!_disposed)
-            _surfaceHost.AbandonGpuContext();
+        IsContextLost = true;
+        LastGraphicsError = reason;
+    }
+
+    private void PruneExpiredRecoveryTimestamps(long nowTicks)
+    {
+        while (_recoveryAttemptTimestamps.Count > 0 &&
+               (nowTicks - _recoveryAttemptTimestamps.Peek()) > RecoveryWindowTicks)
+        {
+            _recoveryAttemptTimestamps.Dequeue();
+        }
+    }
+
+    private static string FormatEglError(int eglError) => eglError switch
+    {
+        EGL_SUCCESS => "EGL_SUCCESS (0x3000)",
+        EGL_NOT_INITIALIZED => "EGL_NOT_INITIALIZED (0x3001)",
+        EGL_BAD_ACCESS => "EGL_BAD_ACCESS (0x3002)",
+        EGL_BAD_ALLOC => "EGL_BAD_ALLOC (0x3003)",
+        EGL_BAD_CONTEXT => "EGL_BAD_CONTEXT (0x3006)",
+        EGL_BAD_DISPLAY => "EGL_BAD_DISPLAY (0x3008)",
+        EGL_BAD_NATIVE_WINDOW => "EGL_BAD_NATIVE_WINDOW (0x300B)",
+        EGL_BAD_SURFACE => "EGL_BAD_SURFACE (0x300D)",
+        EGL_CONTEXT_LOST => "EGL_CONTEXT_LOST (0x300E)",
+        _ => $"0x{eglError:X4}"
+    };
+
+    private static string[] CopyStringList(IReadOnlyList<string>? source)
+    {
+        if (source == null || source.Count == 0)
+            return Array.Empty<string>();
+
+        var copy = new string[source.Count];
+        for (int i = 0; i < source.Count; i++)
+            copy[i] = source[i];
+        return copy;
     }
 
     /// <summary>
@@ -980,11 +1959,25 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     /// </summary>
     internal SKImage? TryCaptureGpuRasterSnapshot(int pixelWidth, int pixelHeight, Action<IMacCanvas> renderAction)
     {
-        if (_disposed || NeedsSurfaceReset || renderAction == null || pixelWidth <= 0 || pixelHeight <= 0)
+        if (_disposed || _needsSurfaceReset || IsContextLost || renderAction == null || pixelWidth <= 0 || pixelHeight <= 0)
             return null;
 
-        GRContext? grContext = _surfaceHost.GrContext;
-        if (grContext == null || MakeCurrent(_display, _surface, _surface, _context) == 0)
+        if (_surfaceHost == null || _surfaceHost.IsGpuContextLost)
+        {
+            if (!TryRecoverFromDeviceLoss("Skia GPU context lost (Snapshot)", EGL_CONTEXT_LOST, _width, _height))
+                return null;
+        }
+
+        if (MakeCurrent(_display, _surface, _surface, _context) == 0)
+        {
+            int eglError = GetEglError();
+            if (!HandleEglFailure("eglMakeCurrent (Snapshot)", eglError, _width, _height, treatUnknownErrorAsLost: false))
+                return null;
+        }
+
+        SkiaSurfaceHost? host = _surfaceHost;
+        GRContext? grContext = host?.GrContext;
+        if (host == null || grContext == null)
             return null;
 
         try
@@ -1004,7 +1997,7 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
 
             gpuSurface.Canvas.Clear(SKColors.Transparent);
             using (SkiaFontCache.SuppressLcdSubpixel())
-            using (var canvas = new SkiaMacCanvas(gpuSurface.Canvas, null, null, null, grContext) { PerformanceMode = _surfaceHost.PerformanceMode })
+            using (var canvas = new SkiaMacCanvas(gpuSurface.Canvas, null, null, null, grContext) { PerformanceMode = host.PerformanceMode })
             {
                 renderAction(canvas);
             }
@@ -1039,53 +2032,201 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
             // Mark abandoned, dispose managed Skia wrappers without GL deletes, and release
             // our shared EGLDisplay reference count without invoking eglTerminate off-thread.
             _needsSurfaceReset = true;
-            _surfaceHost.AbandonGpuContext();
-            _surfaceHost.Dispose();
-            _glInterface.Dispose();
-
-            if (_display != IntPtr.Zero)
-                ReleaseDisplayRef(_display);
-
+            IsContextLost = true;
+            TeardownDeadGpuResources(releaseDisplay: true, allowNativeTeardown: false);
             return;
         }
 
         bool windowAlive = _hwnd != IntPtr.Zero && Win32Native.IsWindow(_hwnd);
+        SkiaSurfaceHost? host = _surfaceHost;
+        _surfaceHost = null;
+        GRGlInterface? glInterface = _glInterface;
+        _glInterface = null;
+
         bool madeCurrent = windowAlive &&
                            !_needsSurfaceReset &&
+                           !IsContextLost &&
+                           host != null &&
+                           !host.IsGpuContextLost &&
                            _display != IntPtr.Zero &&
                            _surface != IntPtr.Zero &&
                            _context != IntPtr.Zero &&
                            MakeCurrent(_display, _surface, _surface, _context) != 0;
-        if (!madeCurrent)
+
+        if (host != null)
         {
-            // Abandon Skia's GPU context before disposing so Skia never issues GL delete commands
-            // against another open window's active GL context.
-            _surfaceHost.AbandonGpuContext();
+            if (!madeCurrent)
+            {
+                // Abandon Skia's GPU context before disposing so Skia never issues GL delete commands
+                // against another open window's active GL context or a dead/lost device.
+                host.AbandonGpuContext();
+            }
+
+            try { host.Dispose(); } catch { }
         }
 
-        _surfaceHost.Dispose();
-        _glInterface.Dispose();
-
-        if (madeCurrent)
-            MakeCurrent(_display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-
-        if (_display != IntPtr.Zero)
+        if (glInterface != null)
         {
-            if (_context != IntPtr.Zero)
-                DestroyContext(_display, _context);
-            if (_surface != IntPtr.Zero)
-                DestroySurface(_display, _surface);
-#if NET8_0_OR_GREATER
-            unsafe { ReleaseDisplayAndTerminateIfLast(_display, (IntPtr)_eglTerminate); }
-#else
-            ReleaseDisplayAndTerminateIfLast(_display, _eglTerminate);
-#endif
+            try { glInterface.Dispose(); } catch { }
         }
 
-        if (_hdc != IntPtr.Zero && windowAlive)
-            Win32Native.ReleaseDC(_hwnd, _hdc);
+        IntPtr display = _display;
+        IntPtr context = _context;
+        IntPtr surface = _surface;
+        bool hadDisplayRef = _displayRefAcquired;
+        _display = IntPtr.Zero;
+        _config = IntPtr.Zero;
+        _context = IntPtr.Zero;
+        _surface = IntPtr.Zero;
+        _displayRefAcquired = false;
+
+        if (madeCurrent && display != IntPtr.Zero)
+        {
+            try { MakeCurrent(display, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); } catch { }
+        }
+
+        if (display != IntPtr.Zero)
+        {
+            if (context != IntPtr.Zero)
+            {
+                try { DestroyContext(display, context); } catch { }
+            }
+            if (surface != IntPtr.Zero)
+            {
+                try { DestroySurface(display, surface); } catch { }
+            }
+            if (hadDisplayRef)
+            {
+                try { ReleaseDisplayAndTerminateIfLast(display); } catch { }
+            }
+        }
+
+        IntPtr hdc = _hdc;
+        _hdc = IntPtr.Zero;
+        if (hdc != IntPtr.Zero && windowAlive)
+            Win32Native.ReleaseDC(_hwnd, hdc);
         if (_angleModule != IntPtr.Zero)
             Win32Native.FreeLibrary(_angleModule);
+    }
+
+    private IntPtr ResolveProc(string name)
+    {
+#if NET8_0_OR_GREATER
+        IntPtr ptr = InvokeEglGetProcAddress(_recoveryApi.GetProcAddress, name);
+#else
+        IntPtr ptr = _recoveryApi.GetProcAddress(name);
+#endif
+        if (ptr == IntPtr.Zero)
+            ptr = Win32Native.GetProcAddress(_angleModule, name);
+        return ptr;
+    }
+
+    private IntPtr AcquirePlatformDisplay(out string angleBackendName)
+    {
+        IntPtr display = IntPtr.Zero;
+        angleBackendName = "D3D11";
+
+#if NET8_0_OR_GREATER
+        if (_recoveryApi.GetPlatformDisplayExt != IntPtr.Zero)
+        {
+            display = InvokeEglGetPlatformDisplayExt(_recoveryApi.GetPlatformDisplayExt, EGL_PLATFORM_ANGLE_ANGLE, _hdc, s_d3d11DisplayAttribs);
+            if (display == IntPtr.Zero)
+            {
+                angleBackendName = "D3D9";
+                display = InvokeEglGetPlatformDisplayExt(_recoveryApi.GetPlatformDisplayExt, EGL_PLATFORM_ANGLE_ANGLE, _hdc, s_d3d9DisplayAttribs);
+            }
+        }
+
+        if (display == IntPtr.Zero && _recoveryApi.GetDisplay != IntPtr.Zero)
+        {
+            angleBackendName = "Default";
+            display = InvokeEglGetDisplay(_recoveryApi.GetDisplay, _hdc);
+        }
+#else
+        if (_recoveryApi.GetPlatformDisplayExt != null)
+        {
+            display = _recoveryApi.GetPlatformDisplayExt(EGL_PLATFORM_ANGLE_ANGLE, _hdc, s_d3d11DisplayAttribs);
+            if (display == IntPtr.Zero)
+            {
+                angleBackendName = "D3D9";
+                display = _recoveryApi.GetPlatformDisplayExt(EGL_PLATFORM_ANGLE_ANGLE, _hdc, s_d3d9DisplayAttribs);
+            }
+        }
+
+        if (display == IntPtr.Zero && _recoveryApi.GetDisplay != null)
+        {
+            angleBackendName = "Default";
+            display = _recoveryApi.GetDisplay(_hdc);
+        }
+#endif
+        return display;
+    }
+
+    private bool InitializeDisplayWithRef(IntPtr display, out int major, out int minor)
+    {
+        lock (s_displayRefLock)
+        {
+#if NET8_0_OR_GREATER
+            bool initialized = InvokeEglInitialize(_recoveryApi.Initialize, display, out major, out minor) != 0;
+#else
+            bool initialized = _recoveryApi.Initialize(display, out major, out minor) != 0;
+#endif
+            if (initialized)
+            {
+                s_displayRefCounts.TryGetValue(display, out int existingRefs);
+                s_displayRefCounts[display] = existingRefs + 1;
+            }
+
+            return initialized;
+        }
+    }
+
+    private int BindEglApi(int api)
+    {
+#if NET8_0_OR_GREATER
+        return InvokeEglBindApi(_recoveryApi.BindApi, api);
+#else
+        return _recoveryApi.BindApi(api);
+#endif
+    }
+
+    private int ChooseEglConfig(IntPtr display, int[] attribList, IntPtr[] configs, int configSize, out int numConfig)
+    {
+#if NET8_0_OR_GREATER
+        return InvokeEglChooseConfig(_recoveryApi.ChooseConfig, display, attribList, configs, configSize, out numConfig);
+#else
+        return _recoveryApi.ChooseConfig(display, attribList, configs, configSize, out numConfig);
+#endif
+    }
+
+    private IntPtr CreateEglWindowSurface(IntPtr display, IntPtr config, IntPtr nativeWindow, int[]? attribList)
+    {
+#if NET8_0_OR_GREATER
+        return InvokeEglCreateWindowSurface(_recoveryApi.CreateWindowSurface, display, config, nativeWindow, attribList);
+#else
+        return _recoveryApi.CreateWindowSurface(display, config, nativeWindow, attribList);
+#endif
+    }
+
+    private IntPtr CreateEglContext(IntPtr display, IntPtr config, IntPtr shareContext, int[] attribList)
+    {
+#if NET8_0_OR_GREATER
+        return InvokeEglCreateContext(_recoveryApi.CreateContext, display, config, shareContext, attribList);
+#else
+        return _recoveryApi.CreateContext(display, config, shareContext, attribList);
+#endif
+    }
+
+    private string? ReadGlRendererString() =>
+        ReadGlString(_recoveryApi.GlGetString, Win32Native.GL_RENDERER);
+
+    private void ReleaseDisplayAndTerminateIfLast(IntPtr display)
+    {
+#if NET8_0_OR_GREATER
+        unsafe { ReleaseDisplayAndTerminateIfLast(display, (IntPtr)_eglTerminate); }
+#else
+        ReleaseDisplayAndTerminateIfLast(display, _eglTerminate);
+#endif
     }
 
     private int MakeCurrent(IntPtr display, IntPtr draw, IntPtr read, IntPtr context)
@@ -1118,16 +2259,15 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
         }
     }
 
-    private void SetSwapInterval(IntPtr display, int interval)
+    private int SetSwapInterval(IntPtr display, int interval)
     {
 #if NET8_0_OR_GREATER
         unsafe
         {
-            if (_eglSwapInterval != null)
-                _eglSwapInterval(display, interval);
+            return _eglSwapInterval != null ? _eglSwapInterval(display, interval) : EGL_TRUE;
         }
 #else
-        _eglSwapInterval?.Invoke(display, interval);
+        return _eglSwapInterval != null ? _eglSwapInterval(display, interval) : EGL_TRUE;
 #endif
     }
 
@@ -1428,11 +2568,8 @@ public sealed class Win32AngleEglPresenter : ISurfacePresenter, IRetainedSurface
     private static unsafe int InvokeEglMakeCurrent(IntPtr fnPtr, IntPtr display, IntPtr draw, IntPtr read, IntPtr context)
         => ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, int>)fnPtr)(display, draw, read, context);
 
-    private static unsafe void InvokeEglSwapInterval(IntPtr fnPtr, IntPtr display, int interval)
-    {
-        if (fnPtr != IntPtr.Zero)
-            ((delegate* unmanaged[Stdcall]<IntPtr, int, int>)fnPtr)(display, interval);
-    }
+    private static unsafe int InvokeEglSwapInterval(IntPtr fnPtr, IntPtr display, int interval)
+        => fnPtr != IntPtr.Zero ? ((delegate* unmanaged[Stdcall]<IntPtr, int, int>)fnPtr)(display, interval) : EGL_TRUE;
 
     private static unsafe void InvokeEglDestroySurface(IntPtr fnPtr, IntPtr display, IntPtr surface)
     {
