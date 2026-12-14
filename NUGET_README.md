@@ -12,12 +12,12 @@
 
 ### 核心特性
 
-- **双风格与实时切换**：支持经典 Sequoia 与液态玻璃风格、浅色 / 深色模式及 8 种强调色，一行 `MacConfig.SetDarkMode(true)` 同步所有窗口。
-- **125 个开箱即用控件 + 342 个内置苹果风格矢量图标**：覆盖窗口、侧边栏、双向滚动、按钮、表单与 `MacForm` 校验、菜单、跨窗独立 OS 浮层弹窗、日期取色器、十万行虚拟化表格、图表、代码编辑器、属性面板与系统托盘，附带可检索的 `MacIconGlyph` / `MacIconCatalog` 图标库。
-- **应用内拖拽、富格式剪贴板与 OS 双向拖放**：内置 `MacDragDropManager`、`IRichClipboard`（图片 / HTML / 文件），支持 Win32 OLE 与 Linux Xdnd 双向拖拽。
-- **完整桌面窗口与多屏能力**：支持无边框真全屏、置顶、透明度、点击穿透、尺寸约束（`IAdvancedWindowCapability`）与 `MacScreen` 多显示器枚举；`.NET 8–11` 全面支持 NativeAOT / Trimming 与 SourceLink。
-- **高分屏与清晰文字（HiDPI + ClearType）**：内置 Windows Per-Monitor V2 高分屏适配、HarfBuzz 复杂文字排版、ClearType 亚像素与物理像素对齐渲染。
-- **稳定的跨平台渲染API**：Windows 支持 `ANGLE (D3D11) → WGL → 软件渲染` 自动回退，Linux 支持真实原生 Wayland（`xdg_toplevel` / `wl_egl_window` / `wl_shm`）与 X11（`EGL → GLX → 软件渲染`），并接入 XDG Desktop Portal 原生文件框与系统托盘。
+- **双风格与光学液态玻璃**：支持经典 Sequoia 与液态玻璃风格、浅色 / 深色模式及 8 种强调色，提供可选 SkSL 光学折射边缘着色器，一行 `MacConfig.SetDarkMode(true)` 同步所有窗口。
+- **125+ 开箱即用控件与 342 套内置矢量图标**：覆盖窗口、侧边栏、表单与 `MacForm` 校验、跨窗独立 OS 浮层弹窗、日期取色器、虚拟化大表格、图表、代码编辑器（支持编程连字）、多片段富文本 `MacRichTextBlock`、自定义矢量画布 `MacDrawingSurface`、属性面板与系统托盘，附带可检索的 `MacIconCatalog` 图标库。
+- **国际化排版、富文本与高清文字**：内置 Windows Per-Monitor V2 高分屏、动态 DPI 缓存联动与真实显示器次像素排列检测，支持 Unicode 双向文本（BiDi）、原子化 ZWJ 彩色 Emoji、CJK 文字系统字体回退、自定义字体 `MacFontRegistry`、OpenType 特性及 GFM Markdown。
+- **矢量图形、SVG、流式动图与多格式导出**：提供完整 `IMacVectorCanvas` 矢量渲染API 与进阶 SVG 支持，内置按字节预算管理的 LRU 图像缓存、EXIF 自动纠偏、降采样异步加载与 O(1) 流式 APNG / GIF 动图，支持导出 PNG / WebP / JPEG / 矢量 SVG / 多页矢量 PDF。
+- **应用内拖拽、富格式剪贴板与完整桌面能力**：内置 `MacDragDropManager`、`IRichClipboard`（图片 / HTML / 文件）、Win32 OLE / Linux Xdnd 双向拖放、无边框全屏/置顶/穿透等高级窗口能力与 `MacScreen` 多屏枚举；`.NET 8–11` 全面支持 NativeAOT / Trimming 与 SourceLink。
+- **高性能跨平台渲染API**：Windows 支持 `ANGLE (D3D11) → WGL → 软件渲染` 自动回退，Linux 支持原生 Wayland 与 X11（`EGL → GLX → 软件渲染`）及 XDG Portal；Skia 渲染API 内置九宫格阴影、渐变着色器与 HarfBuzz 塑形 LRU 缓存、零分配超椭圆路径及大文档视口裁剪。
 - **统一的快捷入口与 MVVM 绑定**：提供 `MacDesktopApp`、`MacApp`、`MacConfig`、`MacMessage`、`MacNotification`、`MacModal`、`MacDrawerHost`、`MacDispatcher`、`MacEventHub`、全控件 `ICommand` / `MacAsyncRelayCommand` 与 `MacBindingScope`。
 
 ### 安装 NuGet 包
@@ -25,19 +25,19 @@
 **推荐一键安装**（自动包含核心框架、Skia 渲染API 以及 Windows / Linux 全部原生桌面后端）：
 
 ```bash
-dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4
+dotnet add package MacUI.Sharp.Desktop --version 0.6.0-rc.4
 ```
 
 也可按需单独引用各模块包或安装官方项目模板：
 
 | 包名 | 用途 | 安装命令 |
 | :--- | :--- | :--- |
-| **`MacUI.Sharp.Desktop`** | **一键桌面聚合包（推荐）**：包含 Core + Skia + Win32 + Linux | `dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4` |
-| **`MacUI.Sharp`** | 核心框架、主题、布局、125 控件、342 矢量图标与统一封装 | `dotnet add package MacUI.Sharp --version 0.5.0-rc.4` |
-| **`MacUI.Sharp.Skia`** | SkiaSharp 渲染API、超椭圆圆角、HarfBuzz 与毛玻璃效果 | `dotnet add package MacUI.Sharp.Skia --version 0.5.0-rc.4` |
-| **`MacUI.Sharp.Win32`** | Windows 原生窗口、高分屏、OLE 拖拽、IME 与系统托盘 | `dotnet add package MacUI.Sharp.Win32 --version 0.5.0-rc.4` |
-| **`MacUI.Sharp.Linux`** | Linux X11 / 原生 Wayland 窗口、XDG Portal、Xdnd、XIM 与托盘 | `dotnet add package MacUI.Sharp.Linux --version 0.5.0-rc.4` |
-| **`MacUI.Sharp.Templates`** | 官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`） | `dotnet new install MacUI.Sharp.Templates::0.5.0-rc.4` |
+| **`MacUI.Sharp.Desktop`** | **一键桌面聚合包（推荐）**：包含 Core + Skia + Win32 + Linux | `dotnet add package MacUI.Sharp.Desktop --version 0.6.0-rc.4` |
+| **`MacUI.Sharp`** | 核心框架、主题、布局、125+ 控件、342 矢量图标与统一封装 | `dotnet add package MacUI.Sharp --version 0.6.0-rc.4` |
+| **`MacUI.Sharp.Skia`** | SkiaSharp 渲染API、矢量绘图、国际化排版、光学液态玻璃与多格式导出 | `dotnet add package MacUI.Sharp.Skia --version 0.6.0-rc.4` |
+| **`MacUI.Sharp.Win32`** | Windows 原生窗口、高分屏、OLE 拖拽、IME 与系统托盘 | `dotnet add package MacUI.Sharp.Win32 --version 0.6.0-rc.4` |
+| **`MacUI.Sharp.Linux`** | Linux X11 / 原生 Wayland 窗口、XDG Portal、Xdnd、XIM 与托盘 | `dotnet add package MacUI.Sharp.Linux --version 0.6.0-rc.4` |
+| **`MacUI.Sharp.Templates`** | 官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`） | `dotnet new install MacUI.Sharp.Templates::0.6.0-rc.4` |
 
 ### 快速上手
 
@@ -74,7 +74,7 @@ internal static class Program
                 var toastBtn = new MacPushButton("弹出提示", MacButtonVariant.Primary);
                 toastBtn.Clicked += () => MacMessage.Success("你好，MacUI.Sharp！");
 
-                return new MacCard("欢迎使用 MacUI.Sharp", "V0.5-RC4")
+                return new MacCard("欢迎使用 MacUI.Sharp", "V0.6-RC4")
                 {
                     Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                         .AddRange(darkSwitch, toastBtn)
@@ -88,7 +88,7 @@ internal static class Program
 ### 更多帮助
 
 - 在线中文文档（Wiki）：<https://xiaobai-lethe.github.io/MacUI.Sharp/>
-- 源码与 14 页双语示例：<https://github.com/xiaobai-Lethe/MacUI.Sharp>
+- 源码与双语交互示例：<https://github.com/xiaobai-Lethe/MacUI.Sharp>
 
 ---
 
@@ -98,32 +98,32 @@ internal static class Program
 
 ### Highlights
 
-- **Dual Visual Styles**: Switch seamlessly at runtime between Classic Sequoia and Liquid Glass, Light / Dark mode, and 8 Apple accent colors across every open window via `MacConfig`.
-- **125 Controls + 342 Built-In Apple-Style Vector Icons**: Full suite of desktop controls, `MacForm` / `INotifyDataErrorInfo` validation, cross-window OS top-level popups (`IOsPopupWindow`), plus a searchable 342-icon `MacIconGlyph` / `MacIconCatalog` library.
-- **Drag & Drop + Rich Clipboard**: Unified in-app `MacDragDropManager`, `IRichClipboard` (images, HTML, files), and bidirectional OS drag-and-drop (AOT-friendly Win32 OLE & live Linux Xdnd).
-- **Advanced Window & Multi-Screen Controls**: True borderless fullscreen, topmost, opacity, click-through, min/max bounds (`IAdvancedWindowCapability`), `MacScreen` multi-monitor enumeration, plus `.NET 8–11` NativeAOT / Trimming & SourceLink readiness.
-- **Crisp HiDPI, HarfBuzz & ClearType Text**: Built-in Windows Per-Monitor V2 DPI awareness, HarfBuzz complex shaping, ClearType subpixel hinting, and physical-pixel baseline snapping (`MacTextRenderingMode`).
-- **Resilient Cross-Platform Rendering API**: Automatic GPU-to-CPU fallback (`ANGLE D3D11 → WGL → Software` on Windows; real interactive native Wayland & X11 `EGL → GLX → Software` on Linux) with XDG Desktop Portal file dialogs and native tray icons.
-- **Fluent Facades & MVVM Binding**: Build apps rapidly with `MacDesktopApp`, `MacApp`, `MacConfig`, `MacMessage`, `MacNotification`, `MacModal`, `MacDrawerHost`, `MacDispatcher`, `MacEventHub`, `ICommand` / `MacAsyncRelayCommand`, and `MacBindingScope`.
+- **Dual Visual Styles & Optical Liquid Glass**: Switch live between Classic Sequoia and macOS 26 Liquid Glass, Light / Dark mode, and 8 Apple accent colors across every window via `MacConfig`, with an optional SkSL optical refraction rim shader.
+- **125+ Controls & 342 Built-In Vector Icons**: Covers desktop layouts, `MacForm` validation, cross-window OS popups (`IOsPopupWindow`), virtualized data grids, charts, code editor with ligatures, multi-span `MacRichTextBlock`, custom `MacDrawingSurface`, property grid, system tray, and the searchable `MacIconCatalog`.
+- **International Typography, Rich Text & Crisp HiDPI**: Windows Per-Monitor V2 DPI scaling, dynamic DPI cache invalidation, real display subpixel geometry detection, Unicode BiDi (UAX #9), atomic ZWJ Emoji, script-aware CJK fallback, custom fonts (`MacFontRegistry`), OpenType features, and GFM Markdown.
+- **Vector Graphics, SVG, Streaming Media & Export**: Full `IMacVectorCanvas` vector rendering API, upgraded SVG support, byte-budget LRU image caching, EXIF auto-orientation, async downsampled loading, O(1) streaming APNG / GIF animations, and PNG / WebP / JPEG / vector SVG / multi-page PDF export.
+- **Drag & Drop, Rich Clipboard & Full Desktop Control**: In-app `MacDragDropManager`, `IRichClipboard` (images, HTML, files), Win32 OLE & Linux Xdnd drag-and-drop, borderless fullscreen/topmost/click-through (`IAdvancedWindowCapability`), and `MacScreen` multi-monitor support — with `.NET 8–11` NativeAOT, Trimming, and SourceLink.
+- **High-Performance Cross-Platform Rendering API**: Automatic GPU-to-CPU fallback (`ANGLE D3D11 → WGL → Software` on Windows; native Wayland & X11 `EGL → GLX → Software` plus XDG Portal on Linux), backed by 9-slice shadow caching, gradient shader & HarfBuzz LRU pools, zero-allocation squircles, and large-document viewport culling.
+- **Fluent Facades & MVVM Binding**: Build apps quickly with `MacDesktopApp`, `MacApp`, `MacConfig`, `MacMessage`, `MacNotification`, `MacModal`, `MacDrawerHost`, `MacDispatcher`, `MacEventHub`, `ICommand` / `MacAsyncRelayCommand`, and `MacBindingScope`.
 
 ### Packages
 
 **Recommended single-package install** (bundles Core, Skia Rendering API, and both Windows & Linux desktop backends):
 
 ```bash
-dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4
+dotnet add package MacUI.Sharp.Desktop --version 0.6.0-rc.4
 ```
 
 Or install individual modular packages and the official `dotnet new` templates:
 
 | Package | Description | Install |
 | :--- | :--- | :--- |
-| **`MacUI.Sharp.Desktop`** | **Single-install desktop bundle (Recommended)**: Core + Skia + Win32 + Linux | `dotnet add package MacUI.Sharp.Desktop --version 0.5.0-rc.4` |
-| **`MacUI.Sharp`** | Core framework, themes, layouts, 125 controls, 342 vector icons & facades | `dotnet add package MacUI.Sharp --version 0.5.0-rc.4` |
-| **`MacUI.Sharp.Skia`** | SkiaSharp rendering API, Apple Squircles, HarfBuzz & Liquid Glass blur | `dotnet add package MacUI.Sharp.Skia --version 0.5.0-rc.4` |
-| **`MacUI.Sharp.Win32`** | Native Windows (Win32) windowing, HiDPI, OLE drag-drop, IME & tray | `dotnet add package MacUI.Sharp.Win32 --version 0.5.0-rc.4` |
-| **`MacUI.Sharp.Linux`** | Native Linux (X11 / Wayland) windowing, XDG Portal, Xdnd, XIM & tray | `dotnet add package MacUI.Sharp.Linux --version 0.5.0-rc.4` |
-| **`MacUI.Sharp.Templates`** | Official `dotnet new` project templates (`macui-app` / `macui-mvvm`) | `dotnet new install MacUI.Sharp.Templates::0.5.0-rc.4` |
+| **`MacUI.Sharp.Desktop`** | **Single-install desktop bundle (Recommended)**: Core + Skia + Win32 + Linux | `dotnet add package MacUI.Sharp.Desktop --version 0.6.0-rc.4` |
+| **`MacUI.Sharp`** | Core framework, themes, layouts, 125+ controls, 342 vector icons & facades | `dotnet add package MacUI.Sharp --version 0.6.0-rc.4` |
+| **`MacUI.Sharp.Skia`** | SkiaSharp rendering API, vector drawing, BiDi/HarfBuzz typography, optical Liquid Glass & SVG/PDF export | `dotnet add package MacUI.Sharp.Skia --version 0.6.0-rc.4` |
+| **`MacUI.Sharp.Win32`** | Native Windows (Win32) windowing, HiDPI, OLE drag-drop, IME & tray | `dotnet add package MacUI.Sharp.Win32 --version 0.6.0-rc.4` |
+| **`MacUI.Sharp.Linux`** | Native Linux (X11 / Wayland) windowing, XDG Portal, Xdnd, XIM & tray | `dotnet add package MacUI.Sharp.Linux --version 0.6.0-rc.4` |
+| **`MacUI.Sharp.Templates`** | Official `dotnet new` project templates (`macui-app` / `macui-mvvm`) | `dotnet new install MacUI.Sharp.Templates::0.6.0-rc.4` |
 
 ### Quick Start
 
@@ -160,7 +160,7 @@ internal static class Program
                 var toastBtn = new MacPushButton("Show Toast", MacButtonVariant.Primary);
                 toastBtn.Clicked += () => MacMessage.Success("Hello from MacUI.Sharp!");
 
-                return new MacCard("Welcome to MacUI.Sharp", "V0.5-RC4")
+                return new MacCard("Welcome to MacUI.Sharp", "V0.6-RC4")
                 {
                     Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                         .AddRange(darkSwitch, toastBtn)

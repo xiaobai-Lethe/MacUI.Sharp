@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Binding;
 using MacUI.Sharp.Controls;
@@ -7,7 +8,9 @@ using MacUI.Sharp.Input;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
+using MacUI.Sharp.Text;
 using MacUI.Sharp.Theme;
+using SkiaSharp;
 
 namespace MacUI.Sharp.AotSmoke;
 
@@ -258,10 +261,335 @@ public static class Program
         bindingScope.Dispose();
         Ensure(bindingScope.IsDisposed && bindingScope.Count == 0, "MacBindingScope failed to dispose cleanly.");
 
+        // 11-14. Validate Series 0.6 hot paths under NativeAOT & Trimming.
+        (int webpLength, int svgLength, int pdfLength, int bidiRunCount) = VerifySeries06HotPaths();
+
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"AOT_SMOKE_OK bytes={pngBytes.Length} icons={allIcons.Count}"));
+            $"AOT_SMOKE_OK bytes={pngBytes.Length} icons={allIcons.Count} webp={webpLength} svg={svgLength} pdf={pdfLength} bidi={bidiRunCount}"));
         return 0;
+    }
+
+    private static (int WebpBytes, int SvgChars, int PdfBytes, int BiDiRuns) VerifySeries06HotPaths()
+    {
+        // 11. Series 0.6 Unicode BiDi (UAX #9) + Extended Grapheme Cluster (UAX #29).
+        const string bidiSample = "Hello مرحبا 2026";
+        Ensure(
+            MacUnicodeBiDi.ContainsRtlCharacters(bidiSample),
+            "MacUnicodeBiDi.ContainsRtlCharacters failed on mixed RTL sample.");
+        Ensure(
+            MacUnicodeBiDi.DetectParagraphDirection(bidiSample) == MacFlowDirection.LeftToRight,
+            "MacUnicodeBiDi.DetectParagraphDirection expected LeftToRight for Latin-led mixed sample.");
+
+        IReadOnlyList<MacBiDiRun> bidiRuns = MacUnicodeBiDi.ResolveVisualRuns(bidiSample);
+        Ensure(bidiRuns.Count == 3, $"Expected 3 visual BiDi runs for \"{bidiSample}\", actual {bidiRuns.Count}.");
+        bool hasRtlRun = false;
+        int coveredBiDiLength = 0;
+        for (int i = 0; i < bidiRuns.Count; i++)
+        {
+            MacBiDiRun run = bidiRuns[i];
+            Ensure(run.VisualOrderIndex == i, $"BiDi run visual index mismatch at {i}: got {run.VisualOrderIndex}.");
+            coveredBiDiLength += run.Length;
+            if (run.IsRightToLeft)
+            {
+                hasRtlRun = true;
+            }
+        }
+        Ensure(
+            hasRtlRun && coveredBiDiLength == bidiSample.Length,
+            $"BiDi run validation failed: hasRtl={hasRtlRun}, covered={coveredBiDiLength}/{bidiSample.Length}.");
+
+        const string familyEmoji = "\U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466"; // 👨‍👩‍👧‍👦
+        int nextClusterEnd = MacGraphemeCluster.GetNextClusterEnd(familyEmoji, 0);
+        Ensure(
+            nextClusterEnd == familyEmoji.Length,
+            $"Expected MacGraphemeCluster.GetNextClusterEnd for ZWJ family emoji == {familyEmoji.Length}, actual {nextClusterEnd}.");
+        Ensure(
+            MacGraphemeCluster.GetPreviousClusterStart(familyEmoji, familyEmoji.Length) == 0,
+            "Expected MacGraphemeCluster.GetPreviousClusterStart for ZWJ family emoji == 0.");
+        MacGraphemeSlice emojiSlice = MacGraphemeCluster.NextSlice(familyEmoji, 0);
+        Ensure(
+            emojiSlice.Length == familyEmoji.Length &&
+            emojiSlice.ContainsEmojiPresentation &&
+            emojiSlice.ContainsZwj,
+            "MacGraphemeCluster.NextSlice did not classify ZWJ family emoji cluster accurately.");
+
+        // 12. Series 0.6 MacRichTextBlock, MacSvgDocument (evenodd + clipPath + stroke-dasharray),
+        //     MacDrawingSurface, IMacVectorCanvas, and SkiaSnapshotExporter (WebP + SVG + PDF).
+        var richFormatted = new MacFormattedText()
+            .Append("Series 0.6 ")
+            .AppendBold("RichText ")
+            .AppendItalic("BiDi ")
+            .Append("مرحبا 2026 ")
+            .AppendCode("NativeAOT", background: MacColor.FromRgba(120, 120, 128, 0.16))
+            .Append(" ")
+            .AppendLink("Docs", "https://example.com", MacColor.FromHex("#0A84FF"));
+        Ensure(!richFormatted.IsEmpty && richFormatted.Spans.Count == 7, "MacFormattedText span setup failed.");
+
+        var richTextBlock = new MacRichTextBlock(richFormatted)
+        {
+            Width = 300f,
+            Padding = new MacThickness(6f)
+        };
+        MacSize richMeasured = richTextBlock.Measure(new MacSize(300f, 120f));
+        Ensure(
+            richMeasured.Width > 0f && richMeasured.Height > 0f,
+            $"MacRichTextBlock.Measure returned invalid size ({richMeasured.Width}, {richMeasured.Height}).");
+        richTextBlock.Arrange(new MacRect(10f, 10f, 300f, Math.Max(40f, richMeasured.Height)));
+
+        const string series06SvgXml = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+              <defs>
+                <linearGradient id="aotGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#FF3B30" />
+                  <stop offset="100%" stop-color="#007AFF" />
+                </linearGradient>
+                <clipPath id="aotClip">
+                  <circle cx="50" cy="50" r="42" />
+                </clipPath>
+              </defs>
+              <path fill-rule="evenodd" fill="#007AFF" d="M 10 10 H 90 V 90 H 10 Z M 32 32 H 68 V 68 H 32 Z" />
+              <path clip-path="url(#aotClip)" fill="none" stroke="url(#aotGrad)" stroke-width="4" stroke-dasharray="6 3" stroke-linecap="round" stroke-linejoin="bevel" d="M 8 50 L 92 50" />
+            </svg>
+            """;
+        MacSvgDocument svgDoc = MacSvgDocument.Parse(series06SvgXml);
+        Ensure(
+            svgDoc.ElementCount >= 2 && svgDoc.GradientCount == 1,
+            $"MacSvgDocument.Parse produced unexpected counts: elements={svgDoc.ElementCount}, gradients={svgDoc.GradientCount}.");
+
+        int drawingSurfaceCalls = 0;
+        double observedSurfaceElapsed = -1.0;
+        var drawingSurface = new MacDrawingSurface
+        {
+            Width = 120f,
+            Height = 80f,
+            CornerRadius = new MacCornerRadius(14f),
+            Background = new MacSolidBrush(MacColor.FromRgba(28, 28, 30, 0.9)),
+            OnDraw = (canvas, bounds) =>
+            {
+                drawingSurfaceCalls++;
+                canvas.DrawEllipse(bounds.Deflate(12f), new MacSolidBrush(MacColor.FromHex("#34C759")));
+            },
+            OnAnimatedDraw = (_, _, elapsed) => observedSurfaceElapsed = elapsed
+        };
+        drawingSurface.StepAnimation(0.25);
+        drawingSurface.Measure(new MacSize(120f, 80f));
+        drawingSurface.Arrange(new MacRect(190f, 80f, 120f, 80f));
+
+        var vectorClipPath = new MacVectorPath { FillRule = MacPathFillRule.EvenOdd };
+        vectorClipPath
+            .MoveTo(10f, 70f).LineTo(170f, 70f).LineTo(170f, 170f).LineTo(10f, 170f).Close()
+            .MoveTo(70f, 100f).LineTo(110f, 100f).LineTo(110f, 140f).LineTo(70f, 140f).Close();
+
+        var vectorStrokePath = new MacVectorPath();
+        vectorStrokePath
+            .MoveTo(20f, 82f)
+            .LineTo(150f, 82f)
+            .QuadTo(160f, 120f, 142f, 158f)
+            .LineTo(24f, 158f)
+            .Close();
+
+        var vectorStrokeStyle = new MacStrokeStyle(
+            Width: 3f,
+            Cap: MacStrokeCap.Round,
+            Join: MacStrokeJoin.Bevel,
+            MiterLimit: 4f,
+            DashPattern: new[] { 6f, 3f },
+            DashPhase: 1f,
+            Brush: MacLinearGradientBrush.Horizontal(MacColor.FromHex("#FF9500"), MacColor.FromHex("#AF52DE")));
+
+        bool exercisedVectorCanvas = false;
+        byte[] webpBytes = SkiaSnapshotExporter.RenderToEncodedBytes(
+            new MacSize(320f, 180f),
+            dpiScale: 1f,
+            MacImageExportFormat.Webp,
+            quality: 80,
+            (canvas, _) =>
+            {
+                canvas.Clear(MacColor.FromHex("#F5F5F7"));
+                richTextBlock.Render(canvas);
+                svgDoc.Render(canvas, new MacRect(10f, 74f, 92f, 92f));
+                drawingSurface.Render(canvas);
+
+                if (canvas is IMacVectorCanvas vectorCanvas)
+                {
+                    exercisedVectorCanvas = true;
+                    canvas.Save();
+                    vectorCanvas.ClipPath(vectorClipPath);
+                    vectorCanvas.SaveLayer(0.8f, MacBlendMode.Multiply);
+                    vectorCanvas.ConcatMatrix(MacMatrix2D.CreateSkewX(10f));
+                    vectorCanvas.DrawPath(
+                        vectorStrokePath,
+                        new MacSolidBrush(MacColor.FromRgba(10, 132, 255, 0.30)),
+                        vectorStrokeStyle);
+                    canvas.Restore();
+                    canvas.Restore();
+                }
+            });
+
+        Ensure(exercisedVectorCanvas, "SkiaMacCanvas did not expose IMacVectorCanvas during WebP render.");
+        Ensure(
+            drawingSurfaceCalls == 1 && Math.Abs(observedSurfaceElapsed - 0.25) < 0.0001,
+            $"MacDrawingSurface render check failed: calls={drawingSurfaceCalls}, elapsed={observedSurfaceElapsed}.");
+        Ensure(webpBytes.Length > 32, $"Expected WebP byte length > 32, actual {webpBytes.Length}.");
+        Ensure(
+            string.Equals(Encoding.ASCII.GetString(webpBytes, 0, 4), "RIFF", StringComparison.Ordinal) &&
+            string.Equals(Encoding.ASCII.GetString(webpBytes, 8, 4), "WEBP", StringComparison.Ordinal),
+            "Invalid WebP RIFF/WEBP header returned by SkiaSnapshotExporter.RenderToEncodedBytes.");
+
+        var vectorExportSize = new MacSize(200f, 110f);
+        string svgMarkup = SkiaSnapshotExporter.RenderToSvgString(
+            vectorExportSize,
+            (canvas, size) => DrawSeries06VectorCard(canvas, size, svgDoc));
+        Ensure(
+            svgMarkup.Contains("<svg", StringComparison.Ordinal) &&
+            svgMarkup.Contains("</svg>", StringComparison.Ordinal),
+            "SkiaSnapshotExporter.RenderToSvgString did not produce valid <svg>...</svg> markup.");
+
+        var pdfMetadata = new MacPdfMetadata
+        {
+            Title = "MacUI.Sharp Series 0.6 NativeAOT Smoke",
+            Author = "MacUI.Sharp",
+            Subject = "Vector PDF Verification",
+            RasterDpi = 144f
+        };
+        byte[] pdfBytes = SkiaSnapshotExporter.RenderToPdfBytes(
+            vectorExportSize,
+            (canvas, size) => DrawSeries06VectorCard(canvas, size, svgDoc),
+            pdfMetadata);
+        Ensure(pdfBytes.Length > 256, $"Expected PDF byte length > 256, actual {pdfBytes.Length}.");
+        string pdfAscii = Encoding.ASCII.GetString(pdfBytes);
+        Ensure(
+            pdfAscii.StartsWith("%PDF-", StringComparison.Ordinal) &&
+            pdfAscii.Contains("%%EOF", StringComparison.Ordinal),
+            "SkiaSnapshotExporter.RenderToPdfBytes did not produce valid %PDF-...%%EOF bytes.");
+
+        // 13. Series 0.6 SkSL Liquid Glass refraction rim shader compilation & deterministic disposal.
+        using (SKShader? zeroStrengthRim = SkiaLiquidGlassShader.TryCreateRefractionRimShader(
+            SKRect.Create(0f, 0f, 160f, 96f),
+            cornerRadius: 16f,
+            strength: 0f,
+            isDark: false,
+            accentHint: MacColor.FromHex("#0A84FF")))
+        {
+            Ensure(
+                zeroStrengthRim is null,
+                "SkiaLiquidGlassShader.TryCreateRefractionRimShader should return null when strength == 0.");
+        }
+
+        using (SKShader? rimShader = SkiaLiquidGlassShader.TryCreateRefractionRimShader(
+            SKRect.Create(0f, 0f, 160f, 96f),
+            cornerRadius: 16f,
+            strength: 1.0f,
+            isDark: true,
+            accentHint: MacColor.FromHex("#0A84FF")))
+        {
+            if (rimShader is null)
+            {
+                Ensure(
+                    !SkiaLiquidGlassShader.IsAvailable,
+                    "SkiaLiquidGlassShader.IsAvailable was true yet TryCreateRefractionRimShader returned null.");
+            }
+        }
+
+        // 14. Series 0.6 Skia shared caches: gradient shader cache, 9-slice shadow bitmap cache, and image retirement trim.
+        SkiaGradientShaderCache gradientCache = SkiaResourceCaches.SharedGradientShaderCache;
+        MacLinearGradientBrush cachedLinearBrush = MacLinearGradientBrush.Horizontal(
+            MacColor.FromHex("#0A84FF"),
+            MacColor.FromHex("#5E5CE6"));
+        var gradientBounds = new MacRect(0f, 0f, 160f, 48f);
+
+        Ensure(
+            gradientCache.TryAcquireLinear(gradientBounds, cachedLinearBrush, out GradientShaderLease linearLease1),
+            "SkiaResourceCaches.SharedGradientShaderCache.TryAcquireLinear failed.");
+        using (linearLease1)
+        {
+            Ensure(linearLease1.IsValid && linearLease1.Shader is not null, "Linear GradientShaderLease was invalid.");
+        }
+
+        long gradientHitsBefore = gradientCache.HitCount;
+        Ensure(
+            gradientCache.TryAcquireLinear(gradientBounds, cachedLinearBrush, out GradientShaderLease linearLease2),
+            "SkiaResourceCaches.SharedGradientShaderCache.TryAcquireLinear failed on cached lookup.");
+        using (linearLease2)
+        {
+            Ensure(linearLease2.IsValid && linearLease2.Shader is not null, "Cached linear GradientShaderLease was invalid.");
+        }
+
+        var cachedRadialBrush = new MacRadialGradientBrush(
+            new MacPoint(0.5f, 0.5f),
+            0.5f,
+            new[]
+            {
+                new MacGradientStop(0f, MacColor.White),
+                new MacGradientStop(1f, MacColor.FromHex("#0A84FF"))
+            });
+        Ensure(
+            gradientCache.TryAcquireRadial(gradientBounds, cachedRadialBrush, out GradientShaderLease radialLease),
+            "SkiaResourceCaches.SharedGradientShaderCache.TryAcquireRadial failed.");
+        using (radialLease)
+        {
+            Ensure(radialLease.IsValid && radialLease.Shader is not null, "Radial GradientShaderLease was invalid.");
+        }
+
+        Ensure(
+            gradientCache.HitCount > gradientHitsBefore && gradientCache.Count >= 2,
+            $"SharedGradientShaderCache verification failed: hitsBefore={gradientHitsBefore}, hitsAfter={gradientCache.HitCount}, count={gradientCache.Count}.");
+
+        var nineSliceShadow = new MacBoxShadow(0f, 4f, 12f, 0f, MacColor.FromArgb(110, 0, 0, 0));
+        bool acquiredNineSlice = SkiaShadowBitmapCache.Shared.TryAcquireNineSliceShadow(
+            new MacCornerRadius(12f),
+            nineSliceShadow,
+            squircle: true,
+            dpiScale: 2f,
+            out SkiaShadowBitmapCache.ShadowBitmapLease shadowLease,
+            out SKRectI centerSlice,
+            out SKRect ninePatchInset);
+        Ensure(acquiredNineSlice, "SkiaShadowBitmapCache.Shared.TryAcquireNineSliceShadow failed.");
+        using (shadowLease)
+        {
+            Ensure(
+                shadowLease.IsValid &&
+                shadowLease.Image is not null &&
+                centerSlice.Width > 0 &&
+                centerSlice.Height > 0 &&
+                ninePatchInset.Left > 0f &&
+                ninePatchInset.Top > 0f &&
+                ninePatchInset.Right > 0f &&
+                ninePatchInset.Bottom > 0f,
+                "SkiaShadowBitmapCache 9-slice lease or patch geometry was invalid.");
+        }
+
+        Ensure(
+            SkiaShadowBitmapCache.Shared.NineSliceEntryCount > 0,
+            "Expected SkiaShadowBitmapCache.Shared.NineSliceEntryCount > 0.");
+
+        MacImageSource decodedWebpSource = MacImageSource.FromBytes(webpBytes, "aot-smoke.webp", maxDecodeWidth: 160, maxDecodeHeight: 90);
+        bool decodedCachedImage = SkiaImageCache.Shared.WithDecodedImage(
+            decodedWebpSource,
+            static image =>
+            {
+                Ensure(image.Width > 0 && image.Height > 0, "SkiaImageCache decoded image had non-positive dimensions.");
+            });
+        Ensure(decodedCachedImage, "SkiaImageCache.Shared.WithDecodedImage failed for WebP snapshot.");
+        SkiaImageCache.TrimExpiredRetirements();
+        SkiaResourceCaches.TrimExpiredRetirements();
+
+        return (webpBytes.Length, svgMarkup.Length, pdfBytes.Length, bidiRuns.Count);
+    }
+
+    private static void DrawSeries06VectorCard(IMacCanvas canvas, MacSize size, MacSvgDocument doc)
+    {
+        canvas.DrawRoundRect(
+            new MacRect(6f, 6f, size.Width - 12f, size.Height - 12f),
+            new MacCornerRadius(12f),
+            new MacSolidBrush(MacColor.FromHex("#FFFFFF")),
+            stroke: MacColor.FromHex("#D1D1D6"),
+            strokeWidth: 1f);
+        doc.Render(canvas, new MacRect(16f, 16f, 72f, 72f));
+        canvas.DrawEllipse(
+            new MacRect(104f, 24f, 56f, 56f),
+            new MacSolidBrush(MacColor.FromHex("#0A84FF")));
     }
 
     private static void Ensure(bool condition, string message)

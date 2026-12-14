@@ -312,7 +312,7 @@ public static class OverviewPage
         togglesGrid.Columns.Add(MacGridLength.Star(1f));
         togglesGrid.Rows.Add(MacGridLength.Auto);
 
-        var leftSwitches = new MacStackPanel(MacOrientation.Vertical, 9f);
+        var leftSwitches = new MacStackPanel(MacOrientation.Vertical, 7f);
 
         var glassSwitch = new MacSwitch(
             ctx.Root.Theme.IsLiquidGlass,
@@ -321,6 +321,33 @@ public static class OverviewPage
         {
             if (ctx.IsSyncingTheme()) return;
             ctx.Root.Theme = ctx.Root.Theme.WithStyle(isOn ? MacVisualStyle.LiquidGlass : MacVisualStyle.Classic);
+        };
+
+        var refractionSwitch = new ConfigSyncedSwitch(
+            () => MacConfig.LiquidGlassRefractionEnabled,
+            DemoStrings.T("液态玻璃边缘折射", "Optical Glass Rim"));
+        refractionSwitch.SnapAnimation();
+        refractionSwitch.Toggled += isOn =>
+        {
+            if (refractionSwitch.IsSyncingFromConfig || ctx.IsSyncingTheme())
+                return;
+
+            MacConfig.LiquidGlassRefractionEnabled = isOn;
+            ctx.Root.InvalidateVisual(null);
+            ctx.ToastManager.Show(
+                isOn
+                    ? (ctx.Root.Theme.IsLiquidGlass
+                        ? DemoStrings.T(
+                            "已开启液态玻璃边缘折射，玻璃卡片与浮层边缘会呈现清透的光学折射高光。",
+                            "Optical glass rim refraction enabled — glass surfaces now show subtle rim refraction.")
+                        : DemoStrings.T(
+                            "已开启液态玻璃边缘折射，切换至液态玻璃风格即可看到边缘折射效果。",
+                            "Optical glass rim refraction enabled — switch to Liquid Glass style to see the effect."))
+                    : DemoStrings.T(
+                        "已关闭液态玻璃边缘折射，保留纯净柔和的毛玻璃质感。",
+                        "Optical glass rim refraction disabled — keeping clean frosted glass surfaces."),
+                MacAlertSeverity.Info,
+                2.5);
         };
 
         var darkSwitch = new MacSwitch(
@@ -343,9 +370,12 @@ public static class OverviewPage
                 MacAlertSeverity.Info,
                 2.5);
 
-        leftSwitches.AddRange(glassSwitch, darkSwitch, gpuSwitch);
+        leftSwitches.AddRange(glassSwitch, refractionSwitch, darkSwitch, gpuSwitch);
 
-        var rightTelemetry = new MacStackPanel(MacOrientation.Vertical, 8f);
+        var rightTelemetry = new MacStackPanel(MacOrientation.Vertical, 9f)
+        {
+            VerticalAlignment = MacLayoutVerticalAlignment.Center
+        };
         var sliderTitleRow = new MacGrid { ColumnSpacing = 8f };
         sliderTitleRow.Columns.Add(MacGridLength.Star(1f));
         sliderTitleRow.Columns.Add(MacGridLength.Auto);
@@ -519,7 +549,7 @@ public static class OverviewPage
 
         var interactiveCard = new MacCard(
             DemoStrings.T("快速体验", "Quick Controls"),
-            DemoStrings.T("随时切换界面风格与深浅模式，拖动滑块体验控件联动", "Switch styles, toggle dark mode, and test linked controls live"))
+            DemoStrings.T("随时切换界面风格、边缘折射与深浅模式，拖动滑块体验控件联动", "Switch styles, optical glass rim, dark mode, and test linked controls live"))
         {
             Content = controlsBody
         };
@@ -583,8 +613,54 @@ public static class OverviewPage
             styleSegment.SelectedIndex = theme.IsLiquidGlass ? 1 : 0;
             glassSwitch.IsOn = theme.IsLiquidGlass;
             darkSwitch.IsOn = theme.IsDark;
+            refractionSwitch.SyncFromConfig(snapAnimation: false);
         });
 
         return page;
+    }
+
+    private sealed class ConfigSyncedSwitch : MacSwitch
+    {
+        private readonly Func<bool> _getter;
+        private bool _syncingFromConfig;
+
+        public ConfigSyncedSwitch(Func<bool> getter, string label, ControlSize size = ControlSize.Regular)
+            : base(getter(), label, size)
+        {
+            _getter = getter;
+        }
+
+        public bool IsSyncingFromConfig => _syncingFromConfig;
+
+        public void SyncFromConfig(bool snapAnimation = false)
+        {
+            bool target = _getter();
+            if (IsOn == target)
+                return;
+
+            _syncingFromConfig = true;
+            try
+            {
+                IsOn = target;
+                if (snapAnimation)
+                    SnapAnimation();
+            }
+            finally
+            {
+                _syncingFromConfig = false;
+            }
+        }
+
+        protected override void OnAttachedToVisualTree()
+        {
+            base.OnAttachedToVisualTree();
+            SyncFromConfig(snapAnimation: true);
+        }
+
+        protected override void OnRender(IMacCanvas canvas)
+        {
+            SyncFromConfig(snapAnimation: true);
+            base.OnRender(canvas);
+        }
     }
 }

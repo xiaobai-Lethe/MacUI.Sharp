@@ -4,6 +4,34 @@
 
 ---
 
+## [V0.6-RC4] (0.6.0-rc.4) - 2026-12-15
+
+**MacUI.Sharp** V0.6 系列最终冻结候选版（对应 NuGet 包版本 `0.6.0-rc.4` / Series 0.6 Freeze）：面向 V0.6 系列国际化排版、矢量图形与 Skia 渲染API 性能升级完成全链路收口与冻结验证，新增 `benchmarks/MacUI.Sharp.Benchmarks` BenchmarkDotNet 性能基准套件（含 `--smoke` 快速冒烟模式），落地 V0.6 端到端视觉与性能回归测试门禁（`V06RC4Series06FreezeAndVisualRegressionTests`），扩展 `MacUI.Sharp.AotSmoke` NativeAOT 冒烟验证覆盖范围，升级 Studio Demo 展示页（`GlassAndDisplayPage` 与 `OverviewPage`），并完成全站 VitePress 与 README 双语文档同步。
+
+### BenchmarkDotNet 性能基准套件（`benchmarks/MacUI.Sharp.Benchmarks`）
+- **新增多维度基准工程 `benchmarks/MacUI.Sharp.Benchmarks`**：
+  - 覆盖**文本排版与 BiDi 双向布局**（Text Layout & BiDi）核心热路径测量与塑形基准；
+  - 覆盖**液态玻璃与矢量 / SVG / PDF 渲染API**（Liquid Glass & Vector / SVG / PDF）离屏绘制与导出吞吐基准；
+  - 覆盖 **10 万行 DataGrid 与动画**（100k DataGrid & Animations）大数据量虚拟化滚动及帧率性能基准；
+  - 内置 `--smoke` 快速验证模式，支持在本地与 CI 环境中快速校验全部基准用例可执行且无功能回归。
+
+### 端到端视觉与性能回归门禁及 NativeAOT 冒烟扩展（Visual / Performance Regression Gate & NativeAOT Smoke）
+- **V0.6 系列端到端视觉与性能回归门禁（`V06RC4Series06FreezeAndVisualRegressionTests`）**：
+  - 新增 `V06RC4Series06FreezeAndVisualRegressionTests` 综合测试门禁，对 V0.6 系列文本排版、矢量与图像渲染API、液态玻璃视觉一致性及性能预算建立端到端自动化冻结守护；
+- **扩展 NativeAOT 冒烟验证覆盖（`MacUI.Sharp.AotSmoke`）**：
+  - 进一步扩展 `MacUI.Sharp.AotSmoke` 原生发布冒烟工程的测试覆盖面，确保 V0.6 系列新增 API、字体/排版路径、矢量渲染API 与平台互操作在 `.NET 8`–`.NET 11` 下持续通过真实 `PublishAot=true` / `PublishTrimmed=true` 验证。
+
+### Studio Demo 展示页升级与全站文档同步（Demo Showcase & Documentation Sync）
+- **Studio Demo 展示页更新（`GlassAndDisplayPage` & `OverviewPage`）**：
+  - 升级 `GlassAndDisplayPage` 与 `OverviewPage`，直观展示 V0.6 系列的光学液态玻璃折射效果、高 DPI 视觉特性与核心能力概览；
+- **VitePress 与 README 全量文档同步**：
+  - 同步刷新仓库 README、NuGet 展示文档与 VitePress 双语文档站点，完整涵盖 V0.6 冻结版本的 Skia 渲染API、国际化排版、矢量/SVG/PDF、性能基准与 NativeAOT 支持说明。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.6.0-rc.4`。
+
+---
+
 ## [V0.6-RC3] (0.6.0-rc.3) - 2026-12-15
 
 **MacUI.Sharp** V0.6 系列 Skia 渲染API 深度性能优化、光学液态玻璃着色器与大文档视口裁剪候选版（对应 NuGet 包版本 `0.6.0-rc.3` / Series 0.6 Skia Rendering API Performance, Optical Liquid Glass Shaders & Large-Document Viewport Culling）：聚焦高帧率渲染热路径与内存零分配治理，全面升级 `SkiaTextMeasurer` 布局缓存与 `SkiaMacCanvas` 左对齐零预测量文本绘制，推出九宫格阴影位图缓存、渐变 `SKShader` LRU 缓存、零分配超椭圆路径复用及 HarfBuzz 塑形 LRU 缓存与缓冲池，新增可选 `SKRuntimeEffect` SkSL 光学液态玻璃折射边缘着色器，彻底消除 `MacGenieEffectRenderer` 的 `[ThreadStatic]` 原生泄漏与每帧网格分配，接入动态 DPI 变化全缓存失效联动与 Windows / Linux 真实显示器次像素排列检测，并为 `MacTextArea` 与 `MacMarkdownView` 引入折行/块级布局缓存与视口裁剪。

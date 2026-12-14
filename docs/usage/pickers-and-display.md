@@ -1,6 +1,6 @@
 # 选择器、导航折叠与数据展示控件指南
 
-本文档详细介绍 **MacUI.Sharp** 的完整日期/时间/色彩选择器家族、导航与分组折叠控件，以及系统信息、KPI 统计、时间轴、轮播与原生 Markdown 展示组件的用法。涵盖 `MacCalendar`、`MacDatePicker`、`MacDateRangePicker`、`MacTimePicker`、`MacColorWell`、`MacColorPicker` / `MacColorView`、`MacBreadcrumb`、`MacPagination`、`MacSteps`、`MacPageHeader`、`MacCollapse`、`MacDescriptions`、`MacStatistic`、`MacTimeline`、`MacCarousel`、`MacPipsPager` 以及 `MacMarkdownView`。
+本文档详细介绍 **MacUI.Sharp（V0.6-RC4）** 的完整日期/时间/色彩选择器家族、导航与分组折叠控件，以及系统信息、KPI 统计、时间轴、轮播、原生 Markdown、多样式富文本、矢量画布、异步与流式媒体图像、SVG 图标套件及离屏多格式导出组件的用法。涵盖 `MacCalendar`、`MacDatePicker`、`MacDateRangePicker`、`MacTimePicker`、`MacColorWell`、`MacColorPicker` / `MacColorView`、`MacBreadcrumb`、`MacPagination`、`MacSteps`、`MacPageHeader`、`MacCollapse`、`MacDescriptions`、`MacStatistic`、`MacTimeline`、`MacCarousel`、`MacPipsPager`、`MacMarkdownView`、`MacRichTextBlock` / `MacFormattedText`、`MacDrawingSurface` / `IMacVectorCanvas`、`MacImage`、`MacSvgIcon` / `MacIconButton` / `MacSvgDocument` 以及 `SkiaSnapshotExporter`。
 
 所有控件均遵循 Apple macOS Sequoia & Liquid Glass 视觉语言，内置 Squircle 超椭圆圆角、OKLCH 色彩与高光层次、RK4 弹簧物理动画及完整的键盘/指针无障碍交互，并在 `.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`（Windows / Linux）下行为完全一致。
 
@@ -23,6 +23,11 @@
 13. [事件时间轴：`MacTimeline`](#_13-事件时间轴-mactimeline)
 14. [轮播图与胶囊页码点：`MacCarousel` 与 `MacPipsPager`](#_14-轮播图与胶囊页码点-maccarousel-与-macpipspager)
 15. [原生 Markdown 渲染视图：`MacMarkdownView` 与 `MacMarkdownParser`](#_15-原生-markdown-渲染视图-macmarkdownview-与-macmarkdownparser)
+16. [多样式富文本控件：`MacRichTextBlock` 与 `MacFormattedText`](#_16-多样式富文本控件-macrichtextblock-与-macformattedtext)
+17. [自定义矢量画布：`MacDrawingSurface` 与 `IMacVectorCanvas`](#_17-自定义矢量画布-macdrawingsurface-与-imacvectorcanvas)
+18. [异步图像加载与流式动图：`MacImage`](#_18-异步图像加载与流式动图-macimage)
+19. [矢量 SVG 图标与图标按钮：`MacSvgIcon`、`MacIconButton` 与 `MacSvgDocument`](#_19-矢量-svg-图标与图标按钮-macsvgicon、maciconbutton-与-macsvgdocument)
+20. [离屏多格式与矢量文档导出：`SkiaSnapshotExporter`](#_20-离屏多格式与矢量文档导出-skiasnapshotexporter)
 
 ---
 
@@ -30,10 +35,11 @@
 
 ```mermaid
 flowchart LR
-    W3["MacUI.Sharp<br/>选择器与展示套件"]
+    W3["MacUI.Sharp<br/>选择器、展示与媒体套件"]
     W3 --> Pickers["日期 / 时间 / 色彩选择器"]
     W3 --> Nav["导航与折叠分组"]
     W3 --> Display["数据与富文本展示"]
+    W3 --> Media["矢量、媒体与文档导出"]
 
     Pickers --> P1["MacCalendar<br/>月 / 年 / 十年钻取 & 区间胶囊"]
     Pickers --> P2["MacDatePicker / MacDateRangePicker<br/>分段步进 & 双月毛玻璃浮层"]
@@ -49,6 +55,12 @@ flowchart LR
     Display --> D2["MacTimeline (左 / 右 / 交替时间轴)"]
     Display --> D3["MacCarousel & MacPipsPager (弹簧滑动 & 自动轮播)"]
     Display --> D4["MacMarkdownView (零依赖原生 GFM 渲染)"]
+    Display --> D5["MacRichTextBlock & MacFormattedText<br/>多样式 Span / BiDi / ZWJ Emoji"]
+
+    Media --> M1["MacDrawingSurface & IMacVectorCanvas<br/>路径裁剪 / 虚线渐变描边 / 混合模式"]
+    Media --> M2["MacImage<br/>异步加载 / 降采样 / GIF·WebP·APNG 流式播放"]
+    Media --> M3["MacSvgIcon / MacIconButton / MacSvgDocument<br/>evenodd / clipPath / 渐变描边"]
+    Media --> M4["SkiaSnapshotExporter<br/>PNG / WebP / JPEG / 矢量 SVG / 多页 PDF"]
 ```
 
 ---
@@ -612,3 +624,496 @@ markdownView.ScrollTo(0f);
 IReadOnlyList<MacMarkdownBlock> blocks = MacMarkdownParser.Parse(ReleaseNotes);
 Console.WriteLine($"共解析出 {blocks.Count} 个 Markdown 结构块");
 ````
+
+---
+
+## 16. 多样式富文本控件：`MacRichTextBlock` 与 `MacFormattedText`
+
+`MacRichTextBlock` 是 V0.6 系列引入的原生行内富文本排版控件，基于可组合的 `MacFormattedText` 与 `MacTextSpan` 序列在同一段落中混排多种字体、字号、字重（`MacFontWeight`）、斜体（`MacFontSlant`）、前景色、圆角背景胶囊（如行内代码）、下划线/删除线/上划线（`MacTextDecorations`）以及上下标基线偏移（`BaselineOffset`）。
+
+核心能力亮点：
+- **多样式 Span 与可点击链接**：任何带有非空 `Tag` 的 `MacTextSpan`（或通过 `AppendLink` 追加的链接）均可响应悬停底色、下划线与点击事件 `LinkClicked`；内置 3 DIP 拖拽死区，拖拽框选文本时不会误触链接跳转。
+- **完整文本选择与剪贴板复制**：启用 `IsSelectable = true`（默认开启）后支持鼠标拖拽选区、双击选词、三击全选、`Shift + 方向键` 扩展选区以及 `Ctrl/⌘+A` 全选、`Ctrl/⌘+C` 复制、`Esc` 清空选区，亦可调用 `SelectAll()`、`Copy()`、`ClearSelection()` 程序化操作。
+- **Unicode BiDi（UAX #9）与原子 ZWJ Emoji 簇**：结合 `MacUnicodeBiDi`、`MacGraphemeCluster` 与 `SkiaHarfBuzzTextShaper` 文本整形能力，支持 `MacFlowDirection.Auto` 自动识别中/英/阿拉伯语等混排双向顺序（保持阿拉伯文段落中的西方数字从左到右排列），并将 `👨‍👩‍👧‍👦`、`🤦‍♀️`、国旗 `🇨🇳`、肤色修饰符 `👍🏽` 等多码点序列作为不可分割的字素簇进行光标步进与选区高亮。
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Text;
+using MacUI.Sharp.Theme;
+
+// 1. 构建多样式混排、上下标、行内代码与可点击链接段落
+var formatted = new MacFormattedText()
+    .Append("欢迎使用 ")
+    .AppendBold("MacUI.Sharp V0.6-RC4", MacSystemColors.SystemBlue.Light)
+    .Append(" — 原生 ")
+    .AppendItalic("Liquid Glass")
+    .Append(" 桌面渲染API，支持 ")
+    .AppendCode("Skia", foreground: MacColor.FromHex("#C7254E"), background: MacColor.FromRgba(199, 37, 78, 0.10))
+    .Append(" 硬件加速与水分子公式 H")
+    .Append(new MacTextSpan("2", FontSize: 10f, BaselineOffset: -3f))
+    .Append("O / 2")
+    .Append(new MacTextSpan("10", FontSize: 10f, BaselineOffset: 5f))
+    .Append("。详见 ")
+    .AppendLink("Apple HIG 设计规范", "https://developer.apple.com/design/human-interface-guidelines/")
+    .Append(" ")
+    .AppendStrikethrough("旧版接口")
+    .Append("\n多语言与复合 Emoji：你好世界 · مرحبا 123 · 👨‍👩‍👧‍👦 🤦‍♀️ 🇨🇳 👍🏽");
+
+var richText = new MacRichTextBlock(formatted)
+{
+    WordWrap = true,
+    IsSelectable = true,
+    FlowDirection = MacFlowDirection.Auto,
+    TextAlignment = MacTextAlignment.Start,
+    LineSpacing = 5f,
+    Padding = new MacThickness(12f),
+    BaseStyle = new MacTextStyle("SF Pro Text", 14f, MacFontWeight.Regular, LineHeight: 20f)
+    {
+        OpenTypeFeatures = "tnum,liga"
+    }
+};
+
+richText.LinkClicked += tag =>
+    Console.WriteLine($"打开富文本链接: {tag}");
+
+richText.SelectionChanged += selected =>
+    Console.WriteLine($"当前选中文本: \"{selected}\"");
+
+// 原地追加新 Span 后，主动刷新缓存排版
+formatted.Append("\n状态：").AppendBold("就绪 ✅", MacSystemColors.SystemGreen.Light);
+richText.InvalidateTextLayout();
+
+// 程序化选区与复制
+richText.SelectAll();
+if (richText.HasSelection)
+    richText.Copy();
+richText.ClearSelection();
+
+// 2. 显式右向左（RTL）BiDi 段落示例
+var rtlParagraph = new MacRichTextBlock(
+    new MacFormattedText()
+        .Append("مرحبا بالعالم ")
+        .AppendBold("2026")
+        .Append(" — واجهة أصلية سريعة 🚀"))
+{
+    FlowDirection = MacFlowDirection.RightToLeft,
+    TextAlignment = MacTextAlignment.Start
+};
+```
+
+---
+
+## 17. 自定义矢量画布：`MacDrawingSurface` 与 `IMacVectorCanvas`
+
+`MacDrawingSurface` 是通用自绘矢量画布控件，直接向业务代码暴露渲染API的 `IMacCanvas`（在 Skia 与 `RecordingCanvas` 后端上可模式匹配为进阶矢量接口 `IMacVectorCanvas`），非常适合音频波形、示波器、CAD/平面预览、自定义仪表盘与 2D 实时可视化场景。
+
+核心能力亮点：
+- **静态与帧同步动画绘制**：通过 `OnDraw(canvas, bounds)` 实现按需重绘，或通过 `OnAnimatedDraw(canvas, bounds, elapsedSeconds)` 配合 `IsAnimating = true` 自动挂载到 `MacWindowRoot.AnimationClock` 逐帧推进（控件隐藏或脱离视觉树时自动注销时钟，零空转开销）；单元测试中可通过 `StepAnimation(dt)` / `ResetAnimation()` 确定性推进时间。
+- **Squircle 超椭圆裁剪与背景填充**：默认 `ClipToBounds = true`、`UseSquircle = true`，设置 `CornerRadius` 后自动按 Apple 连续超椭圆曲线裁剪背景、自绘内容及子控件。
+- **`IMacVectorCanvas` 高级矢量原语**：
+  - `ClipPath(MacVectorPath)`：任意贝塞尔/多边形路径裁剪，完整遵守 `MacPathFillRule.NonZero` / `EvenOdd`；
+  - `DrawPath(path, fill, MacStrokeStyle)`：支持虚线模板（`DashPattern` / `DashPhase`）、线帽（`MacStrokeCap`）、折角（`MacStrokeJoin` / `MiterLimit`）以及线性/径向渐变描边画刷；
+  - `ConcatMatrix(MacMatrix2D)`：任意 2D 仿射变换矩阵（平移、缩放、旋转、错切 `CreateSkewX`/`CreateSkewY` 及 `Multiply` 级联）；
+  - `SaveLayer(opacity, MacBlendMode, bounds)`：离屏混合模式合成层（`Multiply`、`Screen`、`Overlay`、`Plus`、`SrcIn`、`DstOut` 等，与 `canvas.Restore()` 配对）。
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Primitives;
+
+// 预构建可复用矢量路径（MacVectorPath 内置 Version 版本追踪，Skia 后端自动缓存原生 SKPath）
+var badgeClip = new MacVectorPath { FillRule = MacPathFillRule.EvenOdd }
+    .MoveTo(140f, 16f)
+    .LineTo(256f, 80f)
+    .LineTo(212f, 184f)
+    .LineTo(68f, 184f)
+    .LineTo(24f, 80f)
+    .Close();
+
+var waveformPath = new MacVectorPath();
+
+var surface = new MacDrawingSurface
+{
+    Width = 280f,
+    Height = 200f,
+    CornerRadius = new MacCornerRadius(18f),
+    UseSquircle = true,
+    Background = MacLinearGradientBrush.Vertical(
+        MacColor.FromHex("#101828"),
+        MacColor.FromHex("#1D2939")),
+    IsAnimating = true,
+    // 静态底图层：路径裁剪 + 2D 仿射矩阵 + 虚线渐变描边
+    OnDraw = (canvas, bounds) =>
+    {
+        if (canvas is not IMacVectorCanvas vectorCanvas)
+            return;
+
+        canvas.Save();
+        canvas.Translate(bounds.X, bounds.Y);
+        vectorCanvas.ClipPath(badgeClip);
+
+        // 在裁剪区内级联平移与轻度错切矩阵绘制装饰虚线网格
+        MacMatrix2D skew = MacMatrix2D.Multiply(
+            MacMatrix2D.CreateTranslation(12f, 0f),
+            MacMatrix2D.CreateSkewX(-12f));
+        vectorCanvas.ConcatMatrix(skew);
+
+        var gridStroke = new MacStrokeStyle(
+            Width: 2f,
+            Cap: MacStrokeCap.Round,
+            Join: MacStrokeJoin.Round,
+            MiterLimit: 4f,
+            DashPattern: new[] { 8f, 6f },
+            DashPhase: 0f,
+            Brush: MacLinearGradientBrush.Horizontal(
+                MacColor.FromHex("#38BDF8"),
+                MacColor.FromHex("#A855F7")));
+
+        var diag = new MacVectorPath()
+            .MoveTo(0f, 40f).LineTo(280f, 40f)
+            .MoveTo(0f, 100f).LineTo(280f, 100f)
+            .MoveTo(0f, 160f).LineTo(280f, 160f);
+
+        vectorCanvas.DrawPath(diag, fill: null, strokeStyle: gridStroke);
+        canvas.Restore();
+    },
+    // 帧同步动画层：渐变虚线正弦波 + Plus 混合光晕层
+    OnAnimatedDraw = (canvas, bounds, elapsedSeconds) =>
+    {
+        if (canvas is not IMacVectorCanvas vectorCanvas)
+            return;
+
+        waveformPath.Clear();
+        float midY = bounds.Y + bounds.Height * 0.5f;
+        for (int i = 0; i <= 40; i++)
+        {
+            float t = i / 40f;
+            float x = bounds.X + 20f + t * (bounds.Width - 40f);
+            float y = midY + (float)Math.Sin(t * Math.PI * 3.0 + elapsedSeconds * 4.0) * 28f;
+            if (i == 0) waveformPath.MoveTo(x, y);
+            else waveformPath.LineTo(x, y);
+        }
+
+        var waveStroke = new MacStrokeStyle(
+            Width: 3.5f,
+            Cap: MacStrokeCap.Round,
+            Join: MacStrokeJoin.Round,
+            DashPattern: new[] { 14f, 6f },
+            DashPhase: (float)(-elapsedSeconds * 36.0),
+            Brush: MacLinearGradientBrush.Horizontal(
+                MacColor.FromHex("#34D399"),
+                MacColor.FromHex("#60A5FA")));
+
+        vectorCanvas.DrawPath(waveformPath, fill: null, strokeStyle: waveStroke);
+
+        // 使用 MacBlendMode.Plus 离屏层叠加柔和霓虹高光圆斑
+        vectorCanvas.SaveLayer(opacity: 0.75f, blendMode: MacBlendMode.Plus, bounds: bounds);
+        float glowX = bounds.X + bounds.Width * (0.5f + 0.25f * (float)Math.Cos(elapsedSeconds * 1.5));
+        canvas.DrawEllipse(
+            new MacRect(glowX - 36f, midY - 36f, 72f, 72f),
+            new MacSolidBrush(MacColor.FromRgba(56, 189, 248, 0.45)));
+        canvas.Restore();
+    }
+};
+
+// 挂入窗口根后由 AnimationClock 自动驱动；也可手动暂停或重绘
+var root = new MacWindowRoot { Content = surface };
+surface.RequestRedraw();
+```
+
+---
+
+## 18. 异步图像加载与流式动图：`MacImage`
+
+V0.6 全面升级了 `MacImage` 与底层 `MacImageSource` / `SkiaImageCache` / `SkiaAnimatedImageDecoder`，提供非阻塞异步加载、防竞态自动取消、平滑淡入过渡、解码期降采样以及 O(1) 内存占用的流式多帧动图播放。
+
+核心能力亮点：
+- **非阻塞异步加载与竞态取消保护**：`LoadFromFileAsync` 与 `LoadFromStreamAsync` 在后台完成 I/O 读取后自动通过 `MacDispatcher` 回到 UI 线程更新 `Source` 并触发 `ImageLoaded` / `ImageLoadFailed`；当连续发起新加载、直接改写 `Source` 或控件脱离视觉树时，先前未完成的加载任务会自动取消并丢弃过期结果。
+- **平滑淡入（`FadeInOnLoad`）**：异步加载成功后默认以约 180 ms `EaseOutCubic` 曲线淡入显示，并自动遵循无障碍设置 `MacConfig.ReduceMotion` 与 `MacConfig.AnimationEnabled`。
+- **解码期降采样与字节预算缓存**：传入 `maxDecodeWidth` / `maxDecodeHeight`（或调用 `MacImageSource.WithMaxDecodeSize`）可在 Skia 解码阶段直接生成目标尺寸位图（同步自动处理 JPEG EXIF 旋转方向），避免超大原图撑爆内存；全局 LRU 缓存上限可通过 `SkiaImageCache.MaxCacheBytes` 动态调节（默认 192 MiB）。
+- **GIF / 动态 WebP / APNG 流式播放**：注册 `SkiaAnimatedImageDecoder.EnsureRegistered()` 后，`MacImage` 对多帧 GIF、动态 WebP（`SKCodec`）与 APNG（纯 C# 块解析与合成）自动启用 `IMacStreamingAnimatedImage` 流式解码，仅复用**单个可写 BGRA 帧缓冲区**按帧延迟按需解码，无需将整段动图全部常驻内存；脱离视觉树或调用 `DisposeStreamingSession()` 时即时释放原生解码会话。
+
+```csharp
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Skia;
+
+// 确保 Skia 流式动图解码器已注册（应用宿主启动时通常自动完成）
+SkiaAnimatedImageDecoder.EnsureRegistered();
+SkiaImageCache.MaxCacheBytes = 256L * 1024L * 1024L; // 可选：调整共享图像 LRU 像素预算为 256 MiB
+
+// 1. 异步文件加载 + 降采样 + 淡入 + 协作取消
+var photo = new MacImage
+{
+    Width = 320f,
+    Height = 200f,
+    Stretch = MacImageStretch.UniformToFill,
+    CornerRadius = new MacCornerRadius(14f),
+    UseSquircle = true,
+    FadeInOnLoad = true,
+    PlaceholderColor = MacColor.FromRgba(128, 128, 128, 0.12)
+};
+
+photo.ImageLoaded += src =>
+    Console.WriteLine($"加载完成: {src?.SourceName}, 降采样上限={src?.MaxDecodeWidth}x{src?.MaxDecodeHeight}");
+photo.ImageLoadFailed += ex =>
+    Console.WriteLine($"加载失败: {ex.Message}");
+
+using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+// 对 4K 照片直接按 640x400（2x HiDPI）上限降采样解码，显著降低内存占用
+await photo.LoadFromFileAsync(
+    path: "assets/wallpaper-4k.jpg",
+    maxDecodeWidth: 640,
+    maxDecodeHeight: 400,
+    cancellationToken: cts.Token);
+
+// 2. 从任意 Stream 异步加载（如网络响应流或嵌入式资源流）
+using Stream stream = File.OpenRead("assets/loading-spinner.webp");
+var sticker = new MacImage
+{
+    Width = 128f,
+    Height = 128f,
+    PlayAnimation = true,        // 自动流式播放 GIF / 动态 WebP / APNG
+    IgnoreReduceMotion = false   // 开启系统“减弱动态效果”时自动定格在第 0 帧
+};
+
+await sticker.LoadFromStreamAsync(
+    stream: stream,
+    sourceName: "loading-spinner.webp",
+    maxDecodeWidth: 256,
+    maxDecodeHeight: 256,
+    cancellationToken: cts.Token);
+
+Console.WriteLine($"是否为动图: {sticker.IsAnimated}, 总帧数: {sticker.FrameCount}, 当前帧: {sticker.CurrentFrameIndex}");
+
+// 需要重播或提前释放流式解码器缓冲时：
+sticker.ResetAnimation();
+sticker.DisposeStreamingSession();
+```
+
+---
+
+## 19. 矢量 SVG 图标与图标按钮：`MacSvgIcon`、`MacIconButton` 与 `MacSvgDocument`
+
+V0.6 将 `MacSvgDocument` 升级为完整的 W3C SVG 矢量渲染引擎，并在 `MacSvgIcon` 与 `MacIconButton` 上提供统一的声明式图标接入方式：
+
+- **升级版 `MacSvgDocument`**：通过 `IMacVectorCanvas` 完整支持 `fill-rule="evenodd"`（镂空复合路径）、任意多形状 `<clipPath>` 与 `clip-path="url(#...)"`、`stroke-dasharray` / `stroke-dashoffset` / `stroke-linecap` / `stroke-linejoin`、线性与径向**渐变描边（`stroke="url(#...)"`）**、完整 2D 仿射 `transform`（`matrix`/`skewX`/`skewY`/`rotate`/`scale`/`translate`）以及 `mix-blend-mode` 图层混合模式。
+- **`MacSvgIcon`**：新增 `SvgMarkup` 属性可直接绑定原始 SVG XML 字符串并自动解析缓存，搭配 `Stretch`（`Uniform` / `Fill` / `None` / `UniformToFill`）控制铺满策略、`TintColor` 统一覆盖 SVG 中的 `currentColor`（或作为单色预设路径着色）。
+- **`MacIconButton`**：新增 `SvgIcon`（`MacSvgDocument?`）与 `ImageIcon`（`MacImageSource?`）属性，按 **`SvgIcon` > `ImageIcon` > 内置 `Icon`（`MacIconGlyph`）** 优先级渲染，且自动将按钮的正常/悬停/按下态文字色透传给 SVG 的 `currentColor`。
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Layout;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Theme;
+
+// 1. 使用升级版 SVG 特性：fill-rule="evenodd" 镂空环 + <clipPath> + stroke-dasharray + 渐变描边
+const string EmblemSvg = """
+<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#8B5CF6" />
+    </linearGradient>
+    <clipPath id="badgeClip">
+      <circle cx="32" cy="32" r="28" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#badgeClip)">
+    <!-- fill-rule="evenodd" 在外圆中精准镂空内圆 -->
+    <path fill="currentColor" fill-rule="evenodd" opacity="0.22"
+          d="M32 6 A26 26 0 1 0 32 58 A26 26 0 1 0 32 6 Z
+             M32 18 A14 14 0 1 0 32 46 A14 14 0 1 0 32 18 Z" />
+    <!-- 渐变虚线描边 -->
+    <circle cx="32" cy="32" r="22" fill="none"
+            stroke="url(#ringGrad)" stroke-width="3.5"
+            stroke-linecap="round" stroke-dasharray="10 6" stroke-dashoffset="2" />
+  </g>
+</svg>
+""";
+
+// 2. MacSvgIcon：直接赋值 SvgMarkup，配合 Stretch 与 TintColor 控制布局与 currentColor 着色
+var svgBadge = new MacSvgIcon
+{
+    SvgMarkup = EmblemSvg,
+    IconSize = 48f,
+    Stretch = MacImageStretch.Uniform,
+    TintColor = MacSystemColors.SystemBlue.Light
+};
+
+// 3. MacIconButton：支持 MacSvgDocument（SvgIcon）与位图（ImageIcon）
+MacSvgDocument toolbarVector = MacSvgDocument.Parse(
+    """
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+         stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">
+      <path d="M12 3v12m0 0-4-4m4 4 4-4" />
+      <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-dasharray="4 2" />
+    </svg>
+    """);
+
+var svgExportBtn = new MacIconButton(
+    controlSize: ControlSize.Regular,
+    isCircular: false,
+    showBackground: true,
+    tooltipText: "导出矢量文档")
+{
+    SvgIcon = toolbarVector,
+    IconColor = MacSystemColors.SystemBlue.Light
+};
+svgExportBtn.Clicked += () => Console.WriteLine("触发矢量图标按钮点击");
+
+var avatarBtn = new MacIconButton(
+    controlSize: ControlSize.Large,
+    isCircular: true,
+    showBackground: false,
+    tooltipText: "账号头像")
+{
+    ImageIcon = MacImageSource.CreateGradientBitmap(
+        64, 64,
+        MacColor.FromHex("#38BDF8"),
+        MacColor.FromHex("#6366F1"),
+        sourceName: "avatar")
+};
+
+var toolbar = new MacStackPanel(MacOrientation.Horizontal, spacing: 10f)
+    .AddRange(svgBadge, svgExportBtn, avatarBtn);
+```
+
+---
+
+## 20. 离屏多格式与矢量文档导出：`SkiaSnapshotExporter`
+
+`SkiaSnapshotExporter`（位于 `MacUI.Sharp.Skia`）面向无头视觉回归测试、报表打印、设计稿导出与缩略图生成场景，支持将任意 `IMacCanvas` 自绘逻辑或完整 `MacElement` 控件树直接渲染导出为 **高 DPI 光栅位图（PNG / WebP / JPEG）**、**纯矢量 SVG 文档** 以及 **多页矢量 PDF 文档**，导出过程自动创建缺失父目录并保持 HiDPI 锐利排版。
+
+```csharp
+using System.IO;
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Skia;
+using MacUI.Sharp.Theme;
+
+// 准备一个待导出的 MacUI 卡片控件，并复用相同的绘制回调
+static void DrawReportCard(IMacCanvas canvas, MacSize size, string title, double revenue)
+{
+    var card = new MacStatistic(title: title, value: revenue, prefix: "¥", suffix: " CNY")
+    {
+        DecimalPlaces = 2,
+        TrendText = "+18.6%",
+        TrendDirection = MacTrendDirection.Up,
+        AccentColor = MacSystemColors.SystemBlue.Light,
+        Padding = new MacThickness(20f)
+    };
+
+    var cardBounds = new MacRect(0f, 0f, size.Width, size.Height);
+    canvas.DrawRoundRect(
+        cardBounds,
+        new MacCornerRadius(14f),
+        new MacSolidBrush(MacColor.White),
+        stroke: MacColor.FromHex("#E5E7EB"),
+        strokeWidth: 1f);
+
+    card.Measure(size);
+    card.Arrange(cardBounds);
+    card.Render(canvas);
+}
+
+var cardSize = new MacSize(360f, 140f);
+
+// 1. 导出 2x HiDPI 光栅格式：PNG（无损）、WebP（质量 90）、JPEG（质量 85）
+SkiaSnapshotExporter.RenderToPngFile(
+    outputPath: "exports/kpi-card@2x.png",
+    logicalSize: cardSize,
+    dpiScale: 2f,
+    draw: (canvas, size) =>
+    {
+        canvas.Clear(MacColor.Transparent);
+        DrawReportCard(canvas, size, "季度订阅收入", 482900.00);
+    });
+
+byte[] webpBytes = SkiaSnapshotExporter.RenderToEncodedBytes(
+    logicalSize: cardSize,
+    dpiScale: 2f,
+    format: MacImageExportFormat.Webp,
+    quality: 90,
+    draw: (canvas, size) =>
+    {
+        canvas.Clear(MacColor.Transparent);
+        DrawReportCard(canvas, size, "季度订阅收入", 482900.00);
+    });
+
+using (var jpegStream = File.Create("exports/kpi-card@2x.jpg"))
+{
+    SkiaSnapshotExporter.RenderToStream(
+        destination: jpegStream,
+        logicalSize: cardSize,
+        dpiScale: 2f,
+        format: MacImageExportFormat.Jpeg,
+        quality: 85,
+        draw: (canvas, size) =>
+        {
+            // JPEG 不含 Alpha 通道，先铺白底再绘制卡片
+            canvas.Clear(MacColor.White);
+            DrawReportCard(canvas, size, "季度订阅收入", 482900.00);
+        });
+}
+
+// 2. 导出无限缩放矢量 SVG（同时提供 RenderToSvgBytes / RenderToSvgString / RenderToSvgFile）
+string svgMarkup = SkiaSnapshotExporter.RenderToSvgString(
+    logicalSize: cardSize,
+    draw: (canvas, size) => DrawReportCard(canvas, size, "季度订阅收入", 482900.00));
+SkiaSnapshotExporter.RenderToSvgFile(
+    outputPath: "exports/kpi-card.svg",
+    logicalSize: cardSize,
+    draw: (canvas, size) => DrawReportCard(canvas, size, "季度订阅收入", 482900.00));
+
+// 3. 导出多页矢量 PDF（页面尺寸使用 PDF 点，1 pt = 1/72 in；标准 A4 为 595 x 842 pt）
+var a4Size = new MacSize(595f, 842f);
+var pdfPages = new[]
+{
+    new MacPdfPage(a4Size, (canvas, size) =>
+    {
+        canvas.Clear(MacColor.White);
+        canvas.DrawText(
+            "MacUI.Sharp 季度经营汇总",
+            new MacRect(48f, 48f, size.Width - 96f, 36f),
+            new MacTextStyle("SF Pro Display", 24f, MacFontWeight.Bold, Color: MacColor.FromHex("#111827")));
+
+        canvas.Save();
+        canvas.Translate(48f, 112f);
+        DrawReportCard(canvas, cardSize, "第一季度订阅收入", 482900.00);
+        canvas.Restore();
+    }),
+    new MacPdfPage(a4Size, (canvas, size) =>
+    {
+        canvas.Clear(MacColor.White);
+        canvas.DrawText(
+            "第 2 页 · 区域明细与趋势",
+            new MacRect(48f, 48f, size.Width - 96f, 32f),
+            new MacTextStyle("SF Pro Display", 20f, MacFontWeight.SemiBold, Color: MacColor.FromHex("#111827")));
+
+        canvas.Save();
+        canvas.Translate(48f, 108f);
+        DrawReportCard(canvas, cardSize, "亚太区新增 ARR", 219500.00);
+        canvas.Restore();
+    })
+};
+
+var metadata = new MacPdfMetadata
+{
+    Title = "2026 Q1 经营报表",
+    Author = "MacUI.Sharp Studio",
+    Subject = "跨平台原生矢量报表导出",
+    Keywords = "MacUI.Sharp, Skia, Vector PDF",
+    Creator = "MacUI.Sharp V0.6-RC4",
+    RasterDpi = 144f // 仅对无法直接向量化的滤镜效果生效的栅格化 DPI
+};
+
+SkiaSnapshotExporter.RenderToPdfFile("exports/quarterly-report.pdf", pdfPages, metadata);
+Console.WriteLine($"导出完成：WebP={webpBytes.Length} 字节，SVG={svgMarkup.Length} 字符，PDF={pdfPages.Count} 页");
+```

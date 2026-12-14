@@ -19,6 +19,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MacUI.Sharp.Tests", "tests\
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MacUI.Sharp.AotSmoke", "tests\MacUI.Sharp.AotSmoke\MacUI.Sharp.AotSmoke.csproj", "{D4B9F12A-8C3E-4A71-9E5B-2C6A1D8F40E3}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MacUI.Sharp.Benchmarks", "benchmarks\MacUI.Sharp.Benchmarks\MacUI.Sharp.Benchmarks.csproj", "{1C7438A6-EBCE-485C-B84E-54168EBC55A0}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -125,6 +127,18 @@ Global
 		{D4B9F12A-8C3E-4A71-9E5B-2C6A1D8F40E3}.Release|x64.Build.0 = Release|Any CPU
 		{D4B9F12A-8C3E-4A71-9E5B-2C6A1D8F40E3}.Release|x86.ActiveCfg = Release|Any CPU
 		{D4B9F12A-8C3E-4A71-9E5B-2C6A1D8F40E3}.Release|x86.Build.0 = Release|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Debug|x64.Build.0 = Debug|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Debug|x86.Build.0 = Debug|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Release|x64.ActiveCfg = Release|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Release|x64.Build.0 = Release|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Release|x86.ActiveCfg = Release|Any CPU
+		{1C7438A6-EBCE-485C-B84E-54168EBC55A0}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
