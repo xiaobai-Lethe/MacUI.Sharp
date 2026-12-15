@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Diagnostics;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Input;
 using MacUI.Sharp.Overlay;
@@ -30,6 +32,9 @@ public class MacWindowRoot : MacElement
     private MacElement? _activeOverlay;
     private MacElement? _exitingOverlay;
     private MacElement? _feedbackOverlay;
+    private MacDevToolsOverlay? _devToolsOverlay;
+    private bool _suppressDirtyHeatmapRecording;
+    private int _frameDirtyRectCount;
     private bool _isWindowActive = true;
     private string _activeBackendLabel = "Software";
 
@@ -145,6 +150,7 @@ public class MacWindowRoot : MacElement
         };
 
         _dirtyTracker.MarkFullDirty();
+        _frameDirtyRectCount = 1;
     }
 
     public MacTheme Theme
@@ -394,6 +400,44 @@ public class MacWindowRoot : MacElement
     /// </summary>
     public MacTooltipService TooltipService { get; }
     public IMacClipboard Clipboard { get; set; } = new InMemoryClipboard();
+
+    /// <summary>
+    /// Optional built-in developer tools overlay (<c>F12</c> visual tree inspector, element picker,
+    /// live performance HUD, layout bounds visualizer, dirty-rect heatmap, event log, and accessibility preview).
+    /// </summary>
+    public MacDevToolsOverlay? DevToolsOverlay
+    {
+        get => _devToolsOverlay;
+        set
+        {
+            if (ReferenceEquals(_devToolsOverlay, value))
+                return;
+
+            _devToolsOverlay = value;
+            InvalidateVisualForDevTools();
+        }
+    }
+
+    /// <summary>
+    /// Creates, configures, and attaches a built-in <see cref="MacDevToolsOverlay"/> to this window root.
+    /// </summary>
+    /// <param name="toggleKey">Keyboard shortcut that toggles the DevTools inspector overlay (default <see cref="MacKey.F12"/>).</param>
+    /// <param name="configure">Optional callback to customize <see cref="MacDevToolsOptions"/> before creating the overlay.</param>
+    /// <returns>The newly attached <see cref="MacDevToolsOverlay"/> instance.</returns>
+    public MacDevToolsOverlay EnableDevTools(
+        MacKey toggleKey = MacKey.F12,
+        Action<MacDevToolsOptions>? configure = null)
+    {
+        var options = new MacDevToolsOptions
+        {
+            ToggleKey = toggleKey
+        };
+        configure?.Invoke(options);
+
+        var overlay = new MacDevToolsOverlay(options);
+        DevToolsOverlay = overlay;
+        return overlay;
+    }
 
     /// <summary>
     /// Currently attached native desktop window, or <see langword="null"/> when running headless.
@@ -798,6 +842,104 @@ public class MacWindowRoot : MacElement
         FilesDropped?.Invoke(e);
     }
 
+    /// <summary>
+    /// Dispatches a pointer move event in window DIP coordinates through the exact same
+    /// DevTools, pointer routing, traffic-light hover, and tooltip pipeline as native platform events.
+    /// </summary>
+    public void DispatchPointerMove(MacPoint position, MacKeyModifiers modifiers = MacKeyModifiers.None)
+    {
+        HandlePointerMovedCore(new MacPointerEventArgs(position, MacPointerButton.None, modifiers, clickCount: 1));
+    }
+
+    /// <summary>
+    /// Dispatches a pointer button press event in window DIP coordinates through the exact same
+    /// DevTools, popup light-dismiss, modal backdrop, pointer capture, focus, and IME pipeline as native platform events.
+    /// </summary>
+    public void DispatchPointerDown(
+        MacPoint position,
+        MacPointerButton button = MacPointerButton.Left,
+        MacKeyModifiers modifiers = MacKeyModifiers.None,
+        int clickCount = 1)
+    {
+        HandlePointerPressedCore(new MacPointerEventArgs(position, button, modifiers, clickCount));
+    }
+
+    /// <summary>
+    /// Dispatches a pointer button release event in window DIP coordinates through the exact same
+    /// DevTools and pointer routing pipeline as native platform events.
+    /// </summary>
+    public void DispatchPointerUp(
+        MacPoint position,
+        MacPointerButton button = MacPointerButton.Left,
+        MacKeyModifiers modifiers = MacKeyModifiers.None)
+    {
+        HandlePointerReleasedCore(new MacPointerEventArgs(position, button, modifiers, clickCount: 1));
+    }
+
+    /// <summary>
+    /// Dispatches a scroll wheel event in window DIP coordinates through the exact same
+    /// tooltip, DevTools, and pointer scroll routing pipeline as native platform events.
+    /// </summary>
+    public void DispatchPointerWheel(
+        MacPoint position,
+        float deltaX,
+        float deltaY,
+        MacKeyModifiers modifiers = MacKeyModifiers.None)
+    {
+        HandleScrollWheelCore(new MacScrollEventArgs(position, deltaX, deltaY, modifiers));
+    }
+
+    /// <summary>
+    /// Dispatches a key press event through the exact same DevTools, tunnel/bubble keyboard routing,
+    /// focus traversal, modal dismissal, hotkey, and IME caret synchronization pipeline as native platform events.
+    /// </summary>
+    public void DispatchKeyDown(MacKey key, MacKeyModifiers modifiers = MacKeyModifiers.None, bool isRepeat = false)
+    {
+        HandleKeyDownFromPlatform(new MacKeyEventArgs(key, modifiers, isRepeat));
+    }
+
+    /// <summary>
+    /// Dispatches a key release event through the exact same focus-scoped keyboard routing pipeline
+    /// as native platform events.
+    /// </summary>
+    public void DispatchKeyUp(MacKey key, MacKeyModifiers modifiers = MacKeyModifiers.None)
+    {
+        HandleKeyUpCore(new MacKeyEventArgs(key, modifiers, isRepeat: false));
+    }
+
+    /// <summary>
+    /// Dispatches committed text input characters to the currently focused element in the active input scope,
+    /// synchronizing IME caret bounds through the exact same pipeline as native platform events.
+    /// </summary>
+    public void DispatchTextInput(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return;
+
+        HandleTextInputCore(new MacTextInputEventArgs(text));
+    }
+
+    /// <summary>
+    /// Dispatches an IME composition update or commit event to the currently focused element in the active
+    /// input scope, synchronizing IME caret bounds through the exact same pipeline as native platform events.
+    /// </summary>
+    public void DispatchImeComposition(MacImeCompositionEventArgs args)
+    {
+        if (args == null)
+            return;
+
+        HandleImeCompositionCore(args);
+    }
+
+    /// <summary>
+    /// Dispatches a window activation or deactivation transition through the exact same pipeline
+    /// as native platform activation events, dismissing light-dismiss popups, tooltips, and pointer capture on deactivation.
+    /// </summary>
+    public void DispatchWindowActivation(bool isActive)
+    {
+        HandleWindowActivationCore(isActive);
+    }
+
     public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Window;
 
     public override string GetAccessibilityName()
@@ -818,6 +960,7 @@ public class MacWindowRoot : MacElement
         _exitingOverlay != null ||
         _themeTransitionActive ||
         TooltipService.HasActiveAnimation ||
+        (_devToolsOverlay != null && _devToolsOverlay.HasActiveAnimation) ||
         base.HasActiveAnimation;
 
     /// <summary>
@@ -835,7 +978,8 @@ public class MacWindowRoot : MacElement
         if (AnimationClock.HasActiveAnimations ||
             _overlayAnimating ||
             _exitingOverlay != null ||
-            _themeTransitionActive)
+            _themeTransitionActive ||
+            (_devToolsOverlay != null && _devToolsOverlay.HasActiveAnimation))
         {
             activeContinuousCount++;
             minDelay = 0.0;
@@ -914,6 +1058,7 @@ public class MacWindowRoot : MacElement
         _exitingOverlay != null ||
         _themeTransitionActive ||
         TooltipService.HasActiveAnimation ||
+        (_devToolsOverlay != null && _devToolsOverlay.HasActiveAnimation) ||
         AnimationClock.HasActiveAnimations ||
         HasAnyActiveElementAnimations();
 
@@ -1494,144 +1639,17 @@ public class MacWindowRoot : MacElement
             InvalidateVisual(null);
         };
 
-        Action<MacPointerEventArgs> onMove = e =>
-        {
-            bool wasOsZoomHovered = _isZoomButtonHoveredFromOs;
-            if (wasOsZoomHovered)
-                _isZoomButtonHoveredFromOs = false;
+        Action<MacPointerEventArgs> onMove = HandlePointerMovedCore;
+        Action<MacPointerEventArgs> onPress = HandlePointerPressedCore;
+        Action<MacPointerEventArgs> onRelease = HandlePointerReleasedCore;
+        Action onExit = HandlePointerExitedCore;
+        Action<MacScrollEventArgs> onScroll = HandleScrollWheelCore;
 
-            PointerRouter.RouteMove(this, e);
-            SyncTrafficLightsHoverAfterClientPointer(wasOsZoomHovered);
-
-            if (DragDropManager.IsDragging || PointerRouter.CapturedElement != null)
-            {
-                TooltipService.OnPointerPressed();
-            }
-            else
-            {
-                TooltipService.OnPointerMoved(PointerRouter.HoveredElement, e.Position);
-            }
-        };
-        Action<MacPointerEventArgs> onPress = e =>
-        {
-            TooltipService.OnPointerPressed();
-
-            bool wasOsZoomHovered = _isZoomButtonHoveredFromOs;
-            if (wasOsZoomHovered)
-                _isZoomButtonHoveredFromOs = false;
-
-            try
-            {
-                bool clickedPopupContent = false;
-                if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
-                {
-                    MacElement? popupHit = PopupLayer.HitTest(e.Position);
-                    clickedPopupContent = popupHit != null && !ReferenceEquals(popupHit, PopupLayer);
-                    if (!clickedPopupContent)
-                    {
-                        // Click landed outside all open popup contents (null or PopupLayer light-dismiss backdrop).
-                        // Dismiss light-dismiss popups FIRST and consume the click cleanly without dismissing _activeOverlay.
-                        if (PopupLayer.HandlePointerPressed(e.Position))
-                        {
-                            PointerRouter.CancelCapture();
-                            e.Handled = true;
-                            SyncImeCaretRect();
-                            return;
-                        }
-
-                        if (ReferenceEquals(popupHit, PopupLayer))
-                        {
-                            // Modal non-light-dismiss popup backdrop consumes clicks outside its bounds.
-                            e.Handled = true;
-                            return;
-                        }
-                    }
-                    else
-                    {
-                        // Click landed inside a lower nested popup; dismiss light-dismiss popups stacked above it
-                        // before RoutePress runs (in case the clicked item sets e.Handled = true).
-                        PopupLayer.TrimLightDismissPopupsAbove(e.Position);
-                    }
-                }
-
-                bool clickedFeedbackOverlay = _feedbackOverlay != null &&
-                                              _feedbackOverlay.IsVisible &&
-                                              _feedbackOverlay.HitTest(e.Position) != null;
-
-                if (!clickedPopupContent && !clickedFeedbackOverlay && _activeOverlay != null && !_activeOverlay.Bounds.Contains(e.Position))
-                {
-                    if (DismissOverlayOnBackdropClick && _activeOverlay is not MacAlertDialog)
-                        RequestDismissActiveOverlay(fromEscape: false);
-                    e.Handled = true;
-                    return;
-                }
-
-                PointerRouter.RoutePress(this, e, FocusManager);
-                SyncImeCaretRect();
-            }
-            finally
-            {
-                SyncTrafficLightsHoverAfterClientPointer(wasOsZoomHovered);
-            }
-        };
-        Action<MacPointerEventArgs> onRelease = e => PointerRouter.RouteRelease(this, e);
-        Action onExit = () =>
-        {
-            PointerRouter.RouteExit(this);
-            TooltipService.OnPointerMoved(null, new MacPoint(-1f, -1f));
-            if (_isZoomButtonHoveredFromOs &&
-                TitleBar.IsVisible &&
-                TitleBar.ShowTrafficLights &&
-                TitleBar.TrafficLights.IsVisible &&
-                TitleBar.TrafficLights.IsEffectivelyEnabled)
-            {
-                if (!TitleBar.TrafficLights.IsHovered)
-                    TitleBar.TrafficLights.IsHovered = true;
-                TitleBar.TrafficLights.InvalidateVisual();
-            }
-        };
-        Action<MacScrollEventArgs> onScroll = e =>
-        {
-            if (TooltipService.IsTooltipVisible || TooltipService.HasActiveAnimation)
-                TooltipService.Hide();
-            PointerRouter.RouteScroll(this, e);
-        };
-
-        Action<MacKeyEventArgs> onKeyDown = e =>
-        {
-            HandleKeyDown(e);
-            SyncImeCaretRect();
-        };
-        Action<MacKeyEventArgs> onKeyUp = e =>
-        {
-            if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
-                FocusManager.FocusedElement?.OnKeyUp(e);
-        };
-        Action<MacTextInputEventArgs> onTextInput = e =>
-        {
-            if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
-                FocusManager.FocusedElement?.OnTextInput(e);
-            SyncImeCaretRect();
-        };
-        Action<MacImeCompositionEventArgs> onImeComposition = e =>
-        {
-            if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
-                FocusManager.FocusedElement?.OnImeComposition(e);
-            SyncImeCaretRect();
-        };
-        Action<bool> onActivation = active =>
-        {
-            IsWindowActive = active;
-            if (!active)
-            {
-                TooltipService.OnWindowDeactivated();
-                PopupLayer.DismissAllLightDismiss();
-                if (!DragDropManager.IsExternalOsDrag)
-                    DragDropManager.CancelDrag();
-                PointerRouter.CancelCapture();
-                InvalidateVisual();
-            }
-        };
+        Action<MacKeyEventArgs> onKeyDown = HandleKeyDownFromPlatform;
+        Action<MacKeyEventArgs> onKeyUp = HandleKeyUpCore;
+        Action<MacTextInputEventArgs> onTextInput = HandleTextInputCore;
+        Action<MacImeCompositionEventArgs> onImeComposition = HandleImeCompositionCore;
+        Action<bool> onActivation = HandleWindowActivationCore;
         Action<MacWindowClosingEventArgs> onClosing = e => Closing?.Invoke(e);
         Action<MacFileDropEventArgs> onFilesDropped = HandleFilesDropped;
         Action<MacThemeMode> onSystemThemeChanged = mode =>
@@ -1803,9 +1821,21 @@ public class MacWindowRoot : MacElement
             InvalidateVisual();
         }
 
+        bool devToolsTicked = false;
+        MacDevToolsOverlay? devTools = _devToolsOverlay;
+        if (devTools != null)
+        {
+            double devToolsDt = continuousDt > 0.0 ? continuousDt : timedDt;
+            if (devToolsDt > 0.0 && devTools.Step(devToolsDt))
+            {
+                devToolsTicked = true;
+                InvalidateVisualForDevTools();
+            }
+        }
+
         bool tickInvalidated = _visualInvalidated;
         _visualInvalidated = wasInvalidated || tickInvalidated;
-        return clockTicked || tooltipTicked || tickInvalidated;
+        return clockTicked || tooltipTicked || devToolsTicked || tickInvalidated;
     }
 
     private static void CollectVisibleElements(MacElement node, List<MacElement> target)
@@ -1854,6 +1884,10 @@ public class MacWindowRoot : MacElement
         MacTheme theme = Theme;
         MacRect viewportRect = new(0f, 0f, viewportSize.Width, viewportSize.Height);
         MacRect? rawDirty = _dirtyTracker.ConsumeDirtyRect(viewportSize);
+        int frameDirtyRectCount = _frameDirtyRectCount;
+        _frameDirtyRectCount = 0;
+        if (frameDirtyRectCount == 0 && !(rawDirty.HasValue && rawDirty.Value.IsEmpty))
+            frameDirtyRectCount = 1;
 
         bool hasOpenOverlayOrPopup =
             (_activeOverlay != null && _activeOverlay.IsVisible) ||
@@ -1862,7 +1896,8 @@ public class MacWindowRoot : MacElement
             DragDropManager.IsDragging ||
             TooltipService.IsTooltipVisible ||
             TooltipService.Opacity > 0.001f ||
-            (PopupLayer.HasOpenPopups && PopupLayer.IsVisible);
+            (PopupLayer.HasOpenPopups && PopupLayer.IsVisible) ||
+            (_devToolsOverlay != null && _devToolsOverlay.HasVisualOverlay);
         bool hasTranslucentWindowBackdrop =
             _backdrop != MacWindowBackdropType.None ||
             theme.WindowBackground.A < 255;
@@ -1958,6 +1993,8 @@ public class MacWindowRoot : MacElement
 
         long frameEndTimestamp = Stopwatch.GetTimestamp();
         double lastFrameCpuMs = Math.Max(0.0, (frameEndTimestamp - frameStartTimestamp) * 1000.0 / Stopwatch.Frequency);
+
+        _devToolsOverlay?.RecordFrameTiming(lastFrameCpuMs, frameDirtyRectCount);
 
         _totalRenderedFrames++;
         _averageFrameCpuMs = _totalRenderedFrames == 1
@@ -2158,6 +2195,21 @@ public class MacWindowRoot : MacElement
                         roundCap: true);
                 }
             }
+
+            // 7. Built-in F12 DevTools overlay (performance HUD, layout bounds, dirty-rect heatmap, inspector panel)
+            MacDevToolsOverlay? devTools = _devToolsOverlay;
+            if (devTools != null && devTools.HasVisualOverlay)
+            {
+                canvas.Save();
+                try
+                {
+                    devTools.Render(canvas, this, Bounds, EffectiveTheme);
+                }
+                finally
+                {
+                    canvas.Restore();
+                }
+            }
         }
         finally
         {
@@ -2282,11 +2334,43 @@ public class MacWindowRoot : MacElement
 
         _visualInvalidated = true;
         if (dirtyBounds.HasValue && !dirtyBounds.Value.IsEmpty)
+        {
             _dirtyTracker.MarkDirty(dirtyBounds.Value);
+            if (!_suppressDirtyHeatmapRecording)
+            {
+                _frameDirtyRectCount++;
+                MacDevToolsOverlay? devTools = _devToolsOverlay;
+                if (devTools != null && devTools.ShowDirtyRectHeatmap)
+                    devTools.RecordDirtyRect(dirtyBounds.Value);
+            }
+        }
         else
+        {
             _dirtyTracker.MarkFullDirty();
+            if (!_suppressDirtyHeatmapRecording)
+            {
+                _frameDirtyRectCount++;
+                MacDevToolsOverlay? devTools = _devToolsOverlay;
+                if (devTools != null && devTools.ShowDirtyRectHeatmap && !Bounds.IsEmpty)
+                    devTools.RecordDirtyRect(Bounds);
+            }
+        }
 
         _attachedWindow?.Invalidate();
+    }
+
+    private void InvalidateVisualForDevTools()
+    {
+        bool previous = _suppressDirtyHeatmapRecording;
+        _suppressDirtyHeatmapRecording = true;
+        try
+        {
+            InvalidateVisual(null);
+        }
+        finally
+        {
+            _suppressDirtyHeatmapRecording = previous;
+        }
     }
 
     public override void InvalidateMeasure()
@@ -2308,6 +2392,7 @@ public class MacWindowRoot : MacElement
         _exitingOverlay != null ||
         _themeTransitionActive ||
         TooltipService.HasActiveAnimation ||
+        (_devToolsOverlay != null && _devToolsOverlay.HasActiveAnimation) ||
         AnimationClock.HasActiveAnimations ||
         HasAnyActiveElementAnimations();
 
@@ -2571,6 +2656,282 @@ public class MacWindowRoot : MacElement
         overlay.Arrange(new MacRect(ovX, ovY, Math.Max(0f, ovW), Math.Max(0f, ovH)));
     }
 
+    private void HandlePointerMovedCore(MacPointerEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        bool wasOsZoomHovered = _isZoomButtonHoveredFromOs;
+        if (wasOsZoomHovered)
+            _isZoomButtonHoveredFromOs = false;
+
+        MacDevToolsOverlay? devTools = _devToolsOverlay;
+        if (devTools != null && devTools.HandlePointerMove(this, e.Position))
+        {
+            SyncTrafficLightsHoverAfterClientPointer(wasOsZoomHovered);
+            TooltipService.OnPointerMoved(null, new MacPoint(-1f, -1f));
+            e.Handled = true;
+            InvalidateVisualForDevTools();
+            return;
+        }
+
+        PointerRouter.RouteMove(this, e);
+        SyncTrafficLightsHoverAfterClientPointer(wasOsZoomHovered);
+
+        if (DragDropManager.IsDragging || PointerRouter.CapturedElement != null)
+        {
+            TooltipService.OnPointerPressed();
+        }
+        else
+        {
+            TooltipService.OnPointerMoved(PointerRouter.HoveredElement, e.Position);
+        }
+    }
+
+    private void HandlePointerPressedCore(MacPointerEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        TooltipService.OnPointerPressed();
+
+        bool wasOsZoomHovered = _isZoomButtonHoveredFromOs;
+        if (wasOsZoomHovered)
+            _isZoomButtonHoveredFromOs = false;
+
+        MacDevToolsOverlay? devTools = _devToolsOverlay;
+        bool interceptedByDevTools = false;
+        MacElement? clickSource = null;
+
+        try
+        {
+            if (devTools != null && devTools.HandlePointerDown(this, e.Position, e.Button))
+            {
+                interceptedByDevTools = true;
+                PointerRouter.CancelCapture();
+                e.Handled = true;
+                InvalidateVisualForDevTools();
+                return;
+            }
+
+            if (devTools != null)
+            {
+                clickSource = HitTest(e.Position);
+            }
+
+            bool clickedPopupContent = false;
+            if (PopupLayer.HasOpenPopups && PopupLayer.IsVisible)
+            {
+                MacElement? popupHit = PopupLayer.HitTest(e.Position);
+                clickedPopupContent = popupHit != null && !ReferenceEquals(popupHit, PopupLayer);
+                if (!clickedPopupContent)
+                {
+                    // Click landed outside all open popup contents (null or PopupLayer light-dismiss backdrop).
+                    // Dismiss light-dismiss popups FIRST and consume the click cleanly without dismissing _activeOverlay.
+                    if (PopupLayer.HandlePointerPressed(e.Position))
+                    {
+                        PointerRouter.CancelCapture();
+                        e.Handled = true;
+                        SyncImeCaretRect();
+                        return;
+                    }
+
+                    if (ReferenceEquals(popupHit, PopupLayer))
+                    {
+                        // Modal non-light-dismiss popup backdrop consumes clicks outside its bounds.
+                        e.Handled = true;
+                        return;
+                    }
+                }
+                else
+                {
+                    // Click landed inside a lower nested popup; dismiss light-dismiss popups stacked above it
+                    // before RoutePress runs (in case the clicked item sets e.Handled = true).
+                    PopupLayer.TrimLightDismissPopupsAbove(e.Position);
+                }
+            }
+
+            bool clickedFeedbackOverlay = _feedbackOverlay != null &&
+                                          _feedbackOverlay.IsVisible &&
+                                          _feedbackOverlay.HitTest(e.Position) != null;
+
+            if (!clickedPopupContent && !clickedFeedbackOverlay && _activeOverlay != null && !_activeOverlay.Bounds.Contains(e.Position))
+            {
+                if (DismissOverlayOnBackdropClick && _activeOverlay is not MacAlertDialog)
+                    RequestDismissActiveOverlay(fromEscape: false);
+                e.Handled = true;
+                return;
+            }
+
+            PointerRouter.RoutePress(this, e, FocusManager);
+            SyncImeCaretRect();
+        }
+        finally
+        {
+            if (devTools != null && !interceptedByDevTools)
+            {
+                devTools.RecordEvent(
+                    "PointerDown",
+                    clickSource ?? PointerRouter.CapturedElement ?? PointerRouter.HoveredElement ?? this,
+                    FormatPointerEventDetail(e),
+                    e.Handled);
+            }
+
+            SyncTrafficLightsHoverAfterClientPointer(wasOsZoomHovered);
+        }
+    }
+
+    private void HandlePointerReleasedCore(MacPointerEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        MacDevToolsOverlay? devTools = _devToolsOverlay;
+        if (devTools != null && devTools.HandlePointerUp(this, e.Position, e.Button))
+        {
+            if (PointerRouter.CapturedElement != null)
+                PointerRouter.CancelCapture();
+            e.Handled = true;
+            InvalidateVisualForDevTools();
+            return;
+        }
+
+        PointerRouter.RouteRelease(this, e);
+    }
+
+    private void HandlePointerExitedCore()
+    {
+        PointerRouter.RouteExit(this);
+        TooltipService.OnPointerMoved(null, new MacPoint(-1f, -1f));
+        if (_isZoomButtonHoveredFromOs &&
+            TitleBar.IsVisible &&
+            TitleBar.ShowTrafficLights &&
+            TitleBar.TrafficLights.IsVisible &&
+            TitleBar.TrafficLights.IsEffectivelyEnabled)
+        {
+            if (!TitleBar.TrafficLights.IsHovered)
+                TitleBar.TrafficLights.IsHovered = true;
+            TitleBar.TrafficLights.InvalidateVisual();
+        }
+    }
+
+    private void HandleScrollWheelCore(MacScrollEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        if (TooltipService.IsTooltipVisible || TooltipService.HasActiveAnimation)
+            TooltipService.Hide();
+
+        MacDevToolsOverlay? devTools = _devToolsOverlay;
+        if (devTools != null && devTools.HandlePointerWheel(this, e.Position, e.DeltaX, e.DeltaY))
+        {
+            e.Handled = true;
+            InvalidateVisualForDevTools();
+            return;
+        }
+
+        PointerRouter.RouteScroll(this, e);
+    }
+
+    private void HandleKeyDownFromPlatform(MacKeyEventArgs e)
+    {
+        HandleKeyDown(e);
+        SyncImeCaretRect();
+    }
+
+    private void HandleKeyUpCore(MacKeyEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
+            FocusManager.FocusedElement?.OnKeyUp(e);
+    }
+
+    private void HandleTextInputCore(MacTextInputEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
+        {
+            MacElement? target = FocusManager.FocusedElement;
+            target?.OnTextInput(e);
+            if (_devToolsOverlay != null && !string.IsNullOrEmpty(e.Text))
+            {
+                _devToolsOverlay.RecordEvent("TextInput", target, e.Text, e.Handled);
+            }
+        }
+        SyncImeCaretRect();
+    }
+
+    private void HandleImeCompositionCore(MacImeCompositionEventArgs e)
+    {
+        if (e == null)
+            return;
+
+        if (FocusManager.ValidateFocus(this) && IsFocusedElementInActiveInputScope(FocusManager.FocusedElement))
+        {
+            MacElement? target = FocusManager.FocusedElement;
+            target?.OnImeComposition(e);
+            if (_devToolsOverlay != null)
+            {
+                string phase = e.IsCommitted ? "commit" : (e.IsActive ? "compose" : "end");
+                _devToolsOverlay.RecordEvent(
+                    "ImeComposition",
+                    target,
+                    string.Format(CultureInfo.InvariantCulture, "{0}: \"{1}\"", phase, e.CompositionText),
+                    e.Handled);
+            }
+        }
+        SyncImeCaretRect();
+    }
+
+    private void HandleWindowActivationCore(bool active)
+    {
+        IsWindowActive = active;
+        if (!active)
+        {
+            TooltipService.OnWindowDeactivated();
+            PopupLayer.DismissAllLightDismiss();
+            if (!DragDropManager.IsExternalOsDrag)
+                DragDropManager.CancelDrag();
+            PointerRouter.CancelCapture();
+            InvalidateVisual();
+        }
+    }
+
+    private static string FormatPointerEventDetail(MacPointerEventArgs e)
+    {
+        string detail = string.Format(
+            CultureInfo.InvariantCulture,
+            "{0} ({1:0},{2:0})",
+            e.Button,
+            e.Position.X,
+            e.Position.Y);
+
+        if (e.ClickCount > 1)
+            detail = string.Format(CultureInfo.InvariantCulture, "{0} x{1}", detail, e.ClickCount);
+
+        if (e.Modifiers != MacKeyModifiers.None)
+            detail = string.Format(CultureInfo.InvariantCulture, "{0} [{1}]", detail, e.Modifiers);
+
+        return detail;
+    }
+
+    private static string FormatKeyEventDetail(MacKeyEventArgs e)
+    {
+        string detail = e.Modifiers != MacKeyModifiers.None
+            ? string.Format(CultureInfo.InvariantCulture, "{0}+{1}", e.Modifiers, e.Key)
+            : e.Key.ToString();
+
+        if (e.IsRepeat)
+            detail += " (repeat)";
+
+        return detail;
+    }
+
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         HandleKeyDown(e);
@@ -2581,6 +2942,34 @@ public class MacWindowRoot : MacElement
         if (e == null)
             return;
 
+        MacDevToolsOverlay? devTools = _devToolsOverlay;
+        if (devTools != null && devTools.HandleKeyDown(this, e))
+        {
+            e.Handled = true;
+            InvalidateVisualForDevTools();
+            return;
+        }
+
+        MacElement? initialTarget = devTools != null ? (FocusManager.FocusedElement ?? this) : null;
+        try
+        {
+            HandleKeyDownCore(e);
+        }
+        finally
+        {
+            if (devTools != null)
+            {
+                devTools.RecordEvent(
+                    "KeyDown",
+                    FocusManager.FocusedElement ?? initialTarget ?? this,
+                    FormatKeyEventDetail(e),
+                    e.Handled);
+            }
+        }
+    }
+
+    private void HandleKeyDownCore(MacKeyEventArgs e)
+    {
         TooltipService.OnKeyDown();
 
         if (DragDropManager.IsDragging && e.Key == MacKey.Escape)
@@ -2820,6 +3209,7 @@ public class MacWindowRoot : MacElement
         bool chromeUnobstructed =
             _activeOverlay == null &&
             !PopupLayer.HasOpenPopups &&
+            (_devToolsOverlay == null || !_devToolsOverlay.IsOpen) &&
             (_feedbackOverlay == null || !_feedbackOverlay.IsVisible || _feedbackOverlay.HitTest(point) == null);
 
         if (chromeUnobstructed)

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <RootNamespace>MacUI.Sharp.Headless</RootNamespace>
+    <AssemblyName>MacUI.Sharp.Headless</AssemblyName>
+    <PackageId>MacUI.Sharp.Headless</PackageId>
+    <Title>MacUI.Sharp.Headless</Title>
+    <Description>MacUI.Sharp 官方无头 UI 测试 SDK（.NET 4.8 及 .NET 8-11），提供 UseHeadless() 零窗口引导、MacTestSession 测试会话、可视化树查询 DSL、虚拟时钟确定性驱动、离屏 Skia 渲染API 快照与 Golden PNG 像素级对比，支持 Windows 与 Linux 无显示服务器 CI 及 NativeAOT/裁剪就绪部署。 | Official headless UI testing SDK for MacUI.Sharp (.NET 4.8 &amp; .NET 8-11) providing windowless UseHeadless() bootstrapping, MacTestSession, visual tree query DSL, deterministic virtual clock, offscreen Skia rendering API snapshots, and golden PNG pixel diffing for Windows &amp; Linux CI with NativeAOT/trimming readiness.</Description>
+    <PackageTags>$(PackageTags);headless;testing;ui-testing;snapshot;golden-diff;skia;aot</PackageTags>
+    <IsTrimmable Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsTrimmable>
+    <IsAotCompatible Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" PrivateAssets="none" />
+    <ProjectReference Include="..\MacUI.Sharp.Skia\MacUI.Sharp.Skia.csproj" PrivateAssets="none" />
+  </ItemGroup>
+
+</Project>

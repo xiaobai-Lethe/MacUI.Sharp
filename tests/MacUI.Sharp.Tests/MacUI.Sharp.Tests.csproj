@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\src\MacUI.Sharp.Win32\MacUI.Sharp.Win32.csproj" />
     <ProjectReference Include="..\..\src\MacUI.Sharp.Linux\MacUI.Sharp.Linux.csproj" />
     <ProjectReference Include="..\..\src\MacUI.Sharp.Desktop\MacUI.Sharp.Desktop.csproj" />
+    <ProjectReference Include="..\..\src\MacUI.Sharp.Headless\MacUI.Sharp.Headless.csproj" />
   </ItemGroup>
 
 </Project>

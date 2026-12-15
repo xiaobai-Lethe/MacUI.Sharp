@@ -120,7 +120,7 @@ jobs:
             if (Test-Path $smokePng) { Remove-Item -Force $smokePng }
           }
 
-      - name: Pack all 6 NuGet packages
+      - name: Pack all 7 NuGet packages
         shell: pwsh
         run: |
           $projects = @(
@@ -128,7 +128,8 @@ jobs:
             "src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj",
             "src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj",
             "src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj",
-            "src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj"
+            "src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj",
+            "src/MacUI.Sharp.Headless/MacUI.Sharp.Headless.csproj"
           )
           foreach ($proj in $projects) {
             dotnet pack $proj -c Release --no-build -p:TreatWarningsAsErrors=true -o ./nupkgs
@@ -143,6 +144,7 @@ jobs:
             "MacUI.Sharp.Win32",
             "MacUI.Sharp.Linux",
             "MacUI.Sharp.Desktop",
+            "MacUI.Sharp.Headless",
             "MacUI.Sharp.Templates"
           )
           foreach ($pkgId in $expectedPackages) {
@@ -294,7 +296,7 @@ jobs:
         shell: bash
         run: dotnet --info
 
-      - name: Build solution (All 5 libraries + Demo + Tests, Release, zero warnings)
+      - name: Build solution (All 6 libraries + Demo + Tests, Release, zero warnings)
         shell: bash
         run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true -p:ContinuousIntegrationBuild=true
 
@@ -457,7 +459,7 @@ jobs:
           fi
           echo "Verified Linux net10.0 Live Native Wayland Window under Headless Weston."
 
-      - name: Pack all 6 NuGet packages (Linux)
+      - name: Pack all 7 NuGet packages (Linux)
         shell: bash
         run: |
           set -euo pipefail
@@ -466,7 +468,8 @@ jobs:
             src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj \
             src/MacUI.Sharp.Win32/MacUI.Sharp.Win32.csproj \
             src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj \
-            src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj; do
+            src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj \
+            src/MacUI.Sharp.Headless/MacUI.Sharp.Headless.csproj; do
             dotnet pack "$proj" -c Release --no-build -p:TreatWarningsAsErrors=true -o ./nupkgs
           done
           dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -o ./nupkgs
@@ -477,6 +480,7 @@ jobs:
             MacUI.Sharp.Win32 \
             MacUI.Sharp.Linux \
             MacUI.Sharp.Desktop \
+            MacUI.Sharp.Headless \
             MacUI.Sharp.Templates; do
             if ! compgen -G "./nupkgs/${pkg_id}.[0-9]*.nupkg" >/dev/null; then
               echo "::error::Missing expected NuGet package in ./nupkgs: ${pkg_id}"

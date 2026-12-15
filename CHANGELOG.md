@@ -4,6 +4,43 @@
 
 ---
 
+## [V0.9-RC1] (0.9.0-rc.1) - 2026-12-15
+
+**MacUI.Sharp** V0.9 系列无头自动化测试框架与内置 `F12` 开发者工具候选版（对应 NuGet 包版本 `0.9.0-rc.1` / Headless UI Testing & Built-in F12 DevTools）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 推出全新第 7 个 NuGet 包 `MacUI.Sharp.Headless`，提供确定性无头 UI 自动化测试与离屏快照回归能力；同步上线内置 `F12` 开发者工具 `MacDevToolsOverlay`，集性能监控、可视化诊断、元素拾取、零反射属性检查、事件日志与无障碍树预览于一体，并在 `MacWindowRoot` 开放公共无头输入分发辅助接口，全面纳入 NativeAOT 冒烟验证。
+
+### 全新第 7 个 NuGet 包：`MacUI.Sharp.Headless`（New 7th NuGet Package: `MacUI.Sharp.Headless`）
+- **无头宿主与窗口运行时（`UseHeadless()`、`MacHeadlessPlatformHost` & `MacHeadlessWindow`）**：
+  - 新增 `MacUI.Sharp.Headless` 官方 NuGet 包（全套第 7 个 NuGet 包），通过 `UseHeadless()` 引导接入 `MacHeadlessPlatformHost` 与 `MacHeadlessWindow`，无需真实显示器、Win32 窗口句柄或 X11/Wayland 合成器即可在本地与 CI 环境中完整运行布局、输入、焦点、无障碍与离屏渲染流程；
+- **全功能测试会话（`MacTestSession`）**：
+  - 提供统一的 `MacTestSession` 自动化测试驱动，支持指针（Pointer）、键盘（Keyboard）、IME 输入法组合、剪贴板（Clipboard）交互模拟以及确定性虚拟时钟（Virtual Clock）推进，精确驱动动画、悬停延迟与定时器而无需脆弱的线程休眠；
+- **视觉树查询 DSL（`MacVisualTreeQuery` DSL）**：
+  - 新增流式 `MacVisualTreeQuery` 视觉树查询 DSL，支持按控件类型、名称、文本、无障碍角色与层级关系快速检索、过滤并断言视觉树节点状态；
+- **离屏快照断言（`MacSnapshotAssert`）**：
+  - 基于离屏 Skia 渲染API 实现 `MacSnapshotAssert`，支持黄金 PNG（Golden PNG）截图生成与像素级差分（Pixel Diff）比对，并结合感知哈希（Perceptual Hash）容差校验，高效守护跨平台视觉回归。
+
+### 内置 `F12` 开发者工具（Built-in `F12` DevTools: `MacDevToolsOverlay` & `UseDevTools(MacKey.F12)`）
+- **零侵入式启用与快捷键切换（`MacDevToolsOverlay`、`UseDevTools(MacKey.F12)` & Demo `--devtools`）**：
+  - 新增内置 `MacDevToolsOverlay` 调试覆盖层，通过 `UseDevTools(MacKey.F12)` 一行配置即可在任意应用中按 `F12` 热键随时呼出或隐藏，并在官方 Demo 中新增 `--devtools` 命令行参数支持启动即启用；
+- **性能与绘制诊断叠加层（Live FPS / Frame-Time Performance HUD, Layout Bounds Visualizer & Dirty-Rect Heatmap）**：
+  - 内置实时 FPS 与帧耗时性能 HUD（Performance HUD），直观监测布局与 Skia 渲染API 帧表现；
+  - 提供布局边界可视化器（Layout Bounds Visualizer）与脏矩形热力图（Dirty-Rect Heatmap），一目了然地定位过度重排与高频重绘区域；
+- **交互式元素拾取、视觉树与零反射属性检查器（Interactive Element Picker, Visual Tree & Zero-Reflection Property Inspector）**：
+  - 支持交互式元素拾取器（Element Picker）直接在画布上悬停/点击定位控件，联动浏览完整视觉树（Visual Tree）；
+  - 内置零反射属性检查器（Zero-Reflection Property Inspector），全程不依赖运行时反射，完全兼容 `.NET 8`–`.NET 11` NativeAOT 与裁剪构建；
+- **事件日志与无障碍树预览（Event Log & Accessibility Tree Preview）**：
+  - 内置实时事件日志（Event Log）面板追踪输入与交互路由，并提供无障碍树预览（Accessibility Tree Preview）直观审查 `MacAccessibilityRole`、无障碍名称与虚拟子节点结构。
+
+### 公共无头输入分发接口与 NativeAOT 冒烟覆盖（Public `MacWindowRoot` Headless Input Dispatch & NativeAOT Smoke Coverage）
+- **`MacWindowRoot` 公共无头输入分发辅助接口（Public Headless Input Dispatch Helpers）**：
+  - 在 `MacWindowRoot` 上开放规范化的公共无头输入分发辅助方法，统一衔接指针、键盘、IME 与窗口级输入路由，为 `MacUI.Sharp.Headless` 及第三方测试工具提供稳定的一等集成能力；
+- **NativeAOT 冒烟测试扩展（NativeAOT Smoke Coverage）**：
+  - 在 `MacUI.Sharp.AotSmoke` 中新增针对 `MacUI.Sharp.Headless` 与 `MacDevToolsOverlay` 的覆盖路径，确保持续在 `.NET 8`–`.NET 11` `PublishAot=true` 与 `IsTrimmable=true` 模式下保持零裁剪与零 AOT 警告。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.9.0-rc.1`。
+
+---
+
 ## [V0.8-RC4] (0.8.0-rc.4) - 2026-12-15
 
 **MacUI.Sharp** V0.8 系列完整无障碍支持与功能冻结候选版（对应 NuGet 包版本 `0.8.0-rc.4` / Full Accessibility & Series 0.8 Freeze）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 完成 V0.8 系列功能冻结与全栈无障碍闭环，实现全部 125+ 个控件的 100% 语义化 `MacAccessibilityRole` 与非空 `GetAccessibilityName()` 覆盖，为 12 类核心复合/虚拟化集合控件补齐虚拟子无障碍节点，全面落地 Windows Win32 UIA 深度模式、带 `UiaClientsAreListening()` 快速守卫的实时 `UiaRaise*` 事件广播与 TTL 快照缓存，以及 Linux AT-SPI2 基于动态 `libdbus-1.so.3` 的真实 D-Bus 注册、实时 `org.a11y.atspi.Event.*` 信号发射与安全离线回退，并完成 NativeAOT 冒烟扩展、官方 Demo 展示更新及 VitePress 文档站与 README 全量同步。

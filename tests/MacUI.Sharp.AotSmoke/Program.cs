@@ -7,7 +7,9 @@ using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Data;
 using MacUI.Sharp.Desktop;
+using MacUI.Sharp.Diagnostics;
 using MacUI.Sharp.Graphics;
+using MacUI.Sharp.Headless;
 using MacUI.Sharp.Input;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Linux;
@@ -277,9 +279,12 @@ public static class Program
         // 18-21. Validate Series 0.8 core engine, enterprise controls, RC3 widgets & full accessibility under NativeAOT.
         (int a11yNodes, int virtualChildNodes, int uiaFragments, int atspiNodes, int patternChecks) = VerifySeries08HotPaths();
 
+        // 22. Validate Series 0.9 RC1 headless UI testing SDK & built-in F12 DevTools under NativeAOT.
+        int propCount = VerifySeries09HeadlessAndDevTools();
+
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"AOT_SMOKE_OK bytes={pngBytes.Length} icons={allIcons.Count} webp={webpLength} svg={svgLength} pdf={pdfLength} bidi={bidiRunCount} wl={wlIfaces} ime={imeClauseCount} incr={incrChunkCount} a11y={a11yNodes} vnodes={virtualChildNodes} uia={uiaFragments} atspi={atspiNodes} patterns={patternChecks}"));
+            $"AOT_SMOKE_OK bytes={pngBytes.Length} icons={allIcons.Count} webp={webpLength} svg={svgLength} pdf={pdfLength} bidi={bidiRunCount} wl={wlIfaces} ime={imeClauseCount} incr={incrChunkCount} a11y={a11yNodes} vnodes={virtualChildNodes} uia={uiaFragments} atspi={atspiNodes} patterns={patternChecks} headless=ok devtools={propCount}"));
         return 0;
     }
 
@@ -2093,6 +2098,196 @@ public static class Program
         }
 
         return (totalNodes, virtualChildNodes, uiaFragments, atspiNodes, patternChecks);
+    }
+
+    private static int VerifySeries09HeadlessAndDevTools()
+    {
+        // 22. Series 0.9 RC1 — MacUI.Sharp.Headless (MacTestSession, MacVisualTreeQuery, MacSnapshotAssert)
+        //     and built-in F12 DevTools (MacDevToolsOverlay & zero-reflection MacDevToolsInspector).
+        MacHeadlessExtensions.EnsureSkiaRegistered();
+
+        var titleLabel = new MacLabel("MacUI.Sharp V0.9 Headless & DevTools", MacTypographyRole.Title3)
+        {
+            Name = "aot_s09_title"
+        };
+        var inputField = new MacTextField("输入或测试文本 / Enter test text")
+        {
+            Name = "aot_s09_input",
+            AutomationId = "aot.s09.input",
+            Width = 260f
+        };
+        int actionClicks = 0;
+        var actionButton = new MacPushButton("执行动作 / Run", MacButtonVariant.Primary)
+        {
+            Name = "aot_s09_button",
+            AutomationId = "aot.s09.button",
+            Width = 160f
+        };
+        actionButton.Clicked += () => actionClicks++;
+
+        var content = new MacStackPanel(MacOrientation.Vertical, spacing: 10f)
+        {
+            Name = "aot_s09_panel",
+            Padding = new MacThickness(16f)
+        }.AddRange(titleLabel, inputField, actionButton);
+
+        using var session = MacTestSession.Create(
+            content,
+            width: 720f,
+            height: 440f,
+            dpiScale: 1f,
+            theme: MacTheme.Light(MacVisualStyle.LiquidGlass));
+
+        MacDevToolsOverlay devTools = session.Root.EnableDevTools(MacKey.F12);
+        Ensure(
+            ReferenceEquals(session.Root.DevToolsOverlay, devTools) && !devTools.IsOpen,
+            "MacWindowRoot.EnableDevTools did not attach a closed MacDevToolsOverlay.");
+
+        // Headless visual tree query DSL (zero reflection).
+        MacTextField? foundInput = session.FindByName<MacTextField>("aot_s09_input");
+        Ensure(
+            ReferenceEquals(foundInput, inputField),
+            "MacVisualTreeQuery.FindByName<MacTextField> failed to locate aot_s09_input.");
+
+        IReadOnlyList<MacElement> allElements = session.FindAll<MacElement>();
+        Ensure(
+            allElements.Count >= 5,
+            $"MacVisualTreeQuery.FindAll<MacElement> expected >= 5 elements, actual {allElements.Count}.");
+
+        string visualTreeDump = session.DumpVisualTree();
+        Ensure(
+            visualTreeDump.Contains("MacWindowRoot", StringComparison.Ordinal) &&
+            visualTreeDump.Contains("aot_s09_input", StringComparison.Ordinal) &&
+            visualTreeDump.Contains("aot_s09_button", StringComparison.Ordinal),
+            "MacVisualTreeQuery.DumpVisualTree output missing expected visual tree nodes.");
+
+        // Deterministic pointer click, text typing, F12 DevTools hotkey toggle, and virtual clock stepping.
+        session.Click(inputField);
+        Ensure(
+            ReferenceEquals(session.FocusedElement, inputField),
+            "MacTestSession.Click(MacTextField) did not focus target text field.");
+
+        session.TypeText("Headless AOT");
+        Ensure(
+            string.Equals(inputField.Text, "Headless AOT", StringComparison.Ordinal),
+            $"MacTestSession.TypeText mismatch: expected \"Headless AOT\", actual \"{inputField.Text}\".");
+
+        session.Click(actionButton);
+        Ensure(
+            actionClicks == 1,
+            $"MacTestSession.Click(MacPushButton) expected 1 click, actual {actionClicks}.");
+
+        session.PressKey(MacKey.F12);
+        Ensure(
+            devTools.IsOpen && devTools.LastVisualTree.Count > 0,
+            "MacTestSession.PressKey(MacKey.F12) did not open DevTools and populate visual tree snapshot.");
+
+        session.PressKey(MacKey.F12);
+        Ensure(
+            !devTools.IsOpen,
+            "Second MacTestSession.PressKey(MacKey.F12) did not toggle DevTools closed.");
+
+        session.StepTime(0.5);
+        Ensure(
+            Math.Abs(session.VirtualClockSeconds - 0.5) < 0.0001,
+            $"MacTestSession.StepTime(0.5) virtual clock mismatch: {session.VirtualClockSeconds}.");
+
+        // Offscreen Skia 渲染API PNG snapshot + exact 0-pixel diff + 64-bit perceptual dHash check.
+        byte[] pngA = session.RenderToPngBytes();
+        Ensure(pngA.Length > 1024, $"Expected headless PNG byte length > 1024, actual {pngA.Length}.");
+        for (int i = 0; i < PngMagicHeader.Length; i++)
+        {
+            Ensure(
+                pngA[i] == PngMagicHeader[i],
+                $"Invalid Series 0.9 PNG header byte at index {i}: expected 0x{PngMagicHeader[i]:X2}, got 0x{pngA[i]:X2}.");
+        }
+
+        MacImageDiffResult selfDiff = MacSnapshotAssert.ComparePngBytes(pngA, pngA);
+        Ensure(
+            selfDiff.DimensionsMatch &&
+            selfDiff.TotalPixels > 0 &&
+            selfDiff.DifferentPixels == 0 &&
+            selfDiff.DifferentPixelRatio == 0.0 &&
+            selfDiff.MaxChannelDelta == 0 &&
+            selfDiff.IsMatch(maxDifferentPixelRatio: 0.0, maxChannelDelta: 0),
+            $"MacSnapshotAssert.ComparePngBytes(pngA, pngA) expected 0 different pixels, actual {selfDiff}.");
+
+        ulong hashA = MacSnapshotAssert.ComputePerceptualHash64(pngA);
+        ulong hashB = MacSnapshotAssert.ComputePerceptualHash64(pngA);
+        int hammingDistance = MacSnapshotAssert.HammingDistance(hashA, hashB);
+        Ensure(
+            hammingDistance == 0,
+            $"MacSnapshotAssert.HammingDistance expected 0 for identical PNG bytes, actual {hammingDistance}.");
+
+        // Built-in MacDevToolsOverlay lifecycle, zero-reflection property extraction, diagnostic overlays,
+        // balanced canvas rendering (SaveDepth == 0), and clean close.
+        devTools.Open();
+        Ensure(devTools.IsOpen, "MacDevToolsOverlay.Open() did not open DevTools.");
+
+        devTools.SelectElement(inputField);
+        Ensure(
+            ReferenceEquals(devTools.SelectedElement, inputField) &&
+            devTools.LastInspectedProperties.Count > 0,
+            "MacDevToolsOverlay.SelectElement did not select element or populate properties.");
+
+        IReadOnlyList<MacDevToolsPropertyRow> extractedProps = MacDevToolsInspector.ExtractProperties(inputField);
+        Ensure(
+            extractedProps.Count >= 8 &&
+            extractedProps.Count == devTools.LastInspectedProperties.Count,
+            $"MacDevToolsInspector.ExtractProperties mismatch: count={extractedProps.Count}, overlayCount={devTools.LastInspectedProperties.Count}.");
+
+        IReadOnlyList<MacDevToolsA11yRow> a11yPreview = MacDevToolsInspector.BuildAccessibilityPreview(session.Root);
+        Ensure(
+            a11yPreview.Count >= 4,
+            $"MacDevToolsInspector.BuildAccessibilityPreview expected >= 4 rows, actual {a11yPreview.Count}.");
+
+        devTools.ToggleLayoutBounds();
+        devTools.ToggleDirtyRectHeatmap();
+        devTools.TogglePerformanceHud();
+        Ensure(
+            devTools.ShowLayoutBounds &&
+            devTools.ShowDirtyRectHeatmap &&
+            devTools.ShowPerformanceHud &&
+            devTools.HasVisualOverlay,
+            "MacDevToolsOverlay diagnostic overlay toggles did not activate all overlays.");
+
+        devTools.RecordDirtyRect(inputField.Bounds);
+        Ensure(
+            devTools.HasActiveAnimation,
+            "MacDevToolsOverlay.HasActiveAnimation expected true after recording a dirty rect.");
+
+        // Render across all 5 DevTools tabs and verify strictly balanced Save/Restore depth (SaveDepth == 0).
+        MacDevToolsTab[] tabsToRender =
+        {
+            MacDevToolsTab.VisualTree,
+            MacDevToolsTab.Properties,
+            MacDevToolsTab.Events,
+            MacDevToolsTab.Accessibility,
+            MacDevToolsTab.Performance
+        };
+        for (int i = 0; i < tabsToRender.Length; i++)
+        {
+            devTools.ActiveTab = tabsToRender[i];
+            RecordingCanvas devToolsCanvas = session.RenderToRecordingCanvas();
+            Ensure(
+                devToolsCanvas.SaveDepth == 0 && devToolsCanvas.Records.Count > 0,
+                $"MacDevToolsOverlay balanced render failed on tab {tabsToRender[i]}: depth={devToolsCanvas.SaveDepth}, records={devToolsCanvas.Records.Count}.");
+        }
+
+        // Advance heatmap decay slightly and render a real Skia PNG with DevTools open.
+        session.StepTime(0.1);
+        byte[] devToolsPng = session.RenderToPngBytes();
+        Ensure(devToolsPng.Length > 1024, $"Expected DevTools PNG byte length > 1024, actual {devToolsPng.Length}.");
+        Ensure(
+            !devTools.PanelBounds.IsEmpty,
+            "MacDevToolsOverlay.PanelBounds remained empty after open render.");
+
+        devTools.Close();
+        Ensure(
+            !devTools.IsOpen && devTools.PanelBounds.IsEmpty,
+            "MacDevToolsOverlay.Close() did not close DevTools and clear PanelBounds.");
+
+        return extractedProps.Count;
     }
 
     private static int CountAccessibilityNodesAndAssertNoCustom(MacAccessibilityNode node)

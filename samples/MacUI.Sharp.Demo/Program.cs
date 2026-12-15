@@ -73,7 +73,9 @@ public static class Program
             initialPage: options.Page,
             backendLabel: backendLabel,
             initialLanguage: options.Language,
-            showPerformanceHud: options.ShowHud);
+            showPerformanceHud: options.ShowHud,
+            enableDevTools: options.EnableDevTools,
+            openDevTools: options.EnableDevTools);
 
         ShowcaseWindowFactory.SnapAllAnimations(root);
         root.StepAnimations(0.42);
@@ -87,9 +89,9 @@ public static class Program
                 if (canvas is SkiaMacCanvas skiaCanvas)
                     skiaCanvas.PerformanceMode = options.PerformanceMode;
 
-                if (options.ShowHud)
+                if (options.ShowHud || options.EnableDevTools)
                 {
-                    // Warm-up pass populates MacWindowRoot.Telemetry before painting the HUD card.
+                    // Warm-up pass populates MacWindowRoot.Telemetry before painting the HUD or DevTools overlay.
                     root.RenderToCanvas(canvas, size);
                     root.InvalidateVisual(null);
                 }
@@ -98,7 +100,7 @@ public static class Program
             });
 
         Console.WriteLine(
-            $"Saved Retina snapshot ({(int)(options.Width * retinaDpiScale)}x{(int)(options.Height * retinaDpiScale)} px, perf={options.PerformanceMode}, hud={options.ShowHud}) -> {options.ScreenshotPath}");
+            $"Saved Retina snapshot ({(int)(options.Width * retinaDpiScale)}x{(int)(options.Height * retinaDpiScale)} px, perf={options.PerformanceMode}, hud={options.ShowHud}, devtools={options.EnableDevTools}) -> {options.ScreenshotPath}");
         return 0;
     }
 
@@ -127,7 +129,9 @@ public static class Program
                 initialPage: pageId,
                 backendLabel: backendLabel,
                 initialLanguage: options.Language,
-                showPerformanceHud: options.ShowHud);
+                showPerformanceHud: options.ShowHud,
+                enableDevTools: options.EnableDevTools,
+                openDevTools: options.EnableDevTools);
 
             ShowcaseWindowFactory.SnapAllAnimations(root);
             root.StepAnimations(0.42);
@@ -141,7 +145,7 @@ public static class Program
                     if (canvas is SkiaMacCanvas skiaCanvas)
                         skiaCanvas.PerformanceMode = options.PerformanceMode;
 
-                    if (options.ShowHud)
+                    if (options.ShowHud || options.EnableDevTools)
                     {
                         root.RenderToCanvas(canvas, size);
                         root.InvalidateVisual(null);
@@ -183,7 +187,9 @@ public static class Program
             initialPage: options.Page,
             backendLabel: backendLabel,
             initialLanguage: options.Language,
-            showPerformanceHud: options.ShowHud);
+            showPerformanceHud: options.ShowHud,
+            enableDevTools: options.EnableDevTools,
+            openDevTools: options.EnableDevTools);
 
         ShowcaseWindowFactory.SnapAllAnimations(root);
         root.StepAnimations(0.42);
@@ -572,7 +578,9 @@ public static class Program
                     initialPage: options.Page,
                     backendLabel: activeBackendSummary,
                     initialLanguage: options.Language,
-                    showPerformanceHud: options.ShowHud);
+                    showPerformanceHud: options.ShowHud,
+                    enableDevTools: true,
+                    openDevTools: options.EnableDevTools);
                 context = createdContext;
 
                 MacConfig.SetTheme(root.Theme);
@@ -700,6 +708,10 @@ public static class Program
             {
                 opts.ShowHud = true;
             }
+            else if (string.Equals(arg, "--devtools", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.EnableDevTools = true;
+            }
             else if (string.Equals(arg, "--software", StringComparison.OrdinalIgnoreCase))
             {
                 opts.ForceSoftware = true;
@@ -763,6 +775,7 @@ public static class Program
         Console.WriteLine("  --perf-mode <high|balanced|powersaver>  Initial GPU/CPU performance profile (default: balanced)");
         Console.WriteLine("  --fps <auto|unlimited|60|120|144|240|360|N>  Active animation frame-rate limit (default: auto VSync)");
         Console.WriteLine("  --show-hud                     Show bottom-right real-time Performance HUD overlay");
+        Console.WriteLine("  --devtools                     Enable and immediately open built-in F12 DevTools overlay");
         Console.WriteLine("  --software                     Force CPU Skia Software rasterizer");
         Console.WriteLine("  --vulkan                       Enable Vulkan probe in backend selection");
         Console.WriteLine("  --wayland                      Prefer native Wayland on Linux sessions (sets PreferWayland = true)");
@@ -1095,6 +1108,7 @@ public static class Program
         public MacFrameRateLimitMode FrameRateMode { get; set; } = MacFrameRateLimitMode.AutoVSync;
         public int TargetFps { get; set; }
         public bool ShowHud { get; set; }
+        public bool EnableDevTools { get; set; }
         public int Width { get; set; } = 1280;
         public int Height { get; set; } = 820;
         public bool ForceSoftware { get; set; }

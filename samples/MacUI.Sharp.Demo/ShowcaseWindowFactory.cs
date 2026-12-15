@@ -570,7 +570,9 @@ public static class ShowcaseWindowFactory
         string initialPage = PageOverview,
         string? backendLabel = null,
         string? initialLanguage = null,
-        bool showPerformanceHud = false) =>
+        bool showPerformanceHud = false,
+        bool enableDevTools = false,
+        bool openDevTools = false) =>
         CreateWithContext(
             initialMode,
             initialStyle,
@@ -578,7 +580,9 @@ public static class ShowcaseWindowFactory
             initialPage,
             backendLabel,
             initialLanguage,
-            showPerformanceHud).Root;
+            showPerformanceHud,
+            enableDevTools,
+            openDevTools).Root;
 
     /// <summary>
     /// Creates a configured <see cref="MacWindowRoot"/> along with its live <see cref="DemoContext"/>
@@ -591,7 +595,9 @@ public static class ShowcaseWindowFactory
         string initialPage = PageOverview,
         string? backendLabel = null,
         string? initialLanguage = null,
-        bool showPerformanceHud = false)
+        bool showPerformanceHud = false,
+        bool enableDevTools = false,
+        bool openDevTools = false)
     {
         DemoStrings.EnsureInitialized();
         if (!string.IsNullOrWhiteSpace(initialLanguage))
@@ -1146,6 +1152,13 @@ public static class ShowcaseWindowFactory
         }
         ShowPage(startPage, animate: false);
         root.Content = overlayHost;
+
+        if (enableDevTools || openDevTools)
+        {
+            var devTools = root.EnableDevTools(MacKey.F12);
+            if (openDevTools)
+                devTools.Open();
+        }
 
         return (root, context);
     }

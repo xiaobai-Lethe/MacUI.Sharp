@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MacUI.Sharp.Desktop\MacUI.Sharp.Desktop.csproj" />
+    <ProjectReference Include="..\..\src\MacUI.Sharp.Headless\MacUI.Sharp.Headless.csproj" />
   </ItemGroup>
 
 </Project>

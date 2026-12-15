@@ -8,6 +8,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Diagnostics;
 using MacUI.Sharp.Platform;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
@@ -336,6 +337,7 @@ public sealed class MacAppBuilder
     private MacWindowBackdropType? _backdrop;
     private bool? _followSystemTheme;
     private bool _preferWayland;
+    private MacDevToolsOptions? _devToolsOptions;
 
     private Func<MacWindowRoot, MacSidebar>? _sidebarFactory;
     private MacElement? _staticContent;
@@ -348,6 +350,17 @@ public sealed class MacAppBuilder
     {
     }
 
+    /// <summary>
+    /// Gets the explicitly configured custom <see cref="IPlatformHost"/> instance, if any.
+    /// </summary>
+    public IPlatformHost? PlatformHost => _host;
+
+    /// <summary>
+    /// Gets the configured in-app DevTools options when <see cref="UseDevTools(MacKey, Action{MacDevToolsOptions})"/>
+    /// has been enabled on this builder, or <see langword="null"/> when DevTools are disabled.
+    /// </summary>
+    public MacDevToolsOptions? DevToolsOptions => _devToolsOptions;
+
     public MacAppBuilder UseHost(IPlatformHost host)
     {
         if (host == null)
@@ -357,6 +370,17 @@ public sealed class MacAppBuilder
         _hostFactory = null;
         return this;
     }
+
+    /// <summary>
+    /// Configures a custom <see cref="IPlatformHost"/> instance (such as a headless test host)
+    /// for this application builder. Equivalent to <see cref="UseHost(IPlatformHost)"/>.
+    /// </summary>
+    /// <param name="host">The custom platform host instance to use.</param>
+    /// <returns>The same <see cref="MacAppBuilder"/> instance for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="host"/> is <see langword="null"/>.
+    /// </exception>
+    public MacAppBuilder UsePlatformHost(IPlatformHost host) => UseHost(host);
 
     public MacAppBuilder UseHostFactory(Func<IPlatformHost> factory)
     {
@@ -600,6 +624,33 @@ public sealed class MacAppBuilder
     public MacAppBuilder PreferWayland(bool enabled = true)
     {
         _preferWayland = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// Enables the built-in in-app DevTools inspector overlay on every window built by this
+    /// <see cref="MacAppBuilder"/>, bound to <paramref name="toggleKey"/> and customized via the optional
+    /// <paramref name="configure"/> callback.
+    /// </summary>
+    /// <param name="toggleKey">
+    /// Keyboard key used to toggle the DevTools inspector overlay (defaults to <see cref="MacKey.F12"/>).
+    /// </param>
+    /// <param name="configure">
+    /// Optional callback invoked to customize <see cref="MacDevToolsOptions"/> (such as modifier keys,
+    /// dock position, panel width, performance HUD, layout bounds, dirty-rect heatmap, or telemetry capacities).
+    /// </param>
+    /// <returns>The same <see cref="MacAppBuilder"/> instance for fluent chaining.</returns>
+    public MacAppBuilder UseDevTools(
+        MacKey toggleKey = MacKey.F12,
+        Action<MacDevToolsOptions>? configure = null)
+    {
+        var options = new MacDevToolsOptions
+        {
+            ToggleKey = toggleKey
+        };
+
+        configure?.Invoke(options);
+        _devToolsOptions = options;
         return this;
     }
 
@@ -980,6 +1031,12 @@ public sealed class MacAppBuilder
                 : _staticContent;
 
             root.Content = userContent;
+
+            if (_devToolsOptions != null)
+            {
+                MacDevToolsOptions source = _devToolsOptions;
+                root.EnableDevTools(source.ToggleKey, target => CopyDevToolsOptions(source, target));
+            }
         }
         catch
         {
@@ -998,6 +1055,19 @@ public sealed class MacAppBuilder
         configBinding = localConfigBinding;
         uiContextBinding = localUiContextBinding;
         return root;
+    }
+
+    private static void CopyDevToolsOptions(MacDevToolsOptions source, MacDevToolsOptions target)
+    {
+        target.ToggleKey = source.ToggleKey;
+        target.ToggleModifiers = source.ToggleModifiers;
+        target.ShowPerformanceHud = source.ShowPerformanceHud;
+        target.ShowLayoutBounds = source.ShowLayoutBounds;
+        target.ShowDirtyRectHeatmap = source.ShowDirtyRectHeatmap;
+        target.DockPosition = source.DockPosition;
+        target.PanelWidth = source.PanelWidth;
+        target.MaxEventLogEntries = source.MaxEventLogEntries;
+        target.MaxFrameSamples = source.MaxFrameSamples;
     }
 
     private static void AttachHeadlessCleanup(

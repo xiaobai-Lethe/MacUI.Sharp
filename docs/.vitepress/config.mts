@@ -68,10 +68,10 @@ export default withMermaid(
         { text: '架构开发', link: '/development/architecture' },
         { text: '排错帮助', link: '/help/faq-and-troubleshooting' },
         {
-          text: 'V0.5-RC4',
+          text: 'V0.9-RC1',
           items: [
             { text: 'GitHub 仓库', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp' },
-            { text: 'Releases 发布记录 (0.5.0-rc.4)', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },
+            { text: 'Releases 发布记录 (0.9.0-rc.1)', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },
             { text: 'Issues 问题反馈', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/issues' }
           ]
         }
@@ -85,6 +85,7 @@ export default withMermaid(
             { text: '快速开始', link: '/usage/getting-started' },
             { text: '统一工具类与快捷入口', link: '/usage/unified-helpers' },
             { text: '性能模式、帧率解锁与渲染优化', link: '/usage/performance-and-frame-rate' },
+            { text: '无头测试与 DevTools', link: '/usage/headless-and-devtools' },
             { text: '桌面平台、NativeAOT 与脚手架', link: '/usage/v02-platform-and-dx' },
             { text: '主题、液态玻璃与多语言', link: '/usage/theming-and-liquid-glass' }
           ]

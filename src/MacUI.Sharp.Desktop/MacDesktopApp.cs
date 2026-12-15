@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
+using MacUI.Sharp.Diagnostics;
 using MacUI.Sharp.Facades;
 using MacUI.Sharp.Linux;
 #if !NET8_0_OR_GREATER
@@ -48,6 +49,28 @@ public static class MacDesktopApp
     /// each invocation returns a fresh, independent <see cref="MacAppBuilder"/> instance.
     /// </remarks>
     public static MacAppBuilder Create() => MacApp.Create().UseDesktopPlatform();
+
+    /// <summary>
+    /// Creates a new <see cref="MacAppBuilder"/> preconfigured with the active desktop platform host
+    /// (<c>Win32</c> on Windows, <c>X11/Wayland</c> on Linux) and the built-in in-app DevTools inspector overlay enabled.
+    /// </summary>
+    /// <param name="toggleKey">
+    /// Keyboard key used to toggle the DevTools inspector overlay (defaults to <see cref="MacKey.F12"/>).
+    /// </param>
+    /// <param name="configure">
+    /// Optional callback invoked to customize <see cref="MacDevToolsOptions"/> before windows are built.
+    /// </param>
+    /// <returns>
+    /// A new <see cref="MacAppBuilder"/> bound to the native desktop platform host for the current operating system
+    /// with DevTools enabled.
+    /// </returns>
+    /// <exception cref="PlatformNotSupportedException">
+    /// Thrown when the current operating system is neither Windows nor Linux.
+    /// </exception>
+    public static MacAppBuilder UseDevTools(
+        MacKey toggleKey = MacKey.F12,
+        Action<MacDevToolsOptions>? configure = null) =>
+        Create().UseDevTools(toggleKey, configure);
 
     /// <summary>
     /// Explicitly registers the native desktop platform host factory for the current OS
@@ -121,7 +144,7 @@ public static class MacDesktopApp
 /// <summary>
 /// NativeAOT-friendly fluent extensions for automatically binding the active desktop platform host
 /// (<see cref="Win32PlatformHost"/> on Windows, <see cref="LinuxPlatformHost"/> on Linux) and configuring
-/// Series 0.7 desktop window, optical Liquid Glass, and subpixel rendering options onto <see cref="MacAppBuilder"/>.
+/// desktop window, optical Liquid Glass, subpixel rendering, and in-app DevTools options onto <see cref="MacAppBuilder"/>.
 /// </summary>
 public static class MacDesktopExtensions
 {
@@ -325,6 +348,32 @@ public static class MacDesktopExtensions
 
         MacConfig.PreferredSubpixelGeometry = geometry;
         return builder;
+    }
+
+    /// <summary>
+    /// Enables the built-in in-app DevTools inspector overlay on every window built by <paramref name="builder"/>,
+    /// bound to <paramref name="toggleKey"/> and customized via the optional <paramref name="configure"/> callback.
+    /// </summary>
+    /// <param name="builder">The <see cref="MacAppBuilder"/> instance to configure.</param>
+    /// <param name="toggleKey">
+    /// Keyboard key used to toggle the DevTools inspector overlay (defaults to <see cref="MacKey.F12"/>).
+    /// </param>
+    /// <param name="configure">
+    /// Optional callback invoked to customize <see cref="MacDevToolsOptions"/> before windows are built.
+    /// </param>
+    /// <returns>The same <paramref name="builder"/> instance for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="builder"/> is <see langword="null"/>.
+    /// </exception>
+    public static MacAppBuilder UseDevTools(
+        this MacAppBuilder builder,
+        MacKey toggleKey = MacKey.F12,
+        Action<MacDevToolsOptions>? configure = null)
+    {
+        if (builder == null)
+            throw new ArgumentNullException(nameof(builder));
+
+        return builder.UseDevTools(toggleKey, configure);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
