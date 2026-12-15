@@ -21,6 +21,7 @@
     <ProjectReference Include="..\..\src\MacUI.Sharp.Linux\MacUI.Sharp.Linux.csproj" />
     <ProjectReference Include="..\..\src\MacUI.Sharp.Desktop\MacUI.Sharp.Desktop.csproj" />
     <ProjectReference Include="..\..\src\MacUI.Sharp.Headless\MacUI.Sharp.Headless.csproj" />
+    <ProjectReference Include="..\..\samples\MacNotes\MacNotes.csproj" />
   </ItemGroup>
 
 </Project>

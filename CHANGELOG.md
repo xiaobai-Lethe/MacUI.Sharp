@@ -4,6 +4,37 @@
 
 ---
 
+## [V0.9-RC3] (0.9.0-rc.3) - 2026-12-15
+
+**MacUI.Sharp** V0.9 系列实战参考桌面应用、Demo 深度模块化与全量双语文档站候选版（对应 NuGet 包版本 `0.9.0-rc.3` / Real-World Reference App, Modularized Demo & Full Bilingual Wiki）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 交付首个完整实战参考桌面应用 `samples/MacNotes`（三栏仿 Apple Notes Markdown 笔记工作室，完整示范多窗口、MVVM、零反射持久化、自定义 OKLCH 主题与 5-TFM 无头 E2E 测试）；将官方 Demo 中 257 KB 的 `ProStudioPage` 清晰拆分为 4 个高内聚分部类模块；并将 VitePress 官方 Wiki 全面升级为完整的 `zh-CN` / `en-US` 双语文档站（补齐 `docs/en/` 全套英文文档并启用严格死链检查 `ignoreDeadLinks: false`）。
+
+### 实战参考桌面应用：`samples/MacNotes`（Real-World Reference Desktop App: `samples/MacNotes`）
+- **三栏仿 Apple Notes Markdown 笔记工作室（3-Pane Apple Notes-Style Markdown Notes Studio）**：
+  - 新增 `samples/MacNotes` 端到端实战参考应用，基于 `MacDesktopApp` 与清晰分层的 MVVM 架构构建，采用文件夹/标签侧边栏、笔记列表与编辑器/预览三栏布局，完整演示现代桌面生产力应用的组织方式；
+- **富编辑、实时预览与撤销重做（`MacUndoHistory` & Live Syntax-Highlighted `MacMarkdownView`）**：
+  - 集成 `MacUndoHistory` 提供细粒度编辑撤销/重做历史管理，并搭配实时同步渲染与围栏代码块语法高亮的 `MacMarkdownView`，实现流畅的 Markdown 编写与预览联动体验；
+- **自定义 OKLCH 主题与中英文双语切换（Custom OKLCH Themes & Bilingual ZH/EN）**：
+  - 演示基于 OKLCH 色彩空间的自定义外观主题扩展，并内置实时中英文（ZH/EN）双语界面切换，完整展示外观系统与本地化基础设施的工程实践；
+- **零反射 JSON 自动保存与多窗口弹出编辑（Reflection-Free JSON Auto-Save & Multi-Window Pop-Out）**：
+  - 实现完全零反射的 JSON 自动保存持久化方案（原生兼容 `.NET 8`–`.NET 11` 裁剪与 NativeAOT 发布），并支持将单篇笔记以独立次级窗口弹出（Multi-Window Pop-Out）并行查看与编辑；
+- **内置 `F12` 开发者工具与 5-TFM 无头端到端测试（`F12` DevTools & 5-TFM Headless E2E Tests）**：
+  - 集成内置 `F12` 开发者工具调试体验，并配套覆盖全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）的 `MacUI.Sharp.Headless` 无头端到端（E2E）自动化测试，完整验证关键用户流与交互状态。
+
+### 官方 Demo 深度模块化重构（Modularized Demo `ProStudioPage`）
+- **257 KB 单文件拆分为 4 个高内聚分部类模块（257 KB → 4 Cohesive Partial Modules）**：
+  - 将官方 Demo 中原先 257 KB 的超大单文件 `ProStudioPage` 清晰拆分为 4 个职责单一、高内聚的 `partial` 分部类模块，保持全部交互功能与视觉呈现完全一致，同时显著提升源码可读性、编译增量效率与后续维护体验。
+
+### VitePress 全量双语文档站升级（Full Bilingual `zh-CN` / `en-US` VitePress Wiki）
+- **完整 `docs/en/` 英文文档体系与双语 Locale 架构（Complete `docs/en/` English Documentation Suite）**：
+  - 将 VitePress 官方文档站全面升级为完整的 `zh-CN` 与 `en-US` 双语多区域（Locales）架构，在 `docs/en/` 下系统补齐覆盖快速上手、架构与渲染API、控件库、外观主题、MVVM、多平台与测试指南的全套英文文档及导航侧边栏配置；
+- **严格死链校验（Strict `ignoreDeadLinks: false`）**：
+  - 在 VitePress 构建配置中启用严格的 `ignoreDeadLinks: false` 死链检查闸门，确保中英文文档站内全部站内链接、锚点与跨页跳转零失效。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.9.0-rc.3`。
+
+---
+
 ## [V0.9-RC2] (0.9.0-rc.2) - 2026-12-15
 
 **MacUI.Sharp** V0.9 系列 1.0 正式版前公共 API 清理、二进制兼容闸门与流式 API 全面焕新候选版（对应 NuGet 包版本 `0.9.0-rc.2` / Pre-1.0 Public API Cleanup, Binary Compatibility Gate & `MacFluentExtensions` Overhaul）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 收敛 1.0 正式版前的全部公开 API 边界，在全部 6 个核心类库包启用 `<EnablePackageValidation>true</EnablePackageValidation>` 与 `[InternalsVisibleTo]`，将底层原始 P/Invoke 与 polyfill 辅助类型标注 `[EditorBrowsable(Never)]` 并完成全部 7 个官方包的 XML 文档注释审计；全面重构扩充 `MacFluentExtensions` 覆盖 0.6–0.9 全系列控件；新增零反射 `MacFrameworkInfo` 运行时元数据，面向全部 7 个官方包同步更新 `dotnet new` 模板与 `NUGET_README.md`，并新增覆盖 6 个核心程序集的自动化公共 API 卫生测试。

@@ -15,6 +15,9 @@ hero:
       text: 快速上手 →
       link: /usage/getting-started
     - theme: alt
+      text: 无头测试与 F12 DevTools
+      link: /usage/headless-and-devtools
+    - theme: alt
       text: 桌面平台、NativeAOT 与脚手架
       link: /usage/v02-platform-and-dx
     - theme: alt
@@ -46,6 +49,14 @@ features:
   - icon: ⌘
     title: 深度对接 Win32 与 Linux（X11 / Wayland）
     details: 支持 MacUI.Sharp.Desktop 一键安装，内置 342 套矢量图标、Win32 OLE / Xdnd 双向拖放与富格式剪贴板、MacScreen 多屏与 OS 顶层浮层窗口、真实原生 Wayland 与 XDG Portal、Mica/Acrylic 材质、UIA/AT-SPI2 无障碍及支持 --aot 的官方 dotnet new 脚手架。
+  - icon: ⌕
+    title: MacUI.Sharp.Headless 与内置 F12 DevTools
+    details: 独立 MacUI.Sharp.Headless 测试包支持零窗口、零显示服务器的交互自动化与离屏 Skia 渲染API 黄金 PNG 视觉回归；核心库内置零反射 F12 开发者工具，实时检视视觉树、属性、事件日志、无障碍树与脏矩形热力图。
+    link: /usage/headless-and-devtools
+    linkText: 查看无头测试与 DevTools 指南
+  - icon: ✎
+    title: MacNotes 真实实战参考应用
+    details: 内置 samples/MacNotes 三栏仿 Apple Notes Markdown 笔记工作室，完整示范 MVVM、MacUndoHistory 撤销重做、语法高亮实时预览、OKLCH 自定义主题、零反射 JSON 自动保存、多窗口弹出编辑、F12 调试与 5-TFM 无头 E2E 测试。
 ---
 
 <script setup>
@@ -66,7 +77,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp 实验性神奇最小化效果" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.5-RC4 (0.5.0-rc.4) · 一键桌面包、NativeAOT 与 342 矢量图标</span>
+        <span class="macui-badge">V0.9-RC3 (0.9.0-rc.3) · 无头测试、F12 DevTools、MacNotes 与 342 矢量图标</span>
         <h3 class="macui-card-title">仿 macOS 神奇最小化效果与专业新控件</h3>
         <p class="macui-card-desc">
           窗口最小化或从任务栏恢复时沿 S 形曲线流畅吸入与展开，可在 Demo 设置中一键开关并随时预览，同时新增代码编辑器、属性面板与系统托盘等组件。
@@ -132,27 +143,31 @@ import { withBase } from 'vitepress'
 <section class="macui-home-section">
   <div class="macui-section-header">
     <span class="macui-eyebrow">快速体验</span>
-    <h2 class="macui-section-title">三步跑起 Demo 看看效果</h2>
+    <h2 class="macui-section-title">三步跑起 Demo 与 MacNotes 看看效果</h2>
     <p class="macui-section-desc">
-      只要本地装有 .NET 8 及以上 SDK（或 Windows 上的 .NET Framework 4.8），几秒钟就能把 14 页双语 Demo 跑起来。
+      只要本地装有 .NET 8 及以上 SDK（或 Windows 上的 .NET Framework 4.8），几秒钟就能把 14 页双语 Demo 或 MacNotes 笔记参考应用跑起来，按 F12 即可随时呼出内置开发者工具。
     </p>
   </div>
   <div class="macui-quickstart-box">
 
 ```bash
-# 1. 拉取代码（或直接通过 NuGet 安装 MacUI.Sharp.Desktop 0.5.0-rc.4）
+# 1. 拉取代码（或直接通过 NuGet 安装 MacUI.Sharp.Desktop 0.9.0-rc.3）
 git clone https://github.com/xiaobai-Lethe/MacUI.Sharp.git
 cd MacUI.Sharp
 
-# 2. 启动 14 页双语 Demo（支持切换为 net48 / net8.0 / net9.0 / net10.0 / net11.0）
-dotnet run --project samples/MacUI.Sharp.Demo -f net11.0
+# 2. 启动 14 页双语 Demo（支持 net48 / net8.0 / net9.0 / net10.0 / net11.0，加 --devtools 自动打开 F12 开发者工具）
+dotnet run --project samples/MacUI.Sharp.Demo -f net11.0 -- --devtools
 
-# 3. 也可以开启实验性神奇效果，或在 Linux 下附加 --wayland 体验原生 Wayland
+# 3. 体验三栏仿 Apple Notes Markdown 笔记实战参考应用 MacNotes
+dotnet run --project samples/MacNotes -f net11.0
+
+# 4. 也可以开启实验性神奇效果，或在 Linux 下附加 --wayland 体验原生 Wayland
 dotnet run --project samples/MacUI.Sharp.Demo -f net11.0 -- --genie --page prostudio
 ```
 
   <div class="macui-quickstart-actions">
     <a class="macui-pill-link primary" :href="withBase('/usage/getting-started')">查看上手教程 →</a>
+    <a class="macui-pill-link secondary" :href="withBase('/usage/headless-and-devtools')">无头测试与 F12 DevTools</a>
     <a class="macui-pill-link secondary" :href="withBase('/usage/performance-and-frame-rate')">性能模式与帧率解锁</a>
     <a class="macui-pill-link secondary" :href="withBase('/usage/v02-platform-and-dx')">桌面平台、NativeAOT 与脚手架</a>
     <a class="macui-pill-link secondary" :href="withBase('/development/architecture')">了解内部架构</a>

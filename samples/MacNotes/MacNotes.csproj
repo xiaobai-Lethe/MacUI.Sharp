@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>$(MacUITargetFrameworks)</TargetFrameworks>
+    <Prefer32Bit>false</Prefer32Bit>
+    <RootNamespace>MacNotes</RootNamespace>
+    <AssemblyName>MacNotes</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsTrimmable Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsTrimmable>
+    <IsAotCompatible Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
+    <ApplicationManifest Condition="Exists('app.manifest') and (('$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT') or $([System.String]::Copy('$(RuntimeIdentifier)').ToLowerInvariant().StartsWith('win')))">app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MacUI.Sharp.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MacUI.Sharp.Desktop\MacUI.Sharp.Desktop.csproj" />
+  </ItemGroup>
+
+  <Import Project="..\..\src\MacUI.Sharp.Skia\buildTransitive\net48\MacUI.Sharp.Skia.props" Condition="'$(TargetFramework)' == 'net48'" />
+
+</Project>

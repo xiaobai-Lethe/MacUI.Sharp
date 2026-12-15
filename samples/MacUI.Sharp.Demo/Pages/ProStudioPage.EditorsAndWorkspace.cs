@@ -1,0 +1,1656 @@
+using System.Globalization;
+using System.Text;
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Compatibility;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Input;
+using MacUI.Sharp.Layout;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Theme;
+
+namespace MacUI.Sharp.Demo.Pages;
+
+public static partial class ProStudioPage
+{
+    // =========================================================================
+    // Section 2: Xcode Code Editor (MacCodeEditor) & Shortcut Recorders (MacKeyRecorder)
+    // =========================================================================
+    private static MacElement BuildCodeEditorAndKeyRecorderCard(DemoContext ctx)
+    {
+        var body = new MacStackPanel(MacOrientation.Vertical, 12f);
+
+        const string CSharpSnippet =
+            "using MacUI.Sharp.Abstractions;\n" +
+            "using MacUI.Sharp.Controls;\n" +
+            "using MacUI.Sharp.Theme;\n\n" +
+            "namespace MacUI.Sharp.Studio;\n\n" +
+            "// Xcode-grade syntax highlighting & Genie Effect configuration\n" +
+            "public sealed class ProStudioHost\n" +
+            "{\n" +
+            "    public static MacWindowTransitionOptions CreateGenie()\n" +
+            "    {\n" +
+            "        var theme = MacTheme.Create(MacThemeMode.Dark, MacVisualStyle.LiquidGlass);\n" +
+            "        return new MacWindowTransitionOptions\n" +
+            "        {\n" +
+            "            MinimizeEffect = MacWindowMinimizeEffect.Genie,\n" +
+            "            DurationMs = 360,\n" +
+            "            MeshColumns = 24,\n" +
+            "            MeshRows = 32\n" +
+            "        };\n" +
+            "    }\n" +
+            "}";
+
+        const string JsonSnippet =
+            "{\n" +
+            "  \"framework\": \"MacUI.Sharp\",\n" +
+            "  \"targets\": [\"net48\", \"net8.0\", \"net9.0\", \"net10.0\", \"net11.0\"],\n" +
+            "  \"theme\": {\n" +
+            "    \"visualStyle\": \"LiquidGlass\",\n" +
+            "    \"accent\": \"AppleBlue\",\n" +
+            "    \"squircleCorners\": true\n" +
+            "  },\n" +
+            "  \"experimental\": {\n" +
+            "    \"minimizeEffect\": \"Genie\",\n" +
+            "    \"durationMs\": 360,\n" +
+            "    \"trayIconEnabled\": true\n" +
+            "  }\n" +
+            "}";
+
+        const string SqlSnippet =
+            "-- Query active macOS Studio controls & rendering telemetry\n" +
+            "SELECT c.ControlName, c.Category, COUNT(t.FrameId) AS SampleCount,\n" +
+            "       AVG(t.FrameTimeMs) AS AvgFrameMs\n" +
+            "FROM StudioControls AS c\n" +
+            "INNER JOIN RenderTelemetry AS t ON t.ControlId = c.Id\n" +
+            "WHERE c.SupportsNet48 = 1 AND c.VisualStyle IN ('Classic', 'LiquidGlass')\n" +
+            "GROUP BY c.ControlName, c.Category\n" +
+            "ORDER BY AvgFrameMs ASC;";
+
+        const string XmlSnippet =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<!-- MacUI.Sharp Multi-Targeting Workspace Manifest -->\n" +
+            "<MacWorkspace Name=\"ProStudio\" VisualStyle=\"LiquidGlass\">\n" +
+            "  <Transition Effect=\"Genie\" DurationMs=\"360\" Mesh=\"24x32\" />\n" +
+            "  <Controls Count=\"125\" Localization=\"zh-CN;en-US\">\n" +
+            "    <Control Name=\"MacCodeEditor\" SyntaxHighlight=\"true\" />\n" +
+            "    <Control Name=\"MacPropertyGrid\" Categories=\"true\" />\n" +
+            "  </Controls>\n" +
+            "</MacWorkspace>";
+
+        const string MarkdownSnippet =
+            "# MacUI.Sharp Pro Studio\n\n" +
+            "Built for **.NET Framework 4.8** and **.NET 8 – 11** with zero warnings.\n\n" +
+            "- `MacCodeEditor` — Syntax highlighting, bracket matching & search highlight\n" +
+            "- `MacPropertyGrid` — Collapsible categories & 7 built-in property editors\n" +
+            "- `MacSvgIcon` — Built-in vector icons with 26 crisp presets\n\n" +
+            "```csharp\n" +
+            "var icon = new MacSvgIcon(MacSvgPresets.Sparkles, 48f);\n" +
+            "```";
+
+        var codeEditor = new MacCodeEditor
+        {
+            Height = 250f,
+            Language = MacCodeLanguage.CSharp,
+            ShowLineNumbers = true,
+            HighlightCurrentLine = true,
+            HighlightMatchingBrackets = true,
+            FontSize = 12.5f,
+            Text = CSharpSnippet
+        };
+
+        var langSeg = new MacSegmentedControl("C#", "JSON", "SQL", "XML", "Markdown")
+        {
+            Size = ControlSize.Small,
+            SelectedIndex = 0
+        };
+        langSeg.SnapAnimation();
+
+        var searchField = new MacSearchField(DemoStrings.T("搜索代码关键字...", "Find in code..."))
+        {
+            Size = ControlSize.Small,
+            MinWidth = 170f
+        };
+
+        var matchChip = new DemoChrome.StatusChip(DemoStrings.T("0 处匹配", "0 hits"), highlight: false);
+
+        var readOnlySwitch = new MacSwitch(
+            false,
+            DemoStrings.T("只读模式", "Read-Only"),
+            ControlSize.Small);
+        readOnlySwitch.SnapAnimation();
+
+        var editorStatusLabel = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            IsSecondary = true
+        };
+
+        void RefreshCodeTelemetry()
+        {
+            int hits = codeEditor.HighlightMatchCount;
+            matchChip.Text = string.IsNullOrEmpty(codeEditor.HighlightQuery)
+                ? DemoStrings.T("搜索", "Search")
+                : DemoStrings.F("{0} 处匹配", "{0} hits", hits);
+
+            editorStatusLabel.Text = DemoStrings.F(
+                "第 {0} 行，第 {1} 列 · 共 {2} 行 · {3} · {4}",
+                "Ln {0}, Col {1} · {2} lines · {3} · {4}",
+                codeEditor.CaretLine + 1,
+                codeEditor.CaretColumn + 1,
+                codeEditor.LineCount,
+                codeEditor.Language.ToString(),
+                codeEditor.IsReadOnly
+                    ? DemoStrings.T("只读", "Read-Only")
+                    : DemoStrings.T("可编辑", "Editable"));
+        }
+
+        langSeg.SelectedIndexChanged += idx =>
+        {
+            switch (idx)
+            {
+                case 1:
+                    codeEditor.Language = MacCodeLanguage.Json;
+                    codeEditor.Text = JsonSnippet;
+                    break;
+                case 2:
+                    codeEditor.Language = MacCodeLanguage.Sql;
+                    codeEditor.Text = SqlSnippet;
+                    break;
+                case 3:
+                    codeEditor.Language = MacCodeLanguage.Xml;
+                    codeEditor.Text = XmlSnippet;
+                    break;
+                case 4:
+                    codeEditor.Language = MacCodeLanguage.Markdown;
+                    codeEditor.Text = MarkdownSnippet;
+                    break;
+                default:
+                    codeEditor.Language = MacCodeLanguage.CSharp;
+                    codeEditor.Text = CSharpSnippet;
+                    break;
+            }
+            codeEditor.ScrollOffsetY = 0f;
+            RefreshCodeTelemetry();
+        };
+
+        searchField.TextChanged += query =>
+        {
+            codeEditor.HighlightQuery = query;
+            RefreshCodeTelemetry();
+        };
+
+        readOnlySwitch.Toggled += ro =>
+        {
+            codeEditor.IsReadOnly = ro;
+            RefreshCodeTelemetry();
+        };
+
+        codeEditor.CaretMoved += (_, _) => RefreshCodeTelemetry();
+        codeEditor.TextChanged += _ => RefreshCodeTelemetry();
+
+        // Pre-populate a subtle query hint or start clean; let's highlight "Genie" on load so amber match highlights shine immediately!
+        searchField.Text = "Genie";
+        RefreshCodeTelemetry();
+
+        var rightControls = new MacStackPanel(MacOrientation.Horizontal, 10f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(matchChip, readOnlySwitch);
+
+        var editorToolbar = new MacGrid { ColumnSpacing = 10f };
+        editorToolbar.Columns.Add(MacGridLength.Auto);
+        editorToolbar.Columns.Add(MacGridLength.Star(1f));
+        editorToolbar.Columns.Add(MacGridLength.Auto);
+        editorToolbar.Rows.Add(MacGridLength.Auto);
+        editorToolbar.Add(langSeg, 0, 0);
+        editorToolbar.Add(searchField, 0, 1);
+        editorToolbar.Add(rightControls, 0, 2);
+
+        // --- Sub-section: MacKeyRecorder Showcase ---
+        var recorderHeader = new MacGrid { ColumnSpacing = 10f };
+        recorderHeader.Columns.Add(MacGridLength.Star(1f));
+        recorderHeader.Columns.Add(MacGridLength.Auto);
+        recorderHeader.Rows.Add(MacGridLength.Auto);
+
+        recorderHeader.Add(
+            new MacLabel(
+                DemoStrings.T("快捷键录制（MacKeyRecorder）", "Shortcut Recorder (MacKeyRecorder)"),
+                MacTypographyRole.Headline),
+            0,
+            0);
+
+        var macSymbolsSwitch = new MacSwitch(
+            true,
+            DemoStrings.T("使用 macOS 键帽符号 (⌘⇧K)", "Mac Keycap Symbols (⌘⇧K)"),
+            ControlSize.Small);
+        macSymbolsSwitch.SnapAnimation();
+        recorderHeader.Add(macSymbolsSwitch, 0, 1);
+
+        var spotlightRecorder = new MacKeyRecorder(
+            new MacKeyGesture(MacKey.K, MacKeyModifiers.Meta | MacKeyModifiers.Shift),
+            ControlSize.Regular)
+        {
+            RequireModifier = true,
+            UseMacSymbols = true
+        };
+
+        var buildRecorder = new MacKeyRecorder(
+            new MacKeyGesture(MacKey.B, MacKeyModifiers.Meta),
+            ControlSize.Regular)
+        {
+            RequireModifier = true,
+            UseMacSymbols = true
+        };
+
+        var genieRecorder = new MacKeyRecorder(
+            new MacKeyGesture(MacKey.G, MacKeyModifiers.Alt | MacKeyModifiers.Meta),
+            ControlSize.Regular)
+        {
+            RequireModifier = true,
+            UseMacSymbols = true
+        };
+
+        var recorderReadout = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        string FormatBinding(MacKeyRecorder recorder) =>
+            recorder.Gesture.IsEmpty
+                ? DemoStrings.T("未绑定", "Unbound")
+                : recorder.Gesture.FormatDisplay(recorder.UseMacSymbols);
+
+        void RefreshRecorderReadout(string? recentAction = null)
+        {
+            string summary = DemoStrings.F(
+                "当前快捷键：快捷搜索 {0} · 构建项目 {1} · 神奇效果 {2}",
+                "Shortcuts: Quick Search {0} · Build {1} · Genie {2}",
+                FormatBinding(spotlightRecorder),
+                FormatBinding(buildRecorder),
+                FormatBinding(genieRecorder));
+
+            recorderReadout.Text = string.IsNullOrEmpty(recentAction)
+                ? summary
+                : recentAction + "  |  " + summary;
+        }
+
+        void WireRecorder(MacKeyRecorder recorder, string actionName)
+        {
+            recorder.GestureChanged += gesture =>
+            {
+                string formatted = gesture.IsEmpty
+                    ? DemoStrings.T("已清除", "Cleared")
+                    : gesture.FormatDisplay(recorder.UseMacSymbols);
+                string note = DemoStrings.F(
+                    "已更新「{0}」快捷键：{1}",
+                    "Updated '{0}' shortcut: {1}",
+                    actionName,
+                    formatted);
+                RefreshRecorderReadout(note);
+                ctx.ToastManager.Show(note, MacAlertSeverity.Info, 2.0);
+            };
+        }
+
+        WireRecorder(spotlightRecorder, DemoStrings.T("快捷搜索", "Quick Search"));
+        WireRecorder(buildRecorder, DemoStrings.T("构建项目", "Build Project"));
+        WireRecorder(genieRecorder, DemoStrings.T("切换神奇效果", "Toggle Genie"));
+
+        macSymbolsSwitch.Toggled += useMac =>
+        {
+            spotlightRecorder.UseMacSymbols = useMac;
+            buildRecorder.UseMacSymbols = useMac;
+            genieRecorder.UseMacSymbols = useMac;
+            RefreshRecorderReadout();
+        };
+
+        RefreshRecorderReadout();
+
+        MacElement MakeRecorderCard(string title, string desc, MacKeyRecorder recorder)
+        {
+            var stack = new MacStackPanel(MacOrientation.Vertical, 6f).AddRange(
+                new MacLabel(title, MacTypographyRole.Callout) { FontWeight = MacFontWeight.SemiBold },
+                new MacLabel(desc, MacTypographyRole.Caption2) { IsSecondary = true },
+                recorder);
+
+            return new ThemedSurfaceBox(stack, cornerRadius: 9f, useSubtleTint: true)
+            {
+                Padding = new MacThickness(12f, 10f)
+            };
+        }
+
+        var recorderGrid = new MacGrid { ColumnSpacing = 12f };
+        recorderGrid.Columns.Add(MacGridLength.Star(1f));
+        recorderGrid.Columns.Add(MacGridLength.Star(1f));
+        recorderGrid.Columns.Add(MacGridLength.Star(1f));
+        recorderGrid.Rows.Add(MacGridLength.Auto);
+
+        recorderGrid.Add(
+            MakeRecorderCard(
+                DemoStrings.T("快捷搜索", "Quick Search"),
+                DemoStrings.T("搜索页面与快捷操作", "Search pages & commands"),
+                spotlightRecorder),
+            0,
+            0);
+        recorderGrid.Add(
+            MakeRecorderCard(
+                DemoStrings.T("构建项目", "Build Project"),
+                DemoStrings.T("编译所有支持版本", "Compile all target frameworks"),
+                buildRecorder),
+            0,
+            1);
+        recorderGrid.Add(
+            MakeRecorderCard(
+                DemoStrings.T("切换神奇效果", "Toggle Genie Effect"),
+                DemoStrings.T("快速开启或关闭窗口动画", "Turn minimize animation on/off"),
+                genieRecorder),
+            0,
+            2);
+
+        body.AddRange(
+            editorToolbar,
+            codeEditor,
+            editorStatusLabel,
+            new MacDivider(),
+            recorderHeader,
+            recorderGrid,
+            recorderReadout);
+
+        return new MacCard(
+            DemoStrings.T("代码编辑器与快捷键录制（MacCodeEditor · MacKeyRecorder）", "Code Editor & Shortcut Recorder"),
+            DemoStrings.T(
+                "支持多种语言高亮、搜索定位、括号匹配，以及自定义键盘快捷键录制",
+                "Multi-language syntax highlighting, live search highlights, bracket matching, and shortcut capture"))
+        {
+            Content = body
+        };
+    }
+
+    // =========================================================================
+    // Section 3: Xcode Property Grid (MacPropertyGrid) + SVG Vector Studio (MacSvgIcon)
+    // =========================================================================
+    private static MacElement BuildPropertyGridAndSvgStudioCard(DemoContext ctx)
+    {
+        var curatedPresets = new string[]
+        {
+            nameof(MacSvgPresets.Sparkles),
+            nameof(MacSvgPresets.Command),
+            nameof(MacSvgPresets.Layers),
+            nameof(MacSvgPresets.Cpu),
+            nameof(MacSvgPresets.Globe),
+            nameof(MacSvgPresets.Shield),
+            nameof(MacSvgPresets.Terminal),
+            nameof(MacSvgPresets.Code),
+            nameof(MacSvgPresets.Palette),
+            nameof(MacSvgPresets.Bolt),
+            nameof(MacSvgPresets.Compass),
+            nameof(MacSvgPresets.Rocket)
+        };
+
+        string activePreset = nameof(MacSvgPresets.Sparkles);
+        float activeSize = 56f;
+        float activeStrokeWidth = 1.8f;
+        float activeRotation = 0f;
+        bool activeStrokeMode = true;
+        MacColor activeTint = MacColor.FromHex("#007AFF");
+        string activeCaption = DemoStrings.T("矢量图标", "Vector Icon");
+
+        var heroSvg = new MacSvgIcon(activePreset, activeSize)
+        {
+            UseStrokeMode = activeStrokeMode,
+            StrokeColor = activeTint,
+            FillColor = null,
+            StrokeWidth = activeStrokeWidth,
+            RotationDegrees = activeRotation
+        };
+
+        var heroStage = new SvgHeroStage(heroSvg)
+        {
+            AccentGlow = activeTint
+        };
+
+        var heroTitleLabel = new MacLabel(activeCaption, MacTypographyRole.Headline)
+        {
+            TextAlignment = MacTextAlignment.Center
+        };
+
+        var heroSpecLabel = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            TextAlignment = MacTextAlignment.Center
+        };
+
+        var presetTiles = new List<SvgPresetTile>(curatedPresets.Length);
+
+        void ApplyHeroSvgState()
+        {
+            heroSvg.PathData = null;
+            heroSvg.PresetName = activePreset;
+            heroSvg.IconSize = activeSize;
+            heroSvg.StrokeWidth = activeStrokeWidth;
+            heroSvg.RotationDegrees = activeRotation;
+
+            if (activeStrokeMode)
+            {
+                heroSvg.UseStrokeMode = true;
+                heroSvg.StrokeColor = activeTint;
+                heroSvg.FillColor = null;
+            }
+            else
+            {
+                heroSvg.UseStrokeMode = false;
+                heroSvg.FillColor = activeTint;
+                heroSvg.StrokeColor = null;
+            }
+
+            heroStage.AccentGlow = activeTint;
+            heroStage.InvalidateMeasure();
+            heroStage.InvalidateVisual();
+
+            heroTitleLabel.Text = string.IsNullOrWhiteSpace(activeCaption) ? activePreset : activeCaption;
+            string modeTag = activeStrokeMode
+                ? DemoStrings.T("描边", "Stroke")
+                : DemoStrings.T("实心", "Solid");
+            heroSpecLabel.Text = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0} · {1:0}pt · {2:0.0}px · {3:0}° · {4} · {5}",
+                activePreset,
+                activeSize,
+                activeStrokeWidth,
+                activeRotation,
+                modeTag,
+                activeTint.ToHex(includeAlpha: false));
+
+            for (int i = 0; i < presetTiles.Count; i++)
+            {
+                presetTiles[i].IsSelected = string.Equals(
+                    presetTiles[i].PresetName,
+                    activePreset,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        // --- Left: MacPropertyGrid featuring ALL 7 MacPropertyKind types ---
+        string catAsset = DemoStrings.T("图标信息", "Icon Info");
+        string catGeometry = DemoStrings.T("尺寸与旋转", "Size & Transform");
+        string catAppearance = DemoStrings.T("颜色与样式", "Style & Color");
+
+        var presetProp = new MacPropertyItem(
+            key: "preset",
+            displayName: DemoStrings.T("内置图标", "Icon Preset"),
+            category: catAsset,
+            kind: MacPropertyKind.Choice,
+            value: activePreset,
+            description: DemoStrings.T(
+                "点击右侧选项，在 12 个内置矢量图标之间循环切换。",
+                "Click the choice pill to cycle through 12 built-in vector icons."),
+            choices: curatedPresets);
+
+        var labelProp = new MacPropertyItem(
+            key: "label",
+            displayName: DemoStrings.T("显示名称", "Title"),
+            category: catAsset,
+            kind: MacPropertyKind.Text,
+            value: activeCaption,
+            description: DemoStrings.T(
+                "直接点击修改右侧预览卡片的标题，按回车确认。",
+                "Click to edit the preview card title inline and press Enter."));
+
+        var viewBoxProp = new MacPropertyItem(
+            key: "viewbox",
+            displayName: DemoStrings.T("画布尺寸", "Canvas Size"),
+            category: catAsset,
+            kind: MacPropertyKind.ReadOnly,
+            value: "24 × 24",
+            description: DemoStrings.T(
+                "标准 24×24 矢量画布，放大到任意尺寸依然清晰锐利。",
+                "Standard 24×24 vector canvas that stays crisp at any scale."),
+            isReadOnly: true);
+
+        var sizeProp = new MacPropertyItem(
+            key: "size",
+            displayName: DemoStrings.T("图标大小", "Icon Size"),
+            category: catGeometry,
+            kind: MacPropertyKind.Slider,
+            value: activeSize,
+            description: DemoStrings.T(
+                "拖动滑块在 24–72 pt 之间调整图标大小。",
+                "Drag the slider from 24 to 72 pt to resize the icon."),
+            minValue: 24f,
+            maxValue: 72f,
+            step: 2f,
+            unit: "pt");
+
+        var strokeWidthProp = new MacPropertyItem(
+            key: "strokeWidth",
+            displayName: DemoStrings.T("线条粗细", "Line Width"),
+            category: catGeometry,
+            kind: MacPropertyKind.Number,
+            value: activeStrokeWidth,
+            description: DemoStrings.T(
+                "微调描边线条的粗细（1.0–4.0 px）。",
+                "Adjust the outline stroke thickness between 1.0 and 4.0 px."),
+            minValue: 1.0f,
+            maxValue: 4.0f,
+            step: 0.2f,
+            unit: "px");
+
+        var rotationProp = new MacPropertyItem(
+            key: "rotation",
+            displayName: DemoStrings.T("旋转角度", "Rotation"),
+            category: catGeometry,
+            kind: MacPropertyKind.Slider,
+            value: activeRotation,
+            description: DemoStrings.T(
+                "在 0°–360° 之间自由旋转图标方向。",
+                "Rotate the icon clockwise from 0° to 360°."),
+            minValue: 0f,
+            maxValue: 360f,
+            step: 5f,
+            unit: "°");
+
+        var strokeModeProp = new MacPropertyItem(
+            key: "strokeMode",
+            displayName: DemoStrings.T("线条描边样式", "Outline Style"),
+            category: catAppearance,
+            kind: MacPropertyKind.Toggle,
+            value: activeStrokeMode,
+            description: DemoStrings.T(
+                "开启后显示清爽的线条轮廓，关闭则显示实心填充。",
+                "Show crisp outline strokes when on, or a solid filled icon when off."));
+
+        var tintProp = new MacPropertyItem(
+            key: "tint",
+            displayName: DemoStrings.T("图标颜色", "Icon Color"),
+            category: catAppearance,
+            kind: MacPropertyKind.Color,
+            value: activeTint,
+            description: DemoStrings.T(
+                "点击色块切换不同的系统强调色。",
+                "Click the color swatch to switch tint colors."));
+
+        var propertyGrid = new MacPropertyGrid
+        {
+            Height = 320f,
+            ShowSearchBox = true,
+            ShowDescriptionFooter = true,
+            LabelColumnRatio = 0.43f
+        };
+
+        propertyGrid
+            .AddItem(presetProp)
+            .AddItem(sizeProp)
+            .AddItem(strokeWidthProp)
+            .AddItem(rotationProp)
+            .AddItem(strokeModeProp)
+            .AddItem(tintProp)
+            .AddItem(labelProp)
+            .AddItem(viewBoxProp);
+
+        propertyGrid.SelectedProperty = presetProp;
+
+        bool syncingGrid = false;
+        propertyGrid.PropertyValueChanged += (item, value) =>
+        {
+            if (syncingGrid) return;
+
+            switch (item.Key)
+            {
+                case "preset":
+                    if (value is string preset && MacSvgPresets.TryGet(preset, out _))
+                        activePreset = preset;
+                    break;
+
+                case "size":
+                    activeSize = MathHelper.Clamp(ToFloat(value, activeSize), 24f, 72f);
+                    break;
+
+                case "strokeWidth":
+                    activeStrokeWidth = MathHelper.Clamp(ToFloat(value, activeStrokeWidth), 1f, 4f);
+                    break;
+
+                case "rotation":
+                    activeRotation = MathHelper.Clamp(ToFloat(value, activeRotation), 0f, 360f);
+                    break;
+
+                case "strokeMode":
+                    if (value is bool b)
+                        activeStrokeMode = b;
+                    break;
+
+                case "tint":
+                    if (value is MacColor col)
+                        activeTint = col;
+                    break;
+
+                case "label":
+                    activeCaption = value?.ToString() ?? string.Empty;
+                    break;
+            }
+
+            ApplyHeroSvgState();
+        };
+
+        // --- Right: Hero SVG Card + Curated MacSvgPresets Gallery ---
+        var heroCardStack = new MacStackPanel(MacOrientation.Vertical, 6f)
+            .AddRange(heroStage, heroTitleLabel, heroSpecLabel);
+
+        var heroCard = new ThemedSurfaceBox(heroCardStack, cornerRadius: 11f, useSubtleTint: true)
+        {
+            Padding = new MacThickness(14f, 12f)
+        };
+
+        var galleryHeader = new MacLabel(
+            DemoStrings.T("内置图标库（点击即可切换预览）", "Icon Library (Click to preview)"),
+            MacTypographyRole.Caption1)
+        {
+            IsSecondary = true
+        };
+
+        var galleryWrap = new MacWrapPanel(MacOrientation.Horizontal, 7f, 7f);
+        for (int i = 0; i < curatedPresets.Length; i++)
+        {
+            string presetName = curatedPresets[i];
+            var tile = new SvgPresetTile(presetName)
+            {
+                IsSelected = string.Equals(presetName, activePreset, StringComparison.OrdinalIgnoreCase)
+            };
+            tile.Clicked += () =>
+            {
+                activePreset = presetName;
+                syncingGrid = true;
+                try
+                {
+                    propertyGrid.SetPropertyValue("preset", presetName);
+                }
+                finally
+                {
+                    syncingGrid = false;
+                }
+                ApplyHeroSvgState();
+                ctx.ToastManager.Show(
+                    DemoStrings.F("已切换图标：{0}", "Switched icon: {0}", presetName),
+                    MacAlertSeverity.Info,
+                    1.6);
+            };
+            presetTiles.Add(tile);
+            galleryWrap.Add(tile);
+        }
+
+        ApplyHeroSvgState();
+
+        var rightCol = new MacStackPanel(MacOrientation.Vertical, 10f)
+            .AddRange(heroCard, galleryHeader, galleryWrap);
+
+        return new MacCard(
+            DemoStrings.T("属性面板与矢量图标（MacPropertyGrid · MacSvgIcon）", "Property Inspector & Vector Icons"),
+            DemoStrings.T(
+                "在左侧调整图标的样式、大小、颜色和角度，右侧实时预览变化",
+                "Edit icon style, size, color, and rotation on the left with instant preview on the right"))
+        {
+            Content = DemoChrome.CreateWeightedTwoColumnGrid(propertyGrid, rightCol, 1.15f, 1.0f, 18f)
+        };
+    }
+
+    // =========================================================================
+    // Section 4: Finder Miller Columns (MacColumnView) & Multi-Level Cascader (MacCascader)
+    // =========================================================================
+    private static MacElement BuildCascaderAndColumnViewCard(DemoContext ctx)
+    {
+        var body = new MacStackPanel(MacOrientation.Vertical, 14f);
+
+        // --- Part A: Dual Interactive MacCascader Pickers ---
+        var regionCascader = new MacCascader(
+            DemoStrings.T("请选择地区...", "Select region..."),
+            ControlSize.Regular)
+        {
+            IsSearchable = true,
+            AllowClear = true,
+            ExpandOnHover = false
+        };
+
+        var cnNode = new MacCascaderNode("cn", DemoStrings.T("中国", "China"), MacIconGlyph.Overview)
+            .AddChild(new MacCascaderNode("sh", DemoStrings.T("上海", "Shanghai"), MacIconGlyph.Folder)
+                .AddChild("pudong", DemoStrings.T("浦东新区", "Pudong"), MacIconGlyph.Sparkles)
+                .AddChild("xuhui", DemoStrings.T("徐汇区", "Xuhui"), MacIconGlyph.Layers)
+                .AddChild("jingan", DemoStrings.T("静安区", "Jing'an"), MacIconGlyph.Palette))
+            .AddChild(new MacCascaderNode("bj", DemoStrings.T("北京", "Beijing"), MacIconGlyph.Folder)
+                .AddChild("haidian", DemoStrings.T("海淀区", "Haidian"), MacIconGlyph.Sliders)
+                .AddChild("chaoyang", DemoStrings.T("朝阳区", "Chaoyang"), MacIconGlyph.Settings))
+            .AddChild(new MacCascaderNode("gd", DemoStrings.T("广东", "Guangdong"), MacIconGlyph.Folder)
+                .AddChild("nanshan", DemoStrings.T("深圳 · 南山区", "Shenzhen · Nanshan"), MacIconGlyph.Sparkles)
+                .AddChild("tianhe", DemoStrings.T("广州 · 天河区", "Guangzhou · Tianhe"), MacIconGlyph.Check));
+
+        var usNode = new MacCascaderNode("us", DemoStrings.T("美国", "United States"), MacIconGlyph.Overview)
+            .AddChild(new MacCascaderNode("ca", DemoStrings.T("加利福尼亚", "California"), MacIconGlyph.Folder)
+                .AddChild("cupertino", DemoStrings.T("库比蒂诺", "Cupertino"), MacIconGlyph.Sparkles)
+                .AddChild("sf", DemoStrings.T("旧金山", "San Francisco"), MacIconGlyph.Palette))
+            .AddChild(new MacCascaderNode("wa", DemoStrings.T("华盛顿州", "Washington"), MacIconGlyph.Folder)
+                .AddChild("seattle", DemoStrings.T("西雅图", "Seattle"), MacIconGlyph.Layers));
+
+        var jpNode = new MacCascaderNode("jp", DemoStrings.T("日本", "Japan"), MacIconGlyph.Overview)
+            .AddChild(new MacCascaderNode("tokyo", DemoStrings.T("东京", "Tokyo"), MacIconGlyph.Folder)
+                .AddChild("shibuya", DemoStrings.T("涩谷区", "Shibuya"), MacIconGlyph.Sparkles)
+                .AddChild("minato", DemoStrings.T("港区", "Minato"), MacIconGlyph.Shield));
+
+        regionCascader.AddOptions(new[] { cnNode, usNode, jpNode });
+        regionCascader.SelectByValues(new[] { "cn", "sh", "pudong" });
+
+        var archCascader = new MacCascader(
+            DemoStrings.T("请选择功能模块...", "Select module..."),
+            ControlSize.Regular)
+        {
+            ExpandOnHover = true,
+            IsSearchable = false,
+            AllowClear = true
+        };
+
+        var coreModule = new MacCascaderNode("core", "MacUI.Sharp", MacIconGlyph.Layers)
+            .AddChild(new MacCascaderNode("controls", "Controls", MacIconGlyph.Folder)
+                .AddChild("workspace", "Workspace", MacIconGlyph.Overview)
+                .AddChild("input", "Input", MacIconGlyph.Sliders)
+                .AddChild("display", "Display", MacIconGlyph.Palette)
+                .AddChild("selectors", "Selectors", MacIconGlyph.Search))
+            .AddChild(new MacCascaderNode("layout", "Layout", MacIconGlyph.Folder)
+                .AddChild("splitview", "MacSplitView", MacIconGlyph.Layers)
+                .AddChild("scrollviewer", "MacScrollViewer", MacIconGlyph.Sliders))
+            .AddChild(new MacCascaderNode("abstractions", "Abstractions", MacIconGlyph.Folder)
+                .AddChild("genie", "MacGenieMeshCalculator", MacIconGlyph.Sparkles)
+                .AddChild("canvas", "IMacCanvas", MacIconGlyph.Palette));
+
+        var skiaModule = new MacCascaderNode("skia", "MacUI.Sharp.Skia", MacIconGlyph.Palette)
+            .AddChild(new MacCascaderNode("rendering", "Rendering", MacIconGlyph.Folder)
+                .AddChild("skcanvas", "SkiaMacCanvas", MacIconGlyph.Sparkles)
+                .AddChild("skblur", "LiquidGlassBlur", MacIconGlyph.Layers));
+
+        var platformModule = new MacCascaderNode("platform", "MacUI.Sharp.Platform", MacIconGlyph.Shield)
+            .AddChild(new MacCascaderNode("hosts", "Hosts", MacIconGlyph.Folder)
+                .AddChild("win32", "Win32WindowHost", MacIconGlyph.Settings)
+                .AddChild("tray", "MacTrayIcon", MacIconGlyph.Bell)
+                .AddChild("x11", "LinuxX11Host", MacIconGlyph.Shield));
+
+        archCascader.AddOptions(new[] { coreModule, skiaModule, platformModule });
+        archCascader.SelectByValues(new[] { "core", "controls", "workspace" });
+
+        var cascaderReadout = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        void RefreshCascaderReadout()
+        {
+            string rText = string.IsNullOrEmpty(regionCascader.DisplayText)
+                ? DemoStrings.T("未选择", "None")
+                : regionCascader.DisplayText;
+            string aText = string.IsNullOrEmpty(archCascader.DisplayText)
+                ? DemoStrings.T("未选择", "None")
+                : archCascader.DisplayText;
+
+            cascaderReadout.Text = DemoStrings.F(
+                "当前已选 · 地区：{0}   |   模块：{1}",
+                "Selected · Region: {0}   |   Module: {1}",
+                rText,
+                aText);
+        }
+
+        regionCascader.SelectionChanged += _ => RefreshCascaderReadout();
+        archCascader.SelectionChanged += _ => RefreshCascaderReadout();
+        RefreshCascaderReadout();
+
+        var regionCol = new MacStackPanel(MacOrientation.Vertical, 6f).AddRange(
+            new MacLabel(
+                DemoStrings.T("地区多级选择（支持搜索）", "Region Picker (Searchable)"),
+                MacTypographyRole.Caption1)
+            { FontWeight = MacFontWeight.SemiBold },
+            regionCascader);
+
+        var archCol = new MacStackPanel(MacOrientation.Vertical, 6f).AddRange(
+            new MacLabel(
+                DemoStrings.T("模块多级选择（悬停自动展开）", "Module Picker (Expand on Hover)"),
+                MacTypographyRole.Caption1)
+            { FontWeight = MacFontWeight.SemiBold },
+            archCascader);
+
+        var cascaderRow = DemoChrome.CreateTwoColumnGrid(regionCol, archCol, 14f);
+        var cascaderBar = new ThemedSurfaceBox(cascaderReadout, cornerRadius: 8f, useSubtleTint: true)
+        {
+            Padding = new MacThickness(12f, 8f)
+        };
+
+        // --- Part B: Finder Miller Columns (MacColumnView) ---
+        var columnView = new MacColumnView
+        {
+            Height = 250f,
+            ColumnWidth = 166f,
+            PreviewColumnWidth = 224f,
+            RowHeight = 27f,
+            ShowPreviewColumn = true
+        };
+
+        string kKind = DemoStrings.T("类型", "Kind");
+        string kSize = DemoStrings.T("大小", "Size");
+        string kTfms = DemoStrings.T("支持版本", "Frameworks");
+        string kModified = DemoStrings.T("修改日期", "Modified");
+
+        var srcFolder = new MacColumnItem("src", "src", DemoStrings.T("源码目录", "Source Code"), MacIconGlyph.Folder, isFolder: true)
+            .AddChild(new MacColumnItem("core", "MacUI.Sharp", DemoStrings.T("核心控件库", "Core UI Library"), MacIconGlyph.Folder, isFolder: true)
+                .AddChild(new MacColumnItem("code-editor", "MacCodeEditor.cs", DemoStrings.T("C# 源码", "C# Source"), MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
+                    .WithMetadata(kKind, DemoStrings.T("代码编辑器", "Code Editor"))
+                    .WithMetadata(kSize, "94 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13"))
+                .AddChild(new MacColumnItem("prop-grid", "MacPropertyGrid.cs", DemoStrings.T("C# 源码", "C# Source"), MacIconGlyph.Sliders, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
+                    .WithMetadata(kKind, DemoStrings.T("属性检查面板", "Property Inspector"))
+                    .WithMetadata(kSize, "68 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13"))
+                .AddChild(new MacColumnItem("svg-icon", "MacSvgIcon.cs", DemoStrings.T("C# 源码", "C# Source"), MacIconGlyph.Palette, isFolder: false, accentTag: MacColor.FromHex("#FF2D55"))
+                    .WithMetadata(kKind, DemoStrings.T("矢量图标控件", "Vector Icon Control"))
+                    .WithMetadata(kSize, "36 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13"))
+                .AddChild(new MacColumnItem("transitions", "WindowTransitions.cs", DemoStrings.T("C# 源码", "C# Source"), MacIconGlyph.Layers, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
+                    .WithMetadata(kKind, DemoStrings.T("窗口最小化动画", "Window Minimize Effects"))
+                    .WithMetadata(kSize, "19 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13")))
+            .AddChild(new MacColumnItem("skia", "MacUI.Sharp.Skia", DemoStrings.T("Skia 图形绘制", "Skia Graphics"), MacIconGlyph.Folder, isFolder: true)
+                .AddChild(new MacColumnItem("sk-canvas", "SkiaMacCanvas.cs", "SkiaSharp 3", MacIconGlyph.Palette, isFolder: false, accentTag: MacColor.FromHex("#FF9500"))
+                    .WithMetadata(kKind, DemoStrings.T("图形绘制画布", "Graphics Canvas"))
+                    .WithMetadata(kSize, "42 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-12"))
+                .AddChild(new MacColumnItem("sk-genie", "SkiaGenieOverlay.cs", DemoStrings.T("动画", "Animation"), MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
+                    .WithMetadata(kKind, DemoStrings.T("曲线动画绘制", "Curved Animation Layer"))
+                    .WithMetadata(kSize, "24 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13")))
+            .AddChild(new MacColumnItem("platform", "MacUI.Sharp.Platform", DemoStrings.T("系统窗口支持", "Platform Support"), MacIconGlyph.Folder, isFolder: true)
+                .AddChild(new MacColumnItem("tray-host", "Win32TrayIcon.cs", "Win32 API", MacIconGlyph.Bell, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
+                    .WithMetadata(kKind, DemoStrings.T("系统托盘与通知", "System Tray & Notices"))
+                    .WithMetadata(kSize, "18 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13"))
+                .AddChild(new MacColumnItem("x11-host", "LinuxX11Window.cs", "X11 / EGL", MacIconGlyph.Shield, isFolder: false, accentTag: MacColor.FromHex("#5AC8FA"))
+                    .WithMetadata(kKind, DemoStrings.T("Linux 桌面窗口", "Linux Desktop Window"))
+                    .WithMetadata(kSize, "31 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-12")));
+
+        var samplesFolder = new MacColumnItem("samples", "samples", DemoStrings.T("示例应用", "Demo Apps"), MacIconGlyph.Folder, isFolder: true)
+            .AddChild(new MacColumnItem("demo", "MacUI.Sharp.Demo", DemoStrings.T("14 页示例应用", "14-Page Demo App"), MacIconGlyph.Folder, isFolder: true)
+                .AddChild(new MacColumnItem("pro-page", "ProStudioPage.cs", DemoStrings.T("第 14 页", "Page 14"), MacIconGlyph.Sparkles, isFolder: false, accentTag: MacColor.FromHex("#AF52DE"))
+                    .WithMetadata(kKind, DemoStrings.T("进阶控件与实验功能", "Pro & Experimental"))
+                    .WithMetadata(kSize, "34 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13"))
+                .AddChild(new MacColumnItem("shell", "ShowcaseWindowFactory.cs", DemoStrings.T("示例主壳", "Demo Shell"), MacIconGlyph.Overview, isFolder: false, accentTag: MacColor.FromHex("#007AFF"))
+                    .WithMetadata(kKind, DemoStrings.T("示例主窗口", "Main Demo Window"))
+                    .WithMetadata(kSize, "54 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13")));
+
+        var testsFolder = new MacColumnItem("tests", "tests", DemoStrings.T("自动化测试", "Unit Tests"), MacIconGlyph.Folder, isFolder: true)
+            .AddChild(new MacColumnItem("unit-tests", "MacUI.Sharp.Tests", "xUnit", MacIconGlyph.Folder, isFolder: true)
+                .AddChild(new MacColumnItem("genie-tests", "GenieMeshCalculatorTests.cs", DemoStrings.T("xUnit 测试集", "xUnit Suite"), MacIconGlyph.Check, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
+                    .WithMetadata(kKind, DemoStrings.T("动画计算测试", "Animation Math Tests"))
+                    .WithMetadata(kSize, "16 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13"))
+                .AddChild(new MacColumnItem("ctrl-tests", "ProControlsTests.cs", DemoStrings.T("xUnit 测试集", "xUnit Suite"), MacIconGlyph.Check, isFolder: false, accentTag: MacColor.FromHex("#34C759"))
+                    .WithMetadata(kKind, DemoStrings.T("控件交互测试", "Control Tests"))
+                    .WithMetadata(kSize, "62 KB")
+                    .WithMetadata(kTfms, "net48; net8–11")
+                    .WithMetadata(kModified, "2026-12-13")));
+
+        columnView.AddRootItems(new[] { srcFolder, samplesFolder, testsFolder });
+        columnView.SelectByIds(new[] { "src", "core", "code-editor" });
+
+        var finderPathLabel = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            FontWeight = MacFontWeight.SemiBold
+        };
+
+        void RefreshFinderPath(IReadOnlyList<MacColumnItem> path)
+        {
+            if (path.Count == 0)
+            {
+                finderPathLabel.Text = DemoStrings.T("当前路径：/", "Path: /");
+                return;
+            }
+
+            var sb = new StringBuilder();
+            for (int i = 0; i < path.Count; i++)
+            {
+                if (i > 0) sb.Append(" / ");
+                sb.Append(path[i].Title);
+            }
+
+            finderPathLabel.Text = DemoStrings.F("当前路径：{0}", "Path: {0}", sb.ToString());
+        }
+
+        RefreshFinderPath(columnView.SelectedPath);
+
+        columnView.SelectionChanged += RefreshFinderPath;
+        columnView.ItemActivated += item =>
+            ctx.ToastManager.Success(DemoStrings.F("已打开文件：{0}", "Opened file: {0}", item.Title), 2.0);
+
+        var previewToggle = new MacSwitch(
+            true,
+            DemoStrings.T("显示右侧详情栏", "Show Preview Pane"),
+            ControlSize.Small);
+        previewToggle.SnapAnimation();
+        previewToggle.Toggled += show => columnView.ShowPreviewColumn = show;
+
+        var finderHeader = new MacGrid { ColumnSpacing = 12f };
+        finderHeader.Columns.Add(MacGridLength.Star(1f));
+        finderHeader.Columns.Add(MacGridLength.Auto);
+        finderHeader.Rows.Add(MacGridLength.Auto);
+        finderHeader.Add(finderPathLabel, 0, 0);
+        finderHeader.Add(previewToggle, 0, 1);
+
+        body.AddRange(
+            cascaderRow,
+            cascaderBar,
+            new MacDivider(),
+            finderHeader,
+            columnView);
+
+        return new MacCard(
+            DemoStrings.T("多级选择器与多栏浏览器（MacCascader · MacColumnView）", "Multi-Level Picker & Column Browser"),
+            DemoStrings.T(
+                "支持搜索和悬停展开的多级下拉，以及类似访达（Finder）的多栏文件浏览",
+                "Searchable & hover-expanding dropdowns paired with a Finder-style column browser"))
+        {
+            Content = body
+        };
+    }
+
+    // =========================================================================
+    // Section 5: MacSplitView + Bidirectional MacScrollViewer + Horizontal MacScrollBar + MacStatusBar
+    // =========================================================================
+    private static MacElement BuildSplitWorkspaceAndStatusBarCard(DemoContext ctx)
+    {
+        var body = new MacStackPanel(MacOrientation.Vertical, 10f);
+
+        // --- Trailing Pane: Header + Bidirectional Smooth MacScrollViewer hosting 680x340 Blueprint Grid ---
+        var detailTitle = new MacLabel(
+            DemoStrings.T("窗口动画结构图", "Animation Layout Canvas"),
+            MacTypographyRole.Callout)
+        {
+            FontWeight = MacFontWeight.SemiBold
+        };
+
+        var scrollCoordChip = new DemoChrome.StatusChip("X: 0  Y: 0", highlight: true);
+
+        var blueprintCanvas = new BlueprintCanvasBox
+        {
+            ActiveTitle = DemoStrings.T("窗口动画结构图", "Animation Layout Canvas"),
+            ZoomPercent = 100
+        };
+
+        var blueprintScroll = new MacScrollViewer
+        {
+            Height = 172f,
+            HorizontalScrollEnabled = true,
+            VerticalScrollEnabled = true,
+            SmoothScrolling = true,
+            ShowScrollBar = true,
+            ShowHorizontalScrollBar = true,
+            Content = blueprintCanvas
+        };
+
+        var coordHolder = new MacStackPanel(MacOrientation.Horizontal, 0f)
+        {
+            VerticalChildAlignment = MacVerticalAlignment.Center
+        }.AddRange(scrollCoordChip);
+
+        var detailHeader = new MacGrid { ColumnSpacing = 8f }.WithPadding(10f, 6f);
+        detailHeader.Columns.Add(MacGridLength.Star(1f));
+        detailHeader.Columns.Add(MacGridLength.Auto);
+        detailHeader.Rows.Add(MacGridLength.Auto);
+        detailHeader.Add(detailTitle, 0, 0);
+        detailHeader.Add(coordHolder, 0, 1);
+
+        var trailingPane = new MacStackPanel(MacOrientation.Vertical, 0f)
+            .AddRange(detailHeader, new MacDivider(), blueprintScroll);
+
+        // --- Middle Pane: Workspace Items List ---
+        var middleList = new MacListView
+        {
+            RowHeight = 36f,
+            ShowAlternatingRows = true
+        };
+        middleList
+            .AddItem(new MacListItem("genie", DemoStrings.T("神奇最小化动画", "Genie Animation"), DemoStrings.T("柔和曲线收起与展开", "Smooth curved minimize"), "360ms", MacIconGlyph.Sparkles))
+            .AddItem(new MacListItem("glass", DemoStrings.T("液态玻璃外观", "Liquid Glass"), DemoStrings.T("背景模糊与柔和亮边", "Soft blur & crisp rim"), "26.0", MacIconGlyph.Layers))
+            .AddItem(new MacListItem("scroll", DemoStrings.T("横纵平滑滚动", "Smooth XY Scroll"), DemoStrings.T("支持横向与纵向拖曳", "Horizontal & vertical"), DemoStrings.T("流畅", "Smooth"), MacIconGlyph.Sliders))
+            .AddItem(new MacListItem("net48", DemoStrings.T("多版本兼容", ".NET Support"), "net48 – net11.0", DemoStrings.T("0 警告", "0 warn"), MacIconGlyph.Check));
+        middleList.SelectedIndex = 0;
+
+        middleList.SelectionChanged += item =>
+        {
+            if (item == null) return;
+            detailTitle.Text = item.Title;
+            blueprintCanvas.ActiveTitle = item.Title;
+        };
+
+        var middlePane = new MacStackPanel(MacOrientation.Vertical, 4f)
+            .WithPadding(6f, 6f)
+            .AddRange(
+                new MacLabel(DemoStrings.T("项目列表", "ITEMS"), MacTypographyRole.Caption2)
+                {
+                    IsSecondary = true,
+                    FontWeight = MacFontWeight.SemiBold
+                }.WithPadding(6f, 2f),
+                middleList);
+
+        // --- Leading Pane: Compact Folder Navigation ---
+        var folderList = new MacListView
+        {
+            RowHeight = 30f,
+            ShowAlternatingRows = false
+        };
+        folderList
+            .AddItem(new MacListItem("inbox", DemoStrings.T("收件箱", "Inbox"), null, "4", MacIconGlyph.Overview))
+            .AddItem(new MacListItem("workspace", DemoStrings.T("示例项目", "Projects"), null, "12", MacIconGlyph.Folder))
+            .AddItem(new MacListItem("shaders", DemoStrings.T("外观样式", "Themes"), null, "3", MacIconGlyph.Palette))
+            .AddItem(new MacListItem("archive", DemoStrings.T("已归档", "Archive"), null, "8", MacIconGlyph.Shield));
+        folderList.SelectedIndex = 1;
+
+        var leadingPane = new MacStackPanel(MacOrientation.Vertical, 4f)
+            .WithPadding(6f, 6f)
+            .AddRange(
+                new MacLabel(DemoStrings.T("收藏夹", "FAVORITES"), MacTypographyRole.Caption2)
+                {
+                    IsSecondary = true,
+                    FontWeight = MacFontWeight.SemiBold
+                }.WithPadding(6f, 2f),
+                folderList);
+
+        // --- MacSplitView (3-Pane Collapsible) ---
+        var splitView = new MacSplitView(MacOrientation.Horizontal)
+        {
+            Height = 210f,
+            LeadingWidth = 160f,
+            MinLeadingWidth = 115f,
+            MaxLeadingWidth = 230f,
+            MiddleWidth = 196f,
+            MinMiddleWidth = 140f,
+            MaxMiddleWidth = 270f,
+            MinTrailingWidth = 220f,
+            LeadingPane = new ThemedSurfaceBox(leadingPane, cornerRadius: 0f, useSubtleTint: true, drawBorder: false) { ClipToBounds = true },
+            MiddlePane = new ThemedSurfaceBox(middlePane, cornerRadius: 0f, useSubtleTint: false, drawBorder: false) { ClipToBounds = true },
+            TrailingPane = new ThemedSurfaceBox(trailingPane, cornerRadius: 0f, useSubtleTint: false, drawBorder: false) { ClipToBounds = true }
+        };
+
+        // --- Full-Width Docked MacStatusBar ---
+        var statusBar = new MacStatusBar
+        {
+            ShowZoomControl = true,
+            MinZoomPercent = 50,
+            MaxZoomPercent = 200,
+            ZoomStep = 25,
+            ZoomPercent = 100,
+            IsBusy = false,
+            ActivityText = DemoStrings.T("正在处理任务...", "Working...")
+        };
+
+        statusBar
+            .AddLeftItem(
+                "branch",
+                "main",
+                MacIconGlyph.Layers,
+                statusDotColor: MacColor.FromHex("#34C759"),
+                onClick: () => ctx.ToastManager.Show(DemoStrings.T("当前分支：main（暂无未提交修改）", "Branch: main (clean working tree)"), MacAlertSeverity.Info, 2.0),
+                tooltip: DemoStrings.T("当前 Git 分支", "Active Git branch"))
+            .AddLeftItem(
+                "diag",
+                DemoStrings.T("0 警告 · 0 错误", "0 Warnings · 0 Errors"),
+                MacIconGlyph.Check,
+                onClick: () => ctx.ToastManager.Success(DemoStrings.T("5 个 .NET 版本均已通过检查，没有警告或错误。", "All 5 .NET targets passed with 0 warnings."), 2.2))
+            .AddCenterItem(
+                "controls",
+                DemoStrings.T("MacUI.Sharp · 125 个控件", "MacUI.Sharp · 125 Controls"),
+                MacIconGlyph.Sparkles)
+            .AddRightItem(
+                "encoding",
+                "UTF-8",
+                onClick: () => ctx.ToastManager.Show(DemoStrings.T("文件编码：UTF-8", "File Encoding: UTF-8"), MacAlertSeverity.Info, 1.8))
+            .AddRightItem(
+                "eol",
+                "LF",
+                onClick: () => ctx.ToastManager.Show(DemoStrings.T("换行格式：LF (Unix/macOS)", "Line Endings: LF (Unix/macOS)"), MacAlertSeverity.Info, 1.8));
+
+        folderList.SelectionChanged += folder =>
+        {
+            if (folder == null) return;
+            statusBar.UpdateItemText(
+                "controls",
+                DemoStrings.F("MacUI.Sharp · {0} · 125 个控件", "MacUI.Sharp · {0} · 125 Controls", folder.Title));
+        };
+
+        // --- Top Workspace Toolbar ---
+        var toggleLeadingBtn = new MacPushButton(
+            DemoStrings.T("收起/展开左栏", "Toggle Left Pane"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Overview
+        };
+        toggleLeadingBtn.Clicked += () => splitView.ToggleLeading();
+
+        var toggleMiddleBtn = new MacPushButton(
+            DemoStrings.T("收起/展开中栏", "Toggle Middle Pane"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Layers
+        };
+        toggleMiddleBtn.Clicked += () => splitView.ToggleMiddle();
+
+        var busySwitch = new MacSwitch(
+            false,
+            DemoStrings.T("显示加载中状态", "Show Busy State"),
+            ControlSize.Small);
+        busySwitch.SnapAnimation();
+        busySwitch.Toggled += busy => statusBar.IsBusy = busy;
+
+        var paneSizesChip = new DemoChrome.StatusChip("160 · 196 · 480 px", highlight: false);
+        splitView.PaneSizesChanged += (l, m, t) =>
+            paneSizesChip.Text = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0:0} · {1:0} · {2:0} px",
+                l,
+                m,
+                t);
+
+        var workspaceToolbar = new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f)
+            .AddRange(toggleLeadingBtn, toggleMiddleBtn, busySwitch, paneSizesChip);
+
+        // Unified SplitView + Docked StatusBar frame
+        var workspaceContainer = new MacStackPanel(MacOrientation.Vertical, 0f)
+            .AddRange(splitView, statusBar);
+
+        var workspaceFrame = new ThemedSurfaceBox(workspaceContainer, cornerRadius: 10f, useSubtleTint: false)
+        {
+            ClipToBounds = true
+        };
+
+        // --- Standalone Horizontal MacScrollBar synced with Pan & StatusBar Zoom ---
+        const float StandaloneViewport = 240f;
+        const float StandaloneExtent = 680f;
+
+        var standaloneHorizontalBar = new MacScrollBar
+        {
+            Orientation = MacOrientation.Horizontal,
+            AutoHide = false,
+            ViewportSize = StandaloneViewport,
+            ExtentSize = StandaloneExtent,
+            Offset = 0f,
+            Height = 12f
+        };
+
+        var panZoomLabel = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            FontWeight = MacFontWeight.SemiBold
+        };
+
+        void RefreshPanZoomLabel(float panX, float panY, int zoomPct)
+        {
+            scrollCoordChip.Text = string.Format(
+                CultureInfo.InvariantCulture,
+                "X: {0:0}  Y: {1:0}",
+                panX,
+                panY);
+
+            panZoomLabel.Text = DemoStrings.F(
+                "底部水平滚动条 · 横向位置：{0:0} px · 画布缩放：{1}%",
+                "Horizontal ScrollBar · Scroll X: {0:0} px · Zoom: {1}%",
+                panX,
+                zoomPct);
+        }
+
+        bool syncingPan = false;
+
+        standaloneHorizontalBar.OffsetChanged += barOffset =>
+        {
+            if (syncingPan) return;
+            syncingPan = true;
+            try
+            {
+                float ratio = standaloneHorizontalBar.MaxOffset > 0.5f
+                    ? MathHelper.Clamp(barOffset / standaloneHorizontalBar.MaxOffset, 0f, 1f)
+                    : 0f;
+                if (blueprintScroll.MaxScrollOffsetX > 0.5f)
+                    blueprintScroll.ScrollTo(ratio * blueprintScroll.MaxScrollOffsetX, blueprintScroll.ScrollOffsetY);
+
+                RefreshPanZoomLabel(blueprintScroll.ScrollOffsetX, blueprintScroll.ScrollOffsetY, statusBar.ZoomPercent);
+            }
+            finally
+            {
+                syncingPan = false;
+            }
+        };
+
+        blueprintScroll.ScrollOffsetChanged += (ox, oy) =>
+        {
+            if (!syncingPan)
+            {
+                syncingPan = true;
+                try
+                {
+                    if (blueprintScroll.MaxScrollOffsetX > 0.5f)
+                    {
+                        float ratio = MathHelper.Clamp(ox / blueprintScroll.MaxScrollOffsetX, 0f, 1f);
+                        standaloneHorizontalBar.Offset = ratio * standaloneHorizontalBar.MaxOffset;
+                    }
+                }
+                finally
+                {
+                    syncingPan = false;
+                }
+            }
+
+            RefreshPanZoomLabel(ox, oy, statusBar.ZoomPercent);
+        };
+
+        statusBar.ZoomChanged += zoomPct =>
+        {
+            blueprintCanvas.ZoomPercent = zoomPct;
+            RefreshPanZoomLabel(blueprintScroll.ScrollOffsetX, blueprintScroll.ScrollOffsetY, zoomPct);
+        };
+
+        RefreshPanZoomLabel(0f, 0f, statusBar.ZoomPercent);
+
+        var horizontalBarSection = new MacStackPanel(MacOrientation.Vertical, 5f).AddRange(
+            panZoomLabel,
+            new ThemedSurfaceBox(standaloneHorizontalBar, cornerRadius: 8f, useSubtleTint: true)
+            {
+                Padding = new MacThickness(8f, 4f)
+            });
+
+        body.AddRange(workspaceToolbar, workspaceFrame, horizontalBarSection);
+
+        return new MacCard(
+            DemoStrings.T("三栏分屏布局、双向滚动与状态栏", "Collapsible 3-Pane Layout, XY Scroll & Status Bar"),
+            DemoStrings.T(
+                "拖动分隔线或点击按钮收起分栏，右侧画布支持上下左右平滑滚动，并可在底部调节缩放比例",
+                "Drag splitters or collapse panes, pan smoothly in both directions, and adjust canvas zoom below"))
+        {
+            Content = body
+        };
+    }
+
+    // =========================================================================
+    // Custom Visual 2: Fixed-Height Centered Stage for Hero MacSvgIcon
+    // =========================================================================
+    private sealed class SvgHeroStage : MacElement
+    {
+        private readonly MacSvgIcon _icon;
+        private MacColor _accentGlow = MacColor.FromHex("#007AFF");
+
+        public SvgHeroStage(MacSvgIcon icon)
+        {
+            _icon = icon;
+            Height = 104f;
+            AddChild(icon);
+        }
+
+        public MacColor AccentGlow
+        {
+            get => _accentGlow;
+            set
+            {
+                if (_accentGlow == value) return;
+                _accentGlow = value;
+                InvalidateVisual();
+            }
+        }
+
+        protected override MacSize MeasureOverride(MacSize availableSize)
+        {
+            _icon.Measure(new MacSize(float.PositiveInfinity, float.PositiveInfinity));
+            float w = float.IsInfinity(availableSize.Width) ? 240f : availableSize.Width;
+            return new MacSize(w, Height ?? 104f);
+        }
+
+        protected override void ArrangeOverride(MacRect bounds)
+        {
+            MacSize desired = _icon.Measure(new MacSize(bounds.Width, bounds.Height));
+            float x = bounds.X + (bounds.Width - desired.Width) * 0.5f;
+            float y = bounds.Y + (bounds.Height - desired.Height) * 0.5f;
+            _icon.Arrange(new MacRect(x, y, desired.Width, desired.Height));
+        }
+
+        protected override void OnRender(IMacCanvas canvas)
+        {
+            if (Bounds.IsEmpty) return;
+
+            MacTheme theme = EffectiveTheme;
+            MacCornerRadius corner = new(10f);
+
+            canvas.Save();
+            canvas.ClipRoundRect(Bounds, corner, squircle: true);
+
+            MacColor bg = theme.IsDark
+                ? MacColor.FromRgba(18, 22, 32, 0.72)
+                : MacColor.FromRgba(255, 255, 255, 0.85);
+            canvas.DrawRect(Bounds, new MacSolidBrush(ApplyElementOpacity(bg)));
+
+            // Subtle Retina guide crosshairs
+            MacColor guide = theme.IsDark
+                ? MacColor.FromRgba(255, 255, 255, 0.065)
+                : MacColor.FromRgba(0, 0, 0, 0.055);
+            canvas.DrawLine(new MacPoint(Bounds.Left + 12f, Bounds.CenterY), new MacPoint(Bounds.Right - 12f, Bounds.CenterY), guide, 0.8f);
+            canvas.DrawLine(new MacPoint(Bounds.CenterX, Bounds.Top + 10f), new MacPoint(Bounds.CenterX, Bounds.Bottom - 10f), guide, 0.8f);
+
+            // Soft tint bloom centered behind the SVG vector icon
+            float glowR = 44f;
+            canvas.DrawEllipse(
+                new MacRect(Bounds.CenterX - glowR, Bounds.CenterY - glowR, glowR * 2f, glowR * 2f),
+                new MacSolidBrush(_accentGlow.WithOpacity(theme.IsDark ? 0.18 : 0.11)));
+
+            canvas.Restore();
+
+            MacColor border = theme.IsDark
+                ? MacColor.FromRgba(255, 255, 255, 0.10)
+                : MacColor.FromRgba(0, 0, 0, 0.08);
+            canvas.DrawRoundRect(Bounds, corner, fill: null, stroke: ApplyElementOpacity(border), strokeWidth: 0.9f, squircle: true);
+        }
+    }
+
+    // =========================================================================
+    // Custom Visual 3: Clickable Preset Tile for MacSvgPresets Gallery
+    // =========================================================================
+    private sealed class SvgPresetTile : MacElement
+    {
+        private readonly MacSvgIcon _icon;
+        private bool _isSelected;
+        private bool _pressed;
+
+        public event Action? Clicked;
+
+        public SvgPresetTile(string presetName)
+        {
+            PresetName = presetName;
+            Width = 72f;
+            Height = 54f;
+            Cursor = MacCursorType.Hand;
+
+            _icon = new MacSvgIcon(presetName, 20f)
+            {
+                UseStrokeMode = true,
+                StrokeWidth = 1.65f
+            };
+            AddChild(_icon);
+        }
+
+        public string PresetName { get; }
+
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set
+            {
+                if (_isSelected == value) return;
+                _isSelected = value;
+                InvalidateVisual();
+            }
+        }
+
+        public override void OnPointerPressed(MacPointerEventArgs e)
+        {
+            if (e.Button != MacPointerButton.Left || !IsEnabled) return;
+            _pressed = true;
+            e.Handled = true;
+            InvalidateVisual();
+        }
+
+        public override void OnPointerReleased(MacPointerEventArgs e)
+        {
+            if (!_pressed) return;
+            _pressed = false;
+            e.Handled = true;
+            InvalidateVisual();
+            if (Bounds.Contains(e.Position) && IsEnabled)
+                Clicked?.Invoke();
+        }
+
+        protected override MacSize MeasureOverride(MacSize availableSize)
+        {
+            _icon.Measure(new MacSize(20f, 20f));
+            return new MacSize(72f, 54f);
+        }
+
+        protected override void ArrangeOverride(MacRect bounds)
+        {
+            _icon.Arrange(new MacRect(bounds.X + (bounds.Width - 20f) * 0.5f, bounds.Y + 8f, 20f, 20f));
+        }
+
+        protected override void OnRender(IMacCanvas canvas)
+        {
+            if (Bounds.IsEmpty) return;
+
+            MacTheme theme = EffectiveTheme;
+            MacCornerRadius corner = new(9f);
+
+            MacColor bg = _isSelected
+                ? theme.AccentColor.WithOpacity(theme.IsDark ? 0.24 : 0.14)
+                : _pressed
+                    ? (theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.12) : MacColor.FromRgba(0, 0, 0, 0.08))
+                    : IsHovered
+                        ? (theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.08) : MacColor.FromRgba(0, 0, 0, 0.045))
+                        : (theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.04) : MacColor.FromRgba(0, 0, 0, 0.025));
+
+            MacColor border = _isSelected
+                ? theme.AccentColor.WithOpacity(0.75)
+                : (theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.11) : theme.BorderLow);
+
+            canvas.DrawRoundRect(
+                Bounds,
+                corner,
+                new MacSolidBrush(ApplyElementOpacity(bg)),
+                stroke: ApplyElementOpacity(border),
+                strokeWidth: _isSelected ? 1.25f : 0.85f,
+                squircle: true);
+
+            _icon.StrokeColor = _isSelected
+                ? (theme.IsDark ? theme.AccentLight : theme.AccentColor)
+                : theme.LabelColor;
+
+            MacTextStyle captionStyle = theme.Typography.Caption2 with
+            {
+                FontSize = 9.5f,
+                Weight = _isSelected ? MacFontWeight.SemiBold : MacFontWeight.Regular,
+                Color = ApplyElementOpacity(_isSelected ? (theme.IsDark ? theme.AccentLight : theme.AccentDark) : theme.SecondaryLabelColor),
+                Alignment = MacTextAlignment.Center,
+                VerticalAlignment = MacVerticalAlignment.Center,
+                Trimming = MacTextTrimming.CharacterEllipsis
+            };
+
+            canvas.DrawText(
+                PresetName,
+                new MacRect(Bounds.X + 3f, Bounds.Bottom - 20f, Bounds.Width - 6f, 15f),
+                captionStyle);
+        }
+    }
+
+    // =========================================================================
+    // Custom Visual 4: 680x340 Bidirectional Blueprint Grid Canvas
+    // =========================================================================
+    private sealed class BlueprintCanvasBox : MacElement
+    {
+        private string _activeTitle = "MacUI.Sharp Mesh Blueprint";
+        private int _zoomPercent = 100;
+
+        public BlueprintCanvasBox()
+        {
+            Width = 680f;
+            Height = 340f;
+            IsHitTestVisible = false;
+        }
+
+        public string ActiveTitle
+        {
+            get => _activeTitle;
+            set
+            {
+                string next = value ?? string.Empty;
+                if (string.Equals(_activeTitle, next, StringComparison.Ordinal)) return;
+                _activeTitle = next;
+                InvalidateVisual();
+            }
+        }
+
+        public int ZoomPercent
+        {
+            get => _zoomPercent;
+            set
+            {
+                if (_zoomPercent == value) return;
+                _zoomPercent = value;
+                InvalidateVisual();
+            }
+        }
+
+        protected override MacSize MeasureOverride(MacSize availableSize) => new(680f, 340f);
+
+        protected override void OnRender(IMacCanvas canvas)
+        {
+            if (Bounds.IsEmpty) return;
+
+            MacTheme theme = EffectiveTheme;
+            MacColor bg = theme.IsDark
+                ? MacColor.FromHex("#141925")
+                : MacColor.FromHex("#F4F8FF");
+            canvas.DrawRect(Bounds, new MacSolidBrush(ApplyElementOpacity(bg)));
+
+            // Minor 20px and Major 80px architectural blueprint gridlines
+            MacColor minorLine = theme.IsDark
+                ? MacColor.FromRgba(90, 175, 255, 0.065)
+                : MacColor.FromRgba(0, 122, 255, 0.06);
+            MacColor majorLine = theme.IsDark
+                ? MacColor.FromRgba(90, 175, 255, 0.16)
+                : MacColor.FromRgba(0, 122, 255, 0.14);
+
+            for (float x = 0f; x <= Bounds.Width; x += 20f)
+            {
+                bool isMajor = ((int)Math.Round(x) % 80) == 0;
+                canvas.DrawLine(
+                    new MacPoint(Bounds.X + x, Bounds.Y),
+                    new MacPoint(Bounds.X + x, Bounds.Bottom),
+                    isMajor ? majorLine : minorLine,
+                    isMajor ? 0.9f : 0.6f,
+                    roundCap: false);
+            }
+
+            for (float y = 0f; y <= Bounds.Height; y += 20f)
+            {
+                bool isMajor = ((int)Math.Round(y) % 80) == 0;
+                canvas.DrawLine(
+                    new MacPoint(Bounds.X, Bounds.Y + y),
+                    new MacPoint(Bounds.Right, Bounds.Y + y),
+                    isMajor ? majorLine : minorLine,
+                    isMajor ? 0.9f : 0.6f,
+                    roundCap: false);
+            }
+
+            // Coordinate zone badges (A1 .. D2) across the wide 680x340 surface
+            MacTextStyle coordStyle = theme.Typography.Caption2 with
+            {
+                FontSize = 10f,
+                Weight = MacFontWeight.SemiBold,
+                Color = ApplyElementOpacity(theme.AccentColor.WithOpacity(theme.IsDark ? 0.72 : 0.62)),
+                Alignment = MacTextAlignment.Start,
+                VerticalAlignment = MacVerticalAlignment.Center
+            };
+
+            string[] colNames = { "A", "B", "C", "D" };
+            for (int row = 0; row < 2; row++)
+            {
+                for (int col = 0; col < 4; col++)
+                {
+                    float zx = Bounds.X + 18f + col * 160f;
+                    float zy = Bounds.Y + 14f + row * 160f;
+                    canvas.DrawText(
+                        colNames[col] + (row + 1).ToString(CultureInfo.InvariantCulture) + " · " + (col * 160).ToString(CultureInfo.InvariantCulture) + "px",
+                        new MacRect(zx, zy, 120f, 16f),
+                        coordStyle);
+                }
+            }
+
+            // Center schematic card demonstrating active item & zoom state
+            MacRect schematic = new(Bounds.X + 44f, Bounds.Y + 52f, 270f, 114f);
+            canvas.DrawRoundRect(
+                schematic,
+                new MacCornerRadius(12f),
+                new MacSolidBrush(theme.IsDark ? MacColor.FromRgba(30, 42, 64, 0.84) : MacColor.FromRgba(255, 255, 255, 0.90)),
+                stroke: theme.AccentColor.WithOpacity(0.55),
+                strokeWidth: 1.15f,
+                squircle: true);
+
+            MacTextStyle titleStyle = theme.Typography.Callout with
+            {
+                FontSize = 13f,
+                Weight = MacFontWeight.SemiBold,
+                Color = ApplyElementOpacity(theme.LabelColor),
+                Alignment = MacTextAlignment.Start,
+                VerticalAlignment = MacVerticalAlignment.Center,
+                Trimming = MacTextTrimming.CharacterEllipsis
+            };
+            MacTextStyle subStyle = theme.Typography.Caption1 with
+            {
+                FontSize = 11f,
+                Color = ApplyElementOpacity(theme.SecondaryLabelColor),
+                Alignment = MacTextAlignment.Start,
+                VerticalAlignment = MacVerticalAlignment.Center,
+                Trimming = MacTextTrimming.CharacterEllipsis
+            };
+
+            canvas.DrawText(_activeTitle, new MacRect(schematic.X + 14f, schematic.Y + 14f, schematic.Width - 28f, 20f), titleStyle);
+            canvas.DrawText(
+                DemoStrings.F("680 × 340 px · 缩放 {0}%", "680 × 340 px · Zoom {0}%", _zoomPercent),
+                new MacRect(schematic.X + 14f, schematic.Y + 38f, schematic.Width - 28f, 18f),
+                subStyle);
+
+            // Mini vector waveform inside schematic card
+            var wave = new MacVectorPath();
+            for (int i = 0; i <= 24; i++)
+            {
+                float t = i / 24f;
+                float wx = schematic.X + 14f + t * (schematic.Width - 28f);
+                float wy = schematic.Bottom - 26f - (float)(Math.Sin(t * Math.PI * 2.0) * 12.0);
+                if (i == 0) wave.MoveTo(wx, wy);
+                else wave.LineTo(wx, wy);
+            }
+            canvas.DrawPath(wave, fill: null, stroke: theme.AccentColor, strokeWidth: 1.75f, roundCap: true);
+
+            // Far-right target node (encourages scrolling right & down!)
+            MacRect rightNode = new(Bounds.X + 412f, Bounds.Y + 188f, 224f, 108f);
+            canvas.DrawRoundRect(
+                rightNode,
+                new MacCornerRadius(12f),
+                new MacSolidBrush(theme.IsDark ? MacColor.FromRgba(44, 30, 68, 0.80) : MacColor.FromRgba(248, 242, 255, 0.92)),
+                stroke: MacColor.FromHex("#AF52DE").WithOpacity(0.58),
+                strokeWidth: 1.15f,
+                squircle: true);
+
+            canvas.DrawText(
+                DemoStrings.T("右下角内容卡片 · D2", "Bottom-Right Card · D2"),
+                new MacRect(rightNode.X + 14f, rightNode.Y + 18f, rightNode.Width - 28f, 20f),
+                titleStyle);
+            canvas.DrawText(
+                DemoStrings.T("按住 Shift + 滚轮，或拖动底部滚动条", "Shift + Wheel or drag the bottom bar"),
+                new MacRect(rightNode.X + 14f, rightNode.Y + 46f, rightNode.Width - 28f, 18f),
+                subStyle);
+
+            // Connecting Bezier wire between schematic and rightNode
+            var connector = new MacVectorPath()
+                .MoveTo(schematic.Right, schematic.CenterY)
+                .CubicTo(schematic.Right + 60f, schematic.CenterY, rightNode.Left - 60f, rightNode.CenterY, rightNode.Left, rightNode.CenterY);
+            canvas.DrawPath(connector, fill: null, stroke: MacColor.FromHex("#AF52DE").WithOpacity(0.68), strokeWidth: 1.4f, roundCap: true);
+        }
+    }
+}
