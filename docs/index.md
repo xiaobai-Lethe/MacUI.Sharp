@@ -77,7 +77,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp 实验性神奇最小化效果" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.9-RC3 (0.9.0-rc.3) · 无头测试、F12 DevTools、MacNotes 与 342 矢量图标</span>
+        <span class="macui-badge">V1.0-BETA (1.0.0-beta.1) · 公共 API 冻结、无头测试、F12 DevTools、MacNotes 与 342 矢量图标</span>
         <h3 class="macui-card-title">仿 macOS 神奇最小化效果与专业新控件</h3>
         <p class="macui-card-desc">
           窗口最小化或从任务栏恢复时沿 S 形曲线流畅吸入与展开，可在 Demo 设置中一键开关并随时预览，同时新增代码编辑器、属性面板与系统托盘等组件。
@@ -151,7 +151,7 @@ import { withBase } from 'vitepress'
   <div class="macui-quickstart-box">
 
 ```bash
-# 1. 拉取代码（或直接通过 NuGet 安装 MacUI.Sharp.Desktop 0.9.0-rc.3）
+# 1. 拉取代码（或直接通过 NuGet 安装 MacUI.Sharp.Desktop 1.0.0-beta.1）
 git clone https://github.com/xiaobai-Lethe/MacUI.Sharp.git
 cd MacUI.Sharp
 

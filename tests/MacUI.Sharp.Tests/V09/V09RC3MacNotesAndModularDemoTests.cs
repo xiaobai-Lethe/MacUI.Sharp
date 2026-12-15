@@ -1058,7 +1058,7 @@ public sealed class V09RC3MacNotesAndModularDemoTests : IDisposable
         Assert.Contains(allNodes, n => n.Role == MacAccessibilityRole.ListItem &&
             n.Name.IndexOf("Engineering", StringComparison.Ordinal) >= 0);
         Assert.Contains(allNodes, n => n.Role == MacAccessibilityRole.ListItem &&
-            n.Name.IndexOf("MacUI.Sharp V0.9-RC3", StringComparison.Ordinal) >= 0);
+            n.Name.IndexOf("Architecture & Release Notes", StringComparison.Ordinal) >= 0);
     }
 
     // =========================================================================

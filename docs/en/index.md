@@ -66,7 +66,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp experimental Genie minimize effect" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.9-RC4 (0.9.0-rc.4) · 130+ Controls, MacNotes &amp; 500-Cycle Soak</span>
+        <span class="macui-badge">V1.0-BETA (1.0.0-beta.1) · API Frozen · 130+ Controls &amp; MacNotes</span>
         <h3 class="macui-card-title">Experimental Genie Effect, Pro Controls &amp; 342 Vector Icons</h3>
         <p class="macui-card-desc">
           Smooth S-curve window minimize and restore animations paired with production desktop controls including a code editor with find/replace, property grid, embedded web view, dockable workspace, and system tray integration.
@@ -141,7 +141,7 @@ import { withBase } from 'vitepress'
 
 ```bash
 # Option 1: Scaffold a brand-new desktop app with official templates
-dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4
+dotnet new install MacUI.Sharp.Templates::1.0.0-beta.1
 dotnet new macui-app -n MyMacApp --lang en-US
 cd MyMacApp && dotnet run
 

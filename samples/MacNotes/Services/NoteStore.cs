@@ -112,21 +112,21 @@ public sealed class NoteStore
         {
             Id = "sample-release-v09",
             FolderId = EngineeringFolderId,
-            Title = "MacUI.Sharp V0.9-RC3 Architecture & Release Notes",
+            Title = "MacUI.Sharp V1.0-BETA Architecture & Release Notes",
             MarkdownBody =
-                "# MacUI.Sharp V0.9-RC3 Architecture & Release Notes\n\n" +
+                "# MacUI.Sharp V1.0-BETA Architecture & Release Notes\n\n" +
                 "Cross-platform macOS Sequoia & Liquid Glass desktop UI framework for Windows (Win32) and Linux (X11 + Native Wayland) targeting .NET 4.8 and .NET 8–11.\n\n" +
                 "## Release Verification Checklist\n" +
                 "- [x] Zero-reflection NativeAOT & Trimming compatibility across all core libraries\n" +
                 "- [x] HiDPI ClearType & Skia 渲染API retained GPU offscreen compositing\n" +
                 "- [x] Complete bilingual English & Simplified Chinese live switching\n" +
-                "- [ ] Publish V0.9-RC3 NuGet packages and showcase sample apps\n\n" +
+                "- [ ] Publish V1.0-BETA NuGet packages and showcase sample apps\n\n" +
                 "## Quick Desktop Bootstrap\n" +
                 "```csharp\n" +
                 "using MacUI.Sharp.Desktop;\n" +
                 "using MacUI.Sharp.Theme;\n\n" +
                 "var app = MacDesktopApp.Create()\n" +
-                "    .WithTitle(\"MacNotes — V0.9-RC3\")\n" +
+                "    .WithTitle(\"MacNotes — V1.0-BETA\")\n" +
                 "    .WithTheme(MacTheme.Create(MacThemeMode.Light, MacVisualStyle.LiquidGlass, MacAccentColor.Blue));\n\n" +
                 "app.Run();\n" +
                 "```\n\n" +

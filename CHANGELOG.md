@@ -4,6 +4,87 @@
 
 ---
 
+## [V1.0-BETA] (1.0.0-beta.1) - 2026-12-15
+
+**MacUI.Sharp** 首个 **1.0 公测里程碑版本**（对应 NuGet 包版本 `1.0.0-beta.1` / First 1.0 Public Beta Milestone）：跨越 **20 个连续候选版本**（`V0.5-RC1` → `V0.9-RC4` → `V1.0-BETA`，历经 0.5 / 0.6 / 0.7 / 0.8 / 0.9 五大工程演进系列）的全面沉淀与端到端实机验证，面向 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 双桌面平台及全部 **5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）** 正式进入 1.0 公测阶段。本里程碑整合了完整的核心 UI 引擎、高性能 Skia 渲染API 与国际化文本排版引擎、生产级 Win32 / X11 / 原生 Wayland 平台后端与零告警 NativeAOT 发布能力、125+ 企业级控件与 100% 语义化无障碍体系，以及涵盖全部 7 个官方 NuGet 包、无头测试框架、内置 `F12` 开发者工具、实战参考应用 `samples/MacNotes`、中英文双语 VitePress 文档站与 500 轮零泄漏浸泡验证的完整工程交付闭环。
+
+> **English Summary**: **MacUI.Sharp `V1.0-BETA` (`1.0.0-beta.1`)** is our first 1.0 public beta milestone, culminating **20 milestone releases** (`V0.5-RC1` → `V0.9-RC4` → `V1.0-BETA`) across five major engineering series for **Windows (Win32)** and **Linux (X11 / Native Wayland)** on all **5 target frameworks (`net48;net8.0;net9.0;net10.0;net11.0`)**. It unites the complete core UI engine, high-performance Skia rendering API and international typography engine, production Win32 / X11 / Native Wayland backends with zero-warning NativeAOT (`PublishAot=true`), 125+ enterprise controls with 100% semantic accessibility, all 7 official NuGet packages with package validation, headless UI testing, built-in `F12` DevTools, the `samples/MacNotes` reference app, a full EN/ZH VitePress Wiki, and a 500-cycle zero-leak soak gate.
+
+### Series 0.5 & 核心 UI 引擎（Core UI Engine & Series 0.5 Foundation）
+- **一键聚合包与核心视觉树架构（`MacUI.Sharp.Desktop`, Routed Events & `Opacity` `SaveLayer` Compositing）**：
+  - 推出一键安装聚合包 `MacUI.Sharp.Desktop` 与 `MacDesktopApp.Create()` 统一启动入口；确立全视觉树生命周期（`AttachedToVisualTree` / `DetachedFromVisualTree`）、26 个容器统一的 2D `RenderTransform` 与 `HitTestCore`、零重排画布平移 `MacScrollViewer`、`MacDragDropManager` / `IRichClipboard` 与顶层反馈浮层；
+  - 构建统一路由事件系统 `MacRoutedEvent<TArgs>`（`Tunnel` / `Bubble` / `Direct`）及 `MacElement` 组合 `Opacity` 的 `SaveLayer` 离屏合成，消除半透明子树透叠伪影；
+  - Unified `MacUI.Sharp.Desktop` onboarding, visual tree lifecycle, 26-container `RenderTransform`/`HitTestCore`, zero-arrange `MacScrollViewer`, `MacRoutedEvent<TArgs>` (`Tunnel`/`Bubble`/`Direct`), and group `Opacity` `SaveLayer` compositing.
+- **布局、输入和弦、撤销事务与富文本（`MacCanvas`, `MacGridSplitter`, Chords, `MacUndoHistory` & `MacRichTextBlock`）**：
+  - 补齐 `MacCanvas`（绝对定位与 Z-index）、`MacGridSplitter`（指针拖拽与键盘微调）及可观察 `MacGrid` 轨道；
+  - 落地 `MacKeyBinding` / `MacMouseBinding` / `MacKeyChord` / `MacChordGestureRouter` 和弦输入路由、命令式事务撤销重做 `MacUndoHistory`、多片段内联富文本 `MacRichTextBlock` / `MacFormattedText`（选区、复制与可点击超链接），以及完整 MVVM `ICommand` / `MacAsyncRelayCommand` / `INotifyDataErrorInfo` / `MacForm` 校验体系；
+  - Delivered `MacCanvas`, `MacGridSplitter`, chorded input bindings (`MacKeyChord` / `MacChordGestureRouter`), atomic `MacUndoHistory`, multi-span `MacRichTextBlock`, and MVVM `ICommand` / `INotifyDataErrorInfo` / `MacForm` validation.
+- **窗口管理、字体、OKLCH 主题、动画故事板与本地化 RTL（`MacWindowManager`, `MacFontRegistry`, OKLCH Themes, `AnimationClock` / `MacStoryboard` & `MacLocalization` + RTL）**：
+  - 完善跨平台 `MacWindowManager`（强类型异步模态 `ShowDialogAsync<TResult>`、`MacShutdownMode`、`MacDispatcherTimer`、`FlashWindow`、任务栏角标与最大尺寸约束）与自定义/嵌入式字体加载中心 `MacFontRegistry`；
+  - 推出基于感知均匀 OKLCH 色彩空间的品牌主题工厂（`MacTheme.CreateCustom` / `CreateFromHex`）与代码优先样式表 `MacStyle` / `MacStyleSheet`、`AnimationClock` 与声明式 `MacStoryboard` / `MacPropertyAnimation<T>` / 零反射 `MacInterpolators`（原生遵循 `ReduceMotion`），以及 NativeAOT 安全的 `MacLocalization`（JSON 词典、CLDR 复数规则、文化回退）与 RTL 双向布局支持；
+  - Unified `MacWindowManager`, custom/embedded `MacFontRegistry`, OKLCH custom brand themes & code-first `MacStyleSheet`, `AnimationClock` & `MacStoryboard` (respecting `ReduceMotion`), and NativeAOT-safe `MacLocalization` with RTL support.
+
+### Series 0.6 — 图形、矢量与国际化文本引擎（Graphics, Vector & Text Engine）
+- **异步图像缓存、342 个矢量图标与进阶 SVG（`MacImageSource`, 342 SF-Style Icons, `MacSvgDocument` / `MacSvgIcon` & `MacDrawingSurface`）**：
+  - 实现 `MacImageSource` 异步文件/流解码（`FromFileAsync` / `FromStreamAsync`）、EXIF 自动方向矫正、降采样解码、流式 O(1) 动图/APNG 与默认 192 MB 字节预算 LRU `SkiaImageCache`；
+  - 内置 **342 个（340+）** 苹果 SF 风格无损矢量图标（`MacIconGlyph` / `MacIconCatalog`）及零分配复用缓存 `SKPath`，搭配全面升级的 SVG 渲染引擎（`MacSvgDocument` / `MacSvgIcon`，支持 `evenodd`、`<clipPath>`、虚线/渐变描边、仿射变换与混合模式）及 `MacDrawingSurface` / `IMacVectorCanvas` 自定义矢量渲染API；
+  - Async/downsampled/EXIF-aware `MacImageSource` & 192 MB LRU `SkiaImageCache`, 342 (340+) SF-style vector icons with zero-alloc cached `SKPath`, upgraded `MacSvgDocument` / `MacSvgIcon`, and `MacDrawingSurface` / `IMacVectorCanvas`.
+- **多格式导出、HarfBuzz 塑形与 BiDi 双向排版（`SkiaSnapshotExporter`, HarfBuzz Shaping & UAX #9 BiDi）**：
+  - `SkiaSnapshotExporter` 全面支持 **PNG / WebP / JPEG** 栅格导出及无损**矢量 SVG** 与**多页矢量 PDF** 文档导出；
+  - 深度集成 HarfBuzz 文本塑形（带 LRU 缓存、缓冲池与 OpenType 编程连字）、Unicode UAX #9 BiDi 双向文本排版与精准光标命中测试、原子化 ZWJ 彩色 Emoji 与字素簇导航、韩/日/中文字系统感知字体回退与真实显示器次像素排列检测；
+  - Multi-format `SkiaSnapshotExporter` (PNG / WebP / JPEG / Vector SVG / Multi-Page PDF), pooled HarfBuzz shaping with OpenType ligatures, Unicode UAX #9 BiDi shaping & hit-testing, atomic ZWJ Emoji & grapheme navigation, and script-aware CJK font fallback.
+- **全平台原生 IME 与持久 GPU 局部重绘（Full Win32/X11/Wayland IME & Retained GPU Dirty-Rect Partial Repaint）**：
+  - 贯通 Windows Win32（`GCS_COMPATTR` / `GCS_COMPCLAUSE` / `IMR_QUERYCHARPOSITION` 分句下划线与候选窗精准定位）、Linux X11（安全固定参数 XIM + `XFilterEvent`）与 Linux 原生 Wayland（`zwp_text_input_v3`）的全平台完整 IME 输入法支持；
+  - 落地持久 GPU 离屏层脏矩形局部重绘（Retained GPU Dirty-Rect Partial Repaint）、背景模糊脏区扩张防接缝、九宫格阴影与渐变着色器 LRU 缓存、可选 SkSL 光学液态玻璃折射着色器、动态 DPI 全缓存失效联动及大文档视口裁剪；
+  - Full Win32 / X11 / Wayland IME composition, retained GPU dirty-rect partial repaint with backdrop blur inflation, 9-slice shadows, SkSL optical Liquid Glass refraction, dynamic DPI cache invalidation, and viewport culling.
+
+### Series 0.7 — 桌面平台成熟度、NativeAOT 与脚手架（Platform Maturity, Templates, Benchmarks & NativeAOT）
+- **Windows（Win32）生产级平台后端（Multi-Monitor Per-Monitor DPI v2, HiDPI & Self-Healing ANGLE D3D11 / WGL / Software）**：
+  - 完整支持多显示器 Per-Monitor DPI v2（`GetDpiForMonitor`）与混搭缩放比 HiDPI 渲染、Windows 11 Snap Layouts（`HTMAXBUTTON`）、高精度触控板 sub-120 平滑滚轮、`NOTIFYICON_VERSION_4` 托盘与 Explorer 重启自恢复、Vista+ NativeAOT 安全 COM 文件框、富格式 OLE 拖放/剪贴板与高对比度/DWM 强调色检测；
+  - 构建 **ANGLE Direct3D 11 + WGL OpenGL + 零拷贝 Software DIB** 自愈式图形渲染API，支持 `EGL_CONTEXT_LOST` / DXGI 重置 / `glGetGraphicsResetStatusARB` 自动恢复与软件 DIB 无感回退；
+  - Production Win32 backend featuring Per-Monitor DPI v2 / HiDPI, Win11 Snap Layouts, precision touchpad scrolling, Vista+ NativeAOT-safe COM dialogs, rich OLE DnD/clipboard, and self-healing ANGLE D3D11 + WGL + zero-copy Software DIB rendering API.
+- **Linux（X11 + 原生 Wayland）生产级平台后端（X11 Deep Integration & Native Wayland `wl_surface` / EGL / SHM / `zwp_text_input_v3`）**：
+  - 原生 Wayland 实现完整生产级协议栈：`wl_surface` / `xdg_toplevel`、`wl_egl_window` 与 `wl_shm`、`wl_surface::frame` 合成器帧同步、`wl_output` v4 + `wp_fractional_scale_manager_v1` 分数倍 HiDPI 缩放、`wp_cursor_shape_manager_v1` 原生光标、`xdg_popup` 独立弹窗、`wl_data_device_manager` 剪贴板与拖放、`zwp_text_input_v3` 输入法、`zxdg_exporter_v2` Portal 句柄导出与安全 XKB 死键组合；
+  - X11 实现现代 GLX 自愈恢复、双向 Xdnd v5 + `INCR` 大负载重组、完整 ICCCM 剪贴板（`PRIMARY` / `SAVE_TARGETS`）、XInput2 精确平滑滚动、非拉丁键盘 Group-0 快捷键、D-Bus SNI 托盘 + `dbusmenu`、非阻塞 XDG Portal 对话框与 XRandR 热插拔监听；
+  - Production Linux backends delivering Native Wayland (`wl_surface` / EGL / SHM / compositor frame pacing / fractional HiDPI / `xdg_popup` / `zwp_text_input_v3`) alongside deep X11 integration (self-healing GLX, Xdnd v5 + `INCR`, XInput2, D-Bus SNI tray, non-blocking XDG Portal, XRandR hot-plug).
+- **官方脚手架、基准套件与跨平台零告警 NativeAOT（`MacUI.Sharp.Templates`, `MacUI.Sharp.Benchmarks` & Zero-Warning `PublishAot=true`）**：
+  - 发布官方项目模板包 `MacUI.Sharp.Templates`（`dotnet new macui-app` / `macui-mvvm`，内置 `EnableAot` 参数）与 BenchmarkDotNet 性能基准套件 `benchmarks/MacUI.Sharp.Benchmarks`（接入 `--smoke` CI 基准门禁及真实 `xvfb-run` X11 / 无头 `weston` 原生 Wayland 实机合成器窗口冒烟门禁）；
+  - 在 `.NET 8`–`.NET 11` 全面达成 Windows 与 Linux 双平台 `PublishAot=true` / `PublishTrimmed=true` 零告警 NativeAOT 原生发布，并在 `net48` 精简约 **201.5 MB** 无效跨平台原生依赖；
+  - Official `MacUI.Sharp.Templates`, `MacUI.Sharp.Benchmarks` (`--smoke` CI gate & live `xvfb-run` X11 / headless `weston` Wayland smoke gates), and zero-warning `PublishAot=true` NativeAOT across Windows & Linux.
+
+### Series 0.8 — 企业级控件矩阵与全栈无障碍体系（Enterprise Controls & Full Accessibility）
+- **企业级桌面控件全家桶（Enterprise Controls Suite）**：
+  - 全面打磨并扩充 **`MacDataGrid`**（左右冻结列、`Star`/`Auto`/`Fill` 列宽、拖拽重排与列显隐、`Shift` 多列排序、按列过滤、TSV/CSV 复制与内联 IME 编辑）、**`MacTreeView` / `MacTreeDataGrid`**（多选、防循环拖拽重挂、`LoadChildrenAsync` 异步懒加载、`F2` 内联重命名与祖先保留过滤）、**`MacCodeEditor` / `MacTextArea` / `MacTextField`**（`MacSingleLineEditCore`、`Ctrl+F`/`Ctrl+H` 查找替换、`WordWrap`、真实 `\t` 制表位与大文档视口裁剪）；
+  - 交付 **`MacCollectionView`**、可变行高 **`MacVirtualListView`**、企业级 **`MacChart`**（散点/气泡/水平柱/仪表盘/迷你走势图、双 Y 轴、缩放平移与 `NaN` 防护）、**`MacMarkdownView`**（GFM 删除线/任务列表、CJK 混排折行、文本选择复制与语法高亮代码块圆角裁剪）、**`MacWebView`**、**`MacTabStrip`**、**`MacDateTimePicker`**、**`MacDockWorkspace`**（拖拽停靠 + JSON 布局持久化）、**`MacPropertyGrid`**、溢出自适应 **`MacToolbar` / `MacSidebar` / `MacMenuBar`** 与全局 **`MacTooltipService`**；
+  - Production-hardened `MacDataGrid`, `MacTreeView` / `MacTreeDataGrid`, `MacCodeEditor` / `MacTextArea`, `MacCollectionView`, variable-height `MacVirtualListView`, `MacChart`, `MacMarkdownView`, `MacWebView`, `MacTabStrip`, `MacDateTimePicker`, `MacDockWorkspace`, `MacPropertyGrid`, and global `MacTooltipService`.
+- **125+ 控件 100% 语义化无障碍与跨平台辅助技术桥接（125+ Controls 100% Semantic Accessibility, Win32 UIA & Linux AT-SPI2）**：
+  - 全部 **125+ 个控件** 100% 具备准确的非 `Custom` 语义化 `MacAccessibilityRole` 与非空 `GetAccessibilityName()`，并为 12 类复合/虚拟化集合控件完整暴露虚拟子无障碍节点；
+  - **Windows Win32 UIA**：完整实现 **7 项深度控件模式**（`Selection`、`SelectionItem`、`ExpandCollapse`、`Scroll`、`Grid`、`GridItem`、`Text`）及基础交互模式，搭配 `UiaClientsAreListening()` 快速守卫的实时 `UiaRaise*` 事件广播与 TTL 快照缓存；
+  - **Linux AT-SPI2**：通过动态加载 `libdbus-1.so.3` 实现真实 D-Bus 无障碍总线注册与实时 `org.a11y.atspi.Event.*` 信号发射，并在无头/无总线环境下自动安全离线回退；
+  - 100% semantic non-`Custom` `MacAccessibilityRole` across all 125+ controls with virtual child nodes, Windows Win32 UIA 7 deep patterns + live `UiaRaise*` notifications & TTL caching, and Linux AT-SPI2 dynamic `libdbus-1.so.3` D-Bus bridge with safe offline fallback.
+
+### Series 0.9 — 自动化测试、包治理、实战应用与零泄漏验收（Testing, Packaging, Real-World App & Soak Validation）
+- **第 7 个官方 NuGet 包 `MacUI.Sharp.Headless` 与内置 `F12` 开发者工具（`MacUI.Sharp.Headless` & Built-in `F12` DevTools）**：
+  - 推出 `MacUI.Sharp.Headless`（`UseHeadless()`、`MacHeadlessPlatformHost`、`MacTestSession` 键鼠/IME/剪贴板与虚拟时钟驱动、`MacVisualTreeQuery` 视觉树查询 DSL、`MacSnapshotAssert` 黄金 PNG / 像素差分 / 感知哈希断言）；
+  - 上线内置 `F12` 开发者工具 `MacDevToolsOverlay`（`UseDevTools(MacKey.F12)`），集成实时 FPS/帧耗 HUD、布局边界可视化、脏矩形热力图、元素拾取器、视觉树、零反射 NativeAOT 安全属性检查器、事件日志与无障碍树预览；
+  - Launched the 7th official NuGet package `MacUI.Sharp.Headless` (`MacTestSession`, `MacVisualTreeQuery`, `MacSnapshotAssert`) and built-in `F12` `MacDevToolsOverlay` inspector with zero-reflection NativeAOT-safe property inspection.
+- **公共 API 稳定化、55+ 流式扩展与运行时元数据（Package Validation, 55+ Fluent Extensions & `MacFrameworkInfo`）**：
+  - 全部 6 个核心类库包全面启用 `<EnablePackageValidation>true</EnablePackageValidation>` 二进制兼容闸门与 `[InternalsVisibleTo]`，底层原生 P/Invoke 与 polyfill 标注 `[EditorBrowsable(Never)]`，全部 7 个官方包通过 XML 文档注释审计并建立 6 程序集自动化公共 API 卫生测试；
+  - 全面重构扩充 **`MacFluentExtensions`**（新增 **55+** 流式构建扩展覆盖 0.6–0.9 全系列控件与通用交互元数据），并新增零反射 **`MacFrameworkInfo`** 运行时元数据；
+  - Enabled `<EnablePackageValidation>true</EnablePackageValidation>` across all 6 library packages, added `[EditorBrowsable(Never)]` P/Invoke hiding & 6-assembly API hygiene tests, delivered 55+ new fluent extensions in `MacFluentExtensions`, and introduced reflection-free `MacFrameworkInfo`.
+- **实战参考应用、双语文档站与 500 轮零泄漏浸泡验收（`samples/MacNotes`, Full EN/ZH Wiki & 500-Cycle Soak Suite）**：
+  - 交付三栏仿 Apple Notes 实战参考桌面应用 **`samples/MacNotes`**（MVVM、多窗口弹出、`MacUndoHistory`、语法高亮 `MacMarkdownView`、自定义 OKLCH 主题、零反射 JSON 自动保存、`F12` DevTools、5-TFM 无头 E2E 测试及 `PublishAot=true` 原生发布验证），并将官方 Demo `ProStudioPage` 模块化拆分为 4 个高内聚分部模块；
+  - 建成完整的中英文（`zh-CN` / `en-US`）双语 VitePress 官方 Wiki（严格 `ignoreDeadLinks: false` 零死链校验）；
+  - 完成核心容器、弹窗、图像缓存、快照导出、故事板、提示服务、窗口管理、开发者工具与无头运行时的全链路生命周期与零泄漏加固，通过 **500 轮**泄漏/压力/GC 不可达性持久浸泡测试验收；
+  - Shipped the 3-pane Apple Notes reference app `samples/MacNotes` (verified across 5 TFMs and `PublishAot=true`), modularized Demo `ProStudioPage`, launched the full EN/ZH bilingual VitePress Wiki (`ignoreDeadLinks: false`), and passed the 500-cycle leak/stress/GC non-retention soak suite.
+
+### 目标框架、支持平台与 7 个官方 NuGet 包（Targets, Platforms & 7 Official NuGet Packages）
+- **严格 5 个目标框架（Strictly 5 TFMs）**：`net48`、`.NET 8`（`net8.0`）、`.NET 9`（`net9.0`）、`.NET 10`（`net10.0`）、`.NET 11`（`net11.0`），全框架保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable=true` / `IsAotCompatible=true` 零警告兼容；
+- **桌面支持平台（Supported Desktop Platforms）**：Windows（Win32）与 Linux（X11 / 原生 Wayland）；
+- **全部 7 个官方 NuGet 包统一版本 `1.0.0-beta.1`**：`MacUI.Sharp`、`MacUI.Sharp.Skia`、`MacUI.Sharp.Win32`、`MacUI.Sharp.Linux`、`MacUI.Sharp.Desktop`、`MacUI.Sharp.Headless`、`MacUI.Sharp.Templates`；同步更新根级 `Directory.Build.props`、`package.json`、VitePress 双语导航版本标识及官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用至 **`1.0.0-beta.1`**。
+
+---
+
 ## [V0.9-RC4] (0.9.0-rc.4) - 2026-12-15
 
 **MacUI.Sharp** V0.9 系列功能冻结与 `V1.0-BETA` 预演验收候选版（对应 NuGet 包版本 `0.9.0-rc.4` / Series 0.9 Freeze & V1.0-BETA Dry-Run）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 完成 0.9 系列收官冻结与 V1.0-BETA 上线前全链路预演。重点打磨 `MacMarkdownView` 的 CJK 与任务列表换行排版及代码块裁剪视觉表现；对全栈核心容器、缓存、动画、浮层、窗口管理、开发者工具与无头测试运行时执行生命周期与零泄漏加固；新增 500 轮内存泄漏/压力/GC 不可达性持久浸泡测试套件与 `V1.0-BETA` 预演验收闸门；扩展 `MacUI.Sharp.Benchmarks` 性能基准并完成 `samples/MacNotes` 的 NativeAOT（`PublishAot=true`）发布验证；同步完成 CI 与 Release 发布工作流的 `V1.0-BETA`（`1.0.0-beta.1`）就绪审计与中英文双语文档站更新。

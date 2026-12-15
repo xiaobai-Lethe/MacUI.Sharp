@@ -15,8 +15,8 @@ Includes classic macOS Sequoia and macOS 26 Liquid Glass styles for `.NET Framew
   <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml">
     <img src="https://github.com/xiaobai-Lethe/MacUI.Sharp/actions/workflows/docs.yml/badge.svg" alt="Docs" />
   </a>
-  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V0.9-RC4">
-    <img src="https://img.shields.io/badge/Version-V0.9--RC4-14B8A6?style=flat-square" alt="Version V0.9-RC4" />
+  <a href="https://github.com/xiaobai-Lethe/MacUI.Sharp/releases/tag/V1.0-BETA">
+    <img src="https://img.shields.io/badge/Version-V1.0--BETA-14B8A6?style=flat-square" alt="Version V1.0-BETA" />
   </a>
   <img src="https://img.shields.io/badge/.NET-4.8%20%7C%208%20%7C%209%20%7C%2010%20%7C%2011-0D9488?style=flat-square" alt=".NET 4.8 - 11" />
   <a href="LICENSE">
@@ -92,7 +92,7 @@ Alongside the control showcase, the repo also includes **MacNotes** ([`samples/M
 
 ### Minimal Example
 
-Install the single-package bundle `MacUI.Sharp.Desktop` (`dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4`), then launch a cross-platform window in just a few lines with `MacDesktopApp`, `MacConfig`, and `MacMessage` (works out of the box under JIT, Trimming, and `PublishAot=true`):
+Install the single-package bundle `MacUI.Sharp.Desktop` (`dotnet add package MacUI.Sharp.Desktop --version 1.0.0-beta.1`), then launch a cross-platform window in just a few lines with `MacDesktopApp`, `MacConfig`, and `MacMessage` (works out of the box under JIT, Trimming, and `PublishAot=true`):
 
 ```csharp
 using System;
@@ -124,7 +124,7 @@ internal static class Program
                 var toastBtn = new MacPushButton("Show Message", MacButtonVariant.Primary);
                 toastBtn.Clicked += () => MacMessage.Success("Hello from MacUI.Sharp!");
 
-                return new MacCard("Welcome to MacUI.Sharp", "V0.9-RC4")
+                return new MacCard("Welcome to MacUI.Sharp", "V1.0-BETA")
                 {
                     Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                         .AddRange(darkSwitch, toastBtn)

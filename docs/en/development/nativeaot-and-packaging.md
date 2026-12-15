@@ -1,12 +1,12 @@
 # NativeAOT, Packaging & API Stability
 
-This guide covers the packaging, multi-targeting, ahead-of-time compilation, and public API governance model of **MacUI.Sharp `V0.9-RC4` (`0.9.0-rc.4`)**—including its 7 official NuGet packages, strict 5-TFM matrix (`net48;net8.0;net9.0;net10.0;net11.0`), Windows (Win32) and Linux (X11 / Native Wayland) platform boundaries, zero-reflection NativeAOT & IL trimming design, SemVer 2.0 stability guarantees, package validation gates, the 500-cycle leak/stress & soak verification suite, and runtime diagnostics via `MacFrameworkInfo`.
+This guide covers the packaging, multi-targeting, ahead-of-time compilation, and public API governance model of **MacUI.Sharp `V1.0-BETA` (`1.0.0-beta.1`)**—including its 7 official NuGet packages, strict 5-TFM matrix (`net48;net8.0;net9.0;net10.0;net11.0`), Windows (Win32) and Linux (X11 / Native Wayland) platform boundaries, zero-reflection NativeAOT & IL trimming design, SemVer 2.0 public API freeze & stability guarantees, package validation gates, the 500-cycle leak/stress & soak verification suite, and runtime diagnostics via `MacFrameworkInfo`.
 
 ---
 
 ## 1. The 7 Official NuGet Packages
 
-MacUI.Sharp splits its core framework, SkiaSharp rendering API backend, native desktop hosts, single-install desktop bundle, headless UI testing SDK, and `dotnet new` project templates into **7 focused, strictly acyclic NuGet packages** that ship in lockstep under a single version (`0.9.0-rc.4`).
+MacUI.Sharp splits its core framework, SkiaSharp rendering API backend, native desktop hosts, single-install desktop bundle, headless UI testing SDK, and `dotnet new` project templates into **7 focused, strictly acyclic NuGet packages** that ship in lockstep under a single version (`1.0.0-beta.1`).
 
 ```mermaid
 flowchart LR
@@ -36,13 +36,13 @@ flowchart LR
 
 | Package | Role | Target Frameworks | Direct Project Dependencies | External Runtime Dependencies | When to Choose & Install Command |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **`MacUI.Sharp.Desktop`** | Desktop bundle (Recommended) | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp`, `MacUI.Sharp.Skia`, `MacUI.Sharp.Win32`, `MacUI.Sharp.Linux` | Transitively flows the 4 packages above | **Default choice for cross-platform desktop apps.** Provides reflection-free `MacDesktopApp.Create()` and `.UseDesktopPlatform()` bootstrapping.<br/>`dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4` |
-| **`MacUI.Sharp`** | Pure managed core library | `net48`, `net8.0`–`net11.0` | None | **Zero third-party dependencies** on `.NET 8–11`; `net48` uses compile-time `Microsoft.NETFramework.ReferenceAssemblies.net48` (`PrivateAssets="all"`) | Platform-agnostic control libraries, shared ViewModels, custom theme packs, and domain UI packages.<br/>`dotnet add package MacUI.Sharp --version 0.9.0-rc.4` |
-| **`MacUI.Sharp.Skia`** | Rendering API backend | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp` | `SkiaSharp`, `SkiaSharp.HarfBuzz`, and Win32 / Linux native assets (`net48` ships `buildTransitive/net48/MacUI.Sharp.Skia.props`) | SkiaSharp implementation of `IMacCanvas`, `IMacVectorCanvas`, and `IMacCanvasSnapshotProvider`, HarfBuzz/BiDi text shaping, Liquid Glass SkSL edge refraction, and PNG/WebP/JPEG/SVG/PDF export.<br/>`dotnet add package MacUI.Sharp.Skia --version 0.9.0-rc.4` |
-| **`MacUI.Sharp.Win32`** | Windows platform host | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp`, `MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives` (`net48` ships `buildTransitive/net48/MacUI.Sharp.Win32.targets`) | Windows-only deployments using `MacApp.Create().UseWin32()`. Includes borderless DWM chrome, Windows 11 Snap Layouts, Per-Monitor V2 DPI, Vista+ COM file dialogs, OLE drag-and-drop, UIA accessibility, and ANGLE/WGL/Vulkan/DIBSection presenters.<br/>`dotnet add package MacUI.Sharp.Win32 --version 0.9.0-rc.4` |
-| **`MacUI.Sharp.Linux`** | Linux platform host | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp`, `MacUI.Sharp.Skia` | **Zero managed third-party packages** (dynamic P/Invoke to system `libX11`, `libwayland-client`, `libdbus-1`, `libEGL`, `libGL`) | Linux-only deployments using `MacApp.Create().UseLinux()`. Includes dual X11 and Native Wayland stacks, XDG Desktop Portal, D-Bus SNI tray, AT-SPI2 accessibility, and EGL/GLX/SHM/Software presenters.<br/>`dotnet add package MacUI.Sharp.Linux --version 0.9.0-rc.4` |
-| **`MacUI.Sharp.Headless`** | Headless UI testing SDK | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp`, `MacUI.Sharp.Skia` | **Zero windowing or display-server dependencies** (does not pull Win32 or Linux hosts) | Windowless, deterministic UI automation tests and offscreen Skia golden PNG snapshot diffs in Windows and Linux CI (no `Xvfb` required).<br/>`dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.4` |
-| **`MacUI.Sharp.Templates`** | `dotnet new` template pack | Content-only `Template` package (scaffolds `net48` and `net8.0`–`net11.0` apps) | None (`SuppressDependenciesWhenPacking=true`) | None (`IncludeBuildOutput=false`) | Scaffolds starter apps with `dotnet new macui-app` and `dotnet new macui-mvvm` (supports `-f`, `--lang en-US`, and `--aot`).<br/>`dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4` |
+| **`MacUI.Sharp.Desktop`** | Desktop bundle (Recommended) | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp`, `MacUI.Sharp.Skia`, `MacUI.Sharp.Win32`, `MacUI.Sharp.Linux` | Transitively flows the 4 packages above | **Default choice for cross-platform desktop apps.** Provides reflection-free `MacDesktopApp.Create()` and `.UseDesktopPlatform()` bootstrapping.<br/>`dotnet add package MacUI.Sharp.Desktop --version 1.0.0-beta.1` |
+| **`MacUI.Sharp`** | Pure managed core library | `net48`, `net8.0`–`net11.0` | None | **Zero third-party dependencies** on `.NET 8–11`; `net48` uses compile-time `Microsoft.NETFramework.ReferenceAssemblies.net48` (`PrivateAssets="all"`) | Platform-agnostic control libraries, shared ViewModels, custom theme packs, and domain UI packages.<br/>`dotnet add package MacUI.Sharp --version 1.0.0-beta.1` |
+| **`MacUI.Sharp.Skia`** | Rendering API backend | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp` | `SkiaSharp`, `SkiaSharp.HarfBuzz`, and Win32 / Linux native assets (`net48` ships `buildTransitive/net48/MacUI.Sharp.Skia.props`) | SkiaSharp implementation of `IMacCanvas`, `IMacVectorCanvas`, and `IMacCanvasSnapshotProvider`, HarfBuzz/BiDi text shaping, Liquid Glass SkSL edge refraction, and PNG/WebP/JPEG/SVG/PDF export.<br/>`dotnet add package MacUI.Sharp.Skia --version 1.0.0-beta.1` |
+| **`MacUI.Sharp.Win32`** | Windows platform host | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp`, `MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives` (`net48` ships `buildTransitive/net48/MacUI.Sharp.Win32.targets`) | Windows-only deployments using `MacApp.Create().UseWin32()`. Includes borderless DWM chrome, Windows 11 Snap Layouts, Per-Monitor V2 DPI, Vista+ COM file dialogs, OLE drag-and-drop, UIA accessibility, and ANGLE/WGL/Vulkan/DIBSection presenters.<br/>`dotnet add package MacUI.Sharp.Win32 --version 1.0.0-beta.1` |
+| **`MacUI.Sharp.Linux`** | Linux platform host | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp`, `MacUI.Sharp.Skia` | **Zero managed third-party packages** (dynamic P/Invoke to system `libX11`, `libwayland-client`, `libdbus-1`, `libEGL`, `libGL`) | Linux-only deployments using `MacApp.Create().UseLinux()`. Includes dual X11 and Native Wayland stacks, XDG Desktop Portal, D-Bus SNI tray, AT-SPI2 accessibility, and EGL/GLX/SHM/Software presenters.<br/>`dotnet add package MacUI.Sharp.Linux --version 1.0.0-beta.1` |
+| **`MacUI.Sharp.Headless`** | Headless UI testing SDK | `net48`, `net8.0`–`net11.0` | `MacUI.Sharp`, `MacUI.Sharp.Skia` | **Zero windowing or display-server dependencies** (does not pull Win32 or Linux hosts) | Windowless, deterministic UI automation tests and offscreen Skia golden PNG snapshot diffs in Windows and Linux CI (no `Xvfb` required).<br/>`dotnet add package MacUI.Sharp.Headless --version 1.0.0-beta.1` |
+| **`MacUI.Sharp.Templates`** | `dotnet new` template pack | Content-only `Template` package (scaffolds `net48` and `net8.0`–`net11.0` apps) | None (`SuppressDependenciesWhenPacking=true`) | None (`IncludeBuildOutput=false`) | Scaffolds starter apps with `dotnet new macui-app` and `dotnet new macui-mvvm` (supports `-f`, `--lang en-US`, and `--aot`).<br/>`dotnet new install MacUI.Sharp.Templates::1.0.0-beta.1` |
 
 ### 1.2 Packaging Hygiene, SourceLink & `.NET Framework 4.8` Transitive Assets
 
@@ -53,7 +53,7 @@ All official packages inherit shared release metadata from the repository root `
 - **Automatic `.NET Framework 4.8` native asset management**:
   - `MacUI.Sharp.Skia` ships `build/net48/MacUI.Sharp.Skia.props` and `buildTransitive/net48/MacUI.Sharp.Skia.props`, which strip the ~17 MB of unused `.dylib` binaries (`libSkiaSharp.dylib` / `libHarfBuzzSharp.dylib`) that SkiaSharp/HarfBuzzSharp transitively include on `net48`.
   - `MacUI.Sharp.Win32` ships `build/net48/MacUI.Sharp.Win32.targets` and `buildTransitive/net48/MacUI.Sharp.Win32.targets`, which automatically stage architecture-specific `x64/`, `x86/`, and `arm64/` copies of `av_libglesv2.dll` (ANGLE Direct3D 11) for `dotnet build`, `dotnet publish`, and `dotnet clean` on `net48` AnyCPU projects.
-- **Automatic template version stamping**: `MacUI.Sharp.Templates` runs an inline Roslyn MSBuild task (`StampTemplatePackageVersions`) during `dotnet pack` to stamp the active release version (`0.9.0-rc.4`) directly into the `macui-app` and `macui-mvvm` template `.csproj` files so scaffolded apps never drift behind the current release.
+- **Automatic template version stamping**: `MacUI.Sharp.Templates` runs an inline Roslyn MSBuild task (`StampTemplatePackageVersions`) during `dotnet pack` to stamp the active release version (`1.0.0-beta.1`) directly into the `macui-app` and `macui-mvvm` template `.csproj` files so scaffolded apps never drift behind the current release.
 
 ---
 
@@ -221,7 +221,7 @@ Similarly, Win32 Vista+ file dialogs (`IFileOpenDialog` / `IFileSaveDialog`), ta
 ::: tip Continuous NativeAOT Smoke Gate, `MacNotes` Verification & 500-Cycle Soak Suite
 - **AOT smoke harness (`tests/MacUI.Sharp.AotSmoke`)**: Compiled with `<EnableTrimAnalyzer>true</EnableTrimAnalyzer>`, `<EnableAotAnalyzer>true</EnableAotAnalyzer>`, `<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>`, and `PublishAot=true` on Windows and Linux CI runners to exercise Skia/HarfBuzz rendering, Liquid Glass shaders, MVVM binding, `MacPropertyGrid.BindTarget<T>`, `MacDockWorkspace.SaveLayoutJson()`, `MacTheme`, `MacDevToolsInspector`, `MacUI.Sharp.Headless`, Win32 UIA fragments, Linux Wayland protocol descriptors, and AT-SPI2 trees.
 - **NativeAOT-verified reference app (`samples/MacNotes`)**: Multi-targets all 5 TFMs with `IsTrimmable=true` and `IsAotCompatible=true` on `.NET 8–11`, launches directly via `dotnet run --project samples/MacNotes/MacNotes.csproj -f net10.0`, and verifies a full 3-pane MVVM Markdown studio (with zero-reflection JSON auto-save, multi-window pop-out, OKLCH theming, and `F12` DevTools) under `PublishAot=true` with zero warnings.
-- **500-cycle leak/stress & soak verification suite (`V0.9-RC4`)**: Exercises 500 consecutive stress cycles across `net48;net8.0;net9.0;net10.0;net11.0`—covering repeated window creation/disposal, visual tree churn, Liquid Glass & theme switching, virtualized scrolling, and offscreen Skia rendering—to enforce deterministic resource cleanup and bounded memory stability before `V1.0-BETA`.
+- **500-cycle leak/stress & soak verification suite**: Introduced in `V0.9-RC4` and enforced continuously for `V1.0-BETA`, exercising 500 consecutive stress cycles across `net48;net8.0;net9.0;net10.0;net11.0`—covering repeated window creation/disposal, visual tree churn, Liquid Glass & theme switching, virtualized scrolling, and offscreen Skia rendering—to guarantee deterministic resource cleanup and bounded memory stability heading into `V1.0`.
 :::
 
 ### 3.4 Publishing NativeAOT & Trimmed Binaries
@@ -231,7 +231,7 @@ Similarly, Win32 Vista+ file dialogs (`IFileOpenDialog` / `IFileSaveDialog`), ta
 Use the official `dotnet new` template pack to generate an AOT-ready project immediately:
 
 ```bash
-dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4
+dotnet new install MacUI.Sharp.Templates::1.0.0-beta.1
 dotnet new macui-app -n MyNativeApp -f net10.0 --lang en-US --aot
 ```
 
@@ -250,7 +250,7 @@ dotnet new macui-app -n MyNativeApp -f net10.0 --lang en-US --aot
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.9.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="1.0.0-beta.1" />
   </ItemGroup>
 </Project>
 ```
@@ -304,8 +304,8 @@ MacUI.Sharp follows **[Semantic Versioning 2.0.0](https://semver.org/)** with a 
 
 | Release Stage | Example Version | Public API Policy | Permitted Changes |
 | :--- | :---: | :--- | :--- |
-| **`V0.9` (Current)** | `0.9.0-rc.4` | **Pre-1.0 freeze & soak verification** | Package validation enabled, XML docs audited, low-level interop hidden, `MacFluentExtensions` & `MacFrameworkInfo` finalized, NativeAOT-verified `samples/MacNotes` studio, 500-cycle leak/stress & soak verification suite, and full bilingual docs validated; avoidable breaking changes are disallowed |
-| **`V1.0-BETA`** | `1.0.0-beta.1` | **Public API freeze & verification** | All public types, methods, properties, and event signatures across the 6 library packages are frozen; only bug fixes, platform patches, performance improvements, docs, and strictly additive APIs are accepted |
+| **`V0.9` (Completed)** | `0.9.0-rc.1`–`0.9.0-rc.4` | **Pre-1.0 stabilization & soak verification** | Package validation enabled, XML docs audited, low-level interop hidden, `MacFluentExtensions` & `MacFrameworkInfo` finalized, NativeAOT-verified `samples/MacNotes` studio, 500-cycle leak/stress & soak verification suite, and full bilingual docs validated |
+| **`V1.0-BETA` (Current)** | `1.0.0-beta.1` | **Public API freeze & verification** | All public types, methods, properties, and event signatures across the 6 library packages are frozen; only bug fixes, platform patches, performance improvements, docs, and strictly additive APIs are accepted |
 | **`V1.0` & `1.x` Series** | `1.0.0`, `1.1.0`, `1.1.1` | **Strict SemVer 2.0.0 compatibility** | Full binary and source backward compatibility across every `1.x` update |
 
 #### SemVer Rules Starting at `1.0.0`
@@ -342,7 +342,7 @@ To avoid exposing internal plumbing just to wire sibling packages together:
 - `MacUI.Sharp` grants `[InternalsVisibleTo]` strictly to its 5 sibling first-party libraries (`MacUI.Sharp.Skia`, `MacUI.Sharp.Win32`, `MacUI.Sharp.Linux`, `MacUI.Sharp.Desktop`, `MacUI.Sharp.Headless`) and `MacUI.Sharp.Tests`.
 - Sibling library assemblies expose internals only to `MacUI.Sharp.Tests` (plus `MacUI.Sharp.AotSmoke` for `MacUI.Sharp.Win32` and `MacUI.Sharp.Linux` protocol smoke checks).
 - An automated **6-assembly Public API Hygiene test suite** (`V09RC2PublicApiAndFluentExtensionsTests`) runs across all 5 TFMs to verify strict `MacUI.Sharp.*` namespace confinement, explicit 5-TFM purity with zero compatibility-facade references, strict Windows/Linux desktop platform boundaries, `[EditorBrowsable(Never)]` enforcement, `[InternalsVisibleTo]` wiring, and valid XML documentation output for every assembly.
-- The **`V0.9-RC4` 500-cycle leak/stress & soak verification suite** complements API hygiene across all 5 TFMs, ensuring repeated window lifecycles, theme/style transitions, control allocations, and offscreen Skia snapshots remain leak-free and deterministic.
+- The **500-cycle leak/stress & soak verification suite** (`V09RC4LeakAndStressSoakTests`, introduced in `V0.9-RC4`) complements API hygiene across all 5 TFMs, ensuring repeated window lifecycles, theme/style transitions, control allocations, and offscreen Skia snapshots remain leak-free and deterministic.
 
 ### 4.3 `[EditorBrowsable(Never)]` Interop & Polyfill Hiding
 
@@ -368,7 +368,7 @@ To make startup logs, crash reports, DevTools status bars, and About dialogs eff
 | Member | Type | Description / Example Value |
 | :--- | :--- | :--- |
 | `Name` | `const string` | Canonical framework name (`"MacUI.Sharp"`) |
-| `Version` | `string` | Normalized semantic version of `MacUI.Sharp` with any `+commitSha` metadata suffix stripped (e.g., `"0.9.0-rc.4"`) |
+| `Version` | `string` | Normalized semantic version of `MacUI.Sharp` with any `+commitSha` metadata suffix stripped (e.g., `"1.0.0-beta.1"`) |
 | `ProjectUrl` | `const string` | Official documentation site URL (`"https://xiaobai-lethe.github.io/MacUI.Sharp/"`) |
 | `RepositoryUrl` | `const string` | Official GitHub repository URL (`"https://github.com/xiaobai-Lethe/MacUI.Sharp"`) |
 | `SupportedTargetFrameworks` | `IReadOnlyList<string>` | `["net48", "net8.0", "net9.0", "net10.0", "net11.0"]` |
@@ -384,7 +384,7 @@ using MacUI.Sharp.Diagnostics;
 
 // 1. Emit a standardized single-line startup banner to logs or console:
 // Example output:
-// MacUI.Sharp 0.9.0-rc.4 | Windows (Win32) | .NET 10.0.0 | Liquid Glass / Classic Sequoia | SkiaSharp (ANGLE D3D11 / WGL / EGL / GLX / Software)
+// MacUI.Sharp 1.0.0-beta.1 | Windows (Win32) | .NET 10.0.0 | Liquid Glass / Classic Sequoia | SkiaSharp (ANGLE D3D11 / WGL / EGL / GLX / Software)
 Console.WriteLine(MacFrameworkInfo.FormatDiagnosticBanner());
 
 // 2. Populate an About dialog or crash report without reflection:

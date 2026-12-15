@@ -2,7 +2,7 @@
 
 桌面 UI 的日常开发与维护里，最容易消耗时间往往是两件事：**在 CI 里稳定回归界面交互和像素外观**，以及**在本地运行窗口时快速定位“为什么布局偏了、为什么多刷了一帧、为什么焦点没切过去”**。
 
-从 **MacUI.Sharp `V0.9` 系列**（当前版本 **`V0.9-RC4` / `0.9.0-rc.4`**）开始，框架一次性补齐了这两条工程闭环：
+自 **MacUI.Sharp `V0.9` 系列**起（当前版本 **`V1.0-BETA` / `1.0.0-beta.1`**），框架一次性补齐了这两条工程闭环：
 
 1. **全新独立 NuGet 包 `MacUI.Sharp.Headless`**：提供零窗口、零 GPU、零 X11/Wayland 合成器、零 Win32 句柄的确定性无头 UI 自动化测试 SDK，内置 `MacTestSession`、`MacVisualTreeQuery` 视觉树查询 DSL、`MacSnapshotAssert`（离屏 Skia 渲染API 黄金 PNG 像素差分与感知 dHash）以及 `MacAppBuilder.UseHeadless()` 完整应用引导。
 2. **内置 `F12` 开发者工具（`MacDevToolsOverlay`）**：直接内置在核心库 `MacUI.Sharp`（`MacUI.Sharp.Diagnostics`）中，无需额外安装包，全程**零运行时反射**、100% 兼容 **`.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`（含 NativeAOT / IL 裁剪）**，按 `F12` 即可呼出五大交互面板与四项实时可视化叠加层。
@@ -29,10 +29,10 @@ flowchart LR
 
 ### 1.1 安装与零显示服务器 CI 优势
 
-在你的测试项目（如 xUnit、NUnit 或 MSTest 工程）中安装 **`MacUI.Sharp.Headless`（`0.9.0-rc.4`）**：
+在你的测试项目（如 xUnit、NUnit 或 MSTest 工程）中安装 **`MacUI.Sharp.Headless`（`1.0.0-beta.1`）**：
 
 ```bash
-dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.4
+dotnet add package MacUI.Sharp.Headless --version 1.0.0-beta.1
 ```
 
 该包会自动传递引入核心库 `MacUI.Sharp` 与离屏矢量渲染实现 `MacUI.Sharp.Skia`，并具备以下面向工程与 CI 的特性：
@@ -229,7 +229,7 @@ public sealed class VisualRegressionTests
     [Fact]
     public void CardSnapshot_MatchesGoldenBaseline_AndPerceptualHash()
     {
-        var card = new MacCard("版本发布", "MacUI.Sharp V0.9-RC4")
+        var card = new MacCard("版本发布", "MacUI.Sharp V1.0-BETA")
         {
             Content = new MacPushButton("立即部署", MacButtonVariant.Primary)
         };
@@ -357,7 +357,7 @@ public sealed class AppBootstrapHeadlessTests
 仓库自身已将 `MacUI.Sharp.Headless` 深度用于两类高强度的发布前验证门禁，均在 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）上零显示服务器全自动运行：
 
 - **三栏实战应用 `MacNotes` 无头 E2E 回归**：内置的三栏仿 Apple Notes Markdown 笔记应用 **`samples/MacNotes`**（本地可直接执行 `dotnet run --project samples/MacNotes/MacNotes.csproj -f net10.0` 体验）在测试套件中通过 `MacTestSession.FromWindow(...)` 完整验证了文件夹切换、实时搜索、Markdown 编辑与预览、中英文及明暗/液态玻璃主题热切、独立多窗口弹出同步、无障碍树虚拟子节点以及离屏 Skia 渲染API 快照差分。
-- **`V0.9-RC4` 500 轮内存泄漏与压力验证套件**：借助确定性无头会话持续执行 **500 轮**窗口与复杂控件树创建/挂载/释放、主题与语言反复切换、弹出层/抽屉高频开关、数据绑定与事件退订以及渲染API 缓存回收压力循环，同时校验每轮绘制状态栈严格平衡（`SaveDepth == 0`）与回收后的托管内存增量基线，守卫桌面应用长时间运行零内存泄漏、零句柄残留。
+- **500 轮内存泄漏与压力验证套件（自 `V0.9-RC4` 引入）**：借助确定性无头会话持续执行 **500 轮**窗口与复杂控件树创建/挂载/释放、主题与语言反复切换、弹出层/抽屉高频开关、数据绑定与事件退订以及渲染API 缓存回收压力循环，同时校验每轮绘制状态栈严格平衡（`SaveDepth == 0`）与回收后的托管内存增量基线，守卫桌面应用长时间运行零内存泄漏、零句柄残留。
 
 ::: tip 在自己的项目中复用压力验证模式
 编写高复用页面或高频弹窗时，可以直接参照仓库的 500 轮压力校验思路：在循环内反复用 `MacTestSession.Create(...)` 构造界面、触发交互、调用 `RenderToRecordingCanvas()` 后及时 `Dispose()`，配合 `GC.Collect()` 观察托管对象与事件订阅是否完整释放，提早在 CI 阶段拦住内存泄漏隐患。
@@ -369,7 +369,7 @@ public sealed class AppBootstrapHeadlessTests
 
 写复杂桌面界面时，经常需要在运行中直接查看“这个按钮的 `Bounds` 和 `Margin` 是多少？”、“当前键盘事件有没有被外层面板吃掉？”、“为什么这个列表滚动时整窗都标红重绘了？”或“屏幕阅读器看到的无障碍树长什么样？”。
 
-**MacUI.Sharp `V0.9`**（当前 **`V0.9-RC4`**）将浏览器风格的内置开发者工具 **`MacDevToolsOverlay`** 直接集成到核心库 `MacUI.Sharp.Diagnostics` 中：它绘制于窗口最顶层（不破坏业务视觉树结构），提供类似 macOS 原生检视面板的停靠界面，并且**零反射实现**，即使在开启 `PublishAot=true` 的原生发布包里也照常可用。
+自 **MacUI.Sharp `V0.9`** 起（当前 **`V1.0-BETA`**），框架将浏览器风格的内置开发者工具 **`MacDevToolsOverlay`** 直接集成到核心库 `MacUI.Sharp.Diagnostics` 中：它绘制于窗口最顶层（不破坏业务视觉树结构），提供类似 macOS 原生检视面板的停靠界面，并且**零反射实现**，即使在开启 `PublishAot=true` 的原生发布包里也照常可用。
 
 ### 2.1 三种零侵入启用方式
 

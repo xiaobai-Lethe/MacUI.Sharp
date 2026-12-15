@@ -1,6 +1,6 @@
 # Getting Started
 
-Get your first **MacUI.Sharp (`V0.9-RC4` / `0.9.0-rc.4`)** desktop app running on **Windows (Win32)** or **Linux (X11 & Native Wayland)** in five minutes—with Classic Sequoia and Liquid Glass visuals, 130+ controls, built-in `F12` DevTools, and full support for **`.NET Framework 4.8`** and **`.NET 8`–`.NET 11`**.
+Get your first **MacUI.Sharp (`V1.0-BETA` / `1.0.0-beta.1`)** desktop app running on **Windows (Win32)** or **Linux (X11 & Native Wayland)** in five minutes—with Classic Sequoia and Liquid Glass visuals, 130+ controls, built-in `F12` DevTools, and full support for **`.NET Framework 4.8`** and **`.NET 8`–`.NET 11`**.
 
 ---
 
@@ -9,9 +9,9 @@ Get your first **MacUI.Sharp (`V0.9-RC4` / `0.9.0-rc.4`)** desktop app running o
 Install the official **`MacUI.Sharp.Templates`** package to scaffold a ready-to-run project complete with a Windows Per-Monitor V2 HiDPI manifest (`app.manifest`), `.NET Framework 4.8` configuration (`App.config`), `MacUI.Sharp.Desktop`, and `F12` DevTools prewired:
 
 ```bash
-# Install the latest release templates (or pin the RC4 prerelease version)
+# Install the latest release templates (or pin the V1.0-BETA prerelease version)
 dotnet new install MacUI.Sharp.Templates
-dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4
+dotnet new install MacUI.Sharp.Templates::1.0.0-beta.1
 
 # Create a standard desktop app (defaults to net10.0)
 dotnet new macui-app -n MyMacApp --lang en-US
@@ -39,12 +39,12 @@ To uninstall the template pack later, run `dotnet new uninstall MacUI.Sharp.Temp
 
 ## 2. Add MacUI.Sharp to Any C# Project
 
-Prefer starting from scratch? Create a console project and install the single all-in-one **`MacUI.Sharp.Desktop`** package (`0.9.0-rc.4`), which bundles the core UI library, the SkiaSharp graphics API, and both the Windows (Win32) and Linux (X11 / Native Wayland) platform backends:
+Prefer starting from scratch? Create a console project and install the single all-in-one **`MacUI.Sharp.Desktop`** package (`1.0.0-beta.1`), which bundles the core UI library, the SkiaSharp graphics API, and both the Windows (Win32) and Linux (X11 / Native Wayland) platform backends:
 
 ```bash
 dotnet new console -n MyMacApp
 cd MyMacApp
-dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4
+dotnet add package MacUI.Sharp.Desktop --version 1.0.0-beta.1
 ```
 
 Update `MyMacApp.csproj` so Windows hides the console window (`WinExe`) and 64-bit native libraries always resolve cleanly on `net48`:
@@ -62,7 +62,7 @@ Update `MyMacApp.csproj` so Windows hides the console window (`WinExe`) and 64-b
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.9.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="1.0.0-beta.1" />
   </ItemGroup>
 
   <!-- Only needed if targeting net48 (allows building net48 on Windows and Linux without the Developer Pack) -->
@@ -73,7 +73,7 @@ Update `MyMacApp.csproj` so Windows hides the console window (`WinExe`) and 64-b
 ```
 
 ::: tip Modular Packages (Optional)
-If you only target one OS or want headless CI testing, you can also reference individual packages at version `0.9.0-rc.4`: `MacUI.Sharp`, `MacUI.Sharp.Skia`, `MacUI.Sharp.Win32`, `MacUI.Sharp.Linux`, and `MacUI.Sharp.Headless`. See [NativeAOT & Packaging](/en/development/nativeaot-and-packaging) for the full package matrix.
+If you only target one OS or want headless CI testing, you can also reference individual packages at version `1.0.0-beta.1`: `MacUI.Sharp`, `MacUI.Sharp.Skia`, `MacUI.Sharp.Win32`, `MacUI.Sharp.Linux`, and `MacUI.Sharp.Headless`. See [NativeAOT & Packaging](/en/development/nativeaot-and-packaging) for the full package matrix.
 :::
 
 ---
@@ -107,7 +107,7 @@ internal static class Program
 
         MacDesktopApp.Create()
             .UseDevTools(MacKey.F12)
-            .UseTitle("MyMacApp", "MacUI.Sharp V0.9-RC4")
+            .UseTitle("MyMacApp", "MacUI.Sharp V1.0-BETA")
             .UseSize(980, 640, minWidth: 680, minHeight: 440)
             .WithMaxWindowSize(1600, 1000)
             .WithSnapLayoutHitTest(true)
@@ -121,7 +121,7 @@ internal static class Program
             {
                 var sidebar = new MacSidebar()
                     .AddItem(new MacSidebarItem("home", "Overview", MacIconGlyph.Overview, Section: "Workspace"))
-                    .AddItem(new MacSidebarItem("style", "Appearance", MacIconGlyph.Palette, Badge: "RC4", Section: "Workspace"))
+                    .AddItem(new MacSidebarItem("style", "Appearance", MacIconGlyph.Palette, Badge: "BETA", Section: "Workspace"))
                     .AddItem(new MacSidebarItem("settings", "Preferences", MacIconGlyph.Settings, Section: "System"));
                 sidebar.SelectedId = "home";
                 return sidebar;
@@ -296,7 +296,7 @@ dotnet run --project samples/MacNotes/MacNotes.csproj -f net10.0
 - **Clean MVVM & undo history**: decoupled view models with `MacUndoHistory` for granular undo/redo.
 - **Custom OKLCH themes & live bilingual UI**: runtime theme customization and instant English / Simplified Chinese switching.
 - **Reflection-free JSON auto-save & multi-window pop-out**: AOT/trim-safe local persistence plus popping individual notes into independent secondary windows.
-- **Built-in `F12` DevTools, 5-TFM headless E2E & 500-cycle soak verification**: verified across `net48` through `net11.0` with `MacUI.Sharp.Headless` end-to-end tests and the `V0.9-RC4` 500-cycle leak/stress & soak verification suite covering repeated window lifecycles, theme/style switching, virtualized scrolling, and offscreen rendering stability.
+- **Built-in `F12` DevTools, 5-TFM headless E2E & 500-cycle soak verification**: verified across `net48` through `net11.0` with `MacUI.Sharp.Headless` end-to-end tests and the 500-cycle leak/stress & soak verification suite (introduced in `V0.9-RC4`) covering repeated window lifecycles, theme/style switching, virtualized scrolling, and offscreen rendering stability.
 
 ---
 

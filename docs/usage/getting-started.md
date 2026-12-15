@@ -1,6 +1,6 @@
 # 快速上手指南 (Getting Started)
 
-本指南介绍如何在 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 上快速安装并使用 **MacUI.Sharp（V0.9-RC4）**，跑起你的第一个仿 macOS 桌面应用。整个接入过程不再需要手动拼装 4 个模块包或编写冗长的平台宿主代码，一条命令加几十行 C# 即可开始开发。
+本指南介绍如何在 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 上快速安装并使用 **MacUI.Sharp（V1.0-BETA）**，跑起你的第一个仿 macOS 桌面应用。整个接入过程不再需要手动拼装 4 个模块包或编写冗长的平台宿主代码，一条命令加几十行 C# 即可开始开发。
 
 ---
 
@@ -8,12 +8,12 @@
 
 ### 1.1 创建项目并安装一键聚合包
 
-新建一个控制台或桌面项目，安装 **`MacUI.Sharp.Desktop`**（版本 **`0.9.0-rc.4`**）。它已经把核心框架、SkiaSharp 渲染API 以及 Windows（Win32）和 Linux（X11 / 原生 Wayland）桌面后端全部打包在一起：
+新建一个控制台或桌面项目，安装 **`MacUI.Sharp.Desktop`**（版本 **`1.0.0-beta.1`**）。它已经把核心框架、SkiaSharp 渲染API 以及 Windows（Win32）和 Linux（X11 / 原生 Wayland）桌面后端全部打包在一起：
 
 ```bash
 dotnet new console -n MyMacApp
 cd MyMacApp
-dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4
+dotnet add package MacUI.Sharp.Desktop --version 1.0.0-beta.1
 ```
 
 在 `.csproj` 中按需补充几项常用配置（Windows 下推荐 `WinExe` 隐藏控制台黑框；同时兼容 `.NET Framework 4.8` 时请显式加上 `<Prefer32Bit>false</Prefer32Bit>` 避免 32/64 位原生库错配）：
@@ -31,7 +31,7 @@ dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.9.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="1.0.0-beta.1" />
   </ItemGroup>
 
   <!-- 仅在目标包含 net48 时需要：无需本机安装 .NET 4.8 Developer Pack，Windows 与 Linux 均可编译 -->
@@ -70,7 +70,7 @@ internal static class Program
 
         MacDesktopApp.Create()
             .UseDevTools(MacKey.F12)
-            .UseTitle("MyMacApp", "MacUI.Sharp V0.9-RC4")
+            .UseTitle("MyMacApp", "MacUI.Sharp V1.0-BETA")
             .UseSize(980, 640, minWidth: 680, minHeight: 440)
             .WithMaxWindowSize(1600, 1000)
             .WithSnapLayoutHitTest(true)
@@ -84,7 +84,7 @@ internal static class Program
             {
                 var sidebar = new MacSidebar()
                     .AddItem(new MacSidebarItem("home", "概览", MacIconGlyph.Overview, Section: "工作区"))
-                    .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "V0.9", Section: "工作区"))
+                    .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "V1.0-BETA", Section: "工作区"))
                     .AddItem(new MacSidebarItem("settings", "偏好设置", MacIconGlyph.Settings, Section: "系统"));
                 sidebar.SelectedId = "home";
                 return sidebar;
@@ -159,7 +159,7 @@ dotnet run -- --wayland
 > Windows 下的原生文件/目录对话框（COM `IFileOpenDialog`）、剪贴板以及 OLE 双向文件拖放都依赖 STA 线程模型；在 `Main` 上标注 `[STAThread]` 在 Linux 上会被安全忽略，写一份代码即可兼顾双平台。
 
 > **按需分包引用（可选）**
-> 如果你的项目只面向单一操作系统或编写无头 CI 自动化测试，也可以不装聚合包，改为按需安装 `MacUI.Sharp` + `MacUI.Sharp.Skia` + `MacUI.Sharp.Win32`（调用 `MacApp.Create().UseWin32()`）、`MacUI.Sharp.Linux`（调用 `MacApp.Create().UseLinux()`）或 `MacUI.Sharp.Headless`，版本号同样为 `0.9.0-rc.4`。
+> 如果你的项目只面向单一操作系统或编写无头 CI 自动化测试，也可以不装聚合包，改为按需安装 `MacUI.Sharp` + `MacUI.Sharp.Skia` + `MacUI.Sharp.Win32`（调用 `MacApp.Create().UseWin32()`）、`MacUI.Sharp.Linux`（调用 `MacApp.Create().UseLinux()`）或 `MacUI.Sharp.Headless`，版本号同样为 `1.0.0-beta.1`。
 
 ---
 
@@ -169,7 +169,7 @@ dotnet run -- --wayland
 
 ```bash
 # 1. 安装官方模板包
-dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4
+dotnet new install MacUI.Sharp.Templates::1.0.0-beta.1
 
 # 2. 创建标准桌面应用（默认 net10.0、简体中文）
 dotnet new macui-app -n MyMacApp
@@ -233,7 +233,7 @@ MacUI.Sharp 专注服务 **Windows** 与 **Linux** 桌面场景，同时兼顾�
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.9.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="1.0.0-beta.1" />
   </ItemGroup>
 </Project>
 ```

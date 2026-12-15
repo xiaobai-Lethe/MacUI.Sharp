@@ -2,7 +2,7 @@
 
 Two recurring tasks consume the most engineering time when building and maintaining desktop applications: **reliably regression-testing UI interactions and visual output in CI**, and **quickly diagnosing live layout, repaint, input-routing, and accessibility issues while running the app locally**.
 
-**MacUI.Sharp `V0.9-RC3` (`0.9.0-rc.3`)** provides a complete, zero-reflection workflow for both:
+**MacUI.Sharp `V1.0-BETA` (`1.0.0-beta.1`)** provides a complete, zero-reflection workflow for both:
 
 1. **`MacUI.Sharp.Headless` NuGet SDK**: A dedicated, windowless UI testing package requiring zero GPU, zero X11/Wayland compositor, and zero Win32 window handles. It includes `MacTestSession`, the `MacVisualTreeQuery` query DSL, `MacSnapshotAssert` (offscreen Skia rendering API golden PNG diffs and perceptual dHash), and `MacAppBuilder.UseHeadless()` full-app bootstrapping across all 5 target frameworks.
 2. **Built-In `F12` DevTools (`MacDevToolsOverlay`)**: Integrated directly into the core `MacUI.Sharp` library (`MacUI.Sharp.Diagnostics`) with no extra NuGet dependency. Implemented with **zero runtime reflection**, it works identically on **`.NET Framework 4.8`** and **`.NET 8 / 9 / 10 / 11`** (including `PublishAot=true` and IL trimming), providing 5 interactive inspector tabs and 4 live visual diagnostic overlays at the press of `F12`.
@@ -29,10 +29,10 @@ flowchart LR
 
 ### 1.1 Installation & Display-Server-Free CI Benefits
 
-Install **`MacUI.Sharp.Headless` (`0.9.0-rc.3`)** in your xUnit, NUnit, or MSTest project:
+Install **`MacUI.Sharp.Headless` (`1.0.0-beta.1`)** in your xUnit, NUnit, or MSTest project:
 
 ```bash
-dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.3
+dotnet add package MacUI.Sharp.Headless --version 1.0.0-beta.1
 ```
 
 The package transitively references `MacUI.Sharp` and `MacUI.Sharp.Skia`, and is engineered specifically for fast, deterministic desktop CI on **Windows** and **Linux**:
@@ -247,7 +247,7 @@ public sealed class VisualRegressionTests
     [Fact]
     public void CardSnapshot_MatchesGoldenBaseline_AndPerceptualHash()
     {
-        var card = new MacCard("Release Ready", "MacUI.Sharp V0.9-RC3")
+        var card = new MacCard("Release Ready", "MacUI.Sharp V1.0-BETA")
         {
             Content = new MacPushButton("Deploy Now", MacButtonVariant.Primary)
         };
@@ -548,7 +548,7 @@ byte[] devtoolsPng = session.RenderToPngBytes();
 ## Further Reading
 
 - [Getting Started](/en/usage/getting-started) — Single-package setup, `dotnet new` templates, and running the Demo and `MacNotes`.
-- [125 Controls Guide](/en/usage/controls-guide) — Complete catalog of built-in controls, layouts, grids, charts, and editors.
+- [130+ Controls Guide](/en/usage/controls-guide) — Complete catalog of built-in controls, layouts, grids, charts, and editors.
 - [Theming & Liquid Glass](/en/usage/theming-and-liquid-glass) — Light/Dark switching, Classic Sequoia vs. Liquid Glass, OKLCH palettes, and localization.
 - [NativeAOT & Packaging](/en/development/nativeaot-and-packaging) — Trimming, `PublishAot=true`, 5-TFM multi-targeting, and NuGet package architecture.
 - [Platforms & Accessibility](/en/development/platforms-and-accessibility) — Windows (Win32) & Linux (X11 / Native Wayland) backends, UIA, and AT-SPI2 details.
