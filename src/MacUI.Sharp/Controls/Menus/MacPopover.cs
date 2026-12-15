@@ -772,4 +772,22 @@ public class MacPopover : MacElement
                 roundCap: false);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Dialog;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Popover";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        !string.IsNullOrWhiteSpace(_subtitle) ? _subtitle : (_isOpen ? "Open" : "Closed");
+
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
 }

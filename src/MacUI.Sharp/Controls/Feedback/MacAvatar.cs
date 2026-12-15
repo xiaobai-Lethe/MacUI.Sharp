@@ -433,4 +433,25 @@ public class MacAvatar : MacElement
 
         return hash;
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Image;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_displayName))
+            return _displayName!;
+        string initials = ResolvedInitials;
+        if (!string.IsNullOrWhiteSpace(initials))
+            return initials;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Avatar";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _status != MacAvatarStatus.None ? _status.ToString() : null;
 }

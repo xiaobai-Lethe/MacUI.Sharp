@@ -560,4 +560,23 @@ public class MacStepper : MacElement
             MacLinearGradientBrush.Vertical(ApplyElementOpacity(gradTop), ApplyElementOpacity(gradBottom)),
             squircle: useSquircle);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Spinner;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Stepper";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        _value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
 }

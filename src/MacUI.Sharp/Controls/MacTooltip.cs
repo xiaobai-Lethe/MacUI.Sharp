@@ -137,4 +137,23 @@ public class MacTooltip : MacElement
             canvas.DrawText(_text, inner, labelStyle);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Tooltip;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_text))
+            return _text;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Tooltip";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        !string.IsNullOrEmpty(_shortcut) ? _shortcut : null;
 }

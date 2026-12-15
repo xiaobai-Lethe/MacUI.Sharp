@@ -1417,6 +1417,25 @@ public sealed class MacDatePicker : MacElement, IMacValidatable
         }
     }
 
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Date Picker";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => FormattedDate;
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isCalendarOpen;
+
     /// <summary>
     /// Internal frosted glass popover shell hosting a <see cref="MacCalendar"/> inside <see cref="MacPopupLayer"/>.
     /// </summary>
@@ -1453,5 +1472,14 @@ public sealed class MacDatePicker : MacElement, IMacValidatable
 
             MacDateChrome.DrawPopupSurface(canvas, Bounds, EffectiveTheme, ApplyElementOpacity);
         }
+
+        /// <inheritdoc />
+        public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+        /// <inheritdoc />
+        public override string GetAccessibilityName() =>
+            !string.IsNullOrWhiteSpace(AccessibilityName)
+                ? AccessibilityName!
+                : (!string.IsNullOrWhiteSpace(Name) ? Name! : "Date Picker Popup");
     }
 }

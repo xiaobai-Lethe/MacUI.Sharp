@@ -424,4 +424,20 @@ public sealed class MacPageHeader : MacElement
                 roundCap: false);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Header;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Page Header";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        !string.IsNullOrWhiteSpace(_subtitle) ? _subtitle : null;
 }

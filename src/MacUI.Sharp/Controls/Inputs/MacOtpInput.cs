@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Binding;
@@ -859,5 +860,39 @@ public class MacOtpInput : MacElement, IMacValidatable
     {
         _caretTimer = 0d;
         _caretVisible = true;
+    }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.TextBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Verification Code";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        string current = Code;
+        if (_isMasked)
+        {
+            return current.Length == 0
+                ? string.Format(CultureInfo.InvariantCulture, "0/{0}", _length)
+                : string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0} ({1}/{2})",
+                    new string('\u2022', current.Length),
+                    current.Length,
+                    _length);
+        }
+
+        return current.Length == 0
+            ? string.Format(CultureInfo.InvariantCulture, "0/{0}", _length)
+            : current;
     }
 }

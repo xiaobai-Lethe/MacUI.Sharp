@@ -5691,6 +5691,39 @@ public class MacDataGrid : MacElement
         return Math.Max(min, value);
     }
 
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.DataGrid;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Data Grid";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        int rowCount = _viewItems.Count;
+        int visibleColCount = 0;
+        for (int i = 0; i < _columns.Count; i++)
+        {
+            if (_columns[i].IsVisible)
+                visibleColCount++;
+        }
+
+        int selectedCount = _selection.SelectedCount;
+        string rowsText = rowCount.ToString(CultureInfo.InvariantCulture) + (rowCount == 1 ? " row" : " rows");
+        string colsText = visibleColCount.ToString(CultureInfo.InvariantCulture) + (visibleColCount == 1 ? " column" : " columns");
+        if (selectedCount > 0)
+            return rowsText + ", " + colsText + ", " + selectedCount.ToString(CultureInfo.InvariantCulture) + " selected";
+
+        return rowsText + ", " + colsText;
+    }
+
     private readonly struct ColumnBandMetrics
     {
         public readonly float LeftFrozenStartX;

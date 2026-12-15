@@ -1,8 +1,7 @@
+using System.Globalization;
 #if NET8_0_OR_GREATER
 using System.IO;
 using System.Text.Json;
-#else
-using System.Globalization;
 #endif
 using System.Text;
 using MacUI.Sharp.Abstractions;
@@ -4002,4 +4001,33 @@ public sealed class MacDockWorkspace : MacElement
         MacRect TabRect,
         MacRect CloseRect,
         bool IsActive);
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Dock Workspace";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        MacDockPane? active = ActiveCenterPane ?? ActiveLeftPane ?? ActiveRightPane ?? ActiveBottomPane;
+        if (active != null && !string.IsNullOrWhiteSpace(active.Title))
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "{0} ({1} {2})",
+                active.Title,
+                _panes.Count,
+                _panes.Count == 1 ? "pane" : "panes");
+        }
+
+        return _panes.Count == 1
+            ? "1 pane"
+            : string.Format(CultureInfo.InvariantCulture, "{0} panes", _panes.Count);
+    }
 }

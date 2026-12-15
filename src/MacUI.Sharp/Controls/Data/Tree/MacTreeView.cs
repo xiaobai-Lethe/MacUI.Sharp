@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -3435,5 +3436,35 @@ public class MacTreeView : MacElement
         {
             canvas.Restore();
         }
+    }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Tree;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Tree View";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        if (_selectedNode != null && !string.IsNullOrEmpty(_selectedNode.Label))
+        {
+            return _selectedNodes.Count > 1
+                ? _selectedNode.Label + " (" + _selectedNodes.Count.ToString(CultureInfo.InvariantCulture) + " selected)"
+                : _selectedNode.Label;
+        }
+
+        if (_selectedNodes.Count > 0)
+            return _selectedNodes.Count.ToString(CultureInfo.InvariantCulture) + " selected";
+
+        int count = _visibleRows.Count;
+        return count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " item" : " items");
     }
 }

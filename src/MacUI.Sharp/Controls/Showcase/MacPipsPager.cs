@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
@@ -544,4 +545,20 @@ public sealed class MacPipsPager : MacElement
         public MacRect HitRect { get; }
         public double ActiveWeight { get; }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Pips Pager";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _pageCount <= 0
+            ? "0 pages"
+            : string.Format(CultureInfo.InvariantCulture, "Page {0} of {1}", _selectedIndex + 1, _pageCount);
 }

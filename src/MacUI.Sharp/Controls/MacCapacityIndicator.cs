@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -252,5 +253,27 @@ public class MacCapacityIndicator : MacElement
         if (segPos > _warningThreshold)
             return MacSystemColors.SystemYellow.Resolve(theme.IsDark);
         return MacSystemColors.SystemGreen.Resolve(theme.IsDark);
+    }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ProgressBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Capacity";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        int percent = (int)Math.Round(NormalizedValue * 100d);
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            "{0:0.##}/{1:0.##} ({2}%)",
+            _value,
+            _maximum,
+            percent);
     }
 }

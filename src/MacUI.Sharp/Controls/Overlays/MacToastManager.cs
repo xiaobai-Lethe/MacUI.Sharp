@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
@@ -718,5 +719,44 @@ public class MacToastManager : MacElement
         public MacToastItem Item { get; }
         public MacRect PillRect { get; }
         public float Progress { get; }
+    }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.StatusBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Toast Manager";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        int activeCount = 0;
+        MacToastItem? latest = null;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (!_items[i].IsDismissing)
+            {
+                activeCount++;
+                latest = _items[i];
+            }
+        }
+
+        if (activeCount == 0)
+            return "0 toasts";
+
+        if (latest != null && !string.IsNullOrWhiteSpace(latest.Message))
+        {
+            return activeCount == 1
+                ? latest.Message
+                : string.Format(CultureInfo.InvariantCulture, "{0} ({1} active)", latest.Message, activeCount);
+        }
+
+        return activeCount == 1
+            ? "1 toast"
+            : string.Format(CultureInfo.InvariantCulture, "{0} toasts", activeCount);
     }
 }

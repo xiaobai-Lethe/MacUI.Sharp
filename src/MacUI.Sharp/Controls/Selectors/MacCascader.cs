@@ -1344,6 +1344,28 @@ public class MacCascader : MacElement, IMacValidatable
             _controlSize == Theme.ControlSize.Mini ? 1.35f : 1.55f);
     }
 
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_customPlaceholder))
+            return _customPlaceholder!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Cascader";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        _selectedPath.Count > 0 ? DisplayText : null;
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
+
     // =========================================================================
     // Internal Floating Multi-Column Cascader Popup Panel
     // =========================================================================
@@ -2133,5 +2155,14 @@ public class MacCascader : MacElement, IMacValidatable
                 canvas.Restore();
             }
         }
+
+        /// <inheritdoc />
+        public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+        /// <inheritdoc />
+        public override string GetAccessibilityName() =>
+            !string.IsNullOrWhiteSpace(AccessibilityName)
+                ? AccessibilityName!
+                : (!string.IsNullOrWhiteSpace(Name) ? Name! : "Cascader Popup");
     }
 }

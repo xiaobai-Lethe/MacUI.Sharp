@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
@@ -452,4 +453,20 @@ public sealed class MacTimeline : MacElement
         public float TimestampHeight { get; }
         public float TotalHeight { get; }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Timeline";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _items.Count == 1
+            ? "1 item"
+            : string.Format(CultureInfo.InvariantCulture, "{0} items", _items.Count);
 }

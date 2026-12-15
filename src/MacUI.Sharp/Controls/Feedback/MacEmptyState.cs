@@ -318,4 +318,21 @@ public class MacEmptyState : MacElement
             WordWrap = true,
             Trimming = MacTextTrimming.None
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        string title = Title;
+        if (!string.IsNullOrWhiteSpace(title))
+            return title;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Empty State";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        string.IsNullOrWhiteSpace(_description) ? null : _description;
 }

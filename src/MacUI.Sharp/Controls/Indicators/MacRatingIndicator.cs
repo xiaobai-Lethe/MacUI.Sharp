@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -395,4 +396,22 @@ public class MacRatingIndicator : MacElement
         path.Close();
         return path;
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Slider;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Rating";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "{0:0.##}/{1}",
+            _value,
+            _maxRating);
 }

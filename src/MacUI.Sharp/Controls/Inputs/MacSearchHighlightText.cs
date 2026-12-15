@@ -379,4 +379,22 @@ public class MacSearchHighlightText : MacElement
 
         return results;
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Text;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_text))
+            return _text;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Highlighted Text";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => _text;
 }

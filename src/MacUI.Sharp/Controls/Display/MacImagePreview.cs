@@ -778,4 +778,34 @@ public class MacImagePreview : MacElement
                 break;
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Dialog;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title!;
+        if (!string.IsNullOrWhiteSpace(_source?.SourceName))
+            return _source!.SourceName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Image Preview";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        int zoomPercent = (int)Math.Round(_zoomFactor * 100f);
+        if (Math.Abs(_rotationDegrees) > 0.5f)
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}%, {1}\u00B0",
+                zoomPercent,
+                (int)Math.Round(_rotationDegrees));
+        }
+
+        return string.Format(CultureInfo.InvariantCulture, "{0}%", zoomPercent);
+    }
 }

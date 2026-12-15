@@ -173,7 +173,7 @@ public interface IMacNativeChildHost
 }
 
 /// <summary>
-/// Semantic accessibility role exposed to screen readers (Windows UI Automation, Linux AT-SPI2, macOS VoiceOver).
+/// Semantic accessibility role exposed to screen readers (Windows UI Automation, Linux AT-SPI2).
 /// </summary>
 public enum MacAccessibilityRole
 {
@@ -202,7 +202,20 @@ public enum MacAccessibilityRole
     Group = 22,
     Image = 23,
     Link = 24,
-    Custom = 25
+    Custom = 25,
+    DataGrid = 26,
+    DataItem = 27,
+    Header = 28,
+    HeaderItem = 29,
+    MenuBar = 30,
+    StatusBar = 31,
+    Tooltip = 32,
+    Separator = 33,
+    Calendar = 34,
+    Document = 35,
+    Spinner = 36,
+    TitleBar = 37,
+    Chart = 38
 }
 
 /// <summary>
@@ -247,6 +260,78 @@ public sealed class MacAccessibilityNode
     public bool IsFocusable { get; }
     public bool? IsChecked { get; }
     public IReadOnlyList<MacAccessibilityNode> Children { get; }
+
+    /// <summary>
+    /// Gets whether this item or control is currently selected within its selection container.
+    /// </summary>
+    public bool IsSelected { get; init; }
+
+    /// <summary>
+    /// Gets whether this selection container supports selecting multiple items concurrently.
+    /// </summary>
+    public bool CanSelectMultiple { get; init; }
+
+    /// <summary>
+    /// Gets the expansion state for expandable controls (<see langword="true"/> when expanded,
+    /// <see langword="false"/> when collapsed, or <see langword="null"/> when not expandable).
+    /// </summary>
+    public bool? IsExpanded { get; init; }
+
+    /// <summary>
+    /// Gets the total number of rows exposed by a grid, table, or multi-column container.
+    /// </summary>
+    public int RowCount { get; init; }
+
+    /// <summary>
+    /// Gets the total number of columns exposed by a grid, table, or multi-column container.
+    /// </summary>
+    public int ColumnCount { get; init; }
+
+    /// <summary>
+    /// Gets the zero-based row index of this item within its parent container, or <c>-1</c> when not applicable.
+    /// </summary>
+    public int RowIndex { get; init; } = -1;
+
+    /// <summary>
+    /// Gets the zero-based column index of this cell or header item within its parent container, or <c>-1</c> when not applicable.
+    /// </summary>
+    public int ColumnIndex { get; init; } = -1;
+
+    /// <summary>
+    /// Gets the current horizontal scroll percentage in <c>[0..100]</c>, or <see langword="null"/> when not horizontally scrollable.
+    /// </summary>
+    public double? ScrollPercentX { get; init; }
+
+    /// <summary>
+    /// Gets the current vertical scroll percentage in <c>[0..100]</c>, or <see langword="null"/> when not vertically scrollable.
+    /// </summary>
+    public double? ScrollPercentY { get; init; }
+
+    /// <summary>
+    /// Gets whether this control can currently scroll horizontally.
+    /// </summary>
+    public bool IsHorizontallyScrollable { get; init; }
+
+    /// <summary>
+    /// Gets whether this control can currently scroll vertically.
+    /// </summary>
+    public bool IsVerticallyScrollable { get; init; }
+
+    /// <summary>
+    /// Gets whether this control's value or text content is read-only.
+    /// </summary>
+    public bool IsReadOnly { get; init; }
+
+    /// <summary>
+    /// Gets the optional stable automation identifier used by assistive technologies and UI test harnesses.
+    /// </summary>
+    public string? AutomationId { get; init; }
+
+    /// <summary>
+    /// Gets the optional live-region politeness hint (for example <c>"polite"</c> or <c>"assertive"</c>)
+    /// controlling how screen readers announce dynamic changes.
+    /// </summary>
+    public string? LiveRegionPoliteness { get; init; }
 }
 
 /// <summary>
@@ -394,4 +479,68 @@ public interface IMacAccessibilityActionProvider
     bool SetAccessibilityNodeValue(int runtimeId, string value);
     bool TryGetAccessibilityNodeRange(int runtimeId, out double value, out double min, out double max);
     bool SetAccessibilityNodeRangeValue(int runtimeId, double value);
+}
+
+/// <summary>
+/// Categorizes live accessibility state, focus, selection, and tree structure change notifications
+/// emitted to OS screen readers (Windows UI Automation and Linux AT-SPI2).
+/// </summary>
+public enum MacAccessibilityEventKind
+{
+    FocusChanged = 0,
+    NameChanged = 1,
+    ValueChanged = 2,
+    SelectionChanged = 3,
+    ExpandCollapseChanged = 4,
+    ToggleStateChanged = 5,
+    StructureChanged = 6,
+    LiveRegionChanged = 7
+}
+
+/// <summary>
+/// Immutable event payload describing a live accessibility notification raised by an
+/// <see cref="IMacAccessibilityPatternProvider"/> implementation.
+/// </summary>
+public sealed class MacAccessibilityEventArgs
+{
+    public MacAccessibilityEventArgs(
+        MacAccessibilityEventKind kind,
+        int runtimeId,
+        MacAccessibilityRole role,
+        string? name = null,
+        string? oldValue = null,
+        string? newValue = null,
+        MacAccessibilityNode? node = null)
+    {
+        Kind = kind;
+        RuntimeId = runtimeId;
+        Role = role;
+        Name = name;
+        OldValue = oldValue;
+        NewValue = newValue;
+        Node = node;
+    }
+
+    public MacAccessibilityEventKind Kind { get; }
+    public int RuntimeId { get; }
+    public MacAccessibilityRole Role { get; }
+    public string? Name { get; }
+    public string? OldValue { get; }
+    public string? NewValue { get; }
+    public MacAccessibilityNode? Node { get; }
+}
+
+/// <summary>
+/// Extended accessibility pattern provider implemented alongside <see cref="IMacAccessibilityProvider"/>
+/// and <see cref="IMacAccessibilityActionProvider"/> so OS screen readers can drive Selection,
+/// ExpandCollapse, Scroll, Grid/Table cell queries, Text range inspection, and live event subscriptions.
+/// </summary>
+public interface IMacAccessibilityPatternProvider
+{
+    event Action<MacAccessibilityEventArgs>? AccessibilityEventRaised;
+    bool TrySelectItem(int runtimeId);
+    bool TryExpandCollapse(int runtimeId, bool expand);
+    bool TryScroll(int runtimeId, double? horizontalPercent, double? verticalPercent);
+    MacAccessibilityNode? TryGetGridCell(int gridRuntimeId, int row, int column);
+    bool TryGetTextRange(int runtimeId, out string text, out int selectionStart, out int selectionLength);
 }

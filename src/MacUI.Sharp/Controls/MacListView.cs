@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -337,5 +338,29 @@ public class MacListView : MacElement
                 canvas.DrawText(item.Title, new MacRect(textLeft, rowRect.Y, availTextW, rowRect.Height), titleStyle);
             }
         }
+    }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "List View";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        MacListItem? selected = SelectedItem;
+        if (selected != null && !string.IsNullOrEmpty(selected.Title))
+            return selected.Title;
+
+        int count = _items.Count;
+        return count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " item" : " items");
     }
 }

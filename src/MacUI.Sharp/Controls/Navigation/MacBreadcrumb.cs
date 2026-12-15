@@ -799,4 +799,27 @@ public sealed class MacBreadcrumb : MacElement
         SegmentSpec Spec,
         MacRect Bounds,
         MacRect SeparatorBounds);
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Breadcrumb";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        if (_items.Count == 0)
+            return null;
+
+        var parts = new string[_items.Count];
+        for (int i = 0; i < _items.Count; i++)
+            parts[i] = _items[i].Title;
+
+        return string.Join(" / ", parts);
+    }
 }

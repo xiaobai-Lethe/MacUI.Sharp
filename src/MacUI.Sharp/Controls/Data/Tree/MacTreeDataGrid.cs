@@ -3789,6 +3789,37 @@ public sealed class MacTreeDataGrid : MacElement
         canvas.DrawPath(path, fill: null, stroke: color, strokeWidth: 1.55f, roundCap: true);
     }
 
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Tree;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Tree Data Grid";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        int rowCount = _visibleRows.Count;
+        string rowsText = rowCount.ToString(CultureInfo.InvariantCulture) + (rowCount == 1 ? " row" : " rows");
+        if (_selectedNode != null && !string.IsNullOrEmpty(_selectedNode.Label))
+        {
+            return _selectedNodes.Count > 1
+                ? _selectedNode.Label + " (" + _selectedNodes.Count.ToString(CultureInfo.InvariantCulture) + " selected, " + rowsText + ")"
+                : _selectedNode.Label + " (" + rowsText + ")";
+        }
+
+        if (_selectedNodes.Count > 0)
+            return rowsText + ", " + _selectedNodes.Count.ToString(CultureInfo.InvariantCulture) + " selected";
+
+        return rowsText;
+    }
+
     private readonly struct SortEntry
     {
         public readonly MacTreeNode Node;

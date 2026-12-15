@@ -1653,6 +1653,22 @@ public class MacColorPicker : MacElement
         public float DividerY { get; }
         public MacRect[] PresetRects { get; }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Color Picker";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => FormatHexDisplay(_selectedColor);
 }
 
 /// <summary>

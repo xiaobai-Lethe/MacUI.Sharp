@@ -1698,4 +1698,19 @@ public class MacCommandPalette : MacElement
             new MacRect(footerRect.Left + 180f, footerRect.Top, Math.Max(0f, footerRect.Width - 196f), footerRect.Height),
             hintsStyle);
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Dialog;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Command Palette";
+    }
+
+    public override string? GetAccessibilityValue() => Query;
+
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
 }

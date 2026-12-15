@@ -1168,4 +1168,39 @@ public class MacMultiSelect : MacElement, IMacValidatable
             chevColor,
             1.55f);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_placeholder))
+            return _placeholder;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Multi-Select";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        if (_selectedValues.Count == 0)
+            return null;
+
+        var labels = new string[_selectedValues.Count];
+        for (int i = 0; i < _selectedValues.Count; i++)
+        {
+            string val = _selectedValues[i];
+            MacSelectOption? opt = FindOption(val);
+            labels[i] = opt != null && !string.IsNullOrEmpty(opt.Label) ? opt.Label : val;
+        }
+
+        return string.Join(", ", labels);
+    }
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
 }

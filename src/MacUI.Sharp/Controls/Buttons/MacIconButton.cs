@@ -423,4 +423,21 @@ public class MacIconButton : MacElement
             baseColor = theme.IsDark ? baseColor.Lighten(10) : baseColor.Darken(12);
         return baseColor;
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_tooltipText))
+            return _tooltipText!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Icon Button";
+    }
 }

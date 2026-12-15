@@ -1190,4 +1190,20 @@ public class MacNumericUpDown : MacElement, IMacValidatable
         _caretTimer = 0d;
         _caretVisible = true;
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Spinner;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Numeric Input";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => DisplayText;
 }

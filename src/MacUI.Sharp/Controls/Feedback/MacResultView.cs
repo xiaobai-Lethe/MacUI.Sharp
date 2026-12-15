@@ -398,4 +398,22 @@ public class MacResultView : MacElement
             WordWrap = true,
             Trimming = MacTextTrimming.None
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Result View";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        !string.IsNullOrWhiteSpace(_subtitle)
+            ? string.Concat(_severity.ToString(), ": ", _subtitle)
+            : _severity.ToString();
 }

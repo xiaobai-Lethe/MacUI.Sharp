@@ -337,4 +337,25 @@ public class MacTitleBar : MacElement
             canvas.DrawText(_title, titleRegion, titleStyle);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.TitleBar;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Title Bar";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        !string.IsNullOrWhiteSpace(_subtitle) ? _subtitle : null;
 }

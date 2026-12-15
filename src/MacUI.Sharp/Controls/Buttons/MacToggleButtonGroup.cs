@@ -758,4 +758,39 @@ public class MacToggleButtonGroup : MacElement
 
         return true;
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Toggle Group";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        if (_selectedSet.Count == 0)
+            return null;
+
+        List<string>? labels = null;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            MacToggleButtonOption opt = _items[i];
+            if (_selectedSet.Contains(opt.Id))
+            {
+                labels ??= new List<string>(_selectedSet.Count);
+                labels.Add(!string.IsNullOrWhiteSpace(opt.Label) ? opt.Label : opt.Id);
+            }
+        }
+
+        return labels != null && labels.Count > 0 ? string.Join(", ", labels) : null;
+    }
 }

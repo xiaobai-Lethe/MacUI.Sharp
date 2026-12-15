@@ -727,4 +727,24 @@ public class MacTabView : MacElement
 
         return MathHelper.Clamp(value, MinTransitionDurationSeconds, MaxTransitionDurationSeconds);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Tab;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Tab View";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        MacTabItem? selected = SelectedTab;
+        return selected != null && !string.IsNullOrEmpty(selected.Title) ? selected.Title : null;
+    }
 }

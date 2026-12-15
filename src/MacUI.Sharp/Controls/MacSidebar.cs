@@ -1040,4 +1040,24 @@ public class MacSidebar : MacElement
             _scrollBar.Render(canvas);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Sidebar";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        MacSidebarItem? selected = SelectedItem;
+        return selected != null && !string.IsNullOrEmpty(selected.Title) ? selected.Title : null;
+    }
 }

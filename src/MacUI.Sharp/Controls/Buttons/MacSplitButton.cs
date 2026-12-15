@@ -444,4 +444,27 @@ public class MacSplitButton : MacElement
             new MacSolidBrush(ApplyElementOpacity(overlay)),
             squircle: true);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_text))
+            return _text;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Split Button";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => _isDropDownOpen ? "Expanded" : "Collapsed";
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isDropDownOpen;
 }

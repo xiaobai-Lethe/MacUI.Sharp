@@ -908,6 +908,27 @@ public class MacPopUpButton : MacElement, IMacValidatable
             canvas.DrawText(text, new MacRect(textLeft, Bounds.Y, textRight - textLeft, Bounds.Height), style);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_placeholder))
+            return _placeholder;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Pop-Up Button";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => SelectedOption?.Label;
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
 }
 
 /// <summary>

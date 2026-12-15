@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
@@ -875,4 +876,35 @@ public class MacTourOverlay : MacElement
             WordWrap = true,
             Trimming = MacTextTrimming.None
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Dialog;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        MacTourStep? step = CurrentStep;
+        if (step != null && !string.IsNullOrWhiteSpace(step.Title))
+            return step.Title;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Guided Tour";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        MacTourStep? step = CurrentStep;
+        if (step == null)
+            return null;
+
+        string progress = string.Format(
+            CultureInfo.InvariantCulture,
+            "Step {0} of {1}",
+            _currentStepIndex + 1,
+            _steps.Count);
+
+        return !string.IsNullOrWhiteSpace(step.Description)
+            ? progress + ": " + step.Description
+            : progress;
+    }
 }

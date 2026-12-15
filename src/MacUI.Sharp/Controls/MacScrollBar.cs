@@ -376,4 +376,29 @@ public class MacScrollBar : MacElement
             OffsetChanged?.Invoke(_offset);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ScrollBar;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return _orientation == MacOrientation.Horizontal ? "Horizontal Scroll Bar" : "Vertical Scroll Bar";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        float maxOffset = MaxOffset;
+        int percent = maxOffset > 0.001f
+            ? (int)Math.Round(MathHelper.Clamp(_offset / maxOffset, 0f, 1f) * 100f)
+            : 0;
+        return percent.ToString(System.Globalization.CultureInfo.InvariantCulture) + "%";
+    }
 }

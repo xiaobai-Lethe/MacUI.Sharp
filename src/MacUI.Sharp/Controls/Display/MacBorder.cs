@@ -245,4 +245,15 @@ public class MacBorder : MacElement
 
         return brush;
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Border";
+    }
 }

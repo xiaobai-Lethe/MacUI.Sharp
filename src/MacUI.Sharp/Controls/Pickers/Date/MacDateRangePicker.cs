@@ -953,6 +953,42 @@ public sealed class MacDateRangePicker : MacElement, IMacValidatable
         }
     }
 
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Date Range Picker";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        if (_startDate.HasValue && _endDate.HasValue)
+        {
+            return string.Concat(
+                MacDateChrome.FormatDateSafe(_startDate.Value, _dateFormat),
+                " - ",
+                MacDateChrome.FormatDateSafe(_endDate.Value, _dateFormat));
+        }
+
+        if (_startDate.HasValue)
+            return MacDateChrome.FormatDateSafe(_startDate.Value, _dateFormat);
+
+        if (_endDate.HasValue)
+            return MacDateChrome.FormatDateSafe(_endDate.Value, _dateFormat);
+
+        return null;
+    }
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
+
     /// <summary>
     /// Internal frosted dual-month popover panel hosting two linked consecutive <see cref="MacCalendar"/>
     /// instances with synchronized range selection, cross-month hover preview, and a status/action footer.
@@ -1457,5 +1493,14 @@ public sealed class MacDateRangePicker : MacElement, IMacValidatable
             };
             canvas.DrawText(text, rect, textStyle);
         }
+
+        /// <inheritdoc />
+        public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+        /// <inheritdoc />
+        public override string GetAccessibilityName() =>
+            !string.IsNullOrWhiteSpace(AccessibilityName)
+                ? AccessibilityName!
+                : (!string.IsNullOrWhiteSpace(Name) ? Name! : "Date Range Picker Popup");
     }
 }

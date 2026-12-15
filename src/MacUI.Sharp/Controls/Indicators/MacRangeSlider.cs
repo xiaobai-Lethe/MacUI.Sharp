@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -412,4 +413,22 @@ public class MacRangeSlider : MacElement
             stroke: ApplyElementOpacity(thumbBorder),
             strokeWidth: 0.75f);
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Slider;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Range Slider";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "{0:0.##}\u2013{1:0.##}",
+            _lowerValue,
+            _upperValue);
 }

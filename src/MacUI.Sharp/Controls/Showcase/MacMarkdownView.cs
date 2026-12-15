@@ -5428,4 +5428,37 @@ public sealed class MacMarkdownView : MacElement
         public List<RichLine> Lines { get; }
         public float Height { get; }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Document;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Markdown View";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        string selected = SelectedText;
+        if (!string.IsNullOrEmpty(selected))
+            return selected;
+
+        string plain = PlainText;
+        if (string.IsNullOrWhiteSpace(plain))
+            return null;
+
+        string trimmed = plain.Trim();
+        const int maxSummaryLength = 240;
+        if (trimmed.Length <= maxSummaryLength)
+            return trimmed;
+
+        int cut = maxSummaryLength;
+        if (cut > 0 && cut < trimmed.Length && char.IsHighSurrogate(trimmed[cut - 1]))
+            cut--;
+
+        return trimmed.Substring(0, cut).TrimEnd() + "\u2026";
+    }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Overlay;
@@ -1700,4 +1701,20 @@ public class MacMenuBar : MacElement
             canvas.DrawText(OverflowButtonGlyph, _overflowButtonBounds, overflowStyle);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.MenuBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Menu Bar";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _menus.Count == 1
+            ? "1 menu"
+            : string.Format(CultureInfo.InvariantCulture, "{0} menus", _menus.Count);
 }

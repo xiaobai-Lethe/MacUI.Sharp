@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
@@ -1129,5 +1130,46 @@ public class MacNotificationCenter : MacElement
         public MacRect ActionButtonRect { get; }
         public float BodyHeight { get; }
         public float Progress { get; }
+    }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.StatusBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Notification Center";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        int activeCount = 0;
+        MacNotificationItem? latest = null;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (!_items[i].IsDismissing)
+            {
+                activeCount++;
+                latest = _items[i];
+            }
+        }
+
+        if (activeCount == 0)
+            return "0 notifications";
+
+        if (activeCount == 1 && latest != null)
+        {
+            if (!string.IsNullOrWhiteSpace(latest.Title) && !string.IsNullOrWhiteSpace(latest.Message))
+                return latest.Title + ": " + latest.Message;
+            if (!string.IsNullOrWhiteSpace(latest.Title))
+                return latest.Title;
+            if (!string.IsNullOrWhiteSpace(latest.Message))
+                return latest.Message;
+            return "1 notification";
+        }
+
+        return string.Format(CultureInfo.InvariantCulture, "{0} notifications", activeCount);
     }
 }

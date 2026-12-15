@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
@@ -820,4 +821,20 @@ public sealed class MacCarousel : MacElement
         float dy = point.Y - circleBounds.CenterY;
         return (dx * dx + dy * dy) <= (r * r);
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Carousel";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _slides.Count == 0
+            ? "0 slides"
+            : string.Format(CultureInfo.InvariantCulture, "Slide {0} of {1}", _selectedIndex + 1, _slides.Count);
 }

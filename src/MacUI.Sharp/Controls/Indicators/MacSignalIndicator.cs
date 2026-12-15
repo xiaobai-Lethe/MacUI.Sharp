@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -254,4 +255,18 @@ public class MacSignalIndicator : MacElement
         path.CubicTo(cx1, cy1, cx2, cy2, x3, y3);
         return path;
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ProgressBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Signal Strength";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        string.Format(CultureInfo.InvariantCulture, "{0}/{1}", _strength, _maxBars);
 }

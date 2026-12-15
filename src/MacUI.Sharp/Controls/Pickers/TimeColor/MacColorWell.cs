@@ -739,4 +739,26 @@ public sealed class MacColorWell : MacElement, IMacValidatable
             VerticalAlignment = MacVerticalAlignment.Center,
             Trimming = MacTextTrimming.None
         };
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Color Well";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        _color.A < 255 && _showAlphaCheckerboard
+            ? _color.ToHex(includeAlpha: true)
+            : _color.ToHex(includeAlpha: false);
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isPickerOpen;
 }

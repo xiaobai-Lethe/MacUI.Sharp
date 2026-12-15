@@ -750,4 +750,23 @@ public class MacKeyRecorder : MacElement
 
         canvas.Restore();
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.TextBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_customPlaceholder))
+            return _customPlaceholder!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Shortcut Recorder";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        _gesture.IsEmpty ? string.Empty : _gesture.FormatDisplay(_useMacSymbols);
 }

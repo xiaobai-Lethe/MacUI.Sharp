@@ -339,4 +339,27 @@ public class MacToggleButton : MacElement
             effectiveFg,
             iconStrokeWidth: _isChecked ? 1.75f : 1.6f);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_text))
+            return _text;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Toggle Button";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => _isChecked ? "Checked" : "Unchecked";
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityCheckedState() => _isChecked;
 }

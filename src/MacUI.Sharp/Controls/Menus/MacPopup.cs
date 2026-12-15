@@ -371,4 +371,19 @@ public class MacPopup : MacElement
                 roundCap: true);
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Popup";
+    }
+
+    public override string? GetAccessibilityValue() => _isOpen ? "Open" : "Closed";
+
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
 }

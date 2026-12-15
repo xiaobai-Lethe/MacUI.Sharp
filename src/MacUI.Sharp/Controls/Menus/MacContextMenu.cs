@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -1232,4 +1233,31 @@ public class MacContextMenu : MacElement
             chevColor,
             1.6f);
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Menu;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Context Menu";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        int count = 0;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (!_items[i].IsSeparator)
+                count++;
+        }
+
+        return count == 1
+            ? "1 item"
+            : string.Format(CultureInfo.InvariantCulture, "{0} items", count);
+    }
+
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
 }

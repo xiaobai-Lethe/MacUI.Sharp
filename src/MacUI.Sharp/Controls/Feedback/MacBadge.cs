@@ -398,4 +398,32 @@ public class MacBadge : MacElement
             _ => (theme.AccentColor, theme.AccentForegroundColor, false)
         };
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Text;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        string display = DisplayText;
+        if (!string.IsNullOrWhiteSpace(display))
+            return display;
+        if (!string.IsNullOrWhiteSpace(_text))
+            return _text!;
+        if (_count.HasValue)
+            return _count.Value.ToString(CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Badge";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        string display = DisplayText;
+        if (!string.IsNullOrWhiteSpace(display))
+            return display;
+        if (_variant == MacBadgeVariant.Dot)
+            return "Notification dot";
+        return _count.HasValue ? _count.Value.ToString(CultureInfo.InvariantCulture) : null;
+    }
 }

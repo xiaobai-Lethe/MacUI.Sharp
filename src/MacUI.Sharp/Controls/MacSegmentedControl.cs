@@ -385,4 +385,21 @@ public class MacSegmentedControl : MacElement
             canvas.DrawText(_segments[i], segRect.Deflate(new MacThickness(6f, 0f)), style);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Tab;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Segmented Control";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        _selectedIndex >= 0 && _selectedIndex < _segments.Count ? _segments[_selectedIndex] : null;
 }

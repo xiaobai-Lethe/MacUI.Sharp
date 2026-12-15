@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -1306,4 +1307,29 @@ public class MacTransfer : MacElement
                 1.65f);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        if (!string.IsNullOrWhiteSpace(_sourceTitle) && !string.IsNullOrWhiteSpace(_targetTitle))
+            return string.Concat(_sourceTitle, " / ", _targetTitle);
+        return "Transfer List";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "{0}: {1}, {2}: {3}",
+            !string.IsNullOrWhiteSpace(_sourceTitle) ? _sourceTitle : "Source",
+            _sourceItems.Count,
+            !string.IsNullOrWhiteSpace(_targetTitle) ? _targetTitle : "Target",
+            _targetItems.Count);
 }

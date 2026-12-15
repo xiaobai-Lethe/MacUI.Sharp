@@ -516,4 +516,24 @@ public class MacAlertBanner : MacElement
             WordWrap = true,
             Trimming = MacTextTrimming.None
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.StatusBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title;
+        if (!string.IsNullOrWhiteSpace(_message))
+            return _message;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Alert Banner";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        !string.IsNullOrWhiteSpace(_message)
+            ? string.Concat(_severity.ToString(), ": ", _message)
+            : _severity.ToString();
 }

@@ -1319,4 +1319,20 @@ public sealed class MacChatView : MacElement
         MacRect StatusRect,
         string? StatusLabel,
         bool HasTail);
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Chat View";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _messages.Count == 1
+            ? "1 message"
+            : string.Format(CultureInfo.InvariantCulture, "{0} messages", _messages.Count);
 }

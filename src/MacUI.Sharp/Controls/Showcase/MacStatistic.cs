@@ -542,4 +542,19 @@ public sealed class MacStatistic : MacElement
             VerticalAlignment = MacVerticalAlignment.Center,
             Trimming = MacTextTrimming.None
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Text;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Statistic";
+    }
+
+    public override string? GetAccessibilityValue() => FormattedValue;
 }

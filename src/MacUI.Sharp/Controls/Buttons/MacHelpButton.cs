@@ -216,4 +216,19 @@ public class MacHelpButton : MacElement
         MacRect textRect = new(textX, circleRect.Y, Math.Max(measured.Width + 2f, 4f), circleRect.Height);
         canvas.DrawText("?", textRect, qStyle);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Help";
+    }
 }

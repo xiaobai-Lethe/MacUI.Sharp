@@ -5325,6 +5325,43 @@ public sealed class MacChart : MacElement
             Trimming = MacTextTrimming.None
         };
 
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Chart;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_title))
+            return _title!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Chart";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        string chartTypeName = _chartType switch
+        {
+            MacChartType.Line => "Line",
+            MacChartType.Area => "Area",
+            MacChartType.Bar => "Bar",
+            MacChartType.StackedBar => "StackedBar",
+            MacChartType.Pie => "Pie",
+            MacChartType.Donut => "Donut",
+            MacChartType.Scatter => "Scatter",
+            MacChartType.Bubble => "Bubble",
+            MacChartType.HorizontalBar => "HorizontalBar",
+            MacChartType.Gauge => "Gauge",
+            MacChartType.Sparkline => "Sparkline",
+            _ => "Chart"
+        };
+
+        return chartTypeName + ", " + _series.Count.ToString(CultureInfo.InvariantCulture) + " series";
+    }
+
     // -------------------------------------------------------------------------
     // Internal Geometry & Tooltip Records
     // -------------------------------------------------------------------------

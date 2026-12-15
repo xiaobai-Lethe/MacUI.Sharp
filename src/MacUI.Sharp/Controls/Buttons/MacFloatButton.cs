@@ -469,4 +469,25 @@ public class MacFloatButton : MacElement
         MacRect textRect = new(textX, badgeRect.Y, Math.Max(textSize.Width + 2f, 4f), badgeRect.Height);
         canvas.DrawText(badgeText, textRect, badgeStyle);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_label))
+            return _label!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Floating Action Button";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        !string.IsNullOrWhiteSpace(_badgeText) ? _badgeText : null;
 }

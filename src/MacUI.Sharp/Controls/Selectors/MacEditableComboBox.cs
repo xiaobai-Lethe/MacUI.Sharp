@@ -1564,4 +1564,28 @@ public class MacEditableComboBox : MacElement
                 roundCap: true);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_placeholder))
+            return _placeholder;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Editable Combo Box";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => Text;
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isOpen;
+
+    /// <inheritdoc />
+    public override bool GetAccessibilityReadOnlyState() => IsReadOnly;
 }

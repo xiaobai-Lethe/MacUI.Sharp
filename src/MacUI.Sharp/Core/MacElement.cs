@@ -418,6 +418,17 @@ public abstract class MacElement
     public string? AccessibilityHelpText { get; set; }
 
     /// <summary>
+    /// Optional stable automation identifier exposed to OS accessibility frameworks and UI test harnesses.
+    /// </summary>
+    public string? AutomationId { get; set; }
+
+    /// <summary>
+    /// Optional live-region politeness hint (for example <c>"polite"</c> or <c>"assertive"</c>) indicating
+    /// how screen readers should announce dynamic status or content updates on this element.
+    /// </summary>
+    public string? AccessibilityLiveRegion { get; set; }
+
+    /// <summary>
     /// Optional tooltip text displayed automatically by <see cref="MacTooltipService"/> when the pointer hovers over this element.
     /// </summary>
     public string? Tooltip { get; set; }
@@ -1981,6 +1992,22 @@ public abstract class MacElement
     /// or <see langword="null"/> when indeterminate or not checkable).
     /// </summary>
     public virtual bool? GetAccessibilityCheckedState() => null;
+
+    /// <summary>
+    /// Returns the expansion state for expandable/collapsible controls (<see langword="true"/> when expanded,
+    /// <see langword="false"/> when collapsed, or <see langword="null"/> when not expandable).
+    /// </summary>
+    public virtual bool? GetAccessibilityExpandedState() => null;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when this element is currently selected inside a selectable container or group.
+    /// </summary>
+    public virtual bool GetAccessibilitySelectedState() => false;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when this element's accessible value cannot be modified by assistive technologies.
+    /// </summary>
+    public virtual bool GetAccessibilityReadOnlyState() => false;
 
     /// <summary>
     /// Called immediately after <see cref="IsVisible"/> changes.

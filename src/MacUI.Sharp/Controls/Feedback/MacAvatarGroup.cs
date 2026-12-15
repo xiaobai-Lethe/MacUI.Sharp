@@ -325,6 +325,22 @@ public class MacAvatarGroup : MacElement
         ClearChildren();
     }
 
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Avatar Group";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _avatars.Count == 1
+            ? "1 avatar"
+            : string.Format(CultureInfo.InvariantCulture, "{0} avatars", _avatars.Count);
+
     private sealed class AvatarCollection : Collection<MacAvatar>
     {
         private readonly MacAvatarGroup _owner;

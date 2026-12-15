@@ -133,4 +133,22 @@ public class MacProgressRing : MacElement
                 roundCap: true);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ProgressBar;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Progress Ring";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => _isAnimating ? "Indeterminate" : "Idle";
 }

@@ -1140,4 +1140,43 @@ public class MacStatusBar : MacElement
         };
         canvas.DrawText(zoomText, _zoomLabelRect, zoomStyle);
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.StatusBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Status Bar";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        var parts = new List<string>(_items.Count + 2);
+
+        string activity = ResolveActivityDisplayText();
+        if (!string.IsNullOrWhiteSpace(activity))
+            parts.Add(activity.Trim());
+
+        AppendVisibleZoneTexts(MacStatusBarAlignment.Left, parts);
+        AppendVisibleZoneTexts(MacStatusBarAlignment.Center, parts);
+        AppendVisibleZoneTexts(MacStatusBarAlignment.Right, parts);
+
+        if (_showZoomControl)
+            parts.Add(_zoomPercent.ToString(CultureInfo.InvariantCulture) + "%");
+
+        return parts.Count > 0 ? string.Join(" | ", parts) : null;
+    }
+
+    private void AppendVisibleZoneTexts(MacStatusBarAlignment alignment, List<string> target)
+    {
+        for (int i = 0; i < _items.Count; i++)
+        {
+            MacStatusBarItem item = _items[i];
+            if (item.IsVisible && item.Alignment == alignment && !string.IsNullOrWhiteSpace(item.Text))
+                target.Add(item.Text.Trim());
+        }
+    }
 }

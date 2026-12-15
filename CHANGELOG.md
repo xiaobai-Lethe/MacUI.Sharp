@@ -4,6 +4,42 @@
 
 ---
 
+## [V0.8-RC4] (0.8.0-rc.4) - 2026-12-15
+
+**MacUI.Sharp** V0.8 系列完整无障碍支持与功能冻结候选版（对应 NuGet 包版本 `0.8.0-rc.4` / Full Accessibility & Series 0.8 Freeze）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 完成 V0.8 系列功能冻结与全栈无障碍闭环，实现全部 125+ 个控件的 100% 语义化 `MacAccessibilityRole` 与非空 `GetAccessibilityName()` 覆盖，为 12 类核心复合/虚拟化集合控件补齐虚拟子无障碍节点，全面落地 Windows Win32 UIA 深度模式、带 `UiaClientsAreListening()` 快速守卫的实时 `UiaRaise*` 事件广播与 TTL 快照缓存，以及 Linux AT-SPI2 基于动态 `libdbus-1.so.3` 的真实 D-Bus 注册、实时 `org.a11y.atspi.Event.*` 信号发射与安全离线回退，并完成 NativeAOT 冒烟扩展、官方 Demo 展示更新及 VitePress 文档站与 README 全量同步。
+
+### 全控件语义化无障碍与虚拟子节点（100% Control Accessibility & Virtual Child Nodes）
+- **全部 125+ 控件语义角色与名称全覆盖（`MacAccessibilityRole` & `GetAccessibilityName()`）**：
+  - 完成全部 125+ 个控件的无障碍语义收敛，确保每个控件均提供准确的语义化 `MacAccessibilityRole` 与非空、可被屏幕阅读器识别的 `GetAccessibilityName()` 描述；
+- **12 类复合与虚拟化控件虚拟子无障碍节点（Virtual Child Accessibility Nodes）**：
+  - 为 `MacDataGrid`、`MacTreeView`、`MacTreeDataGrid`、`MacListView`、`MacVirtualListView`、`MacCollectionView`、`MacTabView`、`MacTabStrip`、`MacMenuBar`、`MacContextMenu`、`MacSegmentedControl` 与 `MacSidebar` 补齐细粒度虚拟子无障碍节点暴露，使表格行列单元格、树节点、虚拟化列表/网格项、标签页、菜单项、分段项与侧边栏导航项均可通过辅助技术直接定位、朗读与交互。
+
+### Windows Win32 UIA 深度模式、实时事件与缓存（Win32 UIA Deep Patterns, Live `UiaRaise*` Events & TTL Snapshot Caching）
+- **全套 UIA 深度交互模式（Deep UIA Patterns）**：
+  - 在 Windows（Win32）UI Automation 后端全面实现 `Selection`、`SelectionItem`、`ExpandCollapse`、`Scroll`、`Grid`、`GridItem` 与 `Text` 深度控件模式，精准支持集合选择、树节点展开折叠、滚动视口查询、数据表格行列寻址及文本选区/内容读取；
+- **实时 `UiaRaise*` 事件广播与 `UiaClientsAreListening()` 快速守卫**：
+  - 接入实时 `UiaRaise*` 焦点、属性变更、结构变更与模式事件通知，并前置 `UiaClientsAreListening()` 快速守卫，在未挂载屏幕阅读器或辅助技术客户端时保持零额外事件构建开销；
+- **TTL 快照缓存（TTL Snapshot Caching）**：
+  - 引入基于生存时间（TTL）的无障碍树与节点快照缓存策略，显著降低高频 UIA 客户端轮询与遍历对主 UI 线程及 Skia 渲染API 帧率的影响。
+
+### Linux AT-SPI2 真实 D-Bus 注册与实时信号（Linux AT-SPI2 Real D-Bus Registration & Live Signal Emitters）
+- **动态 `libdbus-1.so.3` 真实 D-Bus 注册**：
+  - 升级 Linux AT-SPI2 后端，通过动态加载 `libdbus-1.so.3` 实现与系统无障碍总线的真实 D-Bus 应用注册与对象树导出，同时保持零硬链接依赖与 NativeAOT 友好；
+- **实时 `org.a11y.atspi.Event.*` 信号发射与安全离线回退（Safe Offline Fallback）**：
+  - 新增实时 `org.a11y.atspi.Event.*` 信号发射器，向 Orca 等 Linux 屏幕阅读器及时推送焦点、状态、属性与选区变更通知；在无头 CI 或缺少 AT-SPI2/D-Bus 会话的环境自动进入安全离线回退模式，确保窗口与交互稳定无异常。
+
+### V0.8 系列冻结、NativeAOT 覆盖、Demo 与文档同步（Series 0.8 Freeze, NativeAOT Smoke, Demo & Docs Sync）
+- **NativeAOT 冒烟测试扩展（NativeAOT Smoke Expansion）**：
+  - 扩充 `MacUI.Sharp.AotSmoke` 对 V0.8 全系列核心引擎、新控件、无障碍提供程序及 Skia 渲染API 路径的覆盖，持续守护 `.NET 8`–`.NET 11` `PublishAot=true` 与裁剪模式零警告通过；
+- **官方 Demo 展示更新与文档站全量同步（Demo Showcases & Synced VitePress Docs / READMEs）**：
+  - 更新官方 Demo 展示页面以全面呈现 V0.8 系列功能与完整无障碍交互体验；
+  - 全量同步中英文 VitePress 文档站与仓库 / NuGet `README`，覆盖 V0.8 系列完整控件清单、引擎架构、跨平台无障碍能力（Windows Win32 UIA & Linux AT-SPI2）与构建指南。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.8.0-rc.4`。
+
+---
+
 ## [V0.8-RC3] (0.8.0-rc.3) - 2026-12-15
 
 **MacUI.Sharp** V0.8 系列新控件、企业级图表/工作区与全控件一致性候选版（对应 NuGet 包版本 `0.8.0-rc.3` / Series 0.8 New Controls, Enterprise Charts/Workspace & Cross-Control Uniformity）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 全面扩充桌面控件生态与交互一致性，新增全局工具提示服务 `MacTooltipService`、全新核心控件（`MacWebView`、`MacDateTimePicker`、`MacTabStrip`、`MacCollectionView`）与可变行高 `MacVirtualListView`，全面升级 `MacChart`、`MacToolbar`、`MacSidebar`、`MacMenuBar`、`MacDockWorkspace`、`MacPropertyGrid` 与 `MacMarkdownView` 企业级能力，并完成跨控件一致性专项治理。

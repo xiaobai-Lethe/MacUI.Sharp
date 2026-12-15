@@ -200,4 +200,25 @@ public class MacGlassPanel : MacElement
             canvas.DrawText(_subtitle!, new MacRect(inner.X, y, inner.Width, 16f), subStyle);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Glass Panel";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        !string.IsNullOrWhiteSpace(_subtitle) ? _subtitle : null;
 }

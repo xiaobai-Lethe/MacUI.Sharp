@@ -1,4 +1,5 @@
 using System.Globalization;
+using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Design;
@@ -12,8 +13,9 @@ namespace MacUI.Sharp.Demo.Pages;
 /// Page 6: Date, Time &amp; Color Studio featuring inline <see cref="MacCalendar"/>,
 /// <see cref="MacDatePicker"/> (Combined &amp; TextualStepper), <see cref="MacDateRangePicker"/>,
 /// <see cref="MacTimePicker"/> (GraphicalClock analog Apple dial + textual stepper),
-/// <see cref="MacColorWell"/>, live <see cref="MacColorPicker"/>, and SwiftUI-style
-/// embedded <see cref="MacColorView"/> with synchronized <see cref="MacTabView"/> OKLCH/sRGB inspector.
+/// <see cref="MacColorWell"/>, live <see cref="MacColorPicker"/>, SwiftUI-style embedded
+/// <see cref="MacColorView"/> with synchronized <see cref="MacTabView"/> OKLCH/sRGB inspector,
+/// combined <see cref="MacDateTimePicker"/>, and Safari/Xcode-style <see cref="MacTabStrip"/>.
 /// </summary>
 public static class PickersPage
 {
@@ -23,8 +25,8 @@ public static class PickersPage
         page.Add(DemoChrome.CreatePageTitleHeader(
             DemoStrings.T("日期时间与取色", "Date, Time & Color"),
             DemoStrings.T(
-                "包含月历、日期和区间选择、可拖动指针的模拟时钟表盘、取色按钮、调色板以及嵌入式色彩面板。",
-                "Calendar, date & range pickers, interactive analog clock, color wells, full color picker, and embedded color inspector.")));
+                "包含月历、日期与日期时间组合选择、模拟时钟表盘、取色器、嵌入式色彩面板以及浏览器 / IDE 标签栏。",
+                "Calendar, date & combined date-time pickers, analog clock dial, color pickers, embedded color view, and interactive tab strip.")));
 
         static string FormatFriendlyDate(DateTime dt)
         {
@@ -504,6 +506,362 @@ public static class PickersPage
             DemoStrings.T("紧凑的嵌入式取色面板，可实时查看色值并一键切换推荐配色", "Compact embedded color picker with live color values & quick presets"))
         {
             Content = colorViewStudioGrid
+        });
+
+        // --- 4. Combined MacDateTimePicker Showcase Card ---
+        var initialReleaseDateTime = new DateTime(2026, 6, 15, 14, 30, 0);
+        var dateTimePicker = new MacDateTimePicker(initialReleaseDateTime)
+        {
+            MinDateTime = new DateTime(2026, 1, 1, 0, 0, 0),
+            MaxDateTime = new DateTime(2026, 12, 31, 23, 59, 59),
+            IsClearable = true,
+            Use24HourFormat = true,
+            ShowSeconds = false,
+            Placeholder = DemoStrings.T("选择发布日期与时间...", "Select release date & time..."),
+            Tooltip = DemoStrings.T(
+                "点击打开日历与时间步进组合浮层 · 点击右侧 × 一键清空 · 支持 ↑/↓ 键盘按分钟微调",
+                "Click to open combined calendar & time stepper popover · Use × to clear · Press ↑/↓ to step minutes"),
+            TooltipShortcut = "Space",
+            Validator = dt => dt.HasValue
+                ? MacValidationResult.Success
+                : MacValidationResult.Warning(DemoStrings.T("尚未设定发布时间（可点「当前时间」快速填充）", "No timestamp selected (click Now to fill)"))
+        };
+
+        var dtNowBtn = new MacPushButton(
+            DemoStrings.T("当前时间", "Now"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Clock,
+            Tooltip = DemoStrings.T("立即填入当前系统日期与时间（自动限制在允许范围内）", "Fill with the current local date & time (clamped to allowed range)")
+        };
+        dtNowBtn.Clicked += () =>
+        {
+            dateTimePicker.SelectNow();
+            ctx.ToastManager.Show(
+                DemoStrings.F(
+                    "已设定为当前时间：{0}",
+                    "Set to current time: {0}",
+                    dateTimePicker.DisplayText),
+                MacAlertSeverity.Info,
+                2.2);
+        };
+
+        var dtClearBtn = new MacPushButton(
+            DemoStrings.T("清空", "Clear"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Close,
+            Tooltip = DemoStrings.T("清空当前选中的日期与时间值", "Clear the selected date & time value")
+        };
+        dtClearBtn.Clicked += () => dateTimePicker.Clear();
+
+        var dt24Switch = new MacSwitch(true, DemoStrings.T("24 小时制", "24-Hour"))
+        {
+            Tooltip = DemoStrings.T("切换 24 小时制或 12 小时 AM/PM 时间显示格式", "Switch between 24-hour and 12-hour AM/PM time formatting")
+        };
+        dt24Switch.SnapAnimation();
+
+        var dtSecondsSwitch = new MacSwitch(false, DemoStrings.T("显示秒", "Show Seconds"))
+        {
+            Tooltip = DemoStrings.T("在触发框与弹出步进器中显示秒数控制", "Show seconds in both trigger field and popover stepper")
+        };
+        dtSecondsSwitch.SnapAnimation();
+
+        var dtSummary = new MacDescriptions(
+            DemoStrings.T("合并时间排期", "Combined Schedule"),
+            columns: 1,
+            bordered: true);
+
+        void RefreshDateTimeSummary()
+        {
+            string formatted = string.IsNullOrEmpty(dateTimePicker.DisplayText)
+                ? DemoStrings.T("已清空（等待选择）", "Cleared (not selected)")
+                : dateTimePicker.DisplayText;
+            string clockMode = dateTimePicker.Use24HourFormat
+                ? (dateTimePicker.ShowSeconds
+                    ? DemoStrings.T("24 小时制 · 含秒", "24-Hour · With Seconds")
+                    : DemoStrings.T("24 小时制 · 时分", "24-Hour · Hours & Minutes"))
+                : (dateTimePicker.ShowSeconds
+                    ? DemoStrings.T("12 小时制 (AM/PM) · 含秒", "12-Hour (AM/PM) · With Seconds")
+                    : DemoStrings.T("12 小时制 (AM/PM) · 时分", "12-Hour (AM/PM) · Hours & Minutes"));
+
+            dtSummary.ClearItems()
+                .AddItem(
+                    DemoStrings.T("选定时间", "Selected"),
+                    formatted,
+                    valueColor: dateTimePicker.SelectedDateTime.HasValue
+                        ? MacColor.FromHex("#007AFF")
+                        : (MacColor?)null)
+                .AddItem(DemoStrings.T("时间格式", "Clock Format"), clockMode)
+                .AddItem(DemoStrings.T("可选窗口", "Allowed Window"), "2026-01-01 → 2026-12-31");
+        }
+
+        RefreshDateTimeSummary();
+        dateTimePicker.SelectedDateTimeChanged += _ => RefreshDateTimeSummary();
+        dt24Switch.Toggled += use24 =>
+        {
+            dateTimePicker.Use24HourFormat = use24;
+            RefreshDateTimeSummary();
+        };
+        dtSecondsSwitch.Toggled += showSeconds =>
+        {
+            dateTimePicker.ShowSeconds = showSeconds;
+            RefreshDateTimeSummary();
+        };
+
+        var dtActionsWrap = new MacWrapPanel(MacOrientation.Horizontal, 8f, 8f)
+            .AddRange(dtNowBtn, dtClearBtn, dt24Switch, dtSecondsSwitch);
+
+        var dtLeftCol = new MacStackPanel(MacOrientation.Vertical, 10f)
+            .AddRange(
+                new MacLabel(
+                    DemoStrings.T("MacDateTimePicker（组合日历 + 时间步进 + 一键清空）", "MacDateTimePicker (Combined Calendar + Time Stepper + Clear Button)"),
+                    MacTypographyRole.Caption1)
+                { IsSecondary = true, WordWrap = true },
+                dateTimePicker,
+                dtActionsWrap);
+
+        page.Add(new MacCard(
+            DemoStrings.T("日期时间组合选择器（MacDateTimePicker）", "Combined Date & Time Picker (MacDateTimePicker)"),
+            DemoStrings.T("单框整合月历与时分秒步进浮层，内置右侧清空按钮、校验提示与悬停提示", "Single-field calendar & time stepper popover with inline clear button, validation & tooltips"))
+        {
+            Content = DemoChrome.CreateWeightedTwoColumnGrid(dtLeftCol, dtSummary, 1.15f, 0.95f)
+        });
+
+        // --- 5. Interactive Browser / IDE MacTabStrip Showcase Card ---
+        var tabStripBody = new MacStackPanel(MacOrientation.Vertical, 10f);
+
+        var tabStrip = new MacTabStrip
+        {
+            ShowAddButton = true,
+            AllowTabReorder = true,
+            AllowTearOff = true,
+            MinTabWidth = 104f,
+            MaxTabWidth = 196f,
+            PinnedTabWidth = 42f,
+            Tooltip = DemoStrings.T(
+                "拖拽标签页可重排顺序 · 向下拖出触发分离事件 · 点击右侧 + 或按 Ctrl+T 新建标签 · Ctrl+W 关闭",
+                "Drag tabs to reorder · Pull vertically to tear off · Click + or press Ctrl+T to add · Ctrl+W to close")
+        };
+
+        int nextUntitledNumber = 1;
+
+        void PopulateDefaultTabs()
+        {
+            tabStrip.ClearTabs();
+            nextUntitledNumber = 1;
+
+            var homePinned = new MacTabStripItem(
+                DemoStrings.T("首页", "Home"),
+                MacIconGlyph.Home,
+                isClosable: false,
+                isPinned: true,
+                tag: DemoStrings.T("固定首页标签（紧凑图标样式，始终停靠在左侧且不可关闭）", "Pinned compact icon tab anchored on the leading edge (non-closable)"))
+            {
+                Tooltip = DemoStrings.T("固定首页标签页（不可关闭）", "Pinned Home Tab (non-closable)")
+            };
+
+            var renderApiTab = new MacTabStripItem(
+                "SkiaCanvas.cs",
+                MacIconGlyph.FileCode,
+                isClosable: true,
+                tag: DemoStrings.T("Skia 渲染API 核心画布与液态玻璃毛玻璃合成实现", "Skia rendering API canvas & Liquid Glass backdrop compositor"))
+            {
+                BadgeText = "C#",
+                Tooltip = DemoStrings.T("SkiaCanvas.cs · Skia 渲染API 源码", "SkiaCanvas.cs · Skia Rendering API")
+            };
+
+            var dirtyTab = new MacTabStripItem(
+                "MacTabStrip.cs",
+                MacIconGlyph.Layers,
+                isClosable: true,
+                tag: DemoStrings.T("带未保存蓝点标记（IsDirty）的可关闭标签页，可点击下方按钮切换保存状态", "Closable tab with unsaved indicator dot (IsDirty); toggle state below"))
+            {
+                IsDirty = true,
+                Tooltip = DemoStrings.T("MacTabStrip.cs · 有未保存更改", "MacTabStrip.cs · Unsaved changes")
+            };
+
+            var tokensTab = new MacTabStripItem(
+                DemoStrings.T("设计规范", "Design Tokens"),
+                MacIconGlyph.Palette,
+                isClosable: true,
+                tag: DemoStrings.T("macOS Sequoia 与液态玻璃 OKLCH 色彩、圆角与阴影令牌预览", "macOS Sequoia & Liquid Glass OKLCH colors, squircle radii & shadow tokens"))
+            {
+                BadgeText = "v0.8",
+                Tooltip = DemoStrings.T("设计规范 · v0.8 视觉令牌", "Design Tokens · v0.8")
+            };
+
+            tabStrip
+                .AddTab(homePinned)
+                .AddTab(renderApiTab)
+                .AddTab(dirtyTab)
+                .AddTab(tokensTab);
+            tabStrip.SelectedIndex = 1;
+        }
+
+        PopulateDefaultTabs();
+
+        var tabCountTag = new MacTag(
+            DemoStrings.F("{0} 个标签页", "{0} tabs", tabStrip.Items.Count),
+            MacTagColor.Blue,
+            icon: MacIconGlyph.Layers)
+        {
+            Tooltip = DemoStrings.T("标签超出可视宽度后，右侧将自动出现 » 溢出切换菜单", "When tabs exceed strip width, an automatic » overflow menu appears")
+        };
+
+        var tabActiveSummary = new MacLabel(string.Empty, MacTypographyRole.Subheadline)
+        {
+            WordWrap = true
+        };
+
+        var tabStripStatus = new MacLabel(string.Empty, MacTypographyRole.Caption1)
+        {
+            IsSecondary = true,
+            WordWrap = true
+        };
+
+        var toggleDirtyBtn = new MacPushButton(
+            DemoStrings.T("切换未保存点", "Toggle Dirty Dot"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Edit,
+            Tooltip = DemoStrings.T("为当前选中的标签页切换未保存圆点指示器", "Toggle the unsaved-changes dot indicator on the active tab")
+        };
+
+        var resetTabsBtn = new MacPushButton(
+            DemoStrings.T("重置标签", "Reset Tabs"),
+            MacButtonVariant.Secondary,
+            ControlSize.Small)
+        {
+            Icon = MacIconGlyph.Refresh,
+            Tooltip = DemoStrings.T("恢复默认的 1 个固定标签 + 3 个可关闭工作区标签", "Restore the default pinned tab + 3 closable workspace tabs")
+        };
+
+        void RefreshTabStripInspector()
+        {
+            tabCountTag.Text = DemoStrings.F("{0} 个标签页", "{0} tabs", tabStrip.Items.Count);
+            MacTabStripItem? active = tabStrip.SelectedItem;
+            if (active == null)
+            {
+                tabActiveSummary.Text = DemoStrings.T("当前没有打开的标签页 — 点击 + 新建标签。", "No open tabs — click + to create a new tab.");
+                toggleDirtyBtn.IsEnabled = false;
+                return;
+            }
+
+            string flags = active.IsPinned
+                ? DemoStrings.T("固定标签", "Pinned")
+                : active.IsDirty
+                    ? DemoStrings.T("未保存 · 可关闭", "Unsaved · Closable")
+                    : DemoStrings.T("已保存 · 可关闭", "Saved · Closable");
+            string detail = active.Tag as string ?? DemoStrings.T("交互式文档标签页", "Interactive document tab");
+            tabActiveSummary.Text = DemoStrings.F(
+                "当前标签：{0}（{1}）— {2}",
+                "Active Tab: {0} ({1}) — {2}",
+                active.Title,
+                flags,
+                detail);
+            toggleDirtyBtn.IsEnabled = !active.IsPinned;
+        }
+
+        RefreshTabStripInspector();
+        tabStripStatus.Text = DemoStrings.T(
+            "试试点击右侧「+」新建标签、拖拽标签调整顺序，或点击「×」/ 中键关闭标签页。",
+            "Try clicking + to add tabs, dragging tabs to reorder, or clicking × / middle-click to close.");
+
+        tabStrip.SelectedItemChanged += _ => RefreshTabStripInspector();
+
+        tabStrip.AddTabRequested += () =>
+        {
+            int num = nextUntitledNumber++;
+            string newTitle = DemoStrings.F("新建标签 {0}.cs", "Untitled-{0}.cs", num);
+            var added = new MacTabStripItem(
+                newTitle,
+                MacIconGlyph.FileText,
+                isClosable: true,
+                tag: DemoStrings.F("通过右侧「+」按钮新建的第 {0} 个交互标签页", "Interactive tab #{0} created from the trailing + button", num))
+            {
+                Tooltip = DemoStrings.F("{0} · 点击 × 或按 Ctrl+W 关闭", "{0} · Click × or press Ctrl+W to close", newTitle)
+            };
+
+            tabStrip.AddTab(added);
+            tabStrip.SelectedItem = added;
+            RefreshTabStripInspector();
+            tabStripStatus.Text = DemoStrings.F(
+                "已新建并激活标签页「{0}」（当前共 {1} 个标签）。",
+                "Created and activated \"{0}\" ({1} tabs open).",
+                newTitle,
+                tabStrip.Items.Count);
+        };
+
+        tabStrip.TabClosed += closedItem =>
+        {
+            RefreshTabStripInspector();
+            tabStripStatus.Text = DemoStrings.F(
+                "已关闭标签页「{0}」（剩余 {1} 个标签）。",
+                "Closed tab \"{0}\" ({1} remaining).",
+                closedItem.Title,
+                tabStrip.Items.Count);
+        };
+
+        tabStrip.TabReordered += (item, oldIdx, newIdx) =>
+        {
+            RefreshTabStripInspector();
+            tabStripStatus.Text = DemoStrings.F(
+                "已将标签「{0}」从位置 #{1} 拖拽重排至 #{2}。",
+                "Reordered \"{0}\" from slot #{1} to #{2}.",
+                item.Title,
+                oldIdx + 1,
+                newIdx + 1);
+        };
+
+        tabStrip.TabTearOffRequested += (item, _) =>
+        {
+            tabStripStatus.Text = DemoStrings.F(
+                "检测到标签「{0}」向下拖出分离手势（可用于弹出独立窗口）。",
+                "Tear-off gesture detected for \"{0}\" (ready to detach into a new window).",
+                item.Title);
+            ctx.ToastManager.Show(
+                DemoStrings.F(
+                    "标签「{0}」已触发分离手势",
+                    "Tear-off requested for \"{0}\"",
+                    item.Title),
+                MacAlertSeverity.Info,
+                2.2);
+        };
+
+        toggleDirtyBtn.Clicked += () =>
+        {
+            MacTabStripItem? active = tabStrip.SelectedItem;
+            if (active == null || active.IsPinned)
+                return;
+
+            active.IsDirty = !active.IsDirty;
+            RefreshTabStripInspector();
+            tabStripStatus.Text = active.IsDirty
+                ? DemoStrings.F("已为「{0}」标记未保存蓝点。", "Marked \"{0}\" as having unsaved changes.", active.Title)
+                : DemoStrings.F("已清除「{0}」的未保存标记。", "Cleared unsaved indicator on \"{0}\".", active.Title);
+        };
+
+        resetTabsBtn.Clicked += () =>
+        {
+            PopulateDefaultTabs();
+            RefreshTabStripInspector();
+            tabStripStatus.Text = DemoStrings.T("已恢复默认工作区标签组。", "Restored default workspace tab strip.");
+        };
+
+        var tabStripActions = new MacWrapPanel(MacOrientation.Horizontal, 8f, 6f)
+            .AddRange(toggleDirtyBtn, resetTabsBtn, tabCountTag);
+
+        tabStripBody.AddRange(tabStrip, tabActiveSummary, tabStripActions, tabStripStatus);
+
+        page.Add(new MacCard(
+            DemoStrings.T("交互式标签栏（MacTabStrip · 浏览器 / IDE 风格）", "Interactive Tab Strip (MacTabStrip · Browser / IDE Style)"),
+            DemoStrings.T("支持左侧固定图标标签、可关闭标签、未保存蓝点、拖拽重排、溢出菜单与「+」新建按钮", "Pinned icon tab, closable tabs, dirty dot, drag-reorder, overflow menu & + new-tab handler"))
+        {
+            Content = tabStripBody
         });
 
         return page;

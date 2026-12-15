@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Compatibility;
@@ -1040,5 +1041,42 @@ public sealed class MacCollapse : MacElement
                 canvas.Restore();
             }
         }
+    }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Collapse";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        int expandedCount = 0;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (_items[i].IsExpanded)
+                expandedCount++;
+        }
+
+        return string.Format(CultureInfo.InvariantCulture, "{0} of {1} expanded", expandedCount, _items.Count);
+    }
+
+    public override bool? GetAccessibilityExpandedState()
+    {
+        if (_items.Count == 0)
+            return null;
+
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (_items[i].IsExpanded)
+                return true;
+        }
+
+        return false;
     }
 }

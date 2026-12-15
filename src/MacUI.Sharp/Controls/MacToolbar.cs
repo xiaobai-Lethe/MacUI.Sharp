@@ -25,6 +25,10 @@ public class MacToolbar : MacElement
         }
 
         protected override MacSize MeasureOverride(MacSize availableSize) => new(8f, 1f);
+
+        public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+        public override string GetAccessibilityName() => "Toolbar Spacer";
     }
 
     private sealed class ToolbarDivider : MacElement
@@ -37,6 +41,10 @@ public class MacToolbar : MacElement
         }
 
         protected override MacSize MeasureOverride(MacSize availableSize) => new(9f, 18f);
+
+        public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+        public override string GetAccessibilityName() => "Toolbar Divider";
 
         protected override void OnRender(IMacCanvas canvas)
         {
@@ -243,7 +251,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     pushButton.Text,
-                    pushButton.GetAccessibilityName(),
+                    pushButton.AccessibilityName,
                     pushButton.Tooltip,
                     pushButton.Name,
                     FormatGlyphName(pushButton.Icon),
@@ -287,7 +295,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     toggleButton.Text,
-                    toggleButton.GetAccessibilityName(),
+                    toggleButton.AccessibilityName,
                     toggleButton.Tooltip,
                     toggleButton.Name,
                     FormatGlyphName(toggleButton.Icon),
@@ -394,7 +402,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     dropDown.Text,
-                    dropDown.GetAccessibilityName(),
+                    dropDown.AccessibilityName,
                     dropDown.Tooltip,
                     dropDown.Name,
                     FormatGlyphName(dropDown.Icon),
@@ -415,7 +423,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     splitButton.Text,
-                    splitButton.GetAccessibilityName(),
+                    splitButton.AccessibilityName,
                     splitButton.Tooltip,
                     splitButton.Name,
                     FormatGlyphName(splitButton.Icon),
@@ -436,7 +444,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     backButton.Label,
-                    backButton.GetAccessibilityName(),
+                    backButton.AccessibilityName,
                     backButton.Tooltip,
                     backButton.Name,
                     "Back");
@@ -454,7 +462,7 @@ public class MacToolbar : MacElement
             case MacHelpButton helpButton:
             {
                 string title = FirstNonEmpty(
-                    helpButton.GetAccessibilityName(),
+                    helpButton.AccessibilityName,
                     helpButton.Tooltip,
                     helpButton.Name,
                     "Help");
@@ -474,7 +482,7 @@ public class MacToolbar : MacElement
                 string title = FirstNonEmpty(
                     linkButton.Text,
                     linkButton.Uri,
-                    linkButton.GetAccessibilityName(),
+                    linkButton.AccessibilityName,
                     linkButton.Tooltip,
                     linkButton.Name,
                     "Link");
@@ -492,7 +500,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     repeatButton.Text,
-                    repeatButton.GetAccessibilityName(),
+                    repeatButton.AccessibilityName,
                     repeatButton.Tooltip,
                     repeatButton.Name,
                     FormatGlyphName(repeatButton.Icon),
@@ -513,7 +521,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     floatButton.Label,
-                    floatButton.GetAccessibilityName(),
+                    floatButton.AccessibilityName,
                     floatButton.Tooltip,
                     floatButton.Name,
                     FormatGlyphName(floatButton.Icon),
@@ -532,7 +540,7 @@ public class MacToolbar : MacElement
             case MacDisclosureButton disclosureButton:
             {
                 string title = FirstNonEmpty(
-                    disclosureButton.GetAccessibilityName(),
+                    disclosureButton.AccessibilityName,
                     disclosureButton.Tooltip,
                     disclosureButton.Name,
                     "Details");
@@ -551,7 +559,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     checkBox.Label,
-                    checkBox.GetAccessibilityName(),
+                    checkBox.AccessibilityName,
                     checkBox.Tooltip,
                     checkBox.Name,
                     "Option");
@@ -570,7 +578,7 @@ public class MacToolbar : MacElement
             {
                 string title = FirstNonEmpty(
                     toggleSwitch.Label,
-                    toggleSwitch.GetAccessibilityName(),
+                    toggleSwitch.AccessibilityName,
                     toggleSwitch.Tooltip,
                     toggleSwitch.Name,
                     "Switch");
@@ -1325,4 +1333,23 @@ public class MacToolbar : MacElement
 
         return ordered;
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Toolbar;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Toolbar";
+    }
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() =>
+        IsOverflowVisible ? (bool?)_isOverflowOpen : null;
 }

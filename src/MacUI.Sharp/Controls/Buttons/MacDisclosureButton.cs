@@ -287,4 +287,25 @@ public class MacDisclosureButton : MacElement
 
         canvas.Restore();
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Tooltip))
+            return Tooltip!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Disclosure";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => _isExpanded ? "Expanded" : "Collapsed";
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isExpanded;
 }

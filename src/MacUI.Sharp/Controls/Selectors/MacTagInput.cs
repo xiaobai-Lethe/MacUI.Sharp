@@ -1193,4 +1193,23 @@ public class MacTagInput : MacElement
                 roundCap: true);
         }
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.TextBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_placeholder))
+            return _placeholder;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Tag Input";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        _tags.Count > 0 ? string.Join(", ", _tags) : _editCore.Text;
 }

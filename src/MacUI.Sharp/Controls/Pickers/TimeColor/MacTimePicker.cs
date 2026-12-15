@@ -1591,6 +1591,25 @@ public sealed class MacTimePicker : MacElement, IMacValidatable
             : string.Concat(baseStr, _selectedTime.Hours >= 12 ? " PM" : " AM");
     }
 
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Time Picker";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => FormatDigitalReadout();
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isClockOpen;
+
     private readonly struct SegmentLayout
     {
         public SegmentLayout(int segmentId, bool isSeparator, string text, MacRect rect)
@@ -1752,6 +1771,15 @@ public sealed class MacTimePicker : MacElement, IMacValidatable
                 canvas.DrawText(isPm ? "PM" : "AM", _meridiemButtonRect, amPmStyle);
             }
         }
+
+        /// <inheritdoc />
+        public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+        /// <inheritdoc />
+        public override string GetAccessibilityName() =>
+            !string.IsNullOrWhiteSpace(AccessibilityName)
+                ? AccessibilityName!
+                : (!string.IsNullOrWhiteSpace(Name) ? Name! : "Time Picker Popup");
     }
 
     /// <summary>
@@ -2247,5 +2275,17 @@ public sealed class MacTimePicker : MacElement, IMacValidatable
             double diff = Math.Abs(a - b) % 360.0;
             return diff > 180.0 ? 360.0 - diff : diff;
         }
+
+        /// <inheritdoc />
+        public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+        /// <inheritdoc />
+        public override string GetAccessibilityName() =>
+            !string.IsNullOrWhiteSpace(AccessibilityName)
+                ? AccessibilityName!
+                : (!string.IsNullOrWhiteSpace(Name) ? Name! : "Analog Clock");
+
+        /// <inheritdoc />
+        public override string? GetAccessibilityValue() => _owner.FormatDigitalReadout();
     }
 }

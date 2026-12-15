@@ -492,4 +492,22 @@ public class MacSelectableText : MacElement
         int col = MacTextMetrics.HitTestCaretIndex(lineText, localX, style);
         return span.StartIndex + col;
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Text;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_text))
+            return _text;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Selectable Text";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => _text;
 }

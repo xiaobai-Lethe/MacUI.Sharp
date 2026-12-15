@@ -491,4 +491,23 @@ public class MacExpander : MacElement
             canvas.Restore();
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_header))
+            return _header;
+        if (!string.IsNullOrWhiteSpace(_subtitle))
+            return _subtitle!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Expander";
+    }
+
+    public override string? GetAccessibilityValue() => _isExpanded ? "Expanded" : "Collapsed";
+
+    public override bool? GetAccessibilityExpandedState() => _isExpanded;
 }

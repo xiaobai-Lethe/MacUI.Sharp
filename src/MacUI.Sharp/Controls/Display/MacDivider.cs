@@ -182,4 +182,17 @@ public class MacDivider : MacElement
             LetterSpacing = 0.25f,
             VerticalAlignment = MacVerticalAlignment.Center
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Separator;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_label))
+            return _label!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Divider";
+    }
 }

@@ -641,4 +641,27 @@ public class MacTransitionContentControl : MacElement
 
         return MathHelper.Clamp(value, MinDurationSeconds, MaxDurationSeconds);
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Transition Content";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        if (_current != null)
+        {
+            string contentName = _current.GetAccessibilityName();
+            if (!string.IsNullOrWhiteSpace(contentName))
+                return contentName;
+        }
+
+        return null;
+    }
 }

@@ -818,4 +818,18 @@ public sealed class MacPagination : MacElement
         bool IsEnabled,
         bool IsActive,
         MacRect Bounds);
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Pagination";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        string.Format(CultureInfo.InvariantCulture, "Page {0} of {1}", CurrentPage, TotalPages);
 }

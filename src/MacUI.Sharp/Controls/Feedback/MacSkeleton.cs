@@ -275,4 +275,17 @@ public class MacSkeleton : MacElement
             _ => 0.88f
         };
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ProgressBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Loading Placeholder";
+    }
+
+    public override string? GetAccessibilityValue() => "Loading";
 }

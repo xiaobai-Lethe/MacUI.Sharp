@@ -1,8 +1,8 @@
 # 主题系统、Liquid Glass 材质与排版指南
 
-MacUI.Sharp（**V0.6-RC4**）内置了一套遵循 Apple Human Interface Guidelines (HIG) 的视觉与排版系统，支持 **浅色 / 深色模式**、**Classic（macOS Sequoia 经典磨砂）与 Liquid Glass（macOS 26 液态玻璃）两种视觉风格**、**8 种系统强调色**，并通过 **OKLCH 感知配色计算**自动派生悬停、选中与焦点环色阶。
+MacUI.Sharp（**V0.8-RC4**）内置了一套遵循 Apple Human Interface Guidelines (HIG) 的视觉、样式与动画系统，支持 **浅色 / 深色模式**、**Classic（macOS Sequoia 经典磨砂）与 Liquid Glass（macOS 26 液态玻璃）两种视觉风格**、**8 种系统强调色与任意自定义品牌色（OKLCH 感知配色 + WCAG-AA 对比度保证）**，并配套 **全局字体与字号缩放 / Token 覆写**、**零反射类名样式表（`MacStyle` / `MacStyleSheet`）**、**组合不透明度 `SaveLayer` 离屏合成** 与 **声明式关键帧/并行/顺序故事板动画（`MacStoryboard`）**。
 
-在 **Series 0.6** 中，这套视觉体系进一步加入了 **SkSL 光学边缘折射高光**、**LCD 亚像素几何自适应与动态 DPI 缓存同步**，以及覆盖 **倾斜/装饰线、OpenType 排版特性、Unicode 双向文字（UAX #9）、自定义 `.ttf`/`.otf` 字体注册与内联富文本控件 `MacRichTextBlock`** 的完整排版能力，全部特性在 Windows 与 Linux（X11 / 原生 Wayland）及 `.NET Framework 4.8`、`net8.0`–`net11.0` 上表现一致。
+此外，视觉与排版体系还涵盖 **SkSL 光学边缘折射高光**、**LCD 亚像素几何自适应与动态 DPI 缓存同步**，以及 **倾斜/装饰线、OpenType 排版特性、Unicode 双向文字（UAX #9）、自定义 `.ttf`/`.otf` 字体注册与内联富文本控件 `MacRichTextBlock`**，全部特性在 Windows 与 Linux（X11 / 原生 Wayland）及 `.NET Framework 4.8`、`net8.0`–`net11.0` 上表现一致。
 
 ---
 
@@ -69,11 +69,12 @@ var darkPreviewCard = new MacCard
 flowchart LR
     Theme["MacTheme"] --> Mode["外观模式<br/>Light / Dark"]
     Theme --> Style["视觉风格<br/>Classic / LiquidGlass"]
-    Theme --> Accent["强调色<br/>8 种系统强调色"]
+    Theme --> Accent["强调色<br/>8 种系统色 / CreateCustom / CreateFromHex"]
+    Theme --> Overrides["自定义覆写<br/>WithFontFamily / WithFontScale / WithOverrides"]
     Accent --> Oklch["OKLCH 配色计算<br/>OklchColorMath"]
     Oklch --> Hover["悬停 / 按压态色阶<br/>DeriveAccentShades"]
     Oklch --> Select["柔和选中高亮<br/>DeriveSelectionHighlight"]
-    Oklch --> Focus["3pt 焦点环<br/>DeriveFocusRing"]
+    Oklch --> Focus["3pt 焦点环 & WCAG-AA 前景<br/>DeriveFocusRing / AccentForegroundColor"]
 ```
 
 ---
@@ -365,7 +366,7 @@ using MacUI.Sharp.Text;
 
 var doc = new MacFormattedText()
     .Append("MacUI.Sharp ")
-    .AppendBold("V0.6-RC4")
+    .AppendBold("V0.8-RC4")
     .Append(" 现已支持 ")
     .AppendItalic("真斜体与合成斜体")
     .Append("、")
@@ -548,8 +549,205 @@ SkiaResourceCaches.TrimAll();
 
 ---
 
+## 11. 自定义品牌色主题、字体缩放与 Token 覆写
+
+除 8 种 macOS 系统强调色外，`MacTheme` 支持以任意品牌色作为种子生成完整的不可变自定义主题，并在 OKLCH 感知色彩空间中自动派生整套交互态色阶与 **WCAG-AA（>= 4.5:1）** 前景文字色，同时保持所有原生 `With*` 链式操作无副作用：
+
+| 工厂 / 派生方法 | 作用说明 |
+| :--- | :--- |
+| `MacTheme.CreateCustom(mode, style, customBrandAccent, fontFamily, fontScale, overrides)` | 从任意 `MacColor` 品牌种子创建主题，可选自定义字体、字号倍率与 `MacThemeOverrides` |
+| `MacTheme.CreateFromHex(mode, style, accentHex, fontFamily, fontScale)` | 直接从十六进制品牌色（如 `"#00C2A8"`、`"#F5B700"`）快速创建主题 |
+| `theme.WithAccentColor(MacColor)` | 替换品牌强调色并重新派生 `AccentHover` / `AccentPressed` / `AccentTint` / `AccentSelection` / `FocusRingColor` / `LinkColor` 与 WCAG-AA `AccentForegroundColor` |
+| `theme.WithFontFamily(fontFamily, monospaceFontFamily)` | 统一指定常规 UI 字体与等宽代码字体（同步作用于全部 11 级 `Typography` 角色） |
+| `theme.WithFontScale(float)` | 全局字号缩放倍率，安全钳制至 `[0.5, 3.0]`，适合高分屏辅助阅读或紧凑专业面板 |
+| `theme.WithOverrides(MacThemeOverrides)` | 局部覆写 `WindowBackground`、`SurfaceBackground`、`CardBackground`、`PrimaryText`、`SecondaryText`、`BorderColor`、`CornerRadiusScale`（`[0.0, 3.0]`）以及业务自定义 `CustomTokens` |
+
+```csharp
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Theme;
+
+// 1. 直接由十六进制品牌色构建 OKLCH 主题（亮黄自动选深色前景，深蓝自动选白色前景，严格满足 >= 4.5:1 对比度）
+MacTheme tealGlass = MacTheme.CreateFromHex(
+    mode: MacThemeMode.Dark,
+    style: MacVisualStyle.LiquidGlass,
+    accentHex: "#00C2A8",
+    fontFamily: "Inter",
+    fontScale: 1.1f);
+
+double contrast = MacTheme.ComputeContrastRatio(tealGlass.AccentForegroundColor, tealGlass.AccentColor);
+Console.WriteLine($"品牌按钮对比度: {contrast:0.00}:1（HasCustomAccent={tealGlass.HasCustomAccent}）");
+
+// 2. 在已有主题上链式叠加字体、缩放倍率与设计令牌覆写（原 baseTheme 保持不可变）
+MacTheme baseTheme = MacTheme.Light(MacVisualStyle.Classic, MacAccentColor.Blue);
+MacTheme enterpriseTheme = baseTheme
+    .WithAccentColor(MacColor.FromHex("#0F766E"))
+    .WithFontFamily("Inter", monospaceFontFamily: "JetBrains Mono")
+    .WithFontScale(1.15f)
+    .WithOverrides(new MacThemeOverrides
+    {
+        WindowBackground = MacColor.FromHex("#FAFBFD"),
+        BorderColor = MacColor.FromHex("#D0D7DE"),
+        CornerRadiusScale = 1.25f,
+        CustomTokens = new Dictionary<string, MacColor>
+        {
+            ["brand.badge"] = MacColor.FromHex("#FF5A36"),
+            ["brand.chip"] = MacColor.FromHex("#14B8A6")
+        }
+    });
+
+// 3. 在业务控件中按名称读取自定义 Token（不区分大小写）
+if (enterpriseTheme.TryGetToken("brand.badge", out MacColor badgeColor))
+{
+    Console.WriteLine($"自定义徽章色: {badgeColor}");
+}
+```
+
+---
+
+## 12. 零反射类名样式表：`MacStyle` 与 `MacStyleSheet`
+
+当应用需要在多个页面之间复用一致的控件外观规则（如 `"primary"`、`"muted"`、`"card-title"`）时，可以使用零反射、完全兼容 NativeAOT 的 **`MacStyle`** 与 **`MacStyleSheet`**（`MacUI.Sharp.Theme`）：
+
+- **灵活选择器**：支持按类名匹配（`MacStyle.ForClass("muted")`）、按控件类型匹配（`MacStyle.ForType<MacLabel>()`，默认包含派生类型，也可传 `matchDerivedTypes: false` 精确匹配）或**类型 + 类名组合匹配**（`MacStyle.ForType<MacLabel>("primary")`）；
+- **强类型 Setter**：提供 `.Set(Action<MacElement>)` 与强类型 `.Set<TElement>(Action<TElement>)`，编译期即完成类型检查；
+- **作用域自动生效与动态切换**：将样式表赋值给任意容器或窗口根节点的 **`element.StyleSheet`** 属性后，会通过非递归迭代（避免深树栈溢出）立即应用至整棵子树；之后新加入视觉树的节点，或动态调用 `AddClass` / `RemoveClass` / `ToggleClass` 时，会自动按祖先链顺序重新应用所有作用域样式表。
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Layout;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Theme;
+
+var styleSheet = new MacStyleSheet()
+    .Add(MacStyle.ForType<MacLabel>()
+        .Set<MacLabel>(l => l.FontSize = 14f))
+    .Add(MacStyle.ForClass("primary")
+        .Set(e => e.Opacity = 0.95f))
+    .Add(MacStyle.ForType<MacLabel>("primary")
+        .Set<MacLabel>(l => l.Color = MacColor.FromHex("#00C2A8")))
+    .Add(MacStyle.ForClass("muted")
+        .Set(e => e.Opacity = 0.45f));
+
+var panel = new MacStackPanel(MacOrientation.Vertical, spacing: 8f)
+{
+    StyleSheet = styleSheet // 赋值时立即生效，且后续新加入子控件与类名变化均自动重新匹配
+};
+
+var title = new MacLabel("品牌主标题");
+title.AddClass("primary");
+
+var subtitle = new MacLabel("辅助说明文本");
+panel.AddRange(title, subtitle);
+
+// 运行时动态切换类名，自动触发作用域样式表重算与重绘
+subtitle.ToggleClass("muted", enabled: true);
+Console.WriteLine($"subtitle 是否包含 muted 类: {subtitle.HasClass("muted")}, Opacity={subtitle.Opacity}");
+subtitle.RemoveClass("muted");
+```
+
+---
+
+## 13. 组合不透明度离屏合成：`MacElement.Opacity` 与 `SaveLayer`
+
+在 2D 桌面界面中，对包含重叠子元素的复合容器（例如卡片叠加徽章、工具栏图标组或淡入淡出页面）直接逐个给子元素乘以 `0.5` Alpha 会导致**重叠区域透底变暗（Double-Darkening）**。
+
+`MacElement.Render(IMacCanvas)` 在框架渲染层自动采用**双路径合成策略**：
+
+- **复合容器组合成路径（`Children.Count > 0` 且 `Opacity < 0.999f`）**：自动调用一次 `canvas.SaveLayer(layerOpacity, Bounds)` 开辟离屏合成图层；期间容器自身与全部后代按正常内部不透明度绘制（`EffectiveOpacity` 自动排除当前已进入 `SaveLayer` 的祖先不透明度，绝不重复相乘），待子树绘制完毕后在 `canvas.Restore()` 中将整组画面以统一不透明度一次性混合至背景，彻底消除重叠透底伪影；
+- **叶子控件零分配快路径（`Children.Count == 0`）**：直接走 `ApplyElementOpacity` 零离屏层快路径，兼顾极致性能与内存开销。
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Layout;
+using MacUI.Sharp.Primitives;
+
+// 复合容器设置 Opacity = 0.5f 时自动启用单次 group SaveLayer 合成：
+// 内部叠放的卡片底板、标签与状态徽章以统一 50% 透明度整体混合，绝不互相透底
+var fadingOverlayCard = new MacCard("发布中…")
+{
+    Width = 280f,
+    Padding = new MacThickness(16f),
+    Content = new MacStackPanel(MacOrientation.Vertical, spacing: 6f)
+        .AddRange(
+            new MacLabel("正在上传构建产物…"),
+            new MacProgressBar { Value = 68 })
+}.WithOpacity(0.5f);
+```
+
+---
+
+## 14. 声明式关键帧与故事板动画：`MacStoryboard`
+
+除用于物理手势的 RK4 弹簧动画（`SpringAnimation`）外，`MacUI.Sharp.Animation` 提供完整的声明式时间线与多属性编排引擎 **`MacPropertyAnimation<T>`** 与 **`MacStoryboard`**：
+
+- **零反射内置插值器（`MacInterpolators`）**：原生支持 `float`、`double`、`int`、`MacColor`、`MacPoint`、`MacSize`、`MacRect`、`MacThickness` 与 `MacTransform2D`（保留弹性过冲曲线并防御 `NaN`/`Infinity`）；
+- **多停靠点关键帧（`MacKeyFrame<T>`）**：通过 `AddKeyFrame(progress, value, easing)` 添加任意数量关键帧（自动按 `Progress ∈ [0..1]` 稳定排序），每段均可指定内置 `MacEasingType` 或自定义 `Func<double, double>` 缓动曲线，并支持 `DelaySeconds`、`RepeatCount`（`<= 0` 表示无限循环）与 `AutoReverse` 往返播放；
+- **并行与顺序编排（`MacStoryboardMode`）**：
+  - `MacStoryboardMode.Parallel`：全部子动画同步推进，适合“淡入 + 位移 + 缩放”复合入场；
+  - `MacStoryboardMode.Sequential`：子动画严格按顺序依次接力播放，并在帧间自动结转剩余时间（Overflow Carry-over），保证总时长丝毫不漂移；
+- **无缝时钟集成与无障碍动效降级**：调用 `storyboard.Begin(windowRoot.AnimationClock)` 自动随窗口帧循环推进，`Pause()` 时立即解绑时钟保持零空闲 CPU，`Resume()` / `Stop()` / `Dispose()` 生命周期清晰；当用户开启 **`MacConfig.ReduceMotion = true`** 或关闭 `MacConfig.AnimationEnabled` 时，所有动画与故事板会自动瞬时定格到终态并触发 `Completed`。
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Animation;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Primitives;
+
+var heroCard = new MacCard("Welcome") { Width = 320f, Opacity = 0f };
+var windowRoot = new MacWindowRoot { Content = heroCard };
+
+// 1. 多停靠点关键帧动画（透明度 0 -> 1.0 -> 0.85 -> 1.0 柔和呼吸）
+var fadeKeyFrames = new MacPropertyAnimation<float>
+{
+    DurationSeconds = 0.45,
+    Setter = value => heroCard.Opacity = value
+}
+    .AddKeyFrame(0.0, 0f)
+    .AddKeyFrame(0.6, 1.0f, MacEasingType.EaseOutCubic)
+    .AddKeyFrame(1.0, 1.0f, MacEasingType.AppleDefault);
+
+// 2. MacTransform2D 2D 变换补间（从下方 18 DIP 缩放 0.94 平滑落位至原位）
+var slideUpAnim = new MacPropertyAnimation<MacTransform2D>(
+    from: new MacTransform2D(translateY: 18f, scaleX: 0.94f, scaleY: 0.94f),
+    to: MacTransform2D.Identity,
+    durationSeconds: 0.45,
+    setter: transform => heroCard.RenderTransform = transform,
+    easing: t => EasingCurves.Evaluate(t, MacEasingType.EaseOutCubic));
+
+// 3. 并行故事板：透明度与位移缩放同时执行，接入窗口 AnimationClock
+var entranceBoard = new MacStoryboard { Mode = MacStoryboardMode.Parallel }
+    .Add(fadeKeyFrames)
+    .Add(slideUpAnim);
+
+entranceBoard.Completed += () => Console.WriteLine("卡片复合入场动画完成！");
+entranceBoard.Begin(windowRoot.AnimationClock);
+
+// 4. 顺序故事板：支持 DelaySeconds、RepeatCount 与 AutoReverse，并可随时 Pause / Resume / Stop
+var pulseDot = new MacLabel("●");
+var sequenceBoard = new MacStoryboard { Mode = MacStoryboardMode.Sequential }
+    .Add(new MacPropertyAnimation<float>(0.3f, 1.0f, durationSeconds: 0.35, v => pulseDot.Opacity = v)
+    {
+        AutoReverse = true,
+        RepeatCount = 2
+    })
+    .Add(new MacPropertyAnimation<MacColor>(
+        from: MacColor.FromHex("#007AFF"),
+        to: MacColor.FromHex("#34C759"),
+        durationSeconds: 0.25,
+        setter: c => pulseDot.Color = c));
+
+sequenceBoard.Begin(windowRoot.AnimationClock);
+// 暂停与恢复：sequenceBoard.Pause(); sequenceBoard.Resume();
+// 控件销毁或页面关闭时释放：entranceBoard.Dispose(); sequenceBoard.Dispose();
+```
+
+---
+
 ## 延伸阅读
 
+- [菜单、悬停提示、溢出工具栏与浮层通知指南](./menus-and-overlays.md)
+- [数据绑定、命令、路由事件与无障碍指南](./data-binding-and-popups.md)
 - [性能模式、帧率解锁与渲染优化](./performance-and-frame-rate.md)
 - [统一快捷封装指南（`MacApp` 与 `MacConfig`）](./unified-helpers.md)
 - [125 控件百科指南](./controls-guide.md)

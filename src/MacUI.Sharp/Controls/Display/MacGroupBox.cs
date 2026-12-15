@@ -208,4 +208,17 @@ public class MacGroupBox : MacElement
             LetterSpacing = 0.05f,
             VerticalAlignment = MacVerticalAlignment.Center
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_header))
+            return _header;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Group Box";
+    }
 }

@@ -471,11 +471,13 @@ public sealed class MacFormField : MacElement, IMacValidatable
     /// <inheritdoc />
     public override string GetAccessibilityName()
     {
-        if (!string.IsNullOrEmpty(AccessibilityName))
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
             return AccessibilityName!;
-        if (!string.IsNullOrEmpty(_label))
+        if (!string.IsNullOrWhiteSpace(_label))
             return _label;
-        return Name ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Form Field";
     }
 
     protected override MacSize MeasureOverride(MacSize availableSize)
@@ -2306,6 +2308,16 @@ public sealed class MacForm : MacElement
 
     /// <inheritdoc />
     public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Group;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Form";
+    }
 
     protected override void OnAttachedToVisualTree()
     {

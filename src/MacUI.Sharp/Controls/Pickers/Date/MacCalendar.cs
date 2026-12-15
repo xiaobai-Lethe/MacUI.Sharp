@@ -1796,4 +1796,39 @@ public sealed class MacCalendar : MacElement
 
         canvas.DrawText(label, rect, tileStyle);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Calendar;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Calendar";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        if (_enableRangeSelection && (_rangeStart.HasValue || _rangeEnd.HasValue))
+        {
+            if (_rangeStart.HasValue && _rangeEnd.HasValue)
+            {
+                return string.Concat(
+                    _rangeStart.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    " - ",
+                    _rangeEnd.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            }
+
+            DateTime bound = _rangeStart ?? _rangeEnd!.Value;
+            return bound.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        return _selectedDate.HasValue
+            ? _selectedDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : null;
+    }
 }

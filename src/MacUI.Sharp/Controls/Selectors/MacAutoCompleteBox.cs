@@ -1212,4 +1212,28 @@ public class MacAutoCompleteBox : MacElement
             1.5f,
             roundCap: true);
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_placeholder))
+            return _placeholder;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Auto Complete";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => Text;
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => _isDropDownOpen;
+
+    /// <inheritdoc />
+    public override bool GetAccessibilityReadOnlyState() => IsReadOnly;
 }

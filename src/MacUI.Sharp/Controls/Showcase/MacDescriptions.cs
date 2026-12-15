@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -561,4 +562,22 @@ public sealed class MacDescriptions : MacElement
         public List<CellLayout> Cells { get; }
         public float Height { get; }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.DataGrid;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Descriptions";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _items.Count == 1
+            ? "1 item"
+            : string.Format(CultureInfo.InvariantCulture, "{0} items", _items.Count);
 }

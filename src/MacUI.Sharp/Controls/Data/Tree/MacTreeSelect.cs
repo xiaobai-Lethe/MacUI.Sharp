@@ -765,6 +765,35 @@ public sealed class MacTreeSelect : MacElement
         }
     }
 
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ComboBox;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(_placeholder))
+            return _placeholder!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Tree Select";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        if (_selectedNode == null)
+            return null;
+
+        return _showFullPath
+            ? _selectedNode.GetFullPath(_pathSeparator)
+            : _selectedNode.Label;
+    }
+
+    /// <inheritdoc />
+    public override bool? GetAccessibilityExpandedState() => IsOpen;
+
     private sealed class MacTreeSelectPopupPanel : MacElement
     {
         private const float SearchPad = 7f;
@@ -968,6 +997,15 @@ public sealed class MacTreeSelect : MacElement
                     roundCap: false);
             }
         }
+
+        /// <inheritdoc />
+        public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+        /// <inheritdoc />
+        public override string GetAccessibilityName() =>
+            !string.IsNullOrEmpty(AccessibilityName)
+                ? AccessibilityName!
+                : (!string.IsNullOrEmpty(Name) ? Name! : "Tree Select Popup");
     }
 
     private sealed class MacPopupSearchField : MacSearchField

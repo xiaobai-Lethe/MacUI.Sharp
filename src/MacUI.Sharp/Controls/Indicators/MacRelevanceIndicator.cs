@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -170,4 +171,18 @@ public class MacRelevanceIndicator : MacElement
             }
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ProgressBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Relevance";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        string.Format(CultureInfo.InvariantCulture, "{0}%", (int)Math.Round(_value * 100d));
 }

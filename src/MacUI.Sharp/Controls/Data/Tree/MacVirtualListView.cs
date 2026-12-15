@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -1130,5 +1131,41 @@ public sealed class MacVirtualListView : MacElement
 
             canvas.DrawText(title, new MacRect(textLeft, rowRect.Y, availW, rowRect.Height), titleStyle);
         }
+    }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrEmpty(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrEmpty(Name))
+            return Name!;
+        return "Virtual List";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue()
+    {
+        int count = _itemCount;
+        string itemsText = count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " item" : " items");
+        if (Selection.HasSelection)
+        {
+            int primary = Selection.PrimaryIndex;
+            int selectedCount = Selection.SelectedCount;
+            if (primary >= 0 && primary < count)
+            {
+                return selectedCount > 1
+                    ? itemsText + ", selected index " + primary.ToString(CultureInfo.InvariantCulture) + " (" + selectedCount.ToString(CultureInfo.InvariantCulture) + " selected)"
+                    : itemsText + ", selected index " + primary.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (selectedCount > 0)
+                return itemsText + ", " + selectedCount.ToString(CultureInfo.InvariantCulture) + " selected";
+        }
+
+        return itemsText;
     }
 }

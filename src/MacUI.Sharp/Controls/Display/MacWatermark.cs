@@ -232,4 +232,20 @@ public class MacWatermark : MacElement
             canvas.Restore();
         }
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Pane;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_text))
+            return _text;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Watermark";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        string.IsNullOrWhiteSpace(_text) ? null : _text;
 }

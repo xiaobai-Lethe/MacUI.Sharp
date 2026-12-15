@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -1225,5 +1226,39 @@ public class MacColumnView : MacElement
         }
 
         canvas.Restore();
+    }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Column View";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        int colCount = VisibleColumnCount;
+        if (_selectedPath.Count == 0)
+        {
+            return colCount == 1
+                ? "1 column"
+                : string.Format(CultureInfo.InvariantCulture, "{0} columns", colCount);
+        }
+
+        var parts = new string[_selectedPath.Count];
+        for (int i = 0; i < _selectedPath.Count; i++)
+            parts[i] = _selectedPath[i].Title;
+
+        string path = string.Join(" / ", parts);
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            "{0} ({1} {2})",
+            path,
+            colCount,
+            colCount == 1 ? "column" : "columns");
     }
 }

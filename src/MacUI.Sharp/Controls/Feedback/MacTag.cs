@@ -442,4 +442,29 @@ public class MacTag : MacElement
             MacTagColor.Pink => (MacSystemColors.SystemPink.Resolve(theme.IsDark), false),
             _ => (MacSystemColors.SystemGray.Resolve(theme.IsDark), true)
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() =>
+        (_isClosable || Clicked != null || Closed != null)
+            ? MacAccessibilityRole.Button
+            : MacAccessibilityRole.Text;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_text))
+            return _text;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Tag";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        if (_isSelected)
+            return "Selected";
+        return GetAccessibilityRole() == MacAccessibilityRole.Text && !string.IsNullOrWhiteSpace(_text)
+            ? _text
+            : null;
+    }
 }

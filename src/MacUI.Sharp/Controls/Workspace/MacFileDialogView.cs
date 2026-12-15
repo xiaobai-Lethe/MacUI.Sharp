@@ -2413,4 +2413,29 @@ public sealed class MacFileDialogView : MacElement
         Size = 2,
         Modified = 3
     }
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Dialog;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return _mode switch
+        {
+            MacFileDialogMode.SaveFile => "Save File Dialog",
+            MacFileDialogMode.SelectFolder => "Select Folder Dialog",
+            _ => "Open File Dialog"
+        };
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        if (!string.IsNullOrWhiteSpace(_selectedPath))
+            return _selectedPath;
+        if (!string.IsNullOrWhiteSpace(_currentDirectory))
+            return _currentDirectory;
+        return null;
+    }
 }

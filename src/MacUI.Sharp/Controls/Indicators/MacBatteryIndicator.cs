@@ -242,4 +242,27 @@ public class MacBatteryIndicator : MacElement
             VerticalAlignment = MacVerticalAlignment.Center,
             Trimming = MacTextTrimming.None
         };
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.ProgressBar;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Battery";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        string percentage = FormatPercentage();
+        if (_isCharging && _isLowPowerMode)
+            return string.Concat(percentage, ", Charging, Low Power Mode");
+        if (_isCharging)
+            return string.Concat(percentage, ", Charging");
+        if (_isLowPowerMode)
+            return string.Concat(percentage, ", Low Power Mode");
+        return percentage;
+    }
 }

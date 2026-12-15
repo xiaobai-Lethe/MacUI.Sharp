@@ -1,6 +1,6 @@
 # 菜单、选择器、高级输入与浮层通知指南
 
-本文档详细介绍 **MacUI.Sharp** 桌面交互套件的完整用法，涵盖原生 macOS 风格的右键上下文菜单（`MacContextMenu`）、顶部应用菜单栏（`MacMenuBar`）、带方向箭头的气泡卡片（`MacPopover` / `MacPopup`）、Spotlight `⌘K` 命令面板（`MacCommandPalette`）、全系列选择器（`MacPopUpButton` / `MacComboBox` / `MacEditableComboBox` / `MacAutoCompleteBox` / `MacMultiSelect` / `MacTagInput` / `MacCheckBoxList` / `MacTransfer`）、带剪贴板与撤销重做的多行编辑器与高级输入控件（`MacTextField` / `MacTextArea` / `MacNumericUpDown` / `MacOtpInput` / `MacFileUploadDragger` / `MacSearchHighlightText` / `MacSelectableText`），以及全套通知与浮层组件（`MacToastManager` / `MacNotificationCenter` / `MacDrawer` / `MacTourOverlay`）。
+本文档详细介绍 **MacUI.Sharp**（**V0.8-RC4**）桌面交互套件的完整用法，涵盖原生 macOS 风格的右键上下文菜单（`MacContextMenu`）、支持窄窗口 `»` 溢出折叠与 Alt 键访问模式的顶部菜单栏（`MacMenuBar`）、带方向箭头的气泡卡片（`MacPopover` / `MacPopup`）、Spotlight `⌘K` 命令面板（`MacCommandPalette`）、全系列选择器（`MacPopUpButton` / `MacComboBox` / `MacEditableComboBox` / `MacAutoCompleteBox` / `MacMultiSelect` / `MacTagInput` / `MacCheckBoxList` / `MacTransfer`）、带剪贴板与撤销重做的多行编辑器与高级输入控件（`MacTextField` / `MacTextArea` / `MacNumericUpDown` / `MacOtpInput` / `MacFileUploadDragger` / `MacSearchHighlightText` / `MacSelectableText`）、全套通知与浮层组件（`MacToastManager` / `MacNotificationCenter` / `MacDrawer` / `MacTourOverlay`），以及窗口级悬停提示服务（`MacTooltipService`）、工具栏溢出菜单（`MacToolbar`）、侧边栏纵向滚动（`MacSidebar`）和强类型异步模态对话框与退出策略（`MacWindowManager` / `MacShutdownMode`）。
 
 所有控件均遵循 Apple macOS Sequoia & Liquid Glass 视觉语言，内置 Squircle 超椭圆圆角、多层投影、毛玻璃高光边缘与 RK4 弹簧物理动画，并在 `.NET Framework 4.8` 与 `.NET 8 / 9 / 10 / 11`（Windows / Linux）下行为完全一致。
 
@@ -18,6 +18,9 @@
 8. [右上角通知中心：`MacNotificationCenter`](#_8-右上角通知中心-macnotificationcenter)
 9. [四边滑出抽屉：`MacDrawer`](#_9-四边滑出抽屉-macdrawer)
 10. [聚光灯新手引导：`MacTourOverlay`](#_10-聚光灯新手引导-mactouroverlay)
+11. [窗口级悬停提示：`MacTooltipService`](#_11-窗口级悬停提示-mactooltipservice)
+12. [工具栏溢出与侧边栏滚动：`MacToolbar` 与 `MacSidebar`](#_12-工具栏溢出与侧边栏滚动-mactoolbar-与-macsidebar)
+13. [异步模态对话框与退出策略：`MacWindowManager`](#_13-异步模态对话框与退出策略-macwindowmanager)
 
 ---
 
@@ -25,13 +28,14 @@
 
 ```mermaid
 flowchart TB
-    Root["MacWindowRoot<br/>Clipboard / FocusManager / AnimationClock"]
-    Root --> MenuBar["MacMenuBar / 内容区控件树"]
+    Root["MacWindowRoot<br/>Clipboard / FocusManager / AnimationClock / TooltipService"]
+    Root --> MenuBar["MacMenuBar / MacToolbar / MacSidebar / 内容区控件树"]
     Root --> PopupLayer["MacPopupLayer (Z-Order 堆栈)"]
-    PopupLayer --> Ctx["MacContextMenu<br/>支持多级嵌套子菜单"]
+    PopupLayer --> Ctx["MacContextMenu<br/>多级子菜单 & 溢出菜单"]
     PopupLayer --> Pop["MacPopover / MacPopup<br/>边缘翻转 & 方向箭头"]
     PopupLayer --> Cmd["MacCommandPalette (⌘K)<br/>实时模糊搜索"]
     PopupLayer --> Drop["MacPopUpButton / MacMultiSelect<br/>MacEditableComboBox / MacAutoCompleteBox"]
+    Root --> Tooltip["MacTooltipService<br/>冷延迟 / 暖切换 / 视口钳制"]
     Root --> Overlays["窗口级叠加层"]
     Overlays --> Toast["MacToastManager (顶部居中胶囊)"]
     Overlays --> Notif["MacNotificationCenter (右上角通知卡)"]
@@ -79,7 +83,9 @@ contextMenu.Show(root.PopupLayer, new MacPoint(240f, 180f));
 
 ## 2. 顶部菜单栏：`MacMenuBar`
 
-`MacMenuBar` 提供经典 `28 DIP` 高度的 macOS 顶部菜单栏，支持应用名粗体菜单（`IsAppMenu = true`）、点击展开 `MacContextMenu` 下拉菜单、**展开状态下悬停相邻菜单标题即时切换**（原生 macOS 体验）以及 `Left` / `Right` / `Escape` 键盘切换与关闭。
+`MacMenuBar` 提供经典 `28 DIP` 高度的 macOS 顶部菜单栏，支持应用名粗体菜单（`IsAppMenu = true`）、点击展开 `MacContextMenu` 下拉菜单、**展开状态下悬停相邻菜单标题即时切换**（原生 macOS 体验）、**窄窗口 `»` 自动溢出折叠菜单**，以及完整的 **Alt / F10 键盘访问模式与助记符跳转**。
+
+### 2.1 基础构造与下拉控制
 
 ```csharp
 using MacUI.Sharp.Controls;
@@ -99,7 +105,7 @@ menuBar.AddMenu(new MacMenuBarItem("MacUI Studio", new[]
     MacMenuItem.Action("退出", shortcutText: "⌘Q")
 }, isAppMenu: true));
 
-menuBar.AddMenu("文件", new[]
+menuBar.AddMenu("&File", new[]
 {
     MacMenuItem.Action("新建窗口", () => Console.WriteLine("新建窗口"), shortcutText: "⌘N"),
     MacMenuItem.Action("打开…", () => Console.WriteLine("打开文件"), shortcutText: "⌘O"),
@@ -107,7 +113,7 @@ menuBar.AddMenu("文件", new[]
     MacMenuItem.Action("关闭标签页", shortcutText: "⌘W")
 });
 
-menuBar.AddMenu("编辑", new[]
+menuBar.AddMenu("&Edit", new[]
 {
     MacMenuItem.Action("撤销", shortcutText: "⌘Z"),
     MacMenuItem.Action("重做", shortcutText: "⇧⌘Z"),
@@ -118,9 +124,45 @@ menuBar.AddMenu("编辑", new[]
 menuBar.ItemInvoked += item => Console.WriteLine($"菜单栏触发: {item.Title}");
 menuBar.ActiveMenuChanged += idx => Console.WriteLine($"当前展开菜单索引: {idx}");
 
-// 程序化打开“文件”菜单或关闭当前菜单
+// 程序化打开“File”菜单或关闭当前菜单
 menuBar.OpenMenu(1);
 menuBar.CloseActiveMenu();
+```
+
+### 2.2 窄窗口 `»` 溢出折叠菜单（`OverflowMenus`）
+
+当窗口宽度不足以容纳全部顶层菜单标题时，`MacMenuBar` 会自动将尾部放不下的顶层菜单折叠进右侧 **`»` 溢出按钮**，并在点击或键盘回车时以级联子菜单形式展开，菜单项触发仍统一汇聚至 `ItemInvoked`：
+
+- **`IsOverflowVisible` / `OverflowButtonBounds`**：实时反映 `»` 溢出按钮是否可见及其 DIP 布局矩形；
+- **`VisibleMenuCount` / `OverflowMenus`**：查询当前直接显示的顶层菜单数量以及被折叠进溢出菜单的完整列表；
+- **`BuildOverflowMenu()` / `OpenOverflowMenu()` / `CloseOverflowMenu()`**：支持程序化构建、打开或关闭溢出下拉菜单。
+
+### 2.3 Alt / F10 键盘访问模式与焦点还原
+
+遵循桌面端无鼠标高效操作规范，`MacMenuBar` 原生支持键盘访问模式（Access Mode）：
+
+- **进入与退出**：按下 `Alt` 或 `F10`（或调用 `HandleAltKeyActivation()` / `ActivateAccessMode(int initialIndex = 0)`）会记录当前拥有键盘焦点的编辑控件并将焦点切换至菜单栏；按下 `Escape`、再次按 `Alt`/`F10` 或执行菜单项后自动退出，并**精准将焦点还原回进入前的控件**（亦可手动调用 `DeactivateAccessMode(restoreFocus: true)`）。
+- **键盘导航与助记符（Mnemonic）**：进入访问模式后，使用 `Left` / `Right` 可在所有可见顶层菜单及尾部 `»` 溢出按钮之间循环切换（自动跳过禁用菜单），按 `Down` / `Enter` / `Space` 展开当前下拉菜单；键入字母或数字时自动匹配标题中的 `&` 助记符（如 `"&File"`、`"F&ormat"`，自动跳过转义 `"&&"`）或首字母并快速跳转。
+
+```csharp
+using MacUI.Sharp.Controls;
+
+// 监听键盘访问模式进入/退出事件
+menuBar.MenuAccessModeChanged += active =>
+    Console.WriteLine(active ? $"进入菜单访问模式，当前槽位: {menuBar.FocusedMenuIndex}" : "已退出并还原焦点");
+
+// 检查窄窗口下的溢出折叠状态
+if (menuBar.IsOverflowVisible)
+{
+    Console.WriteLine($"可见菜单数: {menuBar.VisibleMenuCount}，溢出菜单数: {menuBar.OverflowMenus.Count}");
+    menuBar.OpenOverflowMenu();
+}
+
+// 模拟 Alt / F10 切换访问模式（等价于用户按下 Alt / F10）
+menuBar.HandleAltKeyActivation();
+
+// 退出访问模式并将键盘焦点还原到此前正在输入的控件
+menuBar.DeactivateAccessMode(restoreFocus: true);
 ```
 
 ---
@@ -608,3 +650,227 @@ var steps = new[]
 // 启动导览（之后可通过 Next() / Previous() / Finish() / Skip() 程序化控制）
 tourOverlay.Start(steps);
 ```
+
+---
+
+## 11. 窗口级悬停提示：`MacTooltipService`
+
+每个 `MacWindowRoot` 均内置窗口级悬停提示协调器 **`MacWindowRoot.TooltipService`**（`MacUI.Sharp.Overlay.MacTooltipService`），为整个控件树提供原生 macOS 质感的悬停提示气泡，具备以下核心特性：
+
+- **冷延迟 + 暖切换**：指针首次悬停时等待 `ShowDelaySeconds`（默认 `0.45s`）后平滑淡入；气泡已显示或在 `WarmWindowSeconds`（默认 `0.30s`）宽限期内移至相邻控件时**零延迟即时切换**，浏览整排工具栏图标无比顺滑。
+- **视口防裁切与智能翻转**：`MacTooltipPlacement.Auto`（默认）优先在目标/光标下方弹出，靠近窗口底边或侧边时自动翻转并严格钳制在 `8 DIP` 安全边距内。
+- **零空闲 CPU 占用**：静态显示或隐藏期间 `GetNextWakeDelaySeconds()` 返回 `null`，仅在倒计时与淡入淡出过渡期按需唤醒重绘；鼠标点击、按键、窗口失活、弹窗打开或目标控件脱离视觉树/隐藏时自动立即收起。
+
+### 11.1 全控件 Tooltip 声明入口
+
+| 声明方式 | 适用控件 | 说明 |
+| :--- | :--- | :--- |
+| `MacElement.Tooltip` + `TooltipShortcut` + `TooltipPlacement` | **全部控件** | 悬停时自动沿父链调用 `ResolveTooltipText(...)` 查找最近的提示文案与快捷键徽章 |
+| `MacIconButton.TooltipText`（兼容 `TooltipShortcut`） | 图标按钮 | 优先于 `MacElement.Tooltip` 生效，并自动在 `MacToolbar` 溢出菜单中作为回退标题 |
+| `MacStatusBarItem.Tooltip` | 状态栏分区项 | `MacStatusBar` 按悬停命中坐标逐项解析，同一状态栏不同项之间可无缝暖切换 |
+| `root.TooltipService.ShowImmediate(...)` / `Hide()` | 任意场景 | 程序化立即弹出或关闭指定元素的提示气泡（支持自定义锚点坐标） |
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Layout;
+using MacUI.Sharp.Overlay;
+using MacUI.Sharp.Primitives;
+
+// 1. 任意基础控件直接配置 Tooltip、TooltipShortcut 与首选弹出方向
+var saveButton = new MacPushButton("保存", MacButtonVariant.Primary)
+{
+    Tooltip = "保存当前文档",
+    TooltipShortcut = "Ctrl+S",
+    TooltipPlacement = MacTooltipPlacement.Bottom
+};
+
+// 2. 图标按钮使用 TooltipText（同时可附带 TooltipShortcut）
+var refreshButton = new MacIconButton(MacIconGlyph.Refresh)
+{
+    TooltipText = "重新加载工作区",
+    TooltipShortcut = "F5"
+};
+
+// 3. 状态栏逐项配置独立 Tooltip，指针在各项间滑过时即时暖切换
+var statusBar = new MacStatusBar();
+statusBar
+    .AddLeftItem("branch", "main", icon: MacIconGlyph.Layers, tooltip: "当前 Git 分支：main")
+    .AddRightItem("encoding", "UTF-8", tooltip: "点击切换文件编码");
+
+var layout = new MacStackPanel(MacOrientation.Vertical, spacing: 12f)
+    .AddRange(saveButton, refreshButton, statusBar);
+
+var root = new MacWindowRoot { Content = layout };
+
+// 4. 按需微调窗口级延迟参数或程序化立即触发
+root.TooltipService.ShowDelaySeconds = 0.40;
+root.TooltipService.HideDelaySeconds = 0.10;
+root.TooltipService.WarmWindowSeconds = 0.30;
+
+// 程序化立即展示/关闭（例如键盘辅助或引导高亮时）
+root.TooltipService.ShowImmediate(saveButton, "保存当前文档", shortcut: "Ctrl+S");
+root.TooltipService.Hide();
+```
+
+---
+
+## 12. 工具栏溢出与侧边栏滚动：`MacToolbar` 与 `MacSidebar`
+
+### 12.1 `MacToolbar` 自动 `»` 溢出折叠菜单
+
+`MacToolbar` 默认开启 **`EnableOverflowMenu = true`**。当窗口收窄、水平空间不足以摆下全部工具栏项时，尾部放不下的非占位控件会自动隐藏并折叠进右侧的 **`»` 溢出按钮**，同时把对应操作完整映射到毛玻璃 `MacContextMenu` 中：
+
+- **保留完整控件语义**：`BuildOverflowMenu()` 会自动保留按钮图标、`TooltipShortcut` 快捷键标签、危险红样式（`MacButtonVariant.Destructive`）、勾选状态（`MacToggleButton` / `MacCheckBox` / `MacSwitch` / `MacDisclosureButton`），并将 `MacPopUpButton` 与 `MacSegmentedControl` 自动转换为带勾选状态的级联子菜单；
+- **原位点击/切换回调**：在溢出菜单中点击任意项会直接触发原控件的 `Click()` / `Toggle()` / `Select(...)`，无需编写两套事件逻辑。
+
+```csharp
+using MacUI.Sharp.Controls;
+
+var toolbar = new MacToolbar { EnableOverflowMenu = true, Spacing = 6f }
+    .AddItem(new MacPushButton("新建", MacButtonVariant.Primary) { TooltipShortcut = "Ctrl+N" })
+    .AddItem(new MacIconButton(MacIconGlyph.Refresh, tooltipText: "刷新") { TooltipShortcut = "F5" })
+    .AddDivider()
+    .AddItem(new MacToggleButton("自动换行", isChecked: true) { TooltipShortcut = "Alt+Z" })
+    .AddItem(new MacPopUpButton("构建配置").AddItem("debug", "Debug").AddItem("release", "Release"))
+    .AddSpacer()
+    .AddItem(new MacPushButton("导出", MacButtonVariant.Secondary));
+
+// 窄窗口布局后可检查溢出状态并按需程序化展开
+if (toolbar.IsOverflowVisible)
+{
+    Console.WriteLine($"当前折叠项数量: {toolbar.OverflowItems.Count}");
+    toolbar.OpenOverflowMenu();
+}
+```
+
+### 12.2 `MacSidebar` 纵向滚动与覆盖式滚动条
+
+当导航分组与条目数量超过窗口高度时，`MacSidebar` 自动启用内置纵向滚动并固定顶部 `Header` 与底部 `Footer` 插槽：
+
+- **覆盖式滚动条**：右侧内置 `MacScrollBar`（通过 `sidebar.ScrollBar` 访问），仅在内容高度超过视口高度时显示，不挤压导航条目宽度；
+- **滚轮与键盘联动**：支持鼠标滚轮平滑滚动，使用 `Up` / `Down` / `PageUp` / `PageDown` / `Home` / `End` 切换选中项时自动调用 **`EnsureSelectedItemVisible()`** 将选中行滚入可视区域；也可通过 `ScrollOffsetY` / `MaxScrollOffsetY` 直接读写滚动偏移。
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Primitives;
+
+var sidebar = new MacSidebar
+{
+    Width = 228f,
+    Header = new MacSearchField("过滤导航项…"),
+    Footer = new MacLabel("工作区已同步") { Padding = new MacThickness(8f, 4f) }
+};
+
+for (int i = 1; i <= 24; i++)
+{
+    string section = i <= 8 ? "个人收藏" : i <= 16 ? "项目模块" : "归档空间";
+    sidebar.AddItem(new MacSidebarItem(
+        Id: $"nav-{i}",
+        Title: $"视图频道 #{i}",
+        Icon: MacIconGlyph.Layers,
+        Badge: i % 5 == 0 ? "3" : null,
+        Section: section));
+}
+
+sidebar.SelectionChanged += item => Console.WriteLine($"切换到导航项: {item.Title}");
+
+// 程序化选中深处条目并自动滚动到视口可见区域
+sidebar.Select("nav-20");
+sidebar.EnsureSelectedItemVisible();
+Console.WriteLine($"当前滚动偏移: {sidebar.ScrollOffsetY:0.#} / {sidebar.MaxScrollOffsetY:0.#}");
+```
+
+---
+
+## 13. 异步模态对话框与退出策略：`MacWindowManager`
+
+### 13.1 强类型异步模态对话框：`ShowDialogAsync<TResult>`
+
+除同步打开二级工具窗（`MacWindowManager.Open` / `OpenDialog`）外，`MacWindowManager` 提供原生 **`async`/`await`** 风格的 **`ShowDialogAsync<TResult>`**，用于以类型安全的方式等待模态弹窗返回结果：
+
+- **正常提交**：在 `contentFactory(dialogRoot, complete)` 回调中调用 `complete(result)`，方法会立即关闭对话框并以 `result` 完成返回的 `Task<TResult?>`；
+- **用户直接关闭**：若用户点击红绿灯关闭按钮或按 `Alt+F4` 关闭弹窗而未调用 `complete`，任务将安全返回 `default(TResult)`（不会挂起或抛异常）；
+- **协作取消**：传入的 `CancellationToken` 被取消时，会自动关闭已打开的对话框并使任务进入取消状态（若令牌在调用前已取消，则直接返回已取消任务而不创建窗口）。
+
+```csharp
+using System.Threading;
+using System.Threading.Tasks;
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Facades;
+using MacUI.Sharp.Layout;
+using MacUI.Sharp.Primitives;
+
+async Task<string?> PromptRenameAsync(MacWindowRoot ownerRoot, string currentName, CancellationToken ct)
+{
+    var options = new MacWindowOptions
+    {
+        Title = "重命名工作区",
+        Width = 420,
+        Height = 190,
+        Resizable = false,
+        StartCentered = true
+    };
+
+    return await MacWindowManager.ShowDialogAsync<string>(
+        options,
+        contentFactory: (_, complete) =>
+        {
+            var nameField = new MacTextField("输入新名称…") { Text = currentName };
+
+            var cancelBtn = new MacPushButton("取消", MacButtonVariant.Secondary);
+            cancelBtn.Clicked += () => complete(null);
+
+            var okBtn = new MacPushButton("确定", MacButtonVariant.Primary);
+            okBtn.Clicked += () => complete(nameField.Text.Trim());
+
+            var actions = new MacStackPanel(MacOrientation.Horizontal, spacing: 8f)
+                .AddRange(cancelBtn, okBtn);
+
+            return new MacStackPanel(MacOrientation.Vertical, spacing: 12f)
+                {
+                    Padding = new MacThickness(20f)
+                }
+                .AddRange(new MacLabel("请输入新的工作区名称："), nameField, actions);
+        },
+        owner: ownerRoot,
+        cancellationToken: ct);
+}
+
+// 调用示例（在按钮点击等异步事件中）
+// string? nextName = await PromptRenameAsync(mainRoot, "Studio", CancellationToken.None);
+// if (!string.IsNullOrEmpty(nextName)) Console.WriteLine($"已重命名为: {nextName}");
+```
+
+### 13.2 应用关闭退出策略：`MacShutdownMode`
+
+多窗口桌面应用可通过 **`MacWindowManager.ShutdownMode`** 精确控制何时结束主事件循环并触发 `MacWindowManager.ShutdownRequested`：
+
+| `MacShutdownMode` 枚举值 | 行为说明 | 典型场景 |
+| :--- | :--- | :--- |
+| `OnLastWindowClose`（默认） | 当最后一个已打开的桌面窗口关闭时触发退出 | 多文档编辑器、浏览器风格独立多窗口应用 |
+| `OnMainWindowClose` | 当指定的主窗口（`MacWindowManager.MainWindow`）关闭时即触发退出，同时清理其余工具窗 | 主工作台 + 浮动检查器 / 调试面板架构 |
+| `OnExplicitShutdown` | 关闭全部窗口也不会自动退出，仅在显式调用 `MacWindowManager.RequestShutdown()` 时退出 | 驻留系统托盘（`MacTrayIcon`）的后台常驻工具 |
+
+```csharp
+using MacUI.Sharp.Facades;
+
+// 方式 A：主窗口关闭即退出整套应用（关闭浮动工具窗不会退出）
+MacWindowManager.ShutdownMode = MacShutdownMode.OnMainWindowClose;
+MacWindowManager.MainWindow = mainPlatformWindow;
+
+// 方式 B：系统托盘常驻模式（全部窗口关闭后继续驻留后台，点托盘“退出”时主动结束）
+MacWindowManager.ShutdownMode = MacShutdownMode.OnExplicitShutdown;
+MacWindowManager.ShutdownRequested += () => Console.WriteLine("正在保存状态并安全退出应用…");
+
+// 在托盘菜单或“退出 (⌘Q)”回调中显式请求退出事件循环
+// MacWindowManager.RequestShutdown();
+```
+
+---
+
+## 延伸阅读
+
+- [数据绑定、命令、路由事件与无障碍指南](./data-binding-and-popups.md)
+- [主题系统、Liquid Glass 材质、样式表与故事板动画](./theming-and-liquid-glass.md)
+- [统一快捷封装指南（`MacApp` 与 `MacConfig`）](./unified-helpers.md)

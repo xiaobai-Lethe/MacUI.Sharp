@@ -882,4 +882,31 @@ public sealed class MacSteps : MacElement
         MacRect TitleBounds,
         MacRect DescriptionBounds,
         MacRect HitBounds);
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Steps";
+    }
+
+    public override string? GetAccessibilityValue()
+    {
+        if (_items.Count == 0)
+            return "0 steps";
+
+        if (_currentIndex >= 0 && _currentIndex < _items.Count)
+        {
+            string title = _items[_currentIndex].Title;
+            return !string.IsNullOrWhiteSpace(title)
+                ? string.Format(CultureInfo.InvariantCulture, "Step {0} of {1}: {2}", _currentIndex + 1, _items.Count, title)
+                : string.Format(CultureInfo.InvariantCulture, "Step {0} of {1}", _currentIndex + 1, _items.Count);
+        }
+
+        return string.Format(CultureInfo.InvariantCulture, "{0} steps", _items.Count);
+    }
 }

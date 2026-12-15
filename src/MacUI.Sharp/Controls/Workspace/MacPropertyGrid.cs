@@ -3334,4 +3334,20 @@ public class MacPropertyGrid : MacElement
         MacPropertyItem? Item,
         float Y,
         float Height);
+
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.DataGrid;
+
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Property Grid";
+    }
+
+    public override string? GetAccessibilityValue() =>
+        _items.Count == 1
+            ? "1 property"
+            : string.Format(CultureInfo.InvariantCulture, "{0} properties", _items.Count);
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -829,4 +830,25 @@ public class MacFileUploadDragger : MacElement
             VerticalAlignment = MacVerticalAlignment.Center,
             Trimming = MacTextTrimming.CharacterEllipsis
         };
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Button;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_title))
+            return _title!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "File Upload";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        _files.Count == 1
+            ? "1 file"
+            : string.Format(CultureInfo.InvariantCulture, "{0} files", _files.Count);
 }

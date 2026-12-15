@@ -1,3 +1,4 @@
+using System.Globalization;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
@@ -905,4 +906,21 @@ public class MacCheckBoxList : MacElement
 
         canvas.Restore();
     }
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.List;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "CheckBox List";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() =>
+        string.Format(CultureInfo.InvariantCulture, "{0} of {1} selected", _checkedSet.Count, _items.Count);
 }

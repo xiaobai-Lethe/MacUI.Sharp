@@ -5922,4 +5922,25 @@ public class MacCodeEditor : MacElement
         MacRect ReplaceInputRect,
         MacRect ReplaceCurrentRect,
         MacRect ReplaceAllRect);
+
+    /// <inheritdoc />
+    public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Document;
+
+    /// <inheritdoc />
+    public override string GetAccessibilityName()
+    {
+        if (!string.IsNullOrWhiteSpace(AccessibilityName))
+            return AccessibilityName!;
+        if (!string.IsNullOrWhiteSpace(_placeholder))
+            return _placeholder!;
+        if (!string.IsNullOrWhiteSpace(Name))
+            return Name!;
+        return "Code Editor";
+    }
+
+    /// <inheritdoc />
+    public override string? GetAccessibilityValue() => _text;
+
+    /// <inheritdoc />
+    public override bool GetAccessibilityReadOnlyState() => _isReadOnly;
 }
