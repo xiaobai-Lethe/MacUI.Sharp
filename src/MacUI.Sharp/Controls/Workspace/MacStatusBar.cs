@@ -599,6 +599,22 @@ public class MacStatusBar : MacElement
         return null;
     }
 
+    /// <inheritdoc />
+    public override string? ResolveTooltipText(MacPoint windowPoint, out string? shortcut)
+    {
+        if (TryPointFromWindow(windowPoint, out MacPoint localPoint))
+        {
+            MacStatusBarItem? item = HitTestItem(localPoint);
+            if (item != null && !string.IsNullOrWhiteSpace(item.Tooltip))
+            {
+                shortcut = null;
+                return item.Tooltip;
+            }
+        }
+
+        return base.ResolveTooltipText(windowPoint, out shortcut);
+    }
+
     private void UpdateZoomFromPointerX(float pointerX)
     {
         if (_zoomTrackRect.IsEmpty)

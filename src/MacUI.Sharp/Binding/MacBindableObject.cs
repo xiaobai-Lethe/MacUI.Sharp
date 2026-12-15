@@ -1208,6 +1208,888 @@ public static class MacBindableExtensions
     }
 
     /// <summary>
+    /// Binds a <see cref="MacDateTimePicker.SelectedDateTime"/> property one-way (or loop-safe two-way
+    /// when <paramref name="setter"/> is provided) to <paramref name="source"/>.
+    /// </summary>
+    public static IDisposable BindSelectedDateTime<TSource>(
+        this MacDateTimePicker dateTimePicker,
+        TSource source,
+        string propertyName,
+        Func<TSource, DateTime?> getter,
+        Action<TSource, DateTime?>? setter = null)
+        where TSource : INotifyPropertyChanged
+    {
+        if (dateTimePicker == null) throw new ArgumentNullException(nameof(dateTimePicker));
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        if (getter == null) throw new ArgumentNullException(nameof(getter));
+
+        bool syncing = false;
+        void SyncToControl()
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                dateTimePicker.SelectedDateTime = getter(source);
+            }
+            finally
+            {
+                syncing = false;
+            }
+        }
+
+        SyncToControl();
+        IDisposable sourceSub = source.SubscribeProperty(propertyName, SyncToControl);
+
+        if (setter == null)
+            return sourceSub;
+
+        Action<DateTime?> onChanged = dateTime =>
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                setter(source, dateTime);
+            }
+            finally
+            {
+                syncing = false;
+            }
+
+            if (dateTimePicker.SelectedDateTime != getter(source))
+            {
+                SyncToControl();
+            }
+        };
+
+        dateTimePicker.SelectedDateTimeChanged += onChanged;
+        return new ActionDisposable(() =>
+        {
+            dateTimePicker.SelectedDateTimeChanged -= onChanged;
+            sourceSub.Dispose();
+        });
+    }
+
+    /// <summary>
+    /// Binds a <see cref="MacTimePicker.SelectedTime"/> property one-way (or loop-safe two-way
+    /// when <paramref name="setter"/> is provided) to <paramref name="source"/>.
+    /// </summary>
+    public static IDisposable BindSelectedTime<TSource>(
+        this MacTimePicker timePicker,
+        TSource source,
+        string propertyName,
+        Func<TSource, TimeSpan> getter,
+        Action<TSource, TimeSpan>? setter = null)
+        where TSource : INotifyPropertyChanged
+    {
+        if (timePicker == null) throw new ArgumentNullException(nameof(timePicker));
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        if (getter == null) throw new ArgumentNullException(nameof(getter));
+
+        bool syncing = false;
+        void SyncToControl()
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                timePicker.SelectedTime = getter(source);
+            }
+            finally
+            {
+                syncing = false;
+            }
+        }
+
+        SyncToControl();
+        IDisposable sourceSub = source.SubscribeProperty(propertyName, SyncToControl);
+
+        if (setter == null)
+            return sourceSub;
+
+        Action<TimeSpan> onChanged = time =>
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                setter(source, time);
+            }
+            finally
+            {
+                syncing = false;
+            }
+
+            if (timePicker.SelectedTime != getter(source))
+            {
+                SyncToControl();
+            }
+        };
+
+        timePicker.SelectedTimeChanged += onChanged;
+        return new ActionDisposable(() =>
+        {
+            timePicker.SelectedTimeChanged -= onChanged;
+            sourceSub.Dispose();
+        });
+    }
+
+    /// <summary>
+    /// Binds a <see cref="MacTabStrip.SelectedIndex"/> property one-way (or loop-safe two-way
+    /// when <paramref name="setter"/> is provided) to <paramref name="source"/>.
+    /// </summary>
+    public static IDisposable BindSelectedIndex<TSource>(
+        this MacTabStrip tabStrip,
+        TSource source,
+        string propertyName,
+        Func<TSource, int> getter,
+        Action<TSource, int>? setter = null)
+        where TSource : INotifyPropertyChanged
+    {
+        if (tabStrip == null) throw new ArgumentNullException(nameof(tabStrip));
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        if (getter == null) throw new ArgumentNullException(nameof(getter));
+
+        bool syncing = false;
+        void SyncToControl()
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                tabStrip.SelectedIndex = getter(source);
+            }
+            finally
+            {
+                syncing = false;
+            }
+        }
+
+        SyncToControl();
+        IDisposable sourceSub = source.SubscribeProperty(propertyName, SyncToControl);
+
+        if (setter == null)
+            return sourceSub;
+
+        Action<int> onChanged = index =>
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                setter(source, index);
+            }
+            finally
+            {
+                syncing = false;
+            }
+
+            if (tabStrip.SelectedIndex != getter(source))
+            {
+                SyncToControl();
+            }
+        };
+
+        tabStrip.SelectionChanged += onChanged;
+        return new ActionDisposable(() =>
+        {
+            tabStrip.SelectionChanged -= onChanged;
+            sourceSub.Dispose();
+        });
+    }
+
+    /// <summary>
+    /// Binds a <see cref="MacCodeEditor.Text"/> property one-way (or loop-safe two-way
+    /// when <paramref name="setter"/> is provided) to <paramref name="source"/>.
+    /// </summary>
+    public static IDisposable BindText<TSource>(
+        this MacCodeEditor codeEditor,
+        TSource source,
+        string propertyName,
+        Func<TSource, string?> getter,
+        Action<TSource, string>? setter = null)
+        where TSource : INotifyPropertyChanged
+    {
+        if (codeEditor == null) throw new ArgumentNullException(nameof(codeEditor));
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        if (getter == null) throw new ArgumentNullException(nameof(getter));
+
+        bool syncing = false;
+        void SyncToControl()
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                codeEditor.Text = getter(source) ?? string.Empty;
+            }
+            finally
+            {
+                syncing = false;
+            }
+        }
+
+        SyncToControl();
+        IDisposable sourceSub = source.SubscribeProperty(propertyName, SyncToControl);
+
+        if (setter == null)
+            return sourceSub;
+
+        Action<string> onChanged = text =>
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                setter(source, text ?? string.Empty);
+            }
+            finally
+            {
+                syncing = false;
+            }
+
+            string currentSource = getter(source) ?? string.Empty;
+            if (!string.Equals(codeEditor.Text, currentSource, StringComparison.Ordinal))
+            {
+                SyncToControl();
+            }
+        };
+
+        codeEditor.TextChanged += onChanged;
+        return new ActionDisposable(() =>
+        {
+            codeEditor.TextChanged -= onChanged;
+            sourceSub.Dispose();
+        });
+    }
+
+    /// <summary>
+    /// Binds a <see cref="MacToggleButton.IsChecked"/> property one-way (or loop-safe two-way
+    /// when <paramref name="setter"/> is provided) to <paramref name="source"/>.
+    /// </summary>
+    public static IDisposable BindChecked<TSource>(
+        this MacToggleButton toggleButton,
+        TSource source,
+        string propertyName,
+        Func<TSource, bool> getter,
+        Action<TSource, bool>? setter = null)
+        where TSource : INotifyPropertyChanged
+    {
+        if (toggleButton == null) throw new ArgumentNullException(nameof(toggleButton));
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        if (getter == null) throw new ArgumentNullException(nameof(getter));
+
+        bool syncing = false;
+        void SyncToControl()
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                toggleButton.IsChecked = getter(source);
+            }
+            finally
+            {
+                syncing = false;
+            }
+        }
+
+        SyncToControl();
+        IDisposable sourceSub = source.SubscribeProperty(propertyName, SyncToControl);
+
+        if (setter == null)
+            return sourceSub;
+
+        Action<bool> onChanged = val =>
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                setter(source, val);
+            }
+            finally
+            {
+                syncing = false;
+            }
+
+            if (toggleButton.IsChecked != getter(source))
+            {
+                SyncToControl();
+            }
+        };
+
+        toggleButton.CheckedChanged += onChanged;
+        return new ActionDisposable(() =>
+        {
+            toggleButton.CheckedChanged -= onChanged;
+            sourceSub.Dispose();
+        });
+    }
+
+    /// <summary>
+    /// Binds a <see cref="MacRadioButton.IsSelected"/> property one-way (or loop-safe two-way
+    /// when <paramref name="setter"/> is provided) to <paramref name="source"/>.
+    /// </summary>
+    public static IDisposable BindSelected<TSource>(
+        this MacRadioButton radioButton,
+        TSource source,
+        string propertyName,
+        Func<TSource, bool> getter,
+        Action<TSource, bool>? setter = null)
+        where TSource : INotifyPropertyChanged
+    {
+        if (radioButton == null) throw new ArgumentNullException(nameof(radioButton));
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        if (getter == null) throw new ArgumentNullException(nameof(getter));
+
+        bool syncing = false;
+        void SyncToControl()
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                radioButton.IsSelected = getter(source);
+            }
+            finally
+            {
+                syncing = false;
+            }
+        }
+
+        SyncToControl();
+        IDisposable sourceSub = source.SubscribeProperty(propertyName, SyncToControl);
+
+        if (setter == null)
+            return sourceSub;
+
+        Action<bool> onChanged = val =>
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                setter(source, val);
+            }
+            finally
+            {
+                syncing = false;
+            }
+
+            if (radioButton.IsSelected != getter(source))
+            {
+                SyncToControl();
+            }
+        };
+
+        radioButton.SelectedChanged += onChanged;
+        return new ActionDisposable(() =>
+        {
+            radioButton.SelectedChanged -= onChanged;
+            sourceSub.Dispose();
+        });
+    }
+
+    /// <summary>
+    /// Binds a <see cref="MacAutoCompleteBox.Text"/> property one-way (or loop-safe two-way
+    /// when <paramref name="setter"/> is provided) to <paramref name="source"/>.
+    /// </summary>
+    public static IDisposable BindText<TSource>(
+        this MacAutoCompleteBox autoCompleteBox,
+        TSource source,
+        string propertyName,
+        Func<TSource, string?> getter,
+        Action<TSource, string>? setter = null)
+        where TSource : INotifyPropertyChanged
+    {
+        if (autoCompleteBox == null) throw new ArgumentNullException(nameof(autoCompleteBox));
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        if (getter == null) throw new ArgumentNullException(nameof(getter));
+
+        bool syncing = false;
+        void SyncToControl()
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                autoCompleteBox.Text = getter(source) ?? string.Empty;
+            }
+            finally
+            {
+                syncing = false;
+            }
+        }
+
+        SyncToControl();
+        IDisposable sourceSub = source.SubscribeProperty(propertyName, SyncToControl);
+
+        if (setter == null)
+            return sourceSub;
+
+        Action<string> onChanged = text =>
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                setter(source, text ?? string.Empty);
+            }
+            finally
+            {
+                syncing = false;
+            }
+
+            string currentSource = getter(source) ?? string.Empty;
+            if (!string.Equals(autoCompleteBox.Text, currentSource, StringComparison.Ordinal))
+            {
+                SyncToControl();
+            }
+        };
+
+        autoCompleteBox.TextChanged += onChanged;
+        return new ActionDisposable(() =>
+        {
+            autoCompleteBox.TextChanged -= onChanged;
+            sourceSub.Dispose();
+        });
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacDateTimePicker.SelectedDateTime"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacDateTimePicker dateTimePicker,
+        MacObservableProperty<DateTime?> property,
+        MacBindingScope? scope = null)
+    {
+        if (dateTimePicker == null) throw new ArgumentNullException(nameof(dateTimePicker));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = dateTimePicker.BindSelectedDateTime(
+            property,
+            nameof(MacObservableProperty<DateTime?>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacTabStrip.SelectedIndex"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacTabStrip tabStrip,
+        MacObservableProperty<int> property,
+        MacBindingScope? scope = null)
+    {
+        if (tabStrip == null) throw new ArgumentNullException(nameof(tabStrip));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = tabStrip.BindSelectedIndex(
+            property,
+            nameof(MacObservableProperty<int>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacDatePicker.SelectedDate"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacDatePicker datePicker,
+        MacObservableProperty<DateTime> property,
+        MacBindingScope? scope = null)
+    {
+        if (datePicker == null) throw new ArgumentNullException(nameof(datePicker));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = datePicker.BindSelectedDate(
+            property,
+            nameof(MacObservableProperty<DateTime>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacTimePicker.SelectedTime"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacTimePicker timePicker,
+        MacObservableProperty<TimeSpan> property,
+        MacBindingScope? scope = null)
+    {
+        if (timePicker == null) throw new ArgumentNullException(nameof(timePicker));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = timePicker.BindSelectedTime(
+            property,
+            nameof(MacObservableProperty<TimeSpan>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacColorWell.Color"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacColorWell colorWell,
+        MacObservableProperty<MacColor> property,
+        MacBindingScope? scope = null)
+    {
+        if (colorWell == null) throw new ArgumentNullException(nameof(colorWell));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = colorWell.BindColor(
+            property,
+            nameof(MacObservableProperty<MacColor>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacNumericUpDown.Value"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacNumericUpDown numericUpDown,
+        MacObservableProperty<double> property,
+        MacBindingScope? scope = null)
+    {
+        if (numericUpDown == null) throw new ArgumentNullException(nameof(numericUpDown));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = numericUpDown.BindValue(
+            property,
+            nameof(MacObservableProperty<double>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacTextArea.Text"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacTextArea textArea,
+        MacObservableProperty<string> property,
+        MacBindingScope? scope = null)
+    {
+        if (textArea == null) throw new ArgumentNullException(nameof(textArea));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = textArea.BindText(
+            property,
+            nameof(MacObservableProperty<string>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacCodeEditor.Text"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacCodeEditor codeEditor,
+        MacObservableProperty<string> property,
+        MacBindingScope? scope = null)
+    {
+        if (codeEditor == null) throw new ArgumentNullException(nameof(codeEditor));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = codeEditor.BindText(
+            property,
+            nameof(MacObservableProperty<string>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacToggleButton.IsChecked"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacToggleButton toggleButton,
+        MacObservableProperty<bool> property,
+        MacBindingScope? scope = null)
+    {
+        if (toggleButton == null) throw new ArgumentNullException(nameof(toggleButton));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = toggleButton.BindChecked(
+            property,
+            nameof(MacObservableProperty<bool>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacRadioButton.IsSelected"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacRadioButton radioButton,
+        MacObservableProperty<bool> property,
+        MacBindingScope? scope = null)
+    {
+        if (radioButton == null) throw new ArgumentNullException(nameof(radioButton));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = radioButton.BindSelected(
+            property,
+            nameof(MacObservableProperty<bool>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacEditableComboBox.Text"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacEditableComboBox comboBox,
+        MacObservableProperty<string> property,
+        MacBindingScope? scope = null)
+    {
+        if (comboBox == null) throw new ArgumentNullException(nameof(comboBox));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = comboBox.BindText(
+            property,
+            nameof(MacObservableProperty<string>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacEditableComboBox.SelectedIndex"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacEditableComboBox comboBox,
+        MacObservableProperty<int> property,
+        MacBindingScope? scope = null)
+    {
+        if (comboBox == null) throw new ArgumentNullException(nameof(comboBox));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = comboBox.BindSelectedIndex(
+            property,
+            nameof(MacObservableProperty<int>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacAutoCompleteBox.Text"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacAutoCompleteBox autoCompleteBox,
+        MacObservableProperty<string> property,
+        MacBindingScope? scope = null)
+    {
+        if (autoCompleteBox == null) throw new ArgumentNullException(nameof(autoCompleteBox));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = autoCompleteBox.BindText(
+            property,
+            nameof(MacObservableProperty<string>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacTextField.Text"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacTextField textField,
+        MacObservableProperty<string> property,
+        MacBindingScope? scope = null)
+    {
+        if (textField == null) throw new ArgumentNullException(nameof(textField));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = textField.BindText(
+            property,
+            nameof(MacObservableProperty<string>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacCheckBox.IsChecked"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacCheckBox checkBox,
+        MacObservableProperty<bool> property,
+        MacBindingScope? scope = null)
+    {
+        if (checkBox == null) throw new ArgumentNullException(nameof(checkBox));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = checkBox.BindChecked(
+            property,
+            nameof(MacObservableProperty<bool>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacSwitch.IsOn"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacSwitch toggleSwitch,
+        MacObservableProperty<bool> property,
+        MacBindingScope? scope = null)
+    {
+        if (toggleSwitch == null) throw new ArgumentNullException(nameof(toggleSwitch));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = toggleSwitch.BindIsOn(
+            property,
+            nameof(MacObservableProperty<bool>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacSlider.Value"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacSlider slider,
+        MacObservableProperty<double> property,
+        MacBindingScope? scope = null)
+    {
+        if (slider == null) throw new ArgumentNullException(nameof(slider));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = slider.BindValue(
+            property,
+            nameof(MacObservableProperty<double>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacSegmentedControl.SelectedIndex"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacSegmentedControl segmentedControl,
+        MacObservableProperty<int> property,
+        MacBindingScope? scope = null)
+    {
+        if (segmentedControl == null) throw new ArgumentNullException(nameof(segmentedControl));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = segmentedControl.BindSelectedIndex(
+            property,
+            nameof(MacObservableProperty<int>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between <see cref="MacPopUpButton.SelectedIndex"/>
+    /// and <paramref name="property"/>, optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacPopUpButton popUpButton,
+        MacObservableProperty<int> property,
+        MacBindingScope? scope = null)
+    {
+        if (popUpButton == null) throw new ArgumentNullException(nameof(popUpButton));
+        if (property == null) throw new ArgumentNullException(nameof(property));
+
+        IDisposable binding = popUpButton.BindSelectedIndex(
+            property,
+            nameof(MacObservableProperty<int>.Value),
+            static p => p.Value,
+            static (p, value) => p.Value = value);
+
+        scope?.Add(binding);
+        return binding;
+    }
+
+    /// <summary>
+    /// Establishes a loop-safe two-way binding between a <see cref="MacComboBox"/>'s
+    /// <see cref="MacPopUpButton.SelectedIndex"/> and <paramref name="property"/>,
+    /// optionally registering the returned handle with <paramref name="scope"/>.
+    /// </summary>
+    public static IDisposable BindTwoWay(
+        this MacComboBox comboBox,
+        MacObservableProperty<int> property,
+        MacBindingScope? scope = null)
+    {
+        if (comboBox == null) throw new ArgumentNullException(nameof(comboBox));
+        return BindTwoWay((MacPopUpButton)comboBox, property, scope);
+    }
+
+    /// <summary>
     /// Binds <see cref="INotifyDataErrorInfo"/> validation errors for <paramref name="propertyName"/>
     /// on <paramref name="source"/> directly to an <see cref="IMacValidatable"/> control or field.
     /// </summary>

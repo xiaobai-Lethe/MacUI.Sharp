@@ -1,5 +1,6 @@
 using System.Globalization;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Overlay;
@@ -37,7 +38,7 @@ public enum MacDatePickerStyle
 /// embedded <see cref="MacStepper"/>, leap-year-safe day clamping, inline graphical mode, and a frosted
 /// <see cref="MacCalendar"/> popup hosted in <see cref="MacPopupLayer"/>.
 /// </summary>
-public sealed class MacDatePicker : MacElement
+public sealed class MacDatePicker : MacElement, IMacValidatable
 {
     private const float StepperGap = 4f;
     private const float PillHorizontalPadding = 7f;
@@ -99,6 +100,7 @@ public sealed class MacDatePicker : MacElement
     private int _activeSegment;
     private bool _isCalendarOpen;
     private ControlSize _controlSize = ControlSize.Regular;
+    private MacValidationResult? _validation;
 
     private string _digitBuffer = string.Empty;
     private int _hoveredSegment = -1;
@@ -117,6 +119,11 @@ public sealed class MacDatePicker : MacElement
     /// Raised whenever the frosted calendar popover opens or closes.
     /// </summary>
     public event Action<bool>? CalendarOpenChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="ValidationState"/> changes.
+    /// </summary>
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacDatePicker(
         DateTime? selectedDate = null,
@@ -306,6 +313,99 @@ public sealed class MacDatePicker : MacElement
     public string FormattedDate => MacDateChrome.FormatDateSafe(_selectedDate, _dateFormat);
 
     /// <summary>
+    /// Optional synchronous validation delegate evaluated by <see cref="Validate"/> against <see cref="SelectedDate"/>.
+    /// </summary>
+    public Func<DateTime, MacValidationResult>? Validator { get; set; }
+
+    /// <summary>
+    /// Explicit validation outcome attached to this date picker, or <see langword="null"/> when unset.
+    /// </summary>
+    public MacValidationResult? Validation
+    {
+        get => _validation;
+        set
+        {
+            if (Equals(_validation, value))
+                return;
+
+            MacValidationResult previousState = ValidationState;
+            _validation = value;
+            InvalidateVisual();
+
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
+        }
+    }
+
+    /// <inheritdoc />
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    /// <summary>
+    /// Optional validation message associated with <see cref="ValidationState"/>.
+    /// </summary>
+    public string? ValidationMessage => _validation?.Message;
+
+    /// <inheritdoc />
+    public MacValidationResult Validate()
+    {
+        Func<DateTime, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(_selectedDate) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
+    }
+
+    /// <summary>
+    /// Clears any active validation state back to <see cref="MacValidationResult.Success"/>.
+    /// </summary>
+    public void ClearValidation()
+    {
+        Validation = null;
+    }
+
+    /// <summary>
+    /// Applies a validation outcome built from <paramref name="severity"/> and an optional <paramref name="message"/>.
+    /// </summary>
+    public void SetValidation(MacValidationSeverity severity, string? message = null)
+    {
+        Validation = severity switch
+        {
+            MacValidationSeverity.None => MacValidationResult.Success,
+            MacValidationSeverity.Info => new MacValidationResult(true, MacValidationSeverity.Info, message),
+            MacValidationSeverity.Warning => new MacValidationResult(true, MacValidationSeverity.Warning, message),
+            MacValidationSeverity.Error => new MacValidationResult(false, MacValidationSeverity.Error, message),
+            _ => MacValidationResult.Success
+        };
+    }
+
+    private bool TryGetValidationAccentColor(MacTheme theme, out MacColor color)
+    {
+        if (_validation != null)
+        {
+            if (!_validation.IsValid || _validation.Severity == MacValidationSeverity.Error)
+            {
+                color = MacInputHelpers.ResolveValidationErrorColor(theme);
+                return true;
+            }
+
+            if (_validation.Severity == MacValidationSeverity.Warning)
+            {
+                color = MacSystemColors.SystemOrange.Resolve(theme.IsDark);
+                return true;
+            }
+        }
+
+        color = default;
+        return false;
+    }
+
+    /// <summary>
     /// Increments the currently active segment (0=Year, 1=Month, 2=Day), safely clamping
     /// day-of-month across shorter months and leap years (e.g. Jan 31 -&gt; Feb 28/29) and
     /// clamping to [<see cref="MinDate"/>, <see cref="MaxDate"/>].
@@ -370,6 +470,13 @@ public sealed class MacDatePicker : MacElement
 
         InvalidateVisual();
         CalendarOpenChanged?.Invoke(false);
+    }
+
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        CloseCalendar();
+        base.OnDetachedFromVisualTree();
     }
 
     private void StepSegment(int delta)
@@ -930,6 +1037,23 @@ public sealed class MacDatePicker : MacElement
         }
     }
 
+    /// <inheritdoc />
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _calendarButtonPressed || _forwardedPressToStepper;
+        if (_forwardedPressToStepper)
+        {
+            _forwardedPressToStepper = false;
+            _stepper.OnPointerCaptureLost();
+            _stepper.OnPointerReleased(new MacPointerEventArgs(new MacPoint(-1f, -1f), MacPointerButton.Left));
+        }
+
+        _calendarButtonPressed = false;
+        if (changed)
+            InvalidateVisual();
+    }
+
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
         if (!IsEnabled || _style == MacDatePickerStyle.Graphical || Math.Abs(e.DeltaY) < 0.001f)
@@ -981,7 +1105,14 @@ public sealed class MacDatePicker : MacElement
                 break;
 
             case MacKey.Down:
-                DecrementActiveSegment();
+                if ((e.Modifiers & MacKeyModifiers.Alt) != 0 && _style == MacDatePickerStyle.Combined && !_isCalendarOpen)
+                {
+                    OpenCalendar();
+                }
+                else
+                {
+                    DecrementActiveSegment();
+                }
                 e.Handled = true;
                 break;
 
@@ -1132,17 +1263,39 @@ public sealed class MacDatePicker : MacElement
 
         float radius = ControlSizeMetrics.GetCornerRadius(_controlSize, theme.IsLiquidGlass);
         bool focusedOrOpen = IsFocused || _isCalendarOpen;
+        bool hasValidationAccent = TryGetValidationAccentColor(theme, out MacColor validationColor);
 
         // 1. Recessed macOS input well + focus halo
+        if (hasValidationAccent && focusedOrOpen && IsEnabled && ShowFocusRing)
+        {
+            MacButtonChrome.DrawFocusRing(
+                canvas,
+                layout.PillRect,
+                radius,
+                ApplyElementOpacity(validationColor.WithOpacity(theme.IsDark ? 0.42 : 0.32)),
+                squircle: true);
+        }
+
         MacSelectorChrome.DrawInputWell(
             canvas,
             layout.PillRect,
             radius,
             theme,
-            focusedOrOpen,
+            focusedOrOpen && !hasValidationAccent,
             IsEnabled,
             ApplyElementOpacity,
             IsHovered);
+
+        if (hasValidationAccent)
+        {
+            canvas.DrawRoundRect(
+                layout.PillRect,
+                new MacCornerRadius(radius),
+                fill: null,
+                stroke: ApplyElementOpacity(validationColor.WithOpacity(focusedOrOpen ? 0.95 : 0.85)),
+                strokeWidth: focusedOrOpen ? 1.25f : 1.15f,
+                squircle: true);
+        }
 
         // 2. Year / Month / Day segments with macOS accent selection pill
         for (int i = 0; i < layout.Segments.Length; i++)

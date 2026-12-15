@@ -31,6 +31,9 @@ public class MacOtpInput : MacElement, IMacValidatable
 
     private double _caretTimer;
     private bool _caretVisible = true;
+    private int _pressedBoxIndex = -1;
+    private string _imeCompositionText = string.Empty;
+    private int _imeCursorIndex;
 
     public event Action<string>? CodeChanged;
     public event Action<string>? Completed;
@@ -62,6 +65,7 @@ public class MacOtpInput : MacElement, IMacValidatable
             _length = clamped;
             _slots = nextSlots;
             _activeIndex = MathHelper.Clamp(_activeIndex, 0, _length - 1);
+            ClearImeCompositionState();
 
             InvalidateMeasure();
             InvalidateVisual();
@@ -99,6 +103,7 @@ public class MacOtpInput : MacElement, IMacValidatable
                 _slots[i] = i < filtered.Length ? filtered[i] : '\0';
 
             _activeIndex = filtered.Length >= _length ? _length - 1 : filtered.Length;
+            ClearImeCompositionState();
             ResetCaretBlink();
             InvalidateVisual();
 
@@ -226,6 +231,7 @@ public class MacOtpInput : MacElement, IMacValidatable
             _slots[i] = '\0';
 
         _activeIndex = 0;
+        ClearImeCompositionState();
         ResetCaretBlink();
         InvalidateVisual();
 
@@ -248,6 +254,7 @@ public class MacOtpInput : MacElement, IMacValidatable
         if (!IsEnabled)
             return;
 
+        ClearImeCompositionState();
         string? raw = MacInputHelpers.ResolveClipboard(this, _fallbackClipboard).GetText();
         if (string.IsNullOrEmpty(raw))
             return;
@@ -260,11 +267,13 @@ public class MacOtpInput : MacElement, IMacValidatable
         if (e.Button != MacPointerButton.Left || !IsEnabled)
             return;
 
+        ClearImeCompositionState();
         MacRect[] boxRects = ComputeBoxRects();
         for (int i = 0; i < boxRects.Length; i++)
         {
             if (boxRects[i].Inflate(BoxGap * 0.5f, 2f).Contains(e.Position))
             {
+                _pressedBoxIndex = i;
                 _activeIndex = i;
                 ResetCaretBlink();
                 InvalidateVisual();
@@ -287,6 +296,7 @@ public class MacOtpInput : MacElement, IMacValidatable
                     nearest = i;
                 }
             }
+            _pressedBoxIndex = nearest;
             _activeIndex = nearest;
             ResetCaretBlink();
             InvalidateVisual();
@@ -294,44 +304,88 @@ public class MacOtpInput : MacElement, IMacValidatable
         }
     }
 
+    public override void OnPointerReleased(MacPointerEventArgs e)
+    {
+        if (_pressedBoxIndex >= 0)
+        {
+            _pressedBoxIndex = -1;
+            InvalidateVisual();
+            e.Handled = true;
+        }
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_pressedBoxIndex >= 0)
+        {
+            _pressedBoxIndex = -1;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnTextInput(MacTextInputEventArgs e)
     {
-        if (!IsEnabled || string.IsNullOrEmpty(e.Text))
+        if (e == null || !IsEnabled || string.IsNullOrEmpty(e.Text))
             return;
 
-        string accepted = FilterAcceptedChars(e.Text);
-        if (accepted.Length == 0)
+        ClearImeCompositionState();
+        if (ApplyIncomingText(e.Text))
+            e.Handled = true;
+    }
+
+    public override void OnImeComposition(MacImeCompositionEventArgs e)
+    {
+        if (e == null || !IsEnabled)
             return;
 
-        if (accepted.Length > 1)
+        if (e.IsCommitted)
         {
-            ApplyPastedText(accepted);
+            bool hadComposition = ClearImeCompositionState();
+            if (!string.IsNullOrEmpty(e.CompositionText))
+            {
+                ApplyIncomingText(e.CompositionText);
+            }
+            else if (hadComposition)
+            {
+                ResetCaretBlink();
+                InvalidateVisual();
+            }
+
             e.Handled = true;
             return;
         }
 
-        string previousCode = Code;
-        _slots[_activeIndex] = accepted[0];
-        if (_activeIndex < _length - 1)
-            _activeIndex++;
-
-        ResetCaretBlink();
-        InvalidateVisual();
-        e.Handled = true;
-
-        string currentCode = Code;
-        if (!string.Equals(previousCode, currentCode, StringComparison.Ordinal))
+        if (e.IsActive)
         {
-            CodeChanged?.Invoke(currentCode);
-            if (IsComplete)
-                Completed?.Invoke(currentCode);
+            string composition = MacInputHelpers.SanitizeSingleLineText(e.CompositionText);
+            _imeCompositionText = composition;
+            _imeCursorIndex = MathHelper.Clamp(e.CursorIndex, 0, composition.Length);
+            ResetCaretBlink();
+            InvalidateVisual();
+            e.Handled = true;
+            return;
         }
+
+        if (ClearImeCompositionState())
+        {
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+
+        e.Handled = true;
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (!IsEnabled)
             return;
+
+        if (_imeCompositionText.Length > 0)
+        {
+            e.Handled = true;
+            return;
+        }
 
         bool primary = MacInputHelpers.HasPrimaryShortcutModifier(e.Modifiers);
         if (primary)
@@ -419,12 +473,30 @@ public class MacOtpInput : MacElement, IMacValidatable
     public override void OnFocusChanged(bool isFocused)
     {
         if (isFocused)
+        {
             ResetCaretBlink();
+        }
         else
+        {
+            ClearImeCompositionState();
             _caretVisible = false;
+            _pressedBoxIndex = -1;
+        }
 
         InvalidateVisual();
     }
+
+    /// <summary>
+    /// Current in-progress native IME pre-edit composition text, or empty when not composing.
+    /// </summary>
+    public string ImeCompositionText => _imeCompositionText;
+
+    /// <summary>
+    /// Indicates whether a native IME composition session is currently active in this verification code input.
+    /// </summary>
+    public bool IsImeComposing => _imeCompositionText.Length > 0;
+
+    public override bool SupportsInlineImeComposition => true;
 
     public override bool IsAcceptingTextInput => IsEnabled;
 
@@ -521,6 +593,7 @@ public class MacOtpInput : MacElement, IMacValidatable
 
             bool isActive = IsFocused && IsEnabled && i == _activeIndex;
             bool isFilled = _slots[i] != '\0';
+            bool isBoxPressed = IsEnabled && i == _pressedBoxIndex;
 
             // 1. Crisp 3px focus ring halo on the active box
             if (isActive)
@@ -548,12 +621,13 @@ public class MacOtpInput : MacElement, IMacValidatable
                         : theme.BorderMid;
 
             float strokeWidth = isActive || hasError ? 1.35f : 0.95f;
+            MacColor boxBackground = isBoxPressed ? theme.ControlPressedBackground : theme.InputBackground;
 
             if (theme.IsLiquidGlass)
             {
                 MacBackdropBlurStyle glass = new(
                     BlurRadius: 14f,
-                    TintColor: ApplyElementOpacity(theme.InputBackground.WithOpacity(theme.IsDark ? 0.78 : 0.88)),
+                    TintColor: ApplyElementOpacity(boxBackground.WithOpacity(theme.IsDark ? 0.78 : 0.88)),
                     SpecularBorderColor: ApplyElementOpacity(borderColor),
                     BorderThickness: strokeWidth,
                     NoiseOpacity: 0.015f,
@@ -567,7 +641,7 @@ public class MacOtpInput : MacElement, IMacValidatable
                 canvas.DrawRoundRect(
                     box,
                     corner,
-                    new MacSolidBrush(ApplyElementOpacity(theme.InputBackground)),
+                    new MacSolidBrush(ApplyElementOpacity(boxBackground)),
                     stroke: ApplyElementOpacity(borderColor),
                     strokeWidth: strokeWidth,
                     squircle: true);
@@ -575,8 +649,34 @@ public class MacOtpInput : MacElement, IMacValidatable
                 canvas.DrawShadow(box, corner, theme.ControlRecessedShadow, squircle: true);
             }
 
-            // 3. Digit / security bullet or blinking caret
-            if (isFilled)
+            // 3. Inline IME pre-edit, digit / security bullet, or blinking caret
+            bool hasInlineIme = isActive && _imeCompositionText.Length > 0;
+            if (hasInlineIme)
+            {
+                string preview = _isMasked ? new string('\u2022', _imeCompositionText.Length) : _imeCompositionText;
+                float fontSize = MathHelper.Clamp(box.Height * 0.40f, 13f, 22f);
+                MacTextStyle imeStyle = theme.Typography.GetStyle(
+                    MacTypographyRole.Title2,
+                    ApplyElementOpacity(theme.LabelColor),
+                    MacTextAlignment.Center) with
+                {
+                    FontSize = fontSize,
+                    Weight = MacFontWeight.Medium,
+                    VerticalAlignment = MacVerticalAlignment.Center,
+                    Trimming = MacTextTrimming.CharacterEllipsis
+                };
+
+                canvas.DrawText(preview, box.Deflate(new MacThickness(3f, 0f)), imeStyle);
+
+                float underlineY = Math.Min(box.Bottom - 6f, box.CenterY + fontSize * 0.62f);
+                canvas.DrawLine(
+                    new MacPoint(box.Left + 7f, underlineY),
+                    new MacPoint(box.Right - 7f, underlineY),
+                    ApplyElementOpacity(hasError ? errorRed : theme.AccentColor),
+                    1.5f,
+                    roundCap: true);
+            }
+            else if (isFilled)
             {
                 string glyphText = _isMasked ? "\u2022" : _slots[i].ToString();
                 float fontSize = MathHelper.Clamp(box.Height * 0.44f, 14f, 24f);
@@ -617,6 +717,47 @@ public class MacOtpInput : MacElement, IMacValidatable
         }
     }
 
+    private bool ApplyIncomingText(string raw)
+    {
+        string accepted = FilterAcceptedChars(raw);
+        if (accepted.Length == 0)
+            return false;
+
+        if (accepted.Length > 1)
+        {
+            ApplyPastedText(accepted);
+            return true;
+        }
+
+        string previousCode = Code;
+        _slots[_activeIndex] = accepted[0];
+        if (_activeIndex < _length - 1)
+            _activeIndex++;
+
+        ResetCaretBlink();
+        InvalidateVisual();
+
+        string currentCode = Code;
+        if (!string.Equals(previousCode, currentCode, StringComparison.Ordinal))
+        {
+            CodeChanged?.Invoke(currentCode);
+            if (IsComplete)
+                Completed?.Invoke(currentCode);
+        }
+
+        return true;
+    }
+
+    private bool ClearImeCompositionState()
+    {
+        if (_imeCompositionText.Length == 0 && _imeCursorIndex == 0)
+            return false;
+
+        _imeCompositionText = string.Empty;
+        _imeCursorIndex = 0;
+        return true;
+    }
+
     private void ApplyPastedText(string raw)
     {
         string accepted = FilterAcceptedChars(raw);
@@ -655,11 +796,22 @@ public class MacOtpInput : MacElement, IMacValidatable
         var sb = new StringBuilder(source.Length);
         for (int i = 0; i < source.Length; i++)
         {
-            char c = source[i];
+            char c = NormalizeOtpChar(source[i]);
             if (IsAcceptedChar(c))
                 sb.Append(c);
         }
         return sb.ToString();
+    }
+
+    private static char NormalizeOtpChar(char c)
+    {
+        if (c >= '\uFF10' && c <= '\uFF19')
+            return (char)('0' + (c - '\uFF10'));
+        if (c >= '\uFF21' && c <= '\uFF3A')
+            return (char)('A' + (c - '\uFF21'));
+        if (c >= '\uFF41' && c <= '\uFF5A')
+            return (char)('a' + (c - '\uFF41'));
+        return c;
     }
 
     private bool IsAcceptedChar(char c)

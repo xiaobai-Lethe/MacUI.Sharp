@@ -1,4 +1,5 @@
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Overlay;
@@ -13,7 +14,7 @@ namespace MacUI.Sharp.Controls;
 /// colored macOS tag chips (<c>×</c> to remove) with an overflow <c>+N</c> pill and a frosted
 /// <see cref="MacPopupLayer"/> checkbox dropdown list.
 /// </summary>
-public class MacMultiSelect : MacElement
+public class MacMultiSelect : MacElement, IMacValidatable
 {
     private const float ChipHeight = 21f;
     private const float ChipGapX = 5f;
@@ -34,6 +35,7 @@ public class MacMultiSelect : MacElement
     private MacTagColor _tagColor = MacTagColor.Accent;
     private bool _showClearButton = true;
     private float _maxDropDownHeight = 260f;
+    private MacValidationResult? _validation;
 
     private int _hoveredCloseIndex = -1;
     private int _pressedCloseIndex = -1;
@@ -48,6 +50,11 @@ public class MacMultiSelect : MacElement
 
     public event Action<IReadOnlyList<string>>? SelectionChanged;
     public event Action<bool>? OpenChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="ValidationState"/> changes.
+    /// </summary>
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacMultiSelect(
         string placeholder = "Select options...",
@@ -171,6 +178,99 @@ public class MacMultiSelect : MacElement
             if (_popupPanel != null)
                 _popupPanel.MaxPanelHeight = clamped;
         }
+    }
+
+    /// <summary>
+    /// Optional synchronous validation delegate evaluated by <see cref="Validate"/> against <see cref="SelectedValues"/>.
+    /// </summary>
+    public Func<IReadOnlyList<string>, MacValidationResult>? Validator { get; set; }
+
+    /// <summary>
+    /// Explicit validation outcome attached to this multi-select, or <see langword="null"/> when unset.
+    /// </summary>
+    public MacValidationResult? Validation
+    {
+        get => _validation;
+        set
+        {
+            if (Equals(_validation, value))
+                return;
+
+            MacValidationResult previousState = ValidationState;
+            _validation = value;
+            InvalidateVisual();
+
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
+        }
+    }
+
+    /// <inheritdoc />
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    /// <summary>
+    /// Optional validation message associated with <see cref="ValidationState"/>.
+    /// </summary>
+    public string? ValidationMessage => _validation?.Message;
+
+    /// <inheritdoc />
+    public MacValidationResult Validate()
+    {
+        Func<IReadOnlyList<string>, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(_selectedValues) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
+    }
+
+    /// <summary>
+    /// Clears any active validation state back to <see cref="MacValidationResult.Success"/>.
+    /// </summary>
+    public void ClearValidation()
+    {
+        Validation = null;
+    }
+
+    /// <summary>
+    /// Applies a validation outcome built from <paramref name="severity"/> and an optional <paramref name="message"/>.
+    /// </summary>
+    public void SetValidation(MacValidationSeverity severity, string? message = null)
+    {
+        Validation = severity switch
+        {
+            MacValidationSeverity.None => MacValidationResult.Success,
+            MacValidationSeverity.Info => new MacValidationResult(true, MacValidationSeverity.Info, message),
+            MacValidationSeverity.Warning => new MacValidationResult(true, MacValidationSeverity.Warning, message),
+            MacValidationSeverity.Error => new MacValidationResult(false, MacValidationSeverity.Error, message),
+            _ => MacValidationResult.Success
+        };
+    }
+
+    private bool TryGetValidationAccentColor(MacTheme theme, out MacColor color)
+    {
+        if (_validation != null)
+        {
+            if (!_validation.IsValid || _validation.Severity == MacValidationSeverity.Error)
+            {
+                color = MacInputHelpers.ResolveValidationErrorColor(theme);
+                return true;
+            }
+
+            if (_validation.Severity == MacValidationSeverity.Warning)
+            {
+                color = MacSystemColors.SystemOrange.Resolve(theme.IsDark);
+                return true;
+            }
+        }
+
+        color = default;
+        return false;
     }
 
     public MacMultiSelect AddItem(MacSelectOption option)
@@ -362,6 +462,13 @@ public class MacMultiSelect : MacElement
 
         InvalidateVisual();
         OpenChanged?.Invoke(false);
+    }
+
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        CloseDropDown();
+        base.OnDetachedFromVisualTree();
     }
 
     private void SetSelectedValues(IEnumerable<string>? values)
@@ -683,6 +790,18 @@ public class MacMultiSelect : MacElement
         }
     }
 
+    /// <inheritdoc />
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _pressedCloseIndex != -1 || _isClearPressed || _pressedBody;
+        _pressedCloseIndex = -1;
+        _isClearPressed = false;
+        _pressedBody = false;
+        if (changed)
+            InvalidateVisual();
+    }
+
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (!IsEnabled)
@@ -888,16 +1007,39 @@ public class MacMultiSelect : MacElement
 
         MacTheme theme = EffectiveTheme;
         float radius = ControlSizeMetrics.GetCornerRadius(_controlSize, theme.IsLiquidGlass);
+        bool focusedOrOpen = IsFocused || _isOpen;
+        bool hasValidationAccent = TryGetValidationAccentColor(theme, out MacColor validationColor);
+
+        if (hasValidationAccent && focusedOrOpen && IsEnabled && ShowFocusRing)
+        {
+            MacButtonChrome.DrawFocusRing(
+                canvas,
+                Bounds,
+                radius,
+                ApplyElementOpacity(validationColor.WithOpacity(theme.IsDark ? 0.42 : 0.32)),
+                squircle: true);
+        }
 
         MacSelectorChrome.DrawInputWell(
             canvas,
             Bounds,
             radius,
             theme,
-            IsFocused || _isOpen,
+            focusedOrOpen && !hasValidationAccent,
             IsEnabled,
             ApplyElementOpacity,
             IsHovered);
+
+        if (hasValidationAccent)
+        {
+            canvas.DrawRoundRect(
+                Bounds,
+                new MacCornerRadius(radius),
+                fill: null,
+                stroke: ApplyElementOpacity(validationColor.WithOpacity(focusedOrOpen ? 0.95 : 0.85)),
+                strokeWidth: focusedOrOpen ? 1.25f : 1.15f,
+                squircle: true);
+        }
 
         _chipCloseRects.Clear();
         _chipValues.Clear();

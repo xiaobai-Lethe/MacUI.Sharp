@@ -50,12 +50,16 @@ public class MacTooltip : MacElement
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         MacTheme theme = EffectiveTheme;
-        MacTextStyle textStyle = theme.Typography.Subheadline with { FontSize = 11.5f };
+        MacTextStyle textStyle = theme.Typography.Subheadline with
+        {
+            FontSize = 11.5f,
+            Weight = MacFontWeight.Medium
+        };
 
         float textW = MacTextMetrics.MeasureSingleLineWidth(_text, textStyle);
         float shortcutW = string.IsNullOrWhiteSpace(_shortcut)
             ? 0f
-            : MacTextMetrics.MeasureSingleLineWidth(_shortcut!, textStyle) + 10f;
+            : MacTextMetrics.MeasureSingleLineWidth(_shortcut!, textStyle) + 14f;
 
         return new MacSize(
             Math.Max(28f, textW + shortcutW + Padding.Horizontal),
@@ -67,6 +71,10 @@ public class MacTooltip : MacElement
         if (string.IsNullOrEmpty(_text))
             return;
 
+        float opacity = EffectiveOpacity;
+        if (opacity <= 0.001f)
+            return;
+
         MacTheme theme = EffectiveTheme;
         float radius = theme.IsLiquidGlass ? 9f : 6f;
         MacCornerRadius corner = new(radius);
@@ -76,10 +84,23 @@ public class MacTooltip : MacElement
             4f,
             14f,
             0f,
-            MacColor.FromRgba(0, 0, 0, theme.IsDark ? 0.45 : 0.18));
+            ApplyElementOpacity(MacColor.FromRgba(0, 0, 0, theme.IsDark ? 0.45 : 0.18)));
+
+        MacBackdropBlurStyle glass = opacity >= 0.999f
+            ? theme.OverlayGlass
+            : theme.OverlayGlass with
+            {
+                BlurRadius = theme.OverlayGlass.BlurRadius * opacity,
+                TintColor = ApplyElementOpacity(theme.OverlayGlass.TintColor),
+                SpecularBorderColor = ApplyElementOpacity(theme.OverlayGlass.SpecularBorderColor),
+                NoiseOpacity = theme.OverlayGlass.NoiseOpacity * opacity,
+                TopSpecularHighlight = theme.OverlayGlass.TopSpecularHighlight.HasValue
+                    ? ApplyElementOpacity(theme.OverlayGlass.TopSpecularHighlight.Value)
+                    : (MacColor?)null
+            };
 
         canvas.DrawShadow(Bounds, corner, shadow, squircle: true);
-        canvas.DrawBackdropBlur(Bounds, corner, theme.OverlayGlass, squircle: true);
+        canvas.DrawBackdropBlur(Bounds, corner, glass, squircle: true);
         canvas.DrawRoundRect(
             Bounds,
             corner,

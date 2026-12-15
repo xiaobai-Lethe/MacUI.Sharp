@@ -8,12 +8,76 @@ namespace MacUI.Sharp.Controls;
 /// </summary>
 public enum MacChartType
 {
+    /// <summary>
+    /// Connected line chart with optional smooth cubic Bezier curves and data point markers.
+    /// </summary>
     Line = 0,
+
+    /// <summary>
+    /// Filled area chart with vertical gradient wash beneath the trend curve.
+    /// </summary>
     Area = 1,
+
+    /// <summary>
+    /// Vertical grouped column bar chart with squircle rounded ends.
+    /// </summary>
     Bar = 2,
+
+    /// <summary>
+    /// Vertical stacked column bar chart with rounded outer stack caps.
+    /// </summary>
     StackedBar = 3,
+
+    /// <summary>
+    /// Circular proportional wedge pie chart.
+    /// </summary>
     Pie = 4,
-    Donut = 5
+
+    /// <summary>
+    /// Ring-shaped donut chart with centered KPI summary readout.
+    /// </summary>
+    Donut = 5,
+
+    /// <summary>
+    /// Continuous numeric X/Y scatter plot with crisp circular markers and hover crosshairs.
+    /// </summary>
+    Scatter = 6,
+
+    /// <summary>
+    /// Continuous numeric X/Y bubble chart with frosted translucent circles scaled by <see cref="MacChartSeries.BubbleSizes"/>.
+    /// </summary>
+    Bubble = 7,
+
+    /// <summary>
+    /// Horizontal grouped bar chart with category labels on the left and value axis along the bottom.
+    /// </summary>
+    HorizontalBar = 8,
+
+    /// <summary>
+    /// 240-degree Apple Watch / Activity-inspired radial arc gauge with optional target marker and centered metric readout.
+    /// </summary>
+    Gauge = 9,
+
+    /// <summary>
+    /// Compact chromeless inline trend sparkline with soft area tint and highlighted terminal dot.
+    /// </summary>
+    Sparkline = 10
+}
+
+/// <summary>
+/// Identifies which vertical value axis a <see cref="MacChartSeries"/> maps to in dual-axis Cartesian charts.
+/// </summary>
+public enum MacChartAxisSide
+{
+    /// <summary>
+    /// Left-side primary Y-axis (default).
+    /// </summary>
+    Primary = 0,
+
+    /// <summary>
+    /// Right-side secondary Y-axis with independent min/max range scaling.
+    /// </summary>
+    Secondary = 1
 }
 
 /// <summary>
@@ -31,7 +95,19 @@ public sealed class MacChartSeries
 {
     private string _name = string.Empty;
     private IReadOnlyList<MacChartPoint> _points = Array.Empty<MacChartPoint>();
+    private MacColor? _color;
+    private bool _isVisible = true;
+    private bool _smoothCurve = true;
     private float _strokeWidth = 2.25f;
+    private MacChartAxisSide _axisSide = MacChartAxisSide.Primary;
+    private IReadOnlyList<double>? _xValues;
+    private IReadOnlyList<double>? _bubbleSizes;
+
+    /// <summary>
+    /// Monotonically incremented whenever series properties are mutated so <see cref="MacChart"/>
+    /// can validate cached axis/plot geometry in O(series) time without rescanning points on hover repaints.
+    /// </summary>
+    internal int ChangeVersion { get; private set; }
 
     /// <summary>
     /// Initializes an empty chart series for object-initializer usage.
@@ -65,7 +141,14 @@ public sealed class MacChartSeries
     public string Name
     {
         get => _name;
-        set => _name = value ?? string.Empty;
+        set
+        {
+            string next = value ?? string.Empty;
+            if (string.Equals(_name, next, StringComparison.Ordinal))
+                return;
+            _name = next;
+            ChangeVersion++;
+        }
     }
 
     /// <summary>
@@ -74,42 +157,127 @@ public sealed class MacChartSeries
     public IReadOnlyList<MacChartPoint> Points
     {
         get => _points;
-        set => _points = value ?? Array.Empty<MacChartPoint>();
+        set
+        {
+            IReadOnlyList<MacChartPoint> next = value ?? Array.Empty<MacChartPoint>();
+            if (ReferenceEquals(_points, next))
+                return;
+            _points = next;
+            ChangeVersion++;
+        }
     }
 
     /// <summary>
     /// Optional explicit series color. When <see langword="null"/>, <see cref="MacChart"/>
     /// automatically assigns a vibrant Apple HIG system palette color.
     /// </summary>
-    public MacColor? Color { get; set; }
+    public MacColor? Color
+    {
+        get => _color;
+        set
+        {
+            if (_color == value)
+                return;
+            _color = value;
+            ChangeVersion++;
+        }
+    }
 
     /// <summary>
     /// Gets or sets whether this series is currently visible in the plot.
     /// Toggled dynamically when the user clicks the corresponding legend pill.
     /// </summary>
-    public bool IsVisible { get; set; } = true;
+    public bool IsVisible
+    {
+        get => _isVisible;
+        set
+        {
+            if (_isVisible == value)
+                return;
+            _isVisible = value;
+            ChangeVersion++;
+        }
+    }
 
     /// <summary>
-    /// When <see langword="true"/>, Line and Area series are drawn using smooth cubic Bezier
+    /// When <see langword="true"/>, Line, Area, and Sparkline series are drawn using smooth cubic Bezier
     /// curves (Catmull-Rom to cubic Bezier conversion); otherwise straight line segments are drawn.
     /// </summary>
-    public bool SmoothCurve { get; set; } = true;
+    public bool SmoothCurve
+    {
+        get => _smoothCurve;
+        set
+        {
+            if (_smoothCurve == value)
+                return;
+            _smoothCurve = value;
+            ChangeVersion++;
+        }
+    }
 
     /// <summary>
-    /// Stroke width in device-independent pixels (DIP) for Line and Area curves.
+    /// Stroke width in device-independent pixels (DIP) for Line, Area, and Sparkline curves.
     /// </summary>
     public float StrokeWidth
     {
         get => _strokeWidth;
         set
         {
-            if (float.IsNaN(value) || float.IsInfinity(value))
-            {
-                _strokeWidth = 2.25f;
+            float clamped = float.IsNaN(value) || float.IsInfinity(value)
+                ? 2.25f
+                : MathHelper.Clamp(value, 0.5f, 16f);
+            if (MathHelper.Approximately(_strokeWidth, clamped))
                 return;
-            }
+            _strokeWidth = clamped;
+            ChangeVersion++;
+        }
+    }
 
-            _strokeWidth = MathHelper.Clamp(value, 0.5f, 16f);
+    /// <summary>
+    /// Gets or sets which vertical value axis (<see cref="MacChartAxisSide.Primary"/> on the left or
+    /// <see cref="MacChartAxisSide.Secondary"/> on the right) this series plots against in Cartesian charts.
+    /// </summary>
+    public MacChartAxisSide AxisSide
+    {
+        get => _axisSide;
+        set
+        {
+            if (_axisSide == value)
+                return;
+            _axisSide = value;
+            ChangeVersion++;
+        }
+    }
+
+    /// <summary>
+    /// Optional numeric X coordinates for <see cref="MacChartType.Scatter"/> and <see cref="MacChartType.Bubble"/> charts.
+    /// When <see langword="null"/> or shorter than <see cref="Points"/>, indices fall back to <c>0..N-1</c>.
+    /// </summary>
+    public IReadOnlyList<double>? XValues
+    {
+        get => _xValues;
+        set
+        {
+            if (ReferenceEquals(_xValues, value))
+                return;
+            _xValues = value;
+            ChangeVersion++;
+        }
+    }
+
+    /// <summary>
+    /// Optional numeric bubble magnitudes for <see cref="MacChartType.Bubble"/> charts.
+    /// Bubbles are scaled area-proportionally across visible finite magnitudes.
+    /// </summary>
+    public IReadOnlyList<double>? BubbleSizes
+    {
+        get => _bubbleSizes;
+        set
+        {
+            if (ReferenceEquals(_bubbleSizes, value))
+                return;
+            _bubbleSizes = value;
+            ChangeVersion++;
         }
     }
 }
@@ -177,7 +345,13 @@ public static class MacChartScaleMath
         }
 
         double rawRange = dataMax - dataMin;
-        if (rawRange <= 1e-12)
+        if (!IsFiniteDouble(rawRange))
+        {
+            dataMin = 0d;
+            dataMax = 100d;
+            rawRange = 100d;
+        }
+        else if (rawRange <= 1e-12)
         {
             if (Math.Abs(dataMin) <= 1e-12)
             {

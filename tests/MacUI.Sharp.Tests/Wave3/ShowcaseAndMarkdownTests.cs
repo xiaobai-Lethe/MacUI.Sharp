@@ -367,7 +367,8 @@ public sealed class ShowcaseAndMarkdownTests
 
         RecordingCanvas fullCanvas = LayoutAndRender(view, 560f, 1500f, MacTheme.Light(MacVisualStyle.LiquidGlass));
         Assert.Contains(fullCanvas.Records, r => r.Command == "DrawText" && r.Detail == "CSHARP");
-        Assert.Contains(fullCanvas.Records, r => r.Command == "DrawText" && r.Detail == "var root = new MacWindowRoot();");
+        Assert.Contains(fullCanvas.Records, r => r.Command == "DrawText" && r.Detail == "var");
+        Assert.Contains(fullCanvas.Records, r => r.Command == "DrawText" && r.Detail == "MacWindowRoot");
         Assert.Contains(fullCanvas.Records, r => r.Command == "DrawText" && r.Detail == "1.");
         Assert.Contains(fullCanvas.Records, r => r.Command == "DrawText" && r.Detail == "2.");
         Assert.Contains(fullCanvas.Records, r => r.Command == "DrawText" && r.Detail != null && r.Detail.IndexOf("MacMarkdownView", StringComparison.Ordinal) >= 0);

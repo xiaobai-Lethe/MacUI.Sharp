@@ -4,6 +4,7 @@ using System.Text;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Localization;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Text;
 using MacUI.Sharp.Theme;
@@ -1054,8 +1055,9 @@ public static class MacMarkdownParser
 /// <summary>
 /// Apple-editorial quality native Markdown display control backed by <see cref="MacMarkdownParser"/>
 /// and rendered directly through <see cref="IMacCanvas"/> with SF headings (H1–H6), true italic/bold-italic,
-/// GFM strikethrough, underlined clickable links, rounded monospaced code cards, accent-bordered frosted
-/// blockquotes, GFM task lists with macOS checkboxes, bullet/numbered lists, macOS Squircle tables,
+/// GFM strikethrough, underlined clickable links, Xcode syntax-highlighted monospaced code cards with
+/// interactive Copy pill buttons, accent-bordered frosted blockquotes, GFM task lists with macOS checkboxes,
+/// bullet/numbered lists, macOS Squircle tables, interactive text selection with clipboard copy,
 /// and vertical wheel scrolling with an overlay <see cref="MacScrollBar"/>.
 /// </summary>
 public sealed class MacMarkdownView : MacElement
@@ -1065,8 +1067,12 @@ public sealed class MacMarkdownView : MacElement
     private const float HeadingTopSpacing = 8f;
     private const float MinorHeadingTopSpacing = 4f;
     private const float CodeHeaderHeight = 28f;
+    private const float CodeCopyButtonWidth = 68f;
+    private const float CodeCopyButtonHeight = 20f;
+    private const float CodeCopyButtonRightInset = 10f;
     private const float CodePadX = 14f;
     private const float CodePadY = 12f;
+    private const int CodeTabSize = 4;
     private const float BlockQuoteBarWidth = 3.5f;
     private const float BlockQuotePadX = 14f;
     private const float BlockQuotePadY = 10f;
@@ -1079,22 +1085,53 @@ public sealed class MacMarkdownView : MacElement
     private const float InlineCodePadX = 5f;
     private const float ViewportCullSafetyMargin = 2f;
     private const float LinkHitInflate = 1.5f;
+    private const float CopyButtonHitInflate = 1.5f;
+    private const float DragThresholdSquared = 9f; // 3 DIP drag dead-zone distinguishing link clicks from drag selection
+    private const double CopiedFeedbackDurationSeconds = 1.6;
 
+    private readonly IMacClipboard _fallbackClipboard = new InMemoryClipboard();
     private readonly MacScrollBar _scrollBar;
 
     private string _markdown = string.Empty;
     private IReadOnlyList<MacMarkdownBlock> _blocks = Array.Empty<MacMarkdownBlock>();
+    private int _codeBlockCount;
     private long _documentVersion;
     private DocumentLayoutCache? _layoutCache;
+    private string? _fallbackPlainText;
+    private long _fallbackPlainTextVersion = -1;
     private float _scrollOffsetY;
     private float _maxScrollOffsetY;
     private float _contentExtentHeight;
     private string? _hoveredLinkUrl;
     private string? _pressedLinkUrl;
+    private int _hoveredCopyButtonIndex = -1;
+    private int _pressedCopyButtonIndex = -1;
+    private int _copiedCodeBlockIndex = -1;
+    private double _copiedFeedbackRemainingSeconds;
+    private bool _allowSelection = true;
+    private MacTextSelection _selection = MacTextSelection.Empty;
+    private bool _isDraggingSelection;
+    private bool _hasDraggedSelection;
+    private MacPoint _pressOrigin = MacPoint.Zero;
     private bool _suppressChildLayoutInvalidation;
     private bool _strikethroughCompletedTasks = true;
 
+    /// <summary>
+    /// Raised when the user clicks a rendered Markdown link without performing a drag selection.
+    /// </summary>
     public event Action<string>? LinkClicked;
+
+    /// <summary>
+    /// Raised whenever the active text selection changes due to pointer, keyboard, or programmatic updates,
+    /// passing the current <see cref="SelectedText"/>.
+    /// </summary>
+    public event Action<string>? SelectionChanged;
+
+    /// <summary>
+    /// Raised when a fenced code block's Copy button is clicked or <see cref="CopyCodeBlock(int)"/> is invoked,
+    /// passing the raw code text and optional fenced language tag.
+    /// </summary>
+    public event Action<string, string?>? CodeBlockCopied;
 
     public MacMarkdownView(string? markdown = null)
     {
@@ -1124,17 +1161,32 @@ public sealed class MacMarkdownView : MacElement
             if (string.Equals(_markdown, next, StringComparison.Ordinal))
                 return;
 
+            bool hadSelection = !_selection.IsEmpty;
+
             _markdown = next;
             _blocks = MacMarkdownParser.Parse(_markdown);
+            _codeBlockCount = CountCodeBlocks(_blocks);
             _documentVersion++;
             _layoutCache = null;
+            _fallbackPlainText = null;
+            _fallbackPlainTextVersion = -1;
             _scrollOffsetY = 0f;
             _scrollBar.Offset = 0f;
             _hoveredLinkUrl = null;
             _pressedLinkUrl = null;
+            _hoveredCopyButtonIndex = -1;
+            _pressedCopyButtonIndex = -1;
+            _copiedCodeBlockIndex = -1;
+            _copiedFeedbackRemainingSeconds = 0.0;
+            _isDraggingSelection = false;
+            _hasDraggedSelection = false;
+            _selection = MacTextSelection.Empty;
 
             InvalidateMeasure();
             InvalidateVisual();
+
+            if (hadSelection)
+                SelectionChanged?.Invoke(string.Empty);
         }
     }
 
@@ -1144,10 +1196,94 @@ public sealed class MacMarkdownView : MacElement
     public IReadOnlyList<MacMarkdownBlock> Blocks => _blocks;
 
     /// <summary>
+    /// Total number of fenced code blocks parsed in the current document.
+    /// </summary>
+    public int CodeBlockCount => _codeBlockCount;
+
+    /// <summary>
+    /// Controls whether interactive text selection (pointer drag, double/triple click, <c>Ctrl/Cmd+A</c>,
+    /// and <c>Ctrl/Cmd+C</c>) is enabled. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool AllowSelection
+    {
+        get => _allowSelection;
+        set
+        {
+            if (_allowSelection == value)
+                return;
+
+            _allowSelection = value;
+            if (!_allowSelection)
+            {
+                bool hadSelection = !_selection.IsEmpty;
+                _isDraggingSelection = false;
+                _hasDraggedSelection = false;
+                _selection = MacTextSelection.Empty;
+                if (Cursor == MacCursorType.IBeam)
+                    Cursor = MacCursorType.Arrow;
+
+                InvalidateVisual();
+                if (hadSelection)
+                    SelectionChanged?.Invoke(string.Empty);
+            }
+            else
+            {
+                InvalidateVisual();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Flattened plain-text index across all rendered document blocks, paragraphs, headings,
+    /// list items, quotes, tables, and fenced code blocks.
+    /// </summary>
+    public string PlainText => GetDocumentPlainText();
+
+    /// <summary>
+    /// Gets or sets the current directional character selection over <see cref="PlainText"/>.
+    /// </summary>
+    public MacTextSelection Selection
+    {
+        get => _allowSelection ? GetClampedSelection() : MacTextSelection.Empty;
+        set => SetSelection(value);
+    }
+
+    /// <summary>
+    /// Inclusive starting character index of the current selection in <see cref="PlainText"/>,
+    /// or <c>0</c> when <see cref="AllowSelection"/> is <see langword="false"/>.
+    /// </summary>
+    public int SelectionStart => _allowSelection ? GetClampedSelection().Start : 0;
+
+    /// <summary>
+    /// Number of selected characters in <see cref="PlainText"/>, or <c>0</c> when no selection is active.
+    /// </summary>
+    public int SelectionLength => _allowSelection ? GetClampedSelection().Length : 0;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <see cref="AllowSelection"/> is enabled and at least one character is selected.
+    /// </summary>
+    public bool HasSelection => _allowSelection && !GetClampedSelection().IsEmpty;
+
+    /// <summary>
+    /// Currently selected plain text, or an empty string when no selection is active.
+    /// </summary>
+    public string SelectedText
+    {
+        get
+        {
+            if (!_allowSelection || _selection.IsEmpty)
+                return string.Empty;
+
+            string plain = GetDocumentPlainText();
+            return _selection.Clamp(plain.Length).GetSelectedText(plain);
+        }
+    }
+
+    /// <summary>
     /// Total number of times the cached block and wrapped-line document layout has been rebuilt.
-    /// Repeated measure, arrange, render, scroll, hover, and pointer hit-test passes reuse the cached
-    /// layout in O(1) without incrementing this counter while the document, quantized width, font size,
-    /// theme mode, and active <see cref="IMacTextMeasurer"/> remain unchanged.
+    /// Repeated measure, arrange, render, scroll, hover, selection, copy-click, and pointer hit-test passes
+    /// reuse the cached layout in O(1) without incrementing this counter while the document, quantized width,
+    /// font size, theme mode, and active <see cref="IMacTextMeasurer"/> remain unchanged.
     /// </summary>
     public long LayoutRebuildCount { get; private set; }
 
@@ -1188,6 +1324,163 @@ public sealed class MacMarkdownView : MacElement
     }
 
     /// <summary>
+    /// Maps a fenced Markdown code block info language tag to the corresponding <see cref="MacCodeLanguage"/>.
+    /// </summary>
+    public static MacCodeLanguage ResolveCodeLanguage(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+            return MacCodeLanguage.PlainText;
+
+        switch (language!.Trim().ToLowerInvariant())
+        {
+            case "cs":
+            case "csharp":
+            case "c#":
+                return MacCodeLanguage.CSharp;
+
+            case "json":
+            case "jsonc":
+                return MacCodeLanguage.Json;
+
+            case "xml":
+            case "html":
+            case "htm":
+            case "xaml":
+            case "axaml":
+            case "svg":
+            case "csproj":
+                return MacCodeLanguage.Xml;
+
+            case "md":
+            case "markdown":
+                return MacCodeLanguage.Markdown;
+
+            case "sql":
+                return MacCodeLanguage.Sql;
+
+            default:
+                return MacCodeLanguage.PlainText;
+        }
+    }
+
+    /// <summary>
+    /// Selects the specified character range <c>[start, start + length)</c> within <see cref="PlainText"/>
+    /// when <see cref="AllowSelection"/> is <see langword="true"/>.
+    /// </summary>
+    public void Select(int start, int length)
+    {
+        if (!_allowSelection)
+            return;
+
+        string plain = GetDocumentPlainText();
+        int clampedStart = MathHelper.Clamp(start, 0, plain.Length);
+        int clampedLength = Math.Max(0, length);
+        int clampedEnd = MathHelper.Clamp(clampedStart + clampedLength, clampedStart, plain.Length);
+        SetSelection(new MacTextSelection(clampedStart, clampedEnd));
+    }
+
+    /// <summary>
+    /// Selects all plain text across the document when <see cref="AllowSelection"/> is <see langword="true"/>.
+    /// </summary>
+    public void SelectAll()
+    {
+        if (!_allowSelection)
+            return;
+
+        string plain = GetDocumentPlainText();
+        SetSelection(MacTextSelection.SelectAll(plain));
+    }
+
+    /// <summary>
+    /// Clears any active text selection.
+    /// </summary>
+    public void ClearSelection()
+    {
+        SetSelection(MacTextSelection.Empty);
+    }
+
+    /// <summary>
+    /// Copies <see cref="SelectedText"/> to the active <see cref="IMacClipboard"/>
+    /// when a non-empty selection exists, and returns the copied string (or <see cref="string.Empty"/> if nothing is selected).
+    /// </summary>
+    public string CopySelection()
+    {
+        if (!_allowSelection)
+            return string.Empty;
+
+        string selected = SelectedText;
+        if (selected.Length == 0)
+            return string.Empty;
+
+        ResolveClipboard().SetText(selected);
+        return selected;
+    }
+
+    /// <summary>
+    /// Returns the window-space DIP bounding rectangle of the <paramref name="codeBlockIndex"/>-th fenced
+    /// code block's interactive Copy pill button at the current <see cref="ScrollOffsetY"/>,
+    /// or <see cref="MacRect.Empty"/> when out of range or before the control has been arranged.
+    /// </summary>
+    public MacRect GetCodeBlockCopyButtonBounds(int codeBlockIndex)
+    {
+        if (codeBlockIndex < 0 || Bounds.IsEmpty || _blocks.Count == 0)
+            return MacRect.Empty;
+
+        MacRect inner = Bounds.Deflate(Padding);
+        if (inner.Width <= 1f)
+            return MacRect.Empty;
+
+        DocumentLayoutCache cache = EnsureLayoutCache(EffectiveTheme, inner.Width);
+        if (codeBlockIndex >= cache.CodeBlockIndices.Length)
+            return MacRect.Empty;
+
+        CachedCodeBlockLayout? code = cache.Blocks[cache.CodeBlockIndices[codeBlockIndex]].CodeBlock;
+        if (code == null || code.CopyButtonContentRect.IsEmpty)
+            return MacRect.Empty;
+
+        MacRect contentRect = code.CopyButtonContentRect;
+        return new MacRect(
+            inner.X + contentRect.X,
+            inner.Y + contentRect.Y - _scrollOffsetY,
+            contentRect.Width,
+            contentRect.Height);
+    }
+
+    /// <summary>
+    /// Copies the raw source text of the <paramref name="codeBlockIndex"/>-th fenced code block to the
+    /// active clipboard, briefly switches its pill button to <c>"Copied"</c> / <c>"已复制"</c>,
+    /// raises <see cref="CodeBlockCopied"/>, and returns the copied code text.
+    /// </summary>
+    public string CopyCodeBlock(int codeBlockIndex)
+    {
+        if (codeBlockIndex < 0 || _blocks.Count == 0)
+            return string.Empty;
+
+        int seen = 0;
+        for (int i = 0; i < _blocks.Count; i++)
+        {
+            MacMarkdownBlock block = _blocks[i];
+            if (block.Kind != MacMarkdownBlockKind.CodeBlock)
+                continue;
+
+            if (seen == codeBlockIndex)
+            {
+                string rawCode = block.Text ?? string.Empty;
+                ResolveClipboard().SetText(rawCode);
+                _copiedCodeBlockIndex = codeBlockIndex;
+                _copiedFeedbackRemainingSeconds = CopiedFeedbackDurationSeconds;
+                InvalidateVisual();
+                CodeBlockCopied?.Invoke(rawCode, block.Language);
+                return rawCode;
+            }
+
+            seen++;
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>
     /// Scrolls vertically to <paramref name="offsetY"/>, clamped to valid document bounds.
     /// </summary>
     public void ScrollTo(float offsetY)
@@ -1200,6 +1493,32 @@ public sealed class MacMarkdownView : MacElement
         _scrollBar.Offset = _scrollOffsetY;
         _scrollBar.WakeOverlay();
         InvalidateVisual();
+    }
+
+    public override bool HasActiveAnimation => _copiedFeedbackRemainingSeconds > 0.0 || base.HasActiveAnimation;
+
+    public override double? GetNextAnimationWakeDelaySeconds() =>
+        _copiedFeedbackRemainingSeconds > 0.0
+            ? Math.Max(0.02, _copiedFeedbackRemainingSeconds)
+            : base.GetNextAnimationWakeDelaySeconds();
+
+    public override void OnAnimationTick(double deltaTime)
+    {
+        if (_copiedFeedbackRemainingSeconds <= 0.0 ||
+            double.IsNaN(deltaTime) ||
+            double.IsInfinity(deltaTime) ||
+            deltaTime <= 0.0)
+        {
+            return;
+        }
+
+        _copiedFeedbackRemainingSeconds -= deltaTime;
+        if (_copiedFeedbackRemainingSeconds <= 0.0)
+        {
+            _copiedFeedbackRemainingSeconds = 0.0;
+            _copiedCodeBlockIndex = -1;
+            InvalidateVisual();
+        }
     }
 
     protected override MacElement? HitTestCore(MacPoint localPoint)
@@ -1231,74 +1550,279 @@ public sealed class MacMarkdownView : MacElement
 
     public override void OnPointerMoved(MacPointerEventArgs e)
     {
-        if (!IsEnabled)
+        if (e == null || !IsEnabled)
             return;
 
-        string? hitUrl = HitTestLink(e.Position);
-        Cursor = hitUrl != null ? MacCursorType.Hand : MacCursorType.Arrow;
-        if (!string.Equals(_hoveredLinkUrl, hitUrl, StringComparison.Ordinal))
+        if (_pressedCopyButtonIndex >= 0)
         {
-            _hoveredLinkUrl = hitUrl;
-            InvalidateVisual();
+            int nextHoveredCopy = HitTestCopyButton(e.Position);
+            Cursor = MacCursorType.Hand;
+            if (_hoveredCopyButtonIndex != nextHoveredCopy)
+            {
+                _hoveredCopyButtonIndex = nextHoveredCopy;
+                InvalidateVisual();
+            }
+
+            e.Handled = true;
+            return;
         }
+
+        if (_isDraggingSelection && _allowSelection)
+        {
+            if (TryHitTestSelectablePosition(e.Position, out int hitIndex, out _, out _))
+            {
+                float dx = e.Position.X - _pressOrigin.X;
+                float dy = e.Position.Y - _pressOrigin.Y;
+                bool exceededThreshold = (dx * dx + dy * dy) >= DragThresholdSquared;
+                bool startedOnLink = _pressedLinkUrl != null;
+
+                if (_hasDraggedSelection || exceededThreshold || (!startedOnLink && hitIndex != _selection.Anchor))
+                {
+                    if (exceededThreshold || (!startedOnLink && hitIndex != _selection.Anchor))
+                        _hasDraggedSelection = true;
+
+                    SetSelection(_selection.ExtendTo(hitIndex));
+                }
+
+                if (_hasDraggedSelection || !startedOnLink)
+                    Cursor = MacCursorType.IBeam;
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        UpdateHoverAndCursor(e.Position);
     }
 
     public override void OnPointerExited(MacPointerEventArgs e)
     {
+        if (_isDraggingSelection || _pressedCopyButtonIndex >= 0)
+            return;
+
         Cursor = MacCursorType.Arrow;
-        if (_hoveredLinkUrl != null)
+        if (_hoveredLinkUrl != null || _hoveredCopyButtonIndex >= 0)
         {
             _hoveredLinkUrl = null;
+            _hoveredCopyButtonIndex = -1;
             InvalidateVisual();
         }
     }
 
     public override void OnPointerPressed(MacPointerEventArgs e)
     {
-        if (e.Button != MacPointerButton.Left || !IsEnabled)
+        if (e == null || e.Button != MacPointerButton.Left || !IsEnabled)
             return;
 
-        string? hitUrl = HitTestLink(e.Position);
-        if (hitUrl != null)
+        // 1. Interactive code block Copy pill button has highest hit priority
+        int hitCopyBtn = HitTestCopyButton(e.Position);
+        if (hitCopyBtn >= 0)
         {
-            _pressedLinkUrl = hitUrl;
+            _pressedCopyButtonIndex = hitCopyBtn;
+            _hoveredCopyButtonIndex = hitCopyBtn;
+            _pressedLinkUrl = null;
+            _isDraggingSelection = false;
+            _hasDraggedSelection = false;
+            Cursor = MacCursorType.Hand;
             e.Handled = true;
             InvalidateVisual();
+            return;
+        }
+
+        bool shift = MacInputHelpers.HasShiftModifier(e.Modifiers);
+        string? hitUrl = HitTestLink(e.Position);
+        _pressOrigin = e.Position;
+        _hasDraggedSelection = false;
+
+        if (hitUrl != null && e.ClickCount == 1 && !shift)
+        {
+            _pressedLinkUrl = hitUrl;
+        }
+        else
+        {
+            _pressedLinkUrl = null;
+        }
+
+        if (_allowSelection && TryHitTestSelectablePosition(e.Position, out int hitIndex, out _, out SelectableLine hitLine))
+        {
+            if (e.ClickCount >= 3)
+            {
+                _isDraggingSelection = false;
+                _pressedLinkUrl = null;
+                if (hitLine.UnitEnd > hitLine.UnitStart)
+                    SetSelection(new MacTextSelection(hitLine.UnitStart, hitLine.UnitEnd));
+                else
+                    SelectAll();
+            }
+            else if (e.ClickCount == 2)
+            {
+                _isDraggingSelection = false;
+                _pressedLinkUrl = null;
+                string plain = GetDocumentPlainText();
+                SetSelection(MacInputHelpers.SelectWordRange(plain, hitIndex));
+            }
+            else if (shift)
+            {
+                _isDraggingSelection = true;
+                _hasDraggedSelection = true;
+                SetSelection(_selection.ExtendTo(hitIndex));
+            }
+            else
+            {
+                _isDraggingSelection = true;
+                SetSelection(MacTextSelection.CaretAt(hitIndex));
+            }
+
+            if (_pressedLinkUrl != null)
+                InvalidateVisual();
+
+            e.Handled = true;
+            return;
+        }
+
+        if (hitUrl != null)
+        {
+            e.Handled = true;
+            InvalidateVisual();
+        }
+        else if (_allowSelection && HasSelection)
+        {
+            ClearSelection();
         }
     }
 
     public override void OnPointerReleased(MacPointerEventArgs e)
     {
-        if (_pressedLinkUrl == null)
+        if (e == null)
             return;
 
-        string pressed = _pressedLinkUrl;
-        _pressedLinkUrl = null;
-        e.Handled = true;
-        InvalidateVisual();
+        if (_pressedCopyButtonIndex >= 0)
+        {
+            int pressedIdx = _pressedCopyButtonIndex;
+            _pressedCopyButtonIndex = -1;
+            int releasedIdx = IsEnabled ? HitTestCopyButton(e.Position) : -1;
+            _hoveredCopyButtonIndex = releasedIdx;
+            e.Handled = true;
+            InvalidateVisual();
 
-        if (IsEnabled)
+            if (IsEnabled && releasedIdx == pressedIdx)
+            {
+                CopyCodeBlock(pressedIdx);
+            }
+
+            UpdateHoverAndCursor(e.Position);
+            return;
+        }
+
+        bool wasDragging = _isDraggingSelection;
+        bool draggedSelection = _hasDraggedSelection || (_allowSelection && HasSelection);
+        string? pressedLink = _pressedLinkUrl;
+
+        _isDraggingSelection = false;
+        _hasDraggedSelection = false;
+        _pressedLinkUrl = null;
+
+        UpdateHoverAndCursor(e.Position);
+
+        if (IsEnabled && pressedLink != null && !draggedSelection)
         {
             string? released = HitTestLink(e.Position);
-            if (string.Equals(pressed, released, StringComparison.Ordinal))
+            e.Handled = true;
+            InvalidateVisual();
+
+            if (string.Equals(pressedLink, released, StringComparison.Ordinal))
             {
-                LinkClicked?.Invoke(pressed);
+                LinkClicked?.Invoke(pressedLink);
             }
+            return;
+        }
+
+        if (wasDragging || pressedLink != null)
+        {
+            e.Handled = true;
+            InvalidateVisual();
         }
     }
 
     public override void OnPointerCaptureLost()
     {
-        if (_pressedLinkUrl != null)
-        {
-            _pressedLinkUrl = null;
+        base.OnPointerCaptureLost();
+
+        bool hadActiveState =
+            _pressedLinkUrl != null ||
+            _pressedCopyButtonIndex >= 0 ||
+            _isDraggingSelection ||
+            _hasDraggedSelection ||
+            _hoveredLinkUrl != null ||
+            _hoveredCopyButtonIndex >= 0;
+
+        _pressedLinkUrl = null;
+        _pressedCopyButtonIndex = -1;
+        _hoveredLinkUrl = null;
+        _hoveredCopyButtonIndex = -1;
+        _isDraggingSelection = false;
+        _hasDraggedSelection = false;
+        Cursor = MacCursorType.Arrow;
+
+        if (hadActiveState)
             InvalidateVisual();
+    }
+
+    public override void OnFocusChanged(bool isFocused)
+    {
+        if (!isFocused)
+        {
+            _isDraggingSelection = false;
+            _hasDraggedSelection = false;
         }
+
+        InvalidateVisual();
+    }
+
+    protected override void OnDetachedFromVisualTree()
+    {
+        _isDraggingSelection = false;
+        _hasDraggedSelection = false;
+        _pressedLinkUrl = null;
+        _hoveredLinkUrl = null;
+        _pressedCopyButtonIndex = -1;
+        _hoveredCopyButtonIndex = -1;
+        _copiedCodeBlockIndex = -1;
+        _copiedFeedbackRemainingSeconds = 0.0;
+        base.OnDetachedFromVisualTree();
     }
 
     public override void OnKeyDown(MacKeyEventArgs e)
     {
-        if (!IsEnabled || _maxScrollOffsetY <= 0.5f)
+        if (e == null || !IsEnabled)
+            return;
+
+        bool primary = MacInputHelpers.HasPrimaryShortcutModifier(e.Modifiers);
+        if (primary && _allowSelection)
+        {
+            if (e.Key == MacKey.A)
+            {
+                SelectAll();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == MacKey.C)
+            {
+                CopySelection();
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (e.Key == MacKey.Escape && _allowSelection && HasSelection)
+        {
+            ClearSelection();
+            e.Handled = true;
+            return;
+        }
+
+        if (_maxScrollOffsetY <= 0.5f)
             return;
 
         float pageStep = Math.Max(60f, Bounds.Height - 40f);
@@ -1518,6 +2042,9 @@ public sealed class MacMarkdownView : MacElement
 
         var cachedBlocks = new CachedBlockLayout[blockCount];
         var measureContext = new LayoutMeasureContext();
+        var plainBuilder = new StringBuilder();
+        var selectableLines = new List<SelectableLine>(blockCount * 2);
+        var codeBlockIndices = new List<int>();
         MacTextStyle bodyStyle = CreateBodyStyle(theme, theme.LabelColor, applyOpacity: false);
         MacTextStyle? quoteStyle = null;
         MacTextStyle? codeStyle = null;
@@ -1528,6 +2055,8 @@ public sealed class MacMarkdownView : MacElement
 
         float y = 0f;
         bool hasLinks = false;
+        bool hasAnyPlainText = false;
+        int nextCodeBlockIndex = 0;
 
         for (int i = 0; i < blockCount; i++)
         {
@@ -1545,6 +2074,7 @@ public sealed class MacMarkdownView : MacElement
                 y,
                 contentWidth,
                 bodyStyle,
+                ref nextCodeBlockIndex,
                 ref quoteStyle,
                 ref codeStyle,
                 ref codeLangStyle,
@@ -1553,9 +2083,21 @@ public sealed class MacMarkdownView : MacElement
                 ref tableCellStyle,
                 ref measureContext);
 
+            int firstSelectableLine = selectableLines.Count;
+            IndexBlockSelectableText(
+                cachedBlock,
+                blockIndex: i,
+                contentWidth,
+                plainBuilder,
+                selectableLines,
+                ref hasAnyPlainText);
+            cachedBlock.SetSelectableLineRange(firstSelectableLine, selectableLines.Count - firstSelectableLine);
+
             cachedBlocks[i] = cachedBlock;
             if (cachedBlock.LinkRegions.Length > 0)
                 hasLinks = true;
+            if (cachedBlock.CodeBlock != null)
+                codeBlockIndices.Add(i);
 
             y += cachedBlock.Height;
         }
@@ -1566,7 +2108,10 @@ public sealed class MacMarkdownView : MacElement
             _strikethroughCompletedTasks,
             cachedBlocks,
             (float)Math.Ceiling(y),
-            hasLinks);
+            hasLinks,
+            plainBuilder.ToString(),
+            selectableLines.Count > 0 ? selectableLines.ToArray() : Array.Empty<SelectableLine>(),
+            codeBlockIndices.Count > 0 ? codeBlockIndices.ToArray() : Array.Empty<int>());
     }
 
     private CachedBlockLayout LayoutBlock(
@@ -1575,6 +2120,7 @@ public sealed class MacMarkdownView : MacElement
         float blockY,
         float width,
         MacTextStyle bodyStyle,
+        ref int nextCodeBlockIndex,
         ref MacTextStyle? quoteStyle,
         ref MacTextStyle? codeStyle,
         ref MacTextStyle? codeLangStyle,
@@ -1598,7 +2144,7 @@ public sealed class MacMarkdownView : MacElement
 
             case MacMarkdownBlockKind.CodeBlock:
                 codeStyle ??= CreateCodeStyle(theme, applyOpacity: false);
-                return LayoutCodeBlock(theme, block, blockY, codeStyle, ref codeLangStyle);
+                return LayoutCodeBlock(theme, block, blockY, width, nextCodeBlockIndex++, codeStyle, ref codeLangStyle);
 
             case MacMarkdownBlockKind.BlockQuote:
                 quoteStyle ??= CreateBodyStyle(theme, GetBlockQuoteTextColor(theme), applyOpacity: false);
@@ -1663,14 +2209,33 @@ public sealed class MacMarkdownView : MacElement
         MacTheme theme,
         MacMarkdownBlock block,
         float blockY,
+        float width,
+        int codeBlockIndex,
         MacTextStyle codeStyle,
         ref MacTextStyle? codeLangStyle)
     {
         bool hasLanguage = !string.IsNullOrWhiteSpace(block.Language);
-        float headerH = hasLanguage ? CodeHeaderHeight : 0f;
+        float headerH = CodeHeaderHeight;
+        MacCodeLanguage syntaxLanguage = ResolveCodeLanguage(block.Language);
         string[] codeLines = string.IsNullOrEmpty(block.Text)
             ? new[] { string.Empty }
             : block.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+
+        var lineTokens = new IReadOnlyList<MacCodeToken>[codeLines.Length];
+        var lineWidths = new float[codeLines.Length];
+        var linePlainStarts = new int[codeLines.Length];
+        bool multiLineState = false;
+
+        for (int l = 0; l < codeLines.Length; l++)
+        {
+            string lineText = codeLines[l];
+            lineTokens[l] = MacCodeSyntaxTokenizer.TokenizeLine(
+                lineText,
+                syntaxLanguage,
+                multiLineState,
+                out multiLineState);
+            lineWidths[l] = MeasureCodeLineWidthWithTabs(lineText, codeStyle);
+        }
 
         float lineH = codeStyle.LineHeight;
         float codeBodyH = Math.Max(lineH, codeLines.Length * lineH);
@@ -1688,14 +2253,26 @@ public sealed class MacMarkdownView : MacElement
             pillW = Math.Max(34f, (float)Math.Ceiling(pillTextW) + 14f);
         }
 
+        float leftOccupied = hasLanguage ? (CodePadX + pillW + 8f) : (CodePadX + 34f);
+        float maxCopyBtnW = Math.Max(36f, width - CodeCopyButtonRightInset - leftOccupied);
+        float copyBtnW = Math.Min(CodeCopyButtonWidth, maxCopyBtnW);
+        float copyBtnX = Math.Max(CodePadX, width - CodeCopyButtonRightInset - copyBtnW);
+        float copyBtnY = blockY + (headerH - CodeCopyButtonHeight) * 0.5f;
+        MacRect copyBtnContentRect = new(copyBtnX, copyBtnY, copyBtnW, CodeCopyButtonHeight);
+
         var codePayload = new CachedCodeBlockLayout(
+            codeBlockIndex,
             codeLines,
+            lineTokens,
+            lineWidths,
+            linePlainStarts,
             lineH,
             codeStyle,
             langLabel,
             headerH,
             pillW,
-            langStyle);
+            langStyle,
+            copyBtnContentRect);
 
         return new CachedBlockLayout(block, blockY, totalH, codeBlock: codePayload);
     }
@@ -2069,43 +2646,71 @@ public sealed class MacMarkdownView : MacElement
             canvas.ClipRoundRect(cardRect, corner, squircle: true);
 
             float headerH = code.HeaderHeight;
-            if (code.LanguageLabel != null && drawY + headerH >= cullTop && drawY <= cullBottom)
+            if (headerH > 0f && drawY + headerH >= cullTop && drawY <= cullBottom)
             {
                 MacColor headerTint = theme.IsDark
-                    ? MacColor.FromRgba(255, 255, 255, 0.035)
+                    ? MacColor.FromRgba(255, 255, 255, 0.038)
                     : MacColor.FromRgba(0, 0, 0, 0.028);
                 canvas.DrawRect(new MacRect(x, drawY, width, headerH), new MacSolidBrush(ApplyElementOpacity(headerTint)));
 
-                // Language pill badge in top-left of header strip
-                MacTextStyle langStyle = needsStyleOverride || code.LanguageStyle == null
-                    ? CreateCodeLanguageStyle(theme, applyOpacity: true)
-                    : code.LanguageStyle;
-
-                MacRect langPill = new(x + CodePadX, drawY + (headerH - 18f) * 0.5f, code.LanguagePillWidth, 18f);
-                MacColor pillFill = theme.IsDark
-                    ? MacColor.FromRgba(255, 255, 255, 0.08)
-                    : MacColor.FromRgba(0, 0, 0, 0.055);
-                canvas.DrawRoundRect(
-                    langPill,
-                    new MacCornerRadius(9f),
-                    new MacSolidBrush(ApplyElementOpacity(pillFill)),
-                    stroke: ApplyElementOpacity(theme.BorderLow),
-                    strokeWidth: 0.65f,
-                    squircle: false);
-                canvas.DrawText(code.LanguageLabel, langPill, langStyle);
-
-                // Subtle macOS traffic-dot accents on top-right of code card header
-                float dotY = drawY + headerH * 0.5f - 3f;
-                float dotRight = x + width - CodePadX;
-                MacColor dotMuted = ApplyElementOpacity(
-                    theme.IsDark
-                        ? MacColor.FromRgba(255, 255, 255, 0.16)
-                        : MacColor.FromRgba(0, 0, 0, 0.14));
-                for (int d = 0; d < 3; d++)
+                if (theme.IsLiquidGlass)
                 {
-                    float dx = dotRight - 6f - d * 10f;
-                    canvas.DrawEllipse(new MacRect(dx, dotY, 6f, 6f), new MacSolidBrush(dotMuted));
+                    MacColor topSpecular = theme.IsDark
+                        ? MacColor.FromRgba(255, 255, 255, 0.08)
+                        : MacColor.FromRgba(255, 255, 255, 0.55);
+                    canvas.DrawLine(
+                        new MacPoint(x, drawY + 0.5f),
+                        new MacPoint(x + width, drawY + 0.5f),
+                        ApplyElementOpacity(topSpecular),
+                        1f,
+                        roundCap: false);
                 }
+
+                if (code.LanguageLabel != null)
+                {
+                    // Language pill badge in top-left of header strip
+                    MacTextStyle langStyle = needsStyleOverride || code.LanguageStyle == null
+                        ? CreateCodeLanguageStyle(theme, applyOpacity: true)
+                        : code.LanguageStyle;
+
+                    MacRect langPill = new(x + CodePadX, drawY + (headerH - 18f) * 0.5f, code.LanguagePillWidth, 18f);
+                    MacColor pillFill = theme.IsDark
+                        ? MacColor.FromRgba(255, 255, 255, 0.08)
+                        : MacColor.FromRgba(0, 0, 0, 0.055);
+                    canvas.DrawRoundRect(
+                        langPill,
+                        new MacCornerRadius(9f),
+                        new MacSolidBrush(ApplyElementOpacity(pillFill)),
+                        stroke: ApplyElementOpacity(theme.BorderLow),
+                        strokeWidth: 0.65f,
+                        squircle: false);
+                    canvas.DrawText(code.LanguageLabel, langPill, langStyle);
+                }
+                else
+                {
+                    // Subtle macOS traffic-dot accents on top-left when no language badge is present
+                    float dotY = drawY + headerH * 0.5f - 3f;
+                    MacColor dotMuted = ApplyElementOpacity(
+                        theme.IsDark
+                            ? MacColor.FromRgba(255, 255, 255, 0.16)
+                            : MacColor.FromRgba(0, 0, 0, 0.14));
+                    for (int d = 0; d < 3; d++)
+                    {
+                        float dx = x + CodePadX + d * 10f;
+                        canvas.DrawEllipse(new MacRect(dx, dotY, 6f, 6f), new MacSolidBrush(dotMuted));
+                    }
+                }
+
+                // Interactive frosted Copy / Copied pill button in top-right of code card header
+                MacRect copyBtnRect = new(
+                    x + code.CopyButtonContentRect.X,
+                    drawY + (code.CopyButtonContentRect.Y - cachedBlock.Y),
+                    code.CopyButtonContentRect.Width,
+                    code.CopyButtonContentRect.Height);
+                bool isCopied = _copiedCodeBlockIndex == code.CodeBlockIndex && _copiedFeedbackRemainingSeconds > 0.0;
+                bool isPressed = _pressedCopyButtonIndex == code.CodeBlockIndex;
+                bool isHovered = _hoveredCopyButtonIndex == code.CodeBlockIndex;
+                DrawCodeCopyButton(canvas, theme, copyBtnRect, isHovered, isPressed, isCopied);
 
                 // Hairline divider beneath code header
                 canvas.DrawLine(
@@ -2117,7 +2722,6 @@ public sealed class MacMarkdownView : MacElement
             }
 
             float textX = x + CodePadX;
-            float textW = Math.Max(20f, width - CodePadX * 2f);
             float codeStartY = drawY + headerH + CodePadY;
             float lineH = code.LineHeight;
             string[] codeLines = code.Lines;
@@ -2134,13 +2738,43 @@ public sealed class MacMarkdownView : MacElement
                 MacTextStyle drawCodeStyle = needsStyleOverride
                     ? CreateCodeStyle(theme, applyOpacity: true)
                     : code.CodeStyle;
+                bool drawSelection = _allowSelection && !_selection.IsEmpty;
+                MacColor selectionFill = drawSelection
+                    ? ApplyElementOpacity(MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused))
+                    : MacColor.Transparent;
 
                 for (int l = firstLine; l <= lastLine; l++)
                 {
                     float lineY = codeStartY + l * lineH;
                     if (lineY + lineH >= cullTop && lineY <= cullBottom)
                     {
-                        canvas.DrawText(codeLines[l], new MacRect(textX, lineY, textW, lineH + 1f), drawCodeStyle);
+                        string lineText = codeLines[l];
+                        if (drawSelection)
+                        {
+                            DrawCodeLineSelection(
+                                canvas,
+                                code,
+                                l,
+                                lineText,
+                                textX,
+                                lineY,
+                                lineH,
+                                drawCodeStyle,
+                                selectionFill);
+                        }
+
+                        if (lineText.Length > 0)
+                        {
+                            DrawSyntaxHighlightedCodeLine(
+                                canvas,
+                                lineText,
+                                code.LineTokens[l],
+                                textX,
+                                lineY,
+                                lineH,
+                                drawCodeStyle,
+                                theme);
+                        }
                     }
                 }
             }
@@ -2547,19 +3181,25 @@ public sealed class MacMarkdownView : MacElement
             string hardLine = hardLines[hl];
             if (hardLine.Length == 0)
             {
-                lines.Add(new RichLine(new List<RichSegment>(), lineHeight));
+                lines.Add(new RichLine(new List<RichSegment>(), lineHeight, startsHardLine: true));
                 continue;
             }
 
             IReadOnlyList<MacMarkdownInlineSpan> spans = MacMarkdownParser.ParseInlines(hardLine);
             var currentLine = new List<RichSegment>();
             float cursorX = 0f;
+            bool isFirstVisualOfHardLine = true;
 
-            void CommitLine()
+            void CommitLine(bool endedWithSoftBreakSpace)
             {
-                lines.Add(new RichLine(MergeAdjacentPlainSegments(currentLine), lineHeight));
+                lines.Add(new RichLine(
+                    MergeAdjacentPlainSegments(currentLine),
+                    lineHeight,
+                    startsHardLine: isFirstVisualOfHardLine,
+                    endedWithSoftBreakSpace: endedWithSoftBreakSpace));
                 currentLine = new List<RichSegment>();
                 cursorX = 0f;
+                isFirstVisualOfHardLine = false;
             }
 
             for (int s = 0; s < spans.Count; s++)
@@ -2574,7 +3214,8 @@ public sealed class MacMarkdownView : MacElement
 
                     if (cursorX > 0f && cursorX + pillW > safeMaxW)
                     {
-                        CommitLine();
+                        bool trimmedSpace = TrimTrailingSpace(currentLine);
+                        CommitLine(endedWithSoftBreakSpace: trimmedSpace);
                     }
 
                     currentLine.Add(new RichSegment(
@@ -2600,7 +3241,11 @@ public sealed class MacMarkdownView : MacElement
                     if (isSpace)
                     {
                         if (cursorX <= 0f)
+                        {
+                            if (!isFirstVisualOfHardLine && lines.Count > 0)
+                                lines[lines.Count - 1].MarkEndedWithSoftBreakSpace();
                             continue; // omit leading whitespace at start of wrapped line
+                        }
 
                         float w = spaceAdvance * token.Length;
                         currentLine.Add(new RichSegment(
@@ -2617,8 +3262,8 @@ public sealed class MacMarkdownView : MacElement
                     float tokenW = MeasureSpanWidth(token, spanStyle);
                     if (cursorX > 0f && cursorX + tokenW > safeMaxW)
                     {
-                        TrimTrailingSpace(currentLine);
-                        CommitLine();
+                        bool trimmedSpace = TrimTrailingSpace(currentLine);
+                        CommitLine(endedWithSoftBreakSpace: trimmedSpace);
                     }
 
                     currentLine.Add(new RichSegment(
@@ -2632,10 +3277,14 @@ public sealed class MacMarkdownView : MacElement
                 }
             }
 
-            if (currentLine.Count > 0 || lines.Count == 0)
+            if (currentLine.Count > 0 || isFirstVisualOfHardLine)
             {
                 TrimTrailingSpace(currentLine);
-                lines.Add(new RichLine(MergeAdjacentPlainSegments(currentLine), lineHeight));
+                lines.Add(new RichLine(
+                    MergeAdjacentPlainSegments(currentLine),
+                    lineHeight,
+                    startsHardLine: isFirstVisualOfHardLine,
+                    endedWithSoftBreakSpace: false));
             }
         }
 
@@ -2655,6 +3304,10 @@ public sealed class MacMarkdownView : MacElement
     {
         float y = originY;
         List<RichLine> lines = layout.Lines;
+        bool drawSelection = _allowSelection && !_selection.IsEmpty;
+        MacColor selectionFill = drawSelection
+            ? ApplyElementOpacity(MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused))
+            : MacColor.Transparent;
 
         for (int l = 0; l < lines.Count; l++)
         {
@@ -2668,6 +3321,11 @@ public sealed class MacMarkdownView : MacElement
 
             if (y > cullBottom)
                 break;
+
+            if (drawSelection && line.PlainLength > 0)
+            {
+                DrawRichLineSelection(canvas, line, originX, y, lineH, selectionFill);
+            }
 
             List<RichSegment> segments = line.Segments;
             for (int s = 0; s < segments.Count; s++)
@@ -2746,6 +3404,1159 @@ public sealed class MacMarkdownView : MacElement
 
             y += lineH;
         }
+    }
+
+    private IMacClipboard ResolveClipboard() =>
+        MacInputHelpers.ResolveClipboard(this, _fallbackClipboard);
+
+    private static int CountCodeBlocks(IReadOnlyList<MacMarkdownBlock> blocks)
+    {
+        int count = 0;
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (blocks[i].Kind == MacMarkdownBlockKind.CodeBlock)
+                count++;
+        }
+
+        return count;
+    }
+
+    private string GetDocumentPlainText()
+    {
+        DocumentLayoutCache? cached = _layoutCache;
+        if (cached != null && cached.Key.DocumentVersion == _documentVersion)
+            return cached.PlainText;
+
+        if (_blocks.Count == 0)
+            return string.Empty;
+
+        if (_fallbackPlainText == null || _fallbackPlainTextVersion != _documentVersion)
+        {
+            _fallbackPlainText = BuildPlainTextFromBlocks(_blocks);
+            _fallbackPlainTextVersion = _documentVersion;
+        }
+
+        return _fallbackPlainText;
+    }
+
+    private static string BuildPlainTextFromBlocks(IReadOnlyList<MacMarkdownBlock> blocks)
+    {
+        if (blocks.Count == 0)
+            return string.Empty;
+
+        var sb = new StringBuilder();
+        bool hasAny = false;
+
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            MacMarkdownBlock block = blocks[i];
+            switch (block.Kind)
+            {
+                case MacMarkdownBlockKind.Heading1:
+                case MacMarkdownBlockKind.Heading2:
+                case MacMarkdownBlockKind.Heading3:
+                case MacMarkdownBlockKind.Heading4:
+                case MacMarkdownBlockKind.Heading5:
+                case MacMarkdownBlockKind.Heading6:
+                case MacMarkdownBlockKind.Paragraph:
+                case MacMarkdownBlockKind.BlockQuote:
+                    if (hasAny)
+                        sb.Append('\n');
+                    AppendRichTextPlainFallback(block.Text, sb);
+                    hasAny = true;
+                    break;
+
+                case MacMarkdownBlockKind.CodeBlock:
+                    if (hasAny)
+                        sb.Append('\n');
+                    if (!string.IsNullOrEmpty(block.Text))
+                        sb.Append(block.Text.Replace("\r\n", "\n").Replace('\r', '\n'));
+                    hasAny = true;
+                    break;
+
+                case MacMarkdownBlockKind.BulletList:
+                case MacMarkdownBlockKind.NumberedList:
+                {
+                    IReadOnlyList<string> items = block.Items ?? Array.Empty<string>();
+                    if (items.Count == 0)
+                        break;
+
+                    if (hasAny)
+                        sb.Append('\n');
+                    for (int idx = 0; idx < items.Count; idx++)
+                    {
+                        if (idx > 0)
+                            sb.Append('\n');
+                        AppendRichTextPlainFallback(items[idx], sb);
+                    }
+                    hasAny = true;
+                    break;
+                }
+
+                case MacMarkdownBlockKind.TaskList:
+                {
+                    IReadOnlyList<MacMarkdownTaskItem>? taskItems = block.TaskItems;
+                    IReadOnlyList<string>? fallbackItems = block.Items;
+                    int itemCount = taskItems?.Count ?? fallbackItems?.Count ?? 0;
+                    if (itemCount == 0)
+                        break;
+
+                    if (hasAny)
+                        sb.Append('\n');
+                    for (int idx = 0; idx < itemCount; idx++)
+                    {
+                        if (idx > 0)
+                            sb.Append('\n');
+
+                        string itemText;
+                        if (taskItems != null)
+                        {
+                            itemText = taskItems[idx].Text;
+                        }
+                        else
+                        {
+                            string raw = fallbackItems![idx];
+                            itemText = MacMarkdownParser.TryParseTaskPrefix(raw, out _, out string parsedText)
+                                ? parsedText
+                                : raw;
+                        }
+
+                        AppendRichTextPlainFallback(itemText, sb);
+                    }
+                    hasAny = true;
+                    break;
+                }
+
+                case MacMarkdownBlockKind.Table:
+                {
+                    IReadOnlyList<IReadOnlyList<string>> rows = block.TableRows ?? Array.Empty<IReadOnlyList<string>>();
+                    int colCount = 0;
+                    for (int r = 0; r < rows.Count; r++)
+                    {
+                        if (rows[r].Count > colCount)
+                            colCount = rows[r].Count;
+                    }
+
+                    if (rows.Count == 0 || colCount <= 0)
+                        break;
+
+                    if (hasAny)
+                        sb.Append('\n');
+
+                    for (int r = 0; r < rows.Count; r++)
+                    {
+                        if (r > 0)
+                            sb.Append('\n');
+
+                        IReadOnlyList<string> row = rows[r];
+                        for (int c = 0; c < colCount; c++)
+                        {
+                            if (c > 0)
+                                sb.Append('\t');
+                            if (c < row.Count && !string.IsNullOrEmpty(row[c]))
+                                AppendRichTextPlainFallback(row[c], sb);
+                        }
+                    }
+
+                    hasAny = true;
+                    break;
+                }
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AppendRichTextPlainFallback(string? text, StringBuilder sb)
+    {
+        if (string.IsNullOrEmpty(text))
+            return;
+
+        string[] hardLines = text!.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        for (int hl = 0; hl < hardLines.Length; hl++)
+        {
+            if (hl > 0)
+                sb.Append('\n');
+
+            string hardLine = hardLines[hl];
+            if (hardLine.Length == 0)
+                continue;
+
+            IReadOnlyList<MacMarkdownInlineSpan> spans = MacMarkdownParser.ParseInlines(hardLine);
+            bool hasContentOnLine = false;
+            bool pendingSpace = false;
+
+            for (int s = 0; s < spans.Count; s++)
+            {
+                MacMarkdownInlineSpan span = spans[s];
+                if (span.Kind == MacMarkdownInlineKind.Code)
+                {
+                    if (pendingSpace && hasContentOnLine)
+                        sb.Append(' ');
+                    pendingSpace = false;
+                    sb.Append(span.Text);
+                    hasContentOnLine = true;
+                    continue;
+                }
+
+                List<string> tokens = TokenizeWordsAndSpaces(span.Text);
+                for (int t = 0; t < tokens.Count; t++)
+                {
+                    string token = tokens[t];
+                    if (token.Length > 0 && token[0] == ' ')
+                    {
+                        if (hasContentOnLine)
+                            pendingSpace = true;
+                        continue;
+                    }
+
+                    if (pendingSpace && hasContentOnLine)
+                        sb.Append(' ');
+                    pendingSpace = false;
+                    sb.Append(token);
+                    hasContentOnLine = true;
+                }
+            }
+        }
+    }
+
+    private MacTextSelection GetClampedSelection()
+    {
+        string plain = GetDocumentPlainText();
+        return _selection.Clamp(plain.Length);
+    }
+
+    private void SetSelection(MacTextSelection next)
+    {
+        string plain = GetDocumentPlainText();
+        MacTextSelection previous = _selection.Clamp(plain.Length);
+        MacTextSelection clamped = _allowSelection ? next.Clamp(plain.Length) : MacTextSelection.Empty;
+
+        if (_selection == clamped && previous == clamped)
+            return;
+
+        bool rangeChanged =
+            (previous.Length > 0 || clamped.Length > 0) &&
+            (previous.Start != clamped.Start || previous.Length != clamped.Length);
+
+        _selection = clamped;
+        InvalidateVisual();
+
+        if (rangeChanged)
+            SelectionChanged?.Invoke(clamped.GetSelectedText(plain));
+    }
+
+    private void UpdateHoverAndCursor(MacPoint windowPoint)
+    {
+        if (!IsEnabled || !Bounds.Contains(windowPoint))
+        {
+            Cursor = MacCursorType.Arrow;
+            if (_hoveredLinkUrl != null || _hoveredCopyButtonIndex >= 0)
+            {
+                _hoveredLinkUrl = null;
+                _hoveredCopyButtonIndex = -1;
+                InvalidateVisual();
+            }
+            return;
+        }
+
+        int hitCopyBtn = HitTestCopyButton(windowPoint);
+        string? hitUrl = hitCopyBtn < 0 ? HitTestLink(windowPoint) : null;
+
+        if (hitCopyBtn >= 0 || hitUrl != null)
+        {
+            Cursor = MacCursorType.Hand;
+        }
+        else if (_allowSelection &&
+                 TryHitTestSelectablePosition(windowPoint, out _, out bool isOverText, out _) &&
+                 isOverText)
+        {
+            Cursor = MacCursorType.IBeam;
+        }
+        else
+        {
+            Cursor = MacCursorType.Arrow;
+        }
+
+        if (_hoveredCopyButtonIndex != hitCopyBtn || !string.Equals(_hoveredLinkUrl, hitUrl, StringComparison.Ordinal))
+        {
+            _hoveredCopyButtonIndex = hitCopyBtn;
+            _hoveredLinkUrl = hitUrl;
+            InvalidateVisual();
+        }
+    }
+
+    private static void IndexBlockSelectableText(
+        CachedBlockLayout cachedBlock,
+        int blockIndex,
+        float contentWidth,
+        StringBuilder sb,
+        List<SelectableLine> selectableLines,
+        ref bool hasAnyPlainText)
+    {
+        switch (cachedBlock.Block.Kind)
+        {
+            case MacMarkdownBlockKind.Heading1:
+            case MacMarkdownBlockKind.Heading2:
+            case MacMarkdownBlockKind.Heading3:
+            case MacMarkdownBlockKind.Heading4:
+            case MacMarkdownBlockKind.Heading5:
+            case MacMarkdownBlockKind.Heading6:
+            case MacMarkdownBlockKind.Paragraph:
+                if (cachedBlock.RichText != null)
+                {
+                    if (hasAnyPlainText)
+                        sb.Append('\n');
+                    AppendRichTextIndex(cachedBlock.RichText, 0f, cachedBlock.Y, blockIndex, sb, selectableLines);
+                    hasAnyPlainText = true;
+                }
+                break;
+
+            case MacMarkdownBlockKind.BlockQuote:
+                if (cachedBlock.RichText != null)
+                {
+                    if (hasAnyPlainText)
+                        sb.Append('\n');
+                    AppendRichTextIndex(
+                        cachedBlock.RichText,
+                        BlockQuoteBarWidth + BlockQuotePadX,
+                        cachedBlock.Y + BlockQuotePadY,
+                        blockIndex,
+                        sb,
+                        selectableLines);
+                    hasAnyPlainText = true;
+                }
+                break;
+
+            case MacMarkdownBlockKind.CodeBlock:
+            {
+                CachedCodeBlockLayout? code = cachedBlock.CodeBlock;
+                if (code == null)
+                    break;
+
+                if (hasAnyPlainText)
+                    sb.Append('\n');
+
+                float codeStartY = cachedBlock.Y + code.HeaderHeight + CodePadY;
+                for (int l = 0; l < code.Lines.Length; l++)
+                {
+                    if (l > 0)
+                        sb.Append('\n');
+
+                    int lineStart = sb.Length;
+                    code.LinePlainStarts[l] = lineStart;
+                    string lineText = code.Lines[l];
+                    sb.Append(lineText);
+                    int lineEnd = sb.Length;
+
+                    selectableLines.Add(new SelectableLine(
+                        contentX: CodePadX,
+                        contentY: codeStartY + l * code.LineHeight,
+                        width: code.LineWidths[l],
+                        height: code.LineHeight,
+                        textStart: lineStart,
+                        textLength: lineText.Length,
+                        unitStart: lineStart,
+                        unitEnd: lineEnd,
+                        blockIndex: blockIndex,
+                        isCodeLine: true,
+                        richLine: null,
+                        codeLineIndex: l,
+                        codeStyle: code.CodeStyle));
+                }
+
+                hasAnyPlainText = true;
+                break;
+            }
+
+            case MacMarkdownBlockKind.BulletList:
+            case MacMarkdownBlockKind.NumberedList:
+            {
+                CachedListItemLayout[]? items = cachedBlock.ListItems;
+                if (items == null || items.Length == 0)
+                    break;
+
+                if (hasAnyPlainText)
+                    sb.Append('\n');
+
+                float gutterW = cachedBlock.Block.Kind == MacMarkdownBlockKind.NumberedList
+                    ? NumberGutterWidth
+                    : BulletGutterWidth;
+
+                for (int idx = 0; idx < items.Length; idx++)
+                {
+                    if (idx > 0)
+                        sb.Append('\n');
+                    AppendRichTextIndex(
+                        items[idx].Layout,
+                        gutterW,
+                        cachedBlock.Y + items[idx].LocalY,
+                        blockIndex,
+                        sb,
+                        selectableLines);
+                }
+
+                hasAnyPlainText = true;
+                break;
+            }
+
+            case MacMarkdownBlockKind.TaskList:
+            {
+                CachedListItemLayout[]? items = cachedBlock.ListItems;
+                if (items == null || items.Length == 0)
+                    break;
+
+                if (hasAnyPlainText)
+                    sb.Append('\n');
+
+                for (int idx = 0; idx < items.Length; idx++)
+                {
+                    if (idx > 0)
+                        sb.Append('\n');
+                    AppendRichTextIndex(
+                        items[idx].Layout,
+                        TaskGutterWidth,
+                        cachedBlock.Y + items[idx].LocalY,
+                        blockIndex,
+                        sb,
+                        selectableLines);
+                }
+
+                hasAnyPlainText = true;
+                break;
+            }
+
+            case MacMarkdownBlockKind.Table:
+            {
+                CachedTableLayout? table = cachedBlock.Table;
+                if (table == null || table.ColumnCount <= 0 || table.RowHeights.Length == 0)
+                    break;
+
+                if (hasAnyPlainText)
+                    sb.Append('\n');
+
+                float colW = contentWidth / table.ColumnCount;
+                for (int r = 0; r < table.RowHeights.Length; r++)
+                {
+                    if (r > 0)
+                        sb.Append('\n');
+
+                    float ry = cachedBlock.Y + table.RowOffsets[r];
+                    float rh = table.RowHeights[r];
+                    RichTextLayout[] rowCells = table.CellLayouts[r];
+
+                    for (int c = 0; c < table.ColumnCount; c++)
+                    {
+                        if (c > 0)
+                            sb.Append('\t');
+
+                        RichTextLayout cellLayout = rowCells[c];
+                        float cellX = c * colW + TableCellPadX;
+                        float textY = ry + Math.Max(TableCellPadY, (rh - cellLayout.Height) * 0.5f);
+                        AppendRichTextIndex(cellLayout, cellX, textY, blockIndex, sb, selectableLines);
+                    }
+                }
+
+                hasAnyPlainText = true;
+                break;
+            }
+        }
+    }
+
+    private static void AppendRichTextIndex(
+        RichTextLayout layout,
+        float originX,
+        float originY,
+        int blockIndex,
+        StringBuilder sb,
+        List<SelectableLine> selectableLines)
+    {
+        List<RichLine> lines = layout.Lines;
+        if (lines.Count == 0)
+            return;
+
+        int unitStart = sb.Length;
+        int firstAddedIndex = selectableLines.Count;
+        float y = originY;
+
+        for (int l = 0; l < lines.Count; l++)
+        {
+            RichLine line = lines[l];
+            if (l > 0)
+            {
+                if (line.StartsHardLine)
+                    sb.Append('\n');
+                else if (lines[l - 1].EndedWithSoftBreakSpace)
+                    sb.Append(' ');
+            }
+
+            int linePlainStart = sb.Length;
+            List<RichSegment> segments = line.Segments;
+            float lineWidth = 0f;
+
+            for (int s = 0; s < segments.Count; s++)
+            {
+                RichSegment seg = segments[s];
+                int segStart = sb.Length;
+                segments[s] = seg.WithPlainStart(segStart);
+                sb.Append(seg.Text);
+
+                float segRight = seg.X + seg.Width;
+                if (segRight > lineWidth)
+                    lineWidth = segRight;
+            }
+
+            int linePlainLen = sb.Length - linePlainStart;
+            line.SetPlainRange(linePlainStart, linePlainLen);
+
+            selectableLines.Add(new SelectableLine(
+                contentX: originX,
+                contentY: y,
+                width: lineWidth,
+                height: line.Height,
+                textStart: linePlainStart,
+                textLength: linePlainLen,
+                unitStart: unitStart,
+                unitEnd: unitStart,
+                blockIndex: blockIndex,
+                isCodeLine: false,
+                richLine: line,
+                codeLineIndex: -1,
+                codeStyle: null));
+
+            y += line.Height;
+        }
+
+        int unitEnd = sb.Length;
+        for (int idx = firstAddedIndex; idx < selectableLines.Count; idx++)
+        {
+            selectableLines[idx] = selectableLines[idx].WithUnitRange(unitStart, unitEnd);
+        }
+    }
+
+    private void DrawRichLineSelection(
+        IMacCanvas canvas,
+        RichLine line,
+        float originX,
+        float lineY,
+        float lineH,
+        MacColor selectionFill)
+    {
+        int selStart = Math.Max(_selection.Start, line.PlainStart);
+        int selEnd = Math.Min(_selection.End, line.PlainEnd);
+        if (selEnd <= selStart)
+            return;
+
+        float x0 = MeasureRichLineXForPlainIndex(line, selStart);
+        float x1 = MeasureRichLineXForPlainIndex(line, selEnd);
+        float selH = Math.Max(4f, lineH - 2f);
+        float selY = lineY + (lineH - selH) * 0.5f;
+
+        canvas.DrawRoundRect(
+            new MacRect(originX + x0, selY, Math.Max(3f, x1 - x0), selH),
+            new MacCornerRadius(3f),
+            new MacSolidBrush(selectionFill),
+            squircle: false);
+    }
+
+    private void DrawCodeLineSelection(
+        IMacCanvas canvas,
+        CachedCodeBlockLayout code,
+        int lineIndex,
+        string lineText,
+        float textX,
+        float lineY,
+        float lineH,
+        MacTextStyle codeStyle,
+        MacColor selectionFill)
+    {
+        int lineStart = code.LinePlainStarts[lineIndex];
+        int lineEnd = lineStart + lineText.Length;
+        int selStart = Math.Max(_selection.Start, lineStart);
+        int selEnd = Math.Min(_selection.End, lineEnd);
+        bool includesLineBreak = _selection.Start <= lineEnd &&
+                                 _selection.End > lineEnd &&
+                                 lineIndex < code.Lines.Length - 1;
+
+        if (selEnd <= selStart && !includesLineBreak)
+            return;
+
+        int relStart = MathHelper.Clamp(selStart - lineStart, 0, lineText.Length);
+        int relEnd = MathHelper.Clamp(selEnd - lineStart, 0, lineText.Length);
+        float x0 = MeasureCodePrefixWithTabs(lineText, relStart, codeStyle);
+        float x1 = MeasureCodePrefixWithTabs(lineText, relEnd, codeStyle);
+        if (includesLineBreak)
+            x1 += codeStyle.FontSize * 0.5f;
+
+        canvas.DrawRoundRect(
+            new MacRect(textX + x0, lineY + 1f, Math.Max(3f, x1 - x0), Math.Max(4f, lineH - 2f)),
+            new MacCornerRadius(2.5f),
+            new MacSolidBrush(selectionFill),
+            squircle: false);
+    }
+
+    private void DrawSyntaxHighlightedCodeLine(
+        IMacCanvas canvas,
+        string lineText,
+        IReadOnlyList<MacCodeToken> tokens,
+        float originX,
+        float lineY,
+        float lineHeight,
+        MacTextStyle baseCodeStyle,
+        MacTheme theme)
+    {
+        if (string.IsNullOrEmpty(lineText) || tokens.Count == 0)
+            return;
+
+        float cursorX = originX;
+        int col = 0;
+
+        for (int t = 0; t < tokens.Count; t++)
+        {
+            MacCodeToken tok = tokens[t];
+            if (tok.Length <= 0 || tok.Start >= lineText.Length)
+                continue;
+
+            int safeLen = Math.Min(tok.Length, lineText.Length - tok.Start);
+            string seg = lineText.Substring(tok.Start, safeLen);
+            string displaySeg = ExpandCodeTabsSegment(seg, ref col);
+            float segW = MeasureSpanWidth(displaySeg, baseCodeStyle);
+
+            if (!IsAllHorizontalSpaces(seg))
+            {
+                MacColor color = ApplyElementOpacity(MacCodeSyntaxTokenizer.ResolveTokenColor(tok.Kind, theme));
+                MacFontWeight weight = tok.Kind == MacCodeTokenKind.Keyword || tok.Kind == MacCodeTokenKind.Heading
+                    ? MacFontWeight.SemiBold
+                    : MacFontWeight.Regular;
+
+                MacTextStyle tokenStyle = baseCodeStyle with
+                {
+                    Color = color,
+                    Weight = weight
+                };
+
+                canvas.DrawText(displaySeg, new MacRect(cursorX, lineY, Math.Max(segW + 4f, 8f), lineHeight + 1f), tokenStyle);
+            }
+
+            cursorX += segW;
+        }
+    }
+
+    private void DrawCodeCopyButton(
+        IMacCanvas canvas,
+        MacTheme theme,
+        MacRect rect,
+        bool isHovered,
+        bool isPressed,
+        bool isCopied)
+    {
+        if (rect.IsEmpty)
+            return;
+
+        MacColor accentGreen = theme.IsDark ? MacColor.FromHex("#30D158") : MacColor.FromHex("#248A3D");
+
+        MacColor fill;
+        MacColor stroke;
+        MacColor fg;
+
+        if (isCopied)
+        {
+            fill = accentGreen.WithOpacity(theme.IsDark ? 0.22 : 0.14);
+            stroke = accentGreen.WithOpacity(theme.IsDark ? 0.48 : 0.36);
+            fg = accentGreen;
+        }
+        else if (isPressed)
+        {
+            fill = theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.16) : MacColor.FromRgba(0, 0, 0, 0.10);
+            stroke = theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.24) : MacColor.FromRgba(0, 0, 0, 0.16);
+            fg = theme.LabelColor;
+        }
+        else if (isHovered)
+        {
+            fill = theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.12) : MacColor.FromRgba(0, 0, 0, 0.075);
+            stroke = theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.20) : MacColor.FromRgba(0, 0, 0, 0.13);
+            fg = theme.LabelColor;
+        }
+        else
+        {
+            fill = theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.065) : MacColor.FromRgba(0, 0, 0, 0.042);
+            stroke = theme.IsDark ? MacColor.FromRgba(255, 255, 255, 0.12) : MacColor.FromRgba(0, 0, 0, 0.09);
+            fg = theme.SecondaryLabelColor;
+        }
+
+        MacCornerRadius pillRadius = new(rect.Height * 0.5f);
+        canvas.DrawRoundRect(
+            rect,
+            pillRadius,
+            new MacSolidBrush(ApplyElementOpacity(fill)),
+            stroke: ApplyElementOpacity(stroke),
+            strokeWidth: 0.75f,
+            squircle: false);
+
+        MacColor effectiveFg = ApplyElementOpacity(fg);
+        string label = isCopied
+            ? MacLocalization.Current.Pick("已复制", "Copied")
+            : MacLocalization.Current.Pick("复制", "Copy");
+
+        MacTextStyle labelStyle = theme.Typography.Caption2 with
+        {
+            FontSize = 10f,
+            Weight = MacFontWeight.SemiBold,
+            LetterSpacing = 0.15f,
+            Color = effectiveFg,
+            Alignment = MacTextAlignment.Center,
+            VerticalAlignment = MacVerticalAlignment.Center,
+            Trimming = MacTextTrimming.None,
+            WordWrap = false
+        };
+
+        if (rect.Width >= 50f)
+        {
+            float iconSize = 9.5f;
+            float iconX = rect.X + 7f;
+            float iconY = rect.Y + (rect.Height - iconSize) * 0.5f;
+            MacRect iconRect = new(iconX, iconY, iconSize, iconSize);
+
+            if (isCopied)
+            {
+                var checkPath = new MacVectorPath()
+                    .MoveTo(iconRect.X + iconSize * 0.14f, iconRect.Y + iconSize * 0.54f)
+                    .LineTo(iconRect.X + iconSize * 0.42f, iconRect.Y + iconSize * 0.80f)
+                    .LineTo(iconRect.X + iconSize * 0.88f, iconRect.Y + iconSize * 0.24f);
+                canvas.DrawPath(checkPath, fill: null, stroke: effectiveFg, strokeWidth: 1.4f, roundCap: true);
+            }
+            else
+            {
+                MacRect backSheet = new(iconRect.X + 0.5f, iconRect.Y + 0.5f, iconSize * 0.62f, iconSize * 0.72f);
+                MacRect frontSheet = new(iconRect.X + iconSize * 0.34f, iconRect.Y + iconSize * 0.24f, iconSize * 0.62f, iconSize * 0.72f);
+                canvas.DrawRoundRect(backSheet, new MacCornerRadius(1.5f), fill: null, stroke: effectiveFg.MultiplyOpacity(0.75), strokeWidth: 1f, squircle: false);
+                canvas.DrawRoundRect(frontSheet, new MacCornerRadius(1.5f), fill: null, stroke: effectiveFg, strokeWidth: 1f, squircle: false);
+            }
+
+            MacRect textRect = new(iconRect.Right + 2f, rect.Y, Math.Max(1f, rect.Right - (iconRect.Right + 2f) - 4f), rect.Height);
+            canvas.DrawText(label, textRect, labelStyle);
+        }
+        else
+        {
+            canvas.DrawText(label, rect, labelStyle);
+        }
+    }
+
+    private int HitTestCopyButton(MacPoint windowPoint)
+    {
+        if (Bounds.IsEmpty || !Bounds.Contains(windowPoint) || _blocks.Count == 0)
+            return -1;
+
+        MacRect inner = Bounds.Deflate(Padding);
+        if (inner.Width <= 1f)
+            return -1;
+
+        DocumentLayoutCache cache = EnsureLayoutCache(EffectiveTheme, inner.Width);
+        if (cache.CodeBlockIndices.Length == 0 || cache.Blocks.Length == 0)
+            return -1;
+
+        MacPoint contentPoint = new(windowPoint.X - inner.X, windowPoint.Y - inner.Y + _scrollOffsetY);
+        CachedBlockLayout[] blocks = cache.Blocks;
+        int startBlock = FindFirstBlockEndingAtOrAfter(blocks, contentPoint.Y - CopyButtonHitInflate);
+
+        for (int i = startBlock; i < blocks.Length; i++)
+        {
+            CachedBlockLayout block = blocks[i];
+            if (block.Y - CopyButtonHitInflate > contentPoint.Y)
+                break;
+
+            CachedCodeBlockLayout? code = block.CodeBlock;
+            if (code != null && code.CopyButtonContentRect.Inflate(CopyButtonHitInflate, CopyButtonHitInflate).Contains(contentPoint))
+                return code.CodeBlockIndex;
+        }
+
+        return -1;
+    }
+
+    private bool TryHitTestSelectablePosition(
+        MacPoint windowPoint,
+        out int charIndex,
+        out bool isOverSelectableText,
+        out SelectableLine hitLine)
+    {
+        charIndex = 0;
+        isOverSelectableText = false;
+        hitLine = default;
+
+        if (Bounds.IsEmpty || _blocks.Count == 0)
+            return false;
+
+        MacRect inner = Bounds.Deflate(Padding);
+        if (inner.Width <= 1f)
+            return false;
+
+        DocumentLayoutCache cache = EnsureLayoutCache(EffectiveTheme, inner.Width);
+        SelectableLine[] lines = cache.SelectableLines;
+        if (lines.Length == 0)
+            return false;
+
+        CachedBlockLayout[] blocks = cache.Blocks;
+        if (blocks.Length == 0)
+            return false;
+
+        float contentX = windowPoint.X - inner.X;
+        float contentY = windowPoint.Y - inner.Y + _scrollOffsetY;
+
+        if (contentY < blocks[0].Y)
+        {
+            hitLine = lines[0];
+            charIndex = contentY < blocks[0].Y - 6f ? 0 : HitTestLineCharacterIndex(cache, hitLine, contentX);
+            return true;
+        }
+
+        if (contentY > blocks[blocks.Length - 1].Bottom)
+        {
+            hitLine = lines[lines.Length - 1];
+            charIndex = contentY > blocks[blocks.Length - 1].Bottom + 6f
+                ? cache.PlainText.Length
+                : HitTestLineCharacterIndex(cache, hitLine, contentX);
+            return true;
+        }
+
+        int blockIdx = FindFirstBlockEndingAtOrAfter(blocks, contentY);
+        if (blockIdx >= blocks.Length)
+            blockIdx = blocks.Length - 1;
+
+        bool foundDirect = false;
+        bool foundNearest = false;
+        float bestVDist = float.MaxValue;
+        float bestHDist = float.MaxValue;
+        SelectableLine bestLine = lines[0];
+
+        void InspectBlock(int bIdx)
+        {
+            CachedBlockLayout blk = blocks[bIdx];
+            int first = blk.FirstSelectableLineIndex;
+            int count = blk.SelectableLineCount;
+            for (int i = 0; i < count; i++)
+            {
+                SelectableLine line = lines[first + i];
+                float lineRight = line.ContentX + Math.Max(line.Width, 4f);
+                if (contentY >= line.ContentY &&
+                    contentY <= line.ContentBottom &&
+                    contentX >= line.ContentX - 2f &&
+                    contentX <= lineRight + 4f)
+                {
+                    bestLine = line;
+                    foundDirect = true;
+                    foundNearest = true;
+                    return;
+                }
+
+                float vDist = contentY < line.ContentY
+                    ? (line.ContentY - contentY)
+                    : (contentY > line.ContentBottom ? (contentY - line.ContentBottom) : 0f);
+                float hDist = contentX < line.ContentX
+                    ? (line.ContentX - contentX)
+                    : (contentX > lineRight ? (contentX - lineRight) : 0f);
+
+                bool isBetter = !foundNearest ||
+                                vDist < bestVDist - 0.5f ||
+                                (Math.Abs(vDist - bestVDist) <= 0.5f && hDist < bestHDist);
+                if (isBetter)
+                {
+                    bestVDist = vDist;
+                    bestHDist = hDist;
+                    bestLine = line;
+                    foundNearest = true;
+                }
+            }
+        }
+
+        InspectBlock(blockIdx);
+
+        if (!foundDirect && (blocks[blockIdx].SelectableLineCount == 0 || contentY < blocks[blockIdx].Y))
+        {
+            for (int prev = blockIdx - 1; prev >= 0; prev--)
+            {
+                if (blocks[prev].SelectableLineCount > 0)
+                {
+                    InspectBlock(prev);
+                    break;
+                }
+            }
+
+            if (!foundDirect)
+            {
+                for (int next = blockIdx + 1; next < blocks.Length; next++)
+                {
+                    if (blocks[next].SelectableLineCount > 0)
+                    {
+                        InspectBlock(next);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!foundNearest)
+            return false;
+
+        hitLine = bestLine;
+        isOverSelectableText = foundDirect;
+        charIndex = HitTestLineCharacterIndex(cache, hitLine, contentX);
+        return true;
+    }
+
+    private static int HitTestLineCharacterIndex(DocumentLayoutCache cache, SelectableLine line, float contentX)
+    {
+        if (line.TextLength <= 0)
+            return line.TextStart;
+
+        float localX = contentX - line.ContentX;
+        if (localX <= 0f)
+            return line.TextStart;
+
+        if (line.IsCodeLine)
+        {
+            CachedCodeBlockLayout? code = cache.Blocks[line.BlockIndex].CodeBlock;
+            if (code == null || line.CodeLineIndex < 0 || line.CodeLineIndex >= code.Lines.Length)
+                return line.TextStart;
+
+            string codeLine = code.Lines[line.CodeLineIndex];
+            int col = HitTestCodeLineWithTabs(codeLine, localX, line.CodeStyle ?? code.CodeStyle);
+            return line.TextStart + col;
+        }
+
+        RichLine? richLine = line.RichLine;
+        if (richLine == null || richLine.Segments.Count == 0)
+            return line.TextStart;
+
+        List<RichSegment> segments = richLine.Segments;
+        for (int s = 0; s < segments.Count; s++)
+        {
+            RichSegment seg = segments[s];
+            if (localX <= seg.X)
+                return seg.PlainStart;
+
+            if (localX < seg.X + seg.Width)
+            {
+                float relX = seg.Kind == MacMarkdownInlineKind.Code
+                    ? (localX - (seg.X + InlineCodePadX))
+                    : (localX - seg.X);
+                MacTextStyle singleLine = (!seg.Style.WordWrap && seg.Style.Trimming == MacTextTrimming.None)
+                    ? seg.Style
+                    : seg.Style with { WordWrap = false, Trimming = MacTextTrimming.None };
+                int offset = MacTextMetrics.HitTestCaretIndex(seg.Text, relX, singleLine);
+                return seg.PlainStart + offset;
+            }
+        }
+
+        return line.TextEnd;
+    }
+
+    private static float MeasureRichLineXForPlainIndex(RichLine line, int plainIndex)
+    {
+        List<RichSegment> segments = line.Segments;
+        if (segments.Count == 0 || plainIndex <= line.PlainStart)
+            return 0f;
+
+        for (int s = 0; s < segments.Count; s++)
+        {
+            RichSegment seg = segments[s];
+            if (plainIndex <= seg.PlainStart)
+                return seg.X;
+
+            if (plainIndex < seg.PlainEnd)
+            {
+                int localLen = plainIndex - seg.PlainStart;
+                float prefixW = MeasurePrefixWidth(seg.Text, localLen, seg.Style);
+                if (seg.Kind == MacMarkdownInlineKind.Code)
+                    return Math.Min(seg.X + seg.Width, seg.X + InlineCodePadX + prefixW);
+
+                return Math.Min(seg.X + seg.Width, seg.X + prefixW);
+            }
+        }
+
+        RichSegment last = segments[segments.Count - 1];
+        return last.X + last.Width;
+    }
+
+    private static float MeasurePrefixWidth(string text, int length, MacTextStyle style)
+    {
+        if (string.IsNullOrEmpty(text) || length <= 0)
+            return 0f;
+
+        int clamped = Math.Min(length, text.Length);
+        if (clamped > 0 && clamped < text.Length &&
+            char.IsHighSurrogate(text[clamped - 1]) && char.IsLowSurrogate(text[clamped]))
+        {
+            clamped--;
+        }
+
+        if (clamped <= 0)
+            return 0f;
+
+        MacTextStyle singleLine = (!style.WordWrap && style.Trimming == MacTextTrimming.None)
+            ? style
+            : style with { WordWrap = false, Trimming = MacTextTrimming.None };
+        return MacTextMetrics.MeasurePrefixWidth(text, clamped, singleLine);
+    }
+
+    private static string ExpandCodeTabs(string text)
+    {
+        int col = 0;
+        return ExpandCodeTabsSegment(text, ref col);
+    }
+
+    private static string ExpandCodeTabsSegment(string text, ref int column)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+
+        if (text.IndexOf('\t') < 0)
+        {
+            column = AdvanceVisualColumn(text, 0, text.Length, column);
+            return text;
+        }
+
+        var sb = new StringBuilder(text.Length + CodeTabSize * 2);
+        int len = text.Length;
+        for (int i = 0; i < len; i++)
+        {
+            char ch = text[i];
+            if (ch == '\t')
+            {
+                int spaces = CodeTabSize - (column % CodeTabSize);
+                sb.Append(' ', spaces);
+                column += spaces;
+            }
+            else if (char.IsHighSurrogate(ch) && i + 1 < len && char.IsLowSurrogate(text[i + 1]))
+            {
+                sb.Append(ch);
+                sb.Append(text[i + 1]);
+                column++;
+                i++;
+            }
+            else
+            {
+                sb.Append(ch);
+                column++;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static int AdvanceVisualColumn(string text, int start, int length, int column)
+    {
+        int end = start + length;
+        for (int i = start; i < end; i++)
+        {
+            if (char.IsHighSurrogate(text[i]) && i + 1 < end && char.IsLowSurrogate(text[i + 1]))
+                i++;
+            column++;
+        }
+
+        return column;
+    }
+
+    private static bool IsAllHorizontalSpaces(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != ' ' && text[i] != '\t')
+                return false;
+        }
+
+        return true;
+    }
+
+    private static float MeasureCodeLineWidthWithTabs(string lineText, MacTextStyle codeStyle)
+    {
+        if (string.IsNullOrEmpty(lineText))
+            return 0f;
+
+        return MeasureSpanWidth(ExpandCodeTabs(lineText), codeStyle);
+    }
+
+    private static float MeasureCodePrefixWithTabs(string lineText, int charCount, MacTextStyle codeStyle)
+    {
+        if (string.IsNullOrEmpty(lineText) || charCount <= 0)
+            return 0f;
+
+        int safe = Math.Min(charCount, lineText.Length);
+        if (safe > 0 && safe < lineText.Length &&
+            char.IsHighSurrogate(lineText[safe - 1]) && char.IsLowSurrogate(lineText[safe]))
+        {
+            safe--;
+        }
+
+        if (safe <= 0)
+            return 0f;
+
+        string prefix = safe == lineText.Length ? lineText : lineText.Substring(0, safe);
+        return MeasureSpanWidth(ExpandCodeTabs(prefix), codeStyle);
+    }
+
+    private static int HitTestCodeLineWithTabs(string lineText, float localX, MacTextStyle style)
+    {
+        if (string.IsNullOrEmpty(lineText) || localX <= 0f)
+            return 0;
+
+        MacTextStyle singleLine = (!style.WordWrap && style.Trimming == MacTextTrimming.None)
+            ? style
+            : style with { WordWrap = false, Trimming = MacTextTrimming.None };
+
+        if (lineText.IndexOf('\t') < 0)
+            return MacTextMetrics.HitTestCaretIndex(lineText, localX, singleLine);
+
+        string expanded = ExpandCodeTabs(lineText);
+        int visIdx = MacTextMetrics.HitTestCaretIndex(expanded, localX, singleLine);
+        if (visIdx <= 0)
+            return 0;
+        if (visIdx >= expanded.Length)
+            return lineText.Length;
+
+        int col = 0;
+        int visPos = 0;
+        int len = lineText.Length;
+        for (int i = 0; i < len; i++)
+        {
+            char ch = lineText[i];
+            if (ch == '\t')
+            {
+                int spaces = CodeTabSize - (col % CodeTabSize);
+                int nextVis = visPos + spaces;
+                if (visIdx <= visPos)
+                    return i;
+                if (visIdx < nextVis)
+                {
+                    float x0 = visPos > 0 ? MeasureSpanWidth(expanded.Substring(0, visPos), singleLine) : 0f;
+                    float x1 = MeasureSpanWidth(expanded.Substring(0, nextVis), singleLine);
+                    return localX < (x0 + x1) * 0.5f ? i : i + 1;
+                }
+
+                visPos = nextVis;
+                col += spaces;
+            }
+            else if (char.IsHighSurrogate(ch) && i + 1 < len && char.IsLowSurrogate(lineText[i + 1]))
+            {
+                int nextVis = visPos + 2;
+                if (visIdx <= visPos || visIdx < nextVis)
+                    return i;
+
+                visPos = nextVis;
+                col++;
+                i++;
+            }
+            else
+            {
+                int nextVis = visPos + 1;
+                if (visIdx <= visPos)
+                    return i;
+
+                visPos = nextVis;
+                col++;
+            }
+        }
+
+        return len;
     }
 
     private static void CollectLayoutLinks(
@@ -3156,20 +4967,24 @@ public sealed class MacMarkdownView : MacElement
         return tokens;
     }
 
-    private static void TrimTrailingSpace(List<RichSegment> segments)
+    private static bool TrimTrailingSpace(List<RichSegment> segments)
     {
+        bool trimmed = false;
         while (segments.Count > 0)
         {
             RichSegment last = segments[segments.Count - 1];
             if (last.Kind != MacMarkdownInlineKind.Code && string.IsNullOrWhiteSpace(last.Text))
             {
                 segments.RemoveAt(segments.Count - 1);
+                trimmed = true;
             }
             else
             {
                 break;
             }
         }
+
+        return trimmed;
     }
 
     private static List<RichSegment> MergeAdjacentPlainSegments(List<RichSegment> raw)
@@ -3299,7 +5114,10 @@ public sealed class MacMarkdownView : MacElement
             strikethroughCompletedTasks: true,
             blocks: Array.Empty<CachedBlockLayout>(),
             extentHeight: 0f,
-            hasLinks: false);
+            hasLinks: false,
+            plainText: string.Empty,
+            selectableLines: Array.Empty<SelectableLine>(),
+            codeBlockIndices: Array.Empty<int>());
 
         public DocumentLayoutCache(
             LayoutCacheKey key,
@@ -3307,7 +5125,10 @@ public sealed class MacMarkdownView : MacElement
             bool strikethroughCompletedTasks,
             CachedBlockLayout[] blocks,
             float extentHeight,
-            bool hasLinks)
+            bool hasLinks,
+            string plainText,
+            SelectableLine[] selectableLines,
+            int[] codeBlockIndices)
         {
             Key = key;
             Theme = theme;
@@ -3315,6 +5136,9 @@ public sealed class MacMarkdownView : MacElement
             Blocks = blocks;
             ExtentHeight = extentHeight;
             HasLinks = hasLinks;
+            PlainText = plainText;
+            SelectableLines = selectableLines;
+            CodeBlockIndices = codeBlockIndices;
         }
 
         public LayoutCacheKey Key { get; }
@@ -3323,6 +5147,9 @@ public sealed class MacMarkdownView : MacElement
         public CachedBlockLayout[] Blocks { get; }
         public float ExtentHeight { get; }
         public bool HasLinks { get; }
+        public string PlainText { get; }
+        public SelectableLine[] SelectableLines { get; }
+        public int[] CodeBlockIndices { get; }
     }
 
     private sealed class CachedBlockLayout
@@ -3356,35 +5183,123 @@ public sealed class MacMarkdownView : MacElement
         public CachedListItemLayout[]? ListItems { get; }
         public CachedTableLayout? Table { get; }
         public LinkHitRegion[] LinkRegions { get; }
+        public int FirstSelectableLineIndex { get; private set; }
+        public int SelectableLineCount { get; private set; }
+
+        public void SetSelectableLineRange(int firstIndex, int count)
+        {
+            FirstSelectableLineIndex = firstIndex;
+            SelectableLineCount = count;
+        }
     }
 
     private sealed class CachedCodeBlockLayout
     {
         public CachedCodeBlockLayout(
+            int codeBlockIndex,
             string[] lines,
+            IReadOnlyList<MacCodeToken>[] lineTokens,
+            float[] lineWidths,
+            int[] linePlainStarts,
             float lineHeight,
             MacTextStyle codeStyle,
             string? languageLabel,
             float headerHeight,
             float languagePillWidth,
-            MacTextStyle? languageStyle)
+            MacTextStyle? languageStyle,
+            MacRect copyButtonContentRect)
         {
+            CodeBlockIndex = codeBlockIndex;
             Lines = lines;
+            LineTokens = lineTokens;
+            LineWidths = lineWidths;
+            LinePlainStarts = linePlainStarts;
             LineHeight = lineHeight;
             CodeStyle = codeStyle;
             LanguageLabel = languageLabel;
             HeaderHeight = headerHeight;
             LanguagePillWidth = languagePillWidth;
             LanguageStyle = languageStyle;
+            CopyButtonContentRect = copyButtonContentRect;
         }
 
+        public int CodeBlockIndex { get; }
         public string[] Lines { get; }
+        public IReadOnlyList<MacCodeToken>[] LineTokens { get; }
+        public float[] LineWidths { get; }
+        public int[] LinePlainStarts { get; }
         public float LineHeight { get; }
         public MacTextStyle CodeStyle { get; }
         public string? LanguageLabel { get; }
         public float HeaderHeight { get; }
         public float LanguagePillWidth { get; }
         public MacTextStyle? LanguageStyle { get; }
+        public MacRect CopyButtonContentRect { get; }
+    }
+
+    private readonly struct SelectableLine
+    {
+        public SelectableLine(
+            float contentX,
+            float contentY,
+            float width,
+            float height,
+            int textStart,
+            int textLength,
+            int unitStart,
+            int unitEnd,
+            int blockIndex,
+            bool isCodeLine,
+            RichLine? richLine,
+            int codeLineIndex,
+            MacTextStyle? codeStyle)
+        {
+            ContentX = contentX;
+            ContentY = contentY;
+            Width = width;
+            Height = height;
+            TextStart = textStart;
+            TextLength = textLength;
+            UnitStart = unitStart;
+            UnitEnd = unitEnd;
+            BlockIndex = blockIndex;
+            IsCodeLine = isCodeLine;
+            RichLine = richLine;
+            CodeLineIndex = codeLineIndex;
+            CodeStyle = codeStyle;
+        }
+
+        public float ContentX { get; }
+        public float ContentY { get; }
+        public float Width { get; }
+        public float Height { get; }
+        public float ContentBottom => ContentY + Height;
+        public int TextStart { get; }
+        public int TextLength { get; }
+        public int TextEnd => TextStart + TextLength;
+        public int UnitStart { get; }
+        public int UnitEnd { get; }
+        public int BlockIndex { get; }
+        public bool IsCodeLine { get; }
+        public RichLine? RichLine { get; }
+        public int CodeLineIndex { get; }
+        public MacTextStyle? CodeStyle { get; }
+
+        public SelectableLine WithUnitRange(int unitStart, int unitEnd) =>
+            new(
+                ContentX,
+                ContentY,
+                Width,
+                Height,
+                TextStart,
+                TextLength,
+                unitStart,
+                unitEnd,
+                BlockIndex,
+                IsCodeLine,
+                RichLine,
+                CodeLineIndex,
+                CodeStyle);
     }
 
     private readonly struct CachedListItemLayout
@@ -3443,7 +5358,8 @@ public sealed class MacMarkdownView : MacElement
             string? url,
             float x,
             float width,
-            MacTextStyle style)
+            MacTextStyle style,
+            int plainStart = 0)
         {
             Text = text;
             Kind = kind;
@@ -3451,6 +5367,7 @@ public sealed class MacMarkdownView : MacElement
             X = x;
             Width = width;
             Style = style;
+            PlainStart = plainStart;
         }
 
         public string Text { get; }
@@ -3459,18 +5376,45 @@ public sealed class MacMarkdownView : MacElement
         public float X { get; }
         public float Width { get; }
         public MacTextStyle Style { get; }
+        public int PlainStart { get; }
+        public int PlainEnd => PlainStart + Text.Length;
+
+        public RichSegment WithPlainStart(int plainStart) =>
+            new(Text, Kind, Url, X, Width, Style, plainStart);
     }
 
     private sealed class RichLine
     {
-        public RichLine(List<RichSegment> segments, float height)
+        public RichLine(
+            List<RichSegment> segments,
+            float height,
+            bool startsHardLine = false,
+            bool endedWithSoftBreakSpace = false)
         {
             Segments = segments;
             Height = height;
+            StartsHardLine = startsHardLine;
+            EndedWithSoftBreakSpace = endedWithSoftBreakSpace;
         }
 
         public List<RichSegment> Segments { get; }
         public float Height { get; }
+        public bool StartsHardLine { get; }
+        public bool EndedWithSoftBreakSpace { get; private set; }
+        public int PlainStart { get; private set; }
+        public int PlainLength { get; private set; }
+        public int PlainEnd => PlainStart + PlainLength;
+
+        public void MarkEndedWithSoftBreakSpace()
+        {
+            EndedWithSoftBreakSpace = true;
+        }
+
+        public void SetPlainRange(int start, int length)
+        {
+            PlainStart = start;
+            PlainLength = length;
+        }
     }
 
     private sealed class RichTextLayout

@@ -135,6 +135,16 @@ public class MacIconButton : MacElement
         }
     }
 
+    /// <inheritdoc />
+    public override string? ResolveTooltipText(MacPoint windowPoint, out string? shortcut)
+    {
+        shortcut = TooltipShortcut;
+        if (!string.IsNullOrWhiteSpace(_tooltipText))
+            return _tooltipText;
+
+        return base.ResolveTooltipText(windowPoint, out shortcut);
+    }
+
     public MacColor? IconColor
     {
         get => _iconColor;

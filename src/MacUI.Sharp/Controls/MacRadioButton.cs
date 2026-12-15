@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
@@ -11,11 +12,17 @@ namespace MacUI.Sharp.Controls;
 /// </summary>
 public class MacRadioButton : MacElement
 {
+    private static readonly Action<MacElement, MacWeakCommandSubscription> s_onCommandCanExecuteChanged =
+        static (element, subscription) => ((MacRadioButton)element).OnCommandCanExecuteChanged(subscription);
+
     private bool _isSelected;
     private string _label;
     private string _groupName = string.Empty;
     private ControlSize _size = ControlSize.Regular;
     private bool _pressedInside;
+    private ICommand? _command;
+    private object? _commandParameter;
+    private MacWeakCommandSubscription? _commandSubscription;
 
     public event Action<bool>? SelectedChanged;
 
@@ -74,12 +81,124 @@ public class MacRadioButton : MacElement
     }
 
     /// <summary>
-    /// Selects this radio button and unselects sibling radio buttons in the same group.
+    /// Optional <see cref="ICommand"/> invoked when the radio button is selected via pointer or keyboard.
+    /// Automatically synchronizes <see cref="MacElement.IsEnabled"/> with <see cref="ICommand.CanExecute"/>
+    /// via a leak-free weak <see cref="ICommand.CanExecuteChanged"/> listener and detaches immediately when
+    /// removed from the visual tree.
+    /// </summary>
+    public ICommand? Command
+    {
+        get => _command;
+        set
+        {
+            if (ReferenceEquals(_command, value))
+                return;
+
+            DetachCommandSubscription();
+            _command = value;
+            if (_command != null)
+            {
+                AttachCommandSubscription();
+                SyncCommandCanExecute();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Optional parameter passed to <see cref="Command"/> during <see cref="ICommand.CanExecute"/> and <see cref="ICommand.Execute"/>.
+    /// </summary>
+    public object? CommandParameter
+    {
+        get => _commandParameter;
+        set
+        {
+            if (Equals(_commandParameter, value))
+                return;
+
+            _commandParameter = value;
+            SyncCommandCanExecute();
+        }
+    }
+
+    /// <summary>
+    /// Selects this radio button, unselects sibling radio buttons in the same group, and invokes
+    /// <see cref="Command"/> when enabled.
     /// </summary>
     public void Select()
     {
         if (!IsEnabled) return;
         IsSelected = true;
+        ExecuteCommand();
+    }
+
+    protected override void OnAttachedToVisualTree()
+    {
+        base.OnAttachedToVisualTree();
+        if (_command != null)
+        {
+            AttachCommandSubscription();
+            SyncCommandCanExecute();
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree()
+    {
+        DetachCommandSubscription();
+        base.OnDetachedFromVisualTree();
+    }
+
+    private void AttachCommandSubscription()
+    {
+        if (_command == null || _commandSubscription != null)
+            return;
+
+        _commandSubscription = new MacWeakCommandSubscription(this, _command, s_onCommandCanExecuteChanged);
+    }
+
+    private void DetachCommandSubscription()
+    {
+        MacWeakCommandSubscription? subscription = _commandSubscription;
+        if (subscription == null)
+            return;
+
+        _commandSubscription = null;
+        subscription.Detach();
+    }
+
+    private void OnCommandCanExecuteChanged(MacWeakCommandSubscription subscription)
+    {
+        if (!ReferenceEquals(_commandSubscription, subscription))
+            return;
+
+        SyncCommandCanExecute();
+    }
+
+    private void SyncCommandCanExecute()
+    {
+        ICommand? command = _command;
+        if (command != null)
+            IsEnabled = command.CanExecute(_commandParameter);
+    }
+
+    private void ExecuteCommand()
+    {
+        ICommand? command = _command;
+        if (command == null)
+            return;
+
+        object? parameter = _commandParameter;
+        if (command.CanExecute(parameter))
+            command.Execute(parameter);
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_pressedInside)
+        {
+            _pressedInside = false;
+            InvalidateVisual();
+        }
     }
 
     private void UnselectGroupSiblings()

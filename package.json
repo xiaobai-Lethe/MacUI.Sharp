@@ -1,6 +1,6 @@
 {
   "name": "macui-sharp-docs",
-  "version": "0.8.0-rc.2",
+  "version": "0.8.0-rc.3",
   "private": true,
   "type": "module",
   "description": "Official VitePress documentation site for MacUI.Sharp",

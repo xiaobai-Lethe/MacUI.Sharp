@@ -9,8 +9,10 @@ using MacUI.Sharp.Theme;
 namespace MacUI.Sharp.Controls;
 
 /// <summary>
-/// High-performance O(1) virtualized Apple macOS list view powered by
-/// <see cref="MacVirtualizingViewport.ComputeFixedHeightRange"/> and <see cref="MacSelectionModel"/>.
+/// High-performance virtualized Apple macOS list view powered by
+/// <see cref="MacVirtualizingViewport.ComputeFixedHeightRange"/> (strict O(1) fixed-height fast path)
+/// and O(log N) prefix-sum binary search when <see cref="ItemHeightProvider"/> supplies variable row heights,
+/// paired with <see cref="MacSelectionModel"/>.
 /// Smoothly renders datasets scaling to 1,000,000+ rows with alternating Finder stripes, rounded
 /// accent selection pills, single/multi/range selection, keyboard navigation, overlay
 /// <see cref="MacScrollBar"/>, and optional custom row rendering.
@@ -22,6 +24,11 @@ public sealed class MacVirtualListView : MacElement
     private readonly MacScrollBar _scrollBar;
     private int _itemCount;
     private float _itemHeight = 36f;
+    private float _minVariableItemHeight = 24f;
+    private Func<int, float>? _itemHeightProvider;
+    private double[] _cumulativeBottoms = Array.Empty<double>();
+    private int _prefixSumsItemCount;
+    private bool _prefixSumsDirty;
     private float _scrollOffsetY;
     private bool _alternatingRows = true;
     private string? _emptyText;
@@ -64,6 +71,9 @@ public sealed class MacVirtualListView : MacElement
             if (_hoveredIndex >= _itemCount)
                 _hoveredIndex = -1;
 
+            if (_itemHeightProvider != null)
+                _prefixSumsDirty = true;
+
             Selection.ClampToCount(_itemCount);
             ClampScrollOffset();
             InvalidateMeasure();
@@ -72,21 +82,60 @@ public sealed class MacVirtualListView : MacElement
     }
 
     /// <summary>
-    /// Uniform height of each virtualized row in DIP.
+    /// Uniform height of each virtualized row in DIP when <see cref="ItemHeightProvider"/> is <see langword="null"/>.
     /// </summary>
     public float ItemHeight
     {
         get => _itemHeight;
         set
         {
-            float clamped = Math.Max(18f, value);
+            float clamped = float.IsNaN(value) || float.IsInfinity(value) ? 36f : Math.Max(18f, value);
             if (MathHelper.Approximately(_itemHeight, clamped))
                 return;
 
             _itemHeight = clamped;
+            if (_itemHeightProvider != null)
+                _prefixSumsDirty = true;
+
             ClampScrollOffset();
             InvalidateMeasure();
             InvalidateVisual();
+        }
+    }
+
+    /// <summary>
+    /// Optional per-index row height callback enabling variable-height virtualization via a cached
+    /// cumulative prefix-sum array and O(log N) binary search. When <see langword="null"/>, the
+    /// list uses the zero-allocation O(1) fixed-height fast path with <see cref="ItemHeight"/>.
+    /// </summary>
+    public Func<int, float>? ItemHeightProvider
+    {
+        get => _itemHeightProvider;
+        set
+        {
+            if (ReferenceEquals(_itemHeightProvider, value))
+                return;
+
+            _itemHeightProvider = value;
+            InvalidateItemHeights();
+        }
+    }
+
+    /// <summary>
+    /// Minimum clamped row height in DIP enforced for values returned by <see cref="ItemHeightProvider"/>.
+    /// </summary>
+    public float MinVariableItemHeight
+    {
+        get => _minVariableItemHeight;
+        set
+        {
+            float safe = float.IsNaN(value) || float.IsInfinity(value) ? 24f : Math.Max(1f, value);
+            if (MathHelper.Approximately(_minVariableItemHeight, safe))
+                return;
+
+            _minVariableItemHeight = safe;
+            if (_itemHeightProvider != null)
+                InvalidateItemHeights();
         }
     }
 
@@ -162,6 +211,96 @@ public sealed class MacVirtualListView : MacElement
     }
 
     /// <summary>
+    /// Invalidates the cached variable-height prefix-sum table (if <see cref="ItemHeightProvider"/>
+    /// is active), refreshes scroll extents and scrollbar metrics, and schedules layout/repaint.
+    /// Call this after backing item heights change without replacing <see cref="ItemHeightProvider"/>.
+    /// </summary>
+    public void InvalidateItemHeights()
+    {
+        if (_itemHeightProvider == null)
+        {
+            _cumulativeBottoms = Array.Empty<double>();
+            _prefixSumsItemCount = 0;
+            _prefixSumsDirty = false;
+        }
+        else
+        {
+            _prefixSumsDirty = true;
+        }
+
+        ClampScrollOffset();
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Returns the effective height in DIP for item <paramref name="index"/>.
+    /// Returns <see cref="ItemHeight"/> on the O(1) fixed-height path, or the cached finite height
+    /// clamped to at least <see cref="MinVariableItemHeight"/> when <see cref="ItemHeightProvider"/> is set.
+    /// </summary>
+    public float GetItemHeight(int index)
+    {
+        if (_itemHeightProvider == null)
+            return index < 0 ? 0f : _itemHeight;
+
+        if (index < 0 || index >= _itemCount)
+            return 0f;
+
+        EnsurePrefixSums();
+        double prev = index > 0 ? _cumulativeBottoms[index - 1] : 0d;
+        return Math.Max(_minVariableItemHeight, (float)(_cumulativeBottoms[index] - prev));
+    }
+
+    /// <summary>
+    /// Returns the cumulative content-space Y offset in DIP for item <paramref name="index"/>
+    /// in O(1) time (prefix-sum lookup when variable-height, or <c>index * ItemHeight</c> when fixed).
+    /// </summary>
+    public float GetItemOffset(int index) => (float)GetItemOffsetDouble(index);
+
+    /// <summary>
+    /// Returns the total scrollable content height in DIP across all <see cref="ItemCount"/> items.
+    /// </summary>
+    public float GetTotalContentHeight() => (float)ComputeTotalExtentHeightDouble();
+
+    /// <summary>
+    /// Resolves the item index spanning content-space vertical offset <paramref name="y"/>,
+    /// returning <c>-1</c> if outside <c>[0, GetTotalContentHeight())</c>.
+    /// Executes in O(log N) via binary search when variable-height, or O(1) division when fixed.
+    /// </summary>
+    public int FindIndexAtOffset(float y)
+    {
+        if (_itemCount <= 0 || float.IsNaN(y) || float.IsInfinity(y) || y < 0f)
+            return -1;
+
+        if (_itemHeightProvider == null)
+            return MacVirtualizingViewport.ComputeIndexAtOffset(_itemCount, _itemHeight, y);
+
+        EnsurePrefixSums();
+        if (y >= (float)_cumulativeBottoms[_itemCount - 1])
+            return -1;
+
+        int lo = 0;
+        int hi = _itemCount - 1;
+        int result = hi;
+
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if ((float)_cumulativeBottoms[mid] > y)
+            {
+                result = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Scrolls the viewport directly to item <paramref name="index"/> (clamped within valid bounds).
     /// </summary>
     public void ScrollToIndex(int index)
@@ -170,7 +309,7 @@ public sealed class MacVirtualListView : MacElement
             return;
 
         int clampedIdx = MathHelper.Clamp(index, 0, _itemCount - 1);
-        float offset = MacVirtualizingViewport.ComputeOffsetForIndex(clampedIdx, _itemHeight);
+        float offset = GetItemOffset(clampedIdx);
         SetScrollOffset(offset, wakeOverlay: true);
     }
 
@@ -186,8 +325,8 @@ public sealed class MacVirtualListView : MacElement
             return;
         }
 
-        double itemTop = index * (double)_itemHeight;
-        double itemBottom = itemTop + _itemHeight;
+        double itemTop = GetItemOffsetDouble(index);
+        double itemBottom = itemTop + GetItemHeight(index);
 
         if (itemTop < _scrollOffsetY)
             SetScrollOffset((float)itemTop, wakeOverlay: true);
@@ -202,7 +341,181 @@ public sealed class MacVirtualListView : MacElement
 
     private MacRect GetViewportRect() => Bounds.Deflate(Padding);
 
-    private double ComputeTotalExtentHeightDouble() => _itemCount * (double)_itemHeight;
+    private float SanitizeVariableHeight(float raw)
+    {
+        if (float.IsNaN(raw) || float.IsInfinity(raw))
+            return Math.Max(_minVariableItemHeight, _itemHeight);
+
+        return raw < _minVariableItemHeight ? _minVariableItemHeight : raw;
+    }
+
+    private void EnsurePrefixSums()
+    {
+        if (_itemHeightProvider == null)
+        {
+            _prefixSumsDirty = false;
+            return;
+        }
+
+        int count = _itemCount;
+        if (!_prefixSumsDirty && _prefixSumsItemCount == count && _cumulativeBottoms.Length >= count)
+            return;
+
+        if (count <= 0)
+        {
+            _cumulativeBottoms = Array.Empty<double>();
+            _prefixSumsItemCount = 0;
+            _prefixSumsDirty = false;
+            return;
+        }
+
+        if (_cumulativeBottoms.Length < count ||
+            (_cumulativeBottoms.Length > 1024 && count < _cumulativeBottoms.Length / 4))
+        {
+            _cumulativeBottoms = new double[count];
+        }
+
+        Func<int, float> provider = _itemHeightProvider;
+        double cumulative = 0d;
+        for (int i = 0; i < count; i++)
+        {
+            cumulative += SanitizeVariableHeight(provider(i));
+            _cumulativeBottoms[i] = cumulative;
+        }
+
+        _prefixSumsItemCount = count;
+        _prefixSumsDirty = false;
+    }
+
+    private double GetItemOffsetDouble(int index)
+    {
+        if (index <= 0)
+            return 0d;
+
+        if (_itemHeightProvider == null)
+            return index * (double)_itemHeight;
+
+        if (_itemCount <= 0)
+            return 0d;
+
+        EnsurePrefixSums();
+        if (index >= _itemCount)
+            return _cumulativeBottoms[_itemCount - 1];
+
+        return _cumulativeBottoms[index - 1];
+    }
+
+    private double ComputeTotalExtentHeightDouble()
+    {
+        if (_itemCount <= 0)
+            return 0d;
+
+        if (_itemHeightProvider == null)
+            return _itemCount * (double)_itemHeight;
+
+        EnsurePrefixSums();
+        return _cumulativeBottoms[_itemCount - 1];
+    }
+
+    private int FindIndexAtOffsetDouble(double y)
+    {
+        if (_itemCount <= 0 || double.IsNaN(y) || double.IsInfinity(y) || y < 0d)
+            return -1;
+
+        if (_itemHeightProvider == null)
+        {
+            int index = (int)Math.Floor(y / (double)_itemHeight);
+            return index >= 0 && index < _itemCount ? index : -1;
+        }
+
+        EnsurePrefixSums();
+        if (y >= _cumulativeBottoms[_itemCount - 1])
+            return -1;
+
+        return BinarySearchFirstBottomGreater(y);
+    }
+
+    private int BinarySearchFirstBottomGreater(double target)
+    {
+        int lo = 0;
+        int hi = _itemCount - 1;
+        int result = hi;
+
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_cumulativeBottoms[mid] > target)
+            {
+                result = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        return result;
+    }
+
+    private int BinarySearchFirstBottomGreaterOrEqual(double target)
+    {
+        int lo = 0;
+        int hi = _itemCount - 1;
+        int result = hi;
+
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_cumulativeBottoms[mid] >= target)
+            {
+                result = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        return result;
+    }
+
+    private MacVisibleRange ComputeVisibleRange(float viewportHeight, int overscan = 2)
+    {
+        if (_itemCount <= 0 || float.IsNaN(viewportHeight) || float.IsInfinity(viewportHeight) || viewportHeight <= 0f)
+            return MacVisibleRange.Empty;
+
+        if (_itemHeightProvider == null)
+        {
+            return MacVirtualizingViewport.ComputeFixedHeightRange(
+                _itemCount,
+                _itemHeight,
+                _scrollOffsetY,
+                viewportHeight,
+                overscan);
+        }
+
+        EnsurePrefixSums();
+        double totalHeight = _cumulativeBottoms[_itemCount - 1];
+        if (totalHeight <= 0d)
+            return MacVisibleRange.Empty;
+
+        double maxScroll = Math.Max(0d, totalHeight - viewportHeight);
+        double clampedScroll = MathHelper.Clamp((double)_scrollOffsetY, 0d, maxScroll);
+        double visibleBottom = clampedScroll + viewportHeight;
+
+        int firstVisible = BinarySearchFirstBottomGreater(clampedScroll);
+        int lastVisible = BinarySearchFirstBottomGreaterOrEqual(visibleBottom);
+        if (lastVisible < firstVisible)
+            lastVisible = firstVisible;
+
+        int safeOverscan = Math.Max(0, overscan);
+        int startIndex = Math.Max(0, firstVisible - safeOverscan);
+        int endIndex = Math.Min(_itemCount - 1, lastVisible + safeOverscan);
+        float offsetY = startIndex > 0 ? (float)_cumulativeBottoms[startIndex - 1] : 0f;
+        return new MacVisibleRange(startIndex, endIndex, offsetY, (float)totalHeight);
+    }
 
     private float ComputeMaxScrollOffset()
     {
@@ -212,7 +525,10 @@ public sealed class MacVirtualListView : MacElement
         double totalH = ComputeTotalExtentHeightDouble();
         float viewportH = GetViewportRect().Height;
         if (viewportH <= 0f)
-            return (float)Math.Max(0d, totalH - _itemHeight);
+        {
+            float lastH = GetItemHeight(_itemCount - 1);
+            return (float)Math.Max(0d, totalH - lastH);
+        }
 
         return (float)Math.Max(0d, totalH - viewportH);
     }
@@ -271,18 +587,19 @@ public sealed class MacVirtualListView : MacElement
         if (contentY < 0d)
             return -1;
 
-        int index = (int)Math.Floor(contentY / (double)_itemHeight);
-        return index >= 0 && index < _itemCount ? index : -1;
+        return FindIndexAtOffsetDouble(contentY);
     }
 
     private MacRect GetRowRect(MacRect viewport, int index)
     {
-        float rowY = (float)(viewport.Y + (index * (double)_itemHeight - (double)_scrollOffsetY));
+        double itemOffset = GetItemOffsetDouble(index);
+        float itemH = GetItemHeight(index);
+        float rowY = (float)(viewport.Y + (itemOffset - (double)_scrollOffsetY));
         return new MacRect(
             viewport.X + RowHorizontalInset,
             rowY,
             Math.Max(0f, viewport.Width - RowHorizontalInset * 2f),
-            _itemHeight);
+            itemH);
     }
 
     protected override MacElement? HitTestCore(MacPoint localPoint)
@@ -316,6 +633,17 @@ public sealed class MacVirtualListView : MacElement
 
     public override void OnPointerExited(MacPointerEventArgs e)
     {
+        if (_hoveredIndex != -1)
+        {
+            _hoveredIndex = -1;
+            InvalidateVisual();
+        }
+        Cursor = MacCursorType.Arrow;
+    }
+
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
         if (_hoveredIndex != -1)
         {
             _hoveredIndex = -1;
@@ -393,7 +721,10 @@ public sealed class MacVirtualListView : MacElement
         if (!IsEnabled || Math.Abs(e.DeltaY) < 0.001f || ComputeMaxScrollOffset() <= 0.5f)
             return;
 
-        float step = _itemHeight * 1.5f;
+        float baseStep = _itemHeightProvider != null
+            ? Math.Max(_minVariableItemHeight, _itemHeight)
+            : _itemHeight;
+        float step = baseStep * 1.5f;
         float before = _scrollOffsetY;
         SetScrollOffset(_scrollOffsetY - e.DeltaY * step, wakeOverlay: false);
 
@@ -445,8 +776,7 @@ public sealed class MacVirtualListView : MacElement
 
             case MacKey.PageDown:
             {
-                int page = Math.Max(1, (int)(GetViewportRect().Height / _itemHeight));
-                int next = Math.Min(_itemCount - 1, (current < 0 ? 0 : current) + page);
+                int next = ComputePageTargetIndex(current, direction: +1);
                 ApplyNavigationSelection(next, shift);
                 e.Handled = true;
                 break;
@@ -454,8 +784,7 @@ public sealed class MacVirtualListView : MacElement
 
             case MacKey.PageUp:
             {
-                int page = Math.Max(1, (int)(GetViewportRect().Height / _itemHeight));
-                int next = Math.Max(0, (current < 0 ? 0 : current) - page);
+                int next = ComputePageTargetIndex(current, direction: -1);
                 ApplyNavigationSelection(next, shift);
                 e.Handled = true;
                 break;
@@ -469,6 +798,42 @@ public sealed class MacVirtualListView : MacElement
                     e.Handled = true;
                 }
                 break;
+        }
+    }
+
+    private int ComputePageTargetIndex(int current, int direction)
+    {
+        int cur = current < 0 ? 0 : MathHelper.Clamp(current, 0, _itemCount - 1);
+        float viewportH = GetViewportRect().Height;
+
+        if (_itemHeightProvider == null)
+        {
+            int page = Math.Max(1, (int)(viewportH / _itemHeight));
+            return direction > 0
+                ? Math.Min(_itemCount - 1, cur + page)
+                : Math.Max(0, cur - page);
+        }
+
+        if (viewportH <= 0f)
+            return direction > 0 ? Math.Min(_itemCount - 1, cur + 1) : Math.Max(0, cur - 1);
+
+        double curOffset = GetItemOffsetDouble(cur);
+        if (direction > 0)
+        {
+            int found = FindIndexAtOffsetDouble(curOffset + viewportH);
+            int next = found >= 0 ? found : _itemCount - 1;
+            if (next <= cur && cur < _itemCount - 1)
+                next = cur + 1;
+            return next;
+        }
+        else
+        {
+            double targetY = Math.Max(0d, curOffset - viewportH);
+            int found = FindIndexAtOffsetDouble(targetY);
+            int next = found >= 0 ? found : 0;
+            if (next >= cur && cur > 0)
+                next = cur - 1;
+            return next;
         }
     }
 
@@ -578,12 +943,7 @@ public sealed class MacVirtualListView : MacElement
             return;
         }
 
-        MacVisibleRange range = MacVirtualizingViewport.ComputeFixedHeightRange(
-            _itemCount,
-            _itemHeight,
-            _scrollOffsetY,
-            viewport.Height,
-            overscan: 2);
+        MacVisibleRange range = ComputeVisibleRange(viewport.Height, overscan: 2);
 
         if (range.IsEmpty)
             return;
@@ -693,7 +1053,7 @@ public sealed class MacVirtualListView : MacElement
 
         if (!string.IsNullOrWhiteSpace(subtitle))
         {
-            if (_itemHeight >= 40f)
+            if (rowRect.Height >= 40f)
             {
                 MacTextStyle titleStyle = theme.Typography.GetStyle(
                     MacTypographyRole.Body,

@@ -1,5 +1,6 @@
 using System.Text;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Localization;
@@ -88,7 +89,7 @@ public sealed class MacCascaderNode
 /// and a floating frosted <see cref="MacPopupLayer"/> popup with 2..N side-by-side cascading columns,
 /// optional live search filtering, hover or click expansion, and complete keyboard navigation.
 /// </summary>
-public class MacCascader : MacElement
+public class MacCascader : MacElement, IMacValidatable
 {
     private readonly List<MacCascaderNode> _options = new();
     private readonly List<MacCascaderNode> _selectedPath = new();
@@ -110,6 +111,7 @@ public class MacCascader : MacElement
     private bool _pressedBody;
     private bool _isClearHovered;
     private bool _isClearPressed;
+    private MacValidationResult? _validation;
 
     private MacCascaderPopupPanel? _popupPanel;
     private MacPopupEntry? _popupEntry;
@@ -130,6 +132,11 @@ public class MacCascader : MacElement
     /// Raised immediately after the cascading dropdown popup closes.
     /// </summary>
     public event Action? PopupClosed;
+
+    /// <summary>
+    /// Raised whenever <see cref="ValidationState"/> changes.
+    /// </summary>
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacCascader(
         string? placeholder = null,
@@ -327,6 +334,99 @@ public class MacCascader : MacElement
     }
 
     public string DisplayText => FormatPath(_selectedPath, _separator);
+
+    /// <summary>
+    /// Optional synchronous validation delegate evaluated by <see cref="Validate"/> against <see cref="SelectedPath"/>.
+    /// </summary>
+    public Func<IReadOnlyList<MacCascaderNode>, MacValidationResult>? Validator { get; set; }
+
+    /// <summary>
+    /// Explicit validation outcome attached to this cascader, or <see langword="null"/> when unset.
+    /// </summary>
+    public MacValidationResult? Validation
+    {
+        get => _validation;
+        set
+        {
+            if (Equals(_validation, value))
+                return;
+
+            MacValidationResult previousState = ValidationState;
+            _validation = value;
+            InvalidateVisual();
+
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
+        }
+    }
+
+    /// <inheritdoc />
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    /// <summary>
+    /// Optional validation message associated with <see cref="ValidationState"/>.
+    /// </summary>
+    public string? ValidationMessage => _validation?.Message;
+
+    /// <inheritdoc />
+    public MacValidationResult Validate()
+    {
+        Func<IReadOnlyList<MacCascaderNode>, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(_selectedPath) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
+    }
+
+    /// <summary>
+    /// Clears any active validation state back to <see cref="MacValidationResult.Success"/>.
+    /// </summary>
+    public void ClearValidation()
+    {
+        Validation = null;
+    }
+
+    /// <summary>
+    /// Applies a validation outcome built from <paramref name="severity"/> and an optional <paramref name="message"/>.
+    /// </summary>
+    public void SetValidation(MacValidationSeverity severity, string? message = null)
+    {
+        Validation = severity switch
+        {
+            MacValidationSeverity.None => MacValidationResult.Success,
+            MacValidationSeverity.Info => new MacValidationResult(true, MacValidationSeverity.Info, message),
+            MacValidationSeverity.Warning => new MacValidationResult(true, MacValidationSeverity.Warning, message),
+            MacValidationSeverity.Error => new MacValidationResult(false, MacValidationSeverity.Error, message),
+            _ => MacValidationResult.Success
+        };
+    }
+
+    private bool TryGetValidationAccentColor(MacTheme theme, out MacColor color)
+    {
+        if (_validation != null)
+        {
+            if (!_validation.IsValid || _validation.Severity == MacValidationSeverity.Error)
+            {
+                color = MacInputHelpers.ResolveValidationErrorColor(theme);
+                return true;
+            }
+
+            if (_validation.Severity == MacValidationSeverity.Warning)
+            {
+                color = MacSystemColors.SystemOrange.Resolve(theme.IsDark);
+                return true;
+            }
+        }
+
+        color = default;
+        return false;
+    }
 
     public MacCascader AddOption(MacCascaderNode node)
     {
@@ -527,6 +627,13 @@ public class MacCascader : MacElement
 
         InvalidateVisual();
         PopupClosed?.Invoke();
+    }
+
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        ClosePopup();
+        base.OnDetachedFromVisualTree();
     }
 
     internal static string FormatPath(IReadOnlyList<MacCascaderNode> path, string separator)
@@ -904,6 +1011,18 @@ public class MacCascader : MacElement
         }
     }
 
+    /// <inheritdoc />
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_pressedBody || _isClearPressed)
+        {
+            _pressedBody = false;
+            _isClearPressed = false;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (!IsEnabled)
@@ -1107,14 +1226,19 @@ public class MacCascader : MacElement
         bool pressed = IsPressed || _pressedBody || _isOpen;
         float radius = MacButtonChrome.GetButtonCornerRadius(Bounds, _controlSize, theme.IsLiquidGlass);
         MacCornerRadius corner = new(radius);
+        bool focusedOrOpen = IsFocused || _isOpen;
+        bool hasValidationAccent = TryGetValidationAccentColor(theme, out MacColor validationColor);
 
-        if ((IsFocused || _isOpen) && IsEnabled)
+        if (focusedOrOpen && IsEnabled && ShowFocusRing)
         {
+            MacColor focusColor = hasValidationAccent
+                ? validationColor.WithOpacity(theme.IsDark ? 0.42 : 0.32)
+                : theme.FocusRingColor;
             MacButtonChrome.DrawFocusRing(
                 canvas,
                 Bounds,
                 radius,
-                ApplyElementOpacity(theme.FocusRingColor),
+                ApplyElementOpacity(focusColor),
                 squircle: true);
         }
 
@@ -1138,10 +1262,21 @@ public class MacCascader : MacElement
                 Bounds,
                 radius,
                 theme,
-                IsFocused || _isOpen,
+                focusedOrOpen && !hasValidationAccent,
                 IsEnabled,
                 ApplyElementOpacity,
                 IsHovered);
+        }
+
+        if (hasValidationAccent)
+        {
+            canvas.DrawRoundRect(
+                Bounds,
+                corner,
+                fill: null,
+                stroke: ApplyElementOpacity(validationColor.WithOpacity(focusedOrOpen ? 0.95 : 0.85)),
+                strokeWidth: focusedOrOpen ? 1.25f : 1.15f,
+                squircle: true);
         }
 
         MacRect chevronRect = GetChevronRect();

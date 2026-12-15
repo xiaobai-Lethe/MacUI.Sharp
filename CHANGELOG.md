@@ -4,6 +4,55 @@
 
 ---
 
+## [V0.8-RC3] (0.8.0-rc.3) - 2026-12-15
+
+**MacUI.Sharp** V0.8 系列新控件、企业级图表/工作区与全控件一致性候选版（对应 NuGet 包版本 `0.8.0-rc.3` / Series 0.8 New Controls, Enterprise Charts/Workspace & Cross-Control Uniformity）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 全面扩充桌面控件生态与交互一致性，新增全局工具提示服务 `MacTooltipService`、全新核心控件（`MacWebView`、`MacDateTimePicker`、`MacTabStrip`、`MacCollectionView`）与可变行高 `MacVirtualListView`，全面升级 `MacChart`、`MacToolbar`、`MacSidebar`、`MacMenuBar`、`MacDockWorkspace`、`MacPropertyGrid` 与 `MacMarkdownView` 企业级能力，并完成跨控件一致性专项治理。
+
+### 全局工具提示服务（`MacTooltipService` & Unified Tooltip Support）
+- **统一工具提示调度与呈现（`MacTooltipService`）**：
+  - 引入全局工具提示服务 `MacTooltipService`，提供一致的悬停延迟、自动定位避让、主题外观适配与生命周期回收机制；
+- **全树及关键控件统一接入**：
+  - 在基类 `MacElement.Tooltip` 上提供声明式工具提示属性，并在 `MacIconButton.TooltipText` 与 `MacStatusBarItem.Tooltip` 上无缝接入 `MacTooltipService`，确保图标按钮、状态栏项与常规控件具备一致的提示交互体验。
+
+### 全新控件与可变行高虚拟化（New Controls & Variable-Height `MacVirtualListView`）
+- **嵌入式网页视图（`MacWebView`）**：
+  - 新增 `MacWebView` 控件，支持在桌面应用中嵌入与托管网页内容及导航交互；
+- **日期时间选择器（`MacDateTimePicker`）**：
+  - 新增 `MacDateTimePicker` 复合控件，统一整合日期与时间选择编辑体验，适配表单与数据筛选场景；
+- **独立标签页条（`MacTabStrip`）**：
+  - 新增轻量级独立标签条控件 `MacTabStrip`，支持标签切换、重排/关闭扩展及灵活搭配自定义内容容器；
+- **虚拟化网格/集合视图与可变行高列表（`MacCollectionView` & Variable-Height `MacVirtualListView`）**：
+  - 新增 `MacCollectionView` 集合视图控件，满足卡片流、网格与多列数据项展示需求；
+  - 升级 `MacVirtualListView`，新增可变行高（Variable-Height）虚拟化测量与滚动定位支持，高效承载高度各异的大规模列表项。
+
+### 企业级图表与桌面工作区控件升级（Enterprise `MacChart`, Navigation Chrome, `MacDockWorkspace`, `MacPropertyGrid` & `MacMarkdownView`）
+- **企业级图表（Enterprise `MacChart`）**：
+  - 新增散点图（`Scatter`）、气泡图（`Bubble`）、水平柱状图（`HorizontalBar`）、仪表盘（`Gauge`）与迷你走势图（`Sparkline`）图表类型；
+  - 支持双 Y 轴（Dual-Y）多量纲数据叠加展示，新增交互式缩放与平移（Zoom/Pan）数据探索能力，并在数据解析、坐标映射与 Skia 渲染API 绘制路径中全面加强 `NaN` 数值安全防护（NaN Safety）；
+- **导航与窗口外观控件增强（`MacToolbar`, `MacSidebar` & `MacMenuBar`）**：
+  - 为 `MacToolbar` 新增空间不足时的溢出（Overflow）折叠与弹出访问机制；
+  - 为 `MacSidebar` 新增垂直滚动（Vertical Scroll）支持，确保多分组长侧边栏在小尺寸窗口下完整可访问；
+  - 为 `MacMenuBar` 新增窄宽度溢出（Overflow）处理与桌面标准的 `Alt` 键菜单快捷访问（Alt-Key Access）；
+- **停靠工作区持久化（`MacDockWorkspace`）**：
+  - 为 `MacDockWorkspace` 新增面板拖拽停靠（Drag-Dock）交互与 JSON 布局序列化/反序列化持久化（JSON Layout Persistence），支持保存与恢复复杂多面板 IDE/工具布局；
+- **属性网格增强（`MacPropertyGrid`）**：
+  - 为 `MacPropertyGrid` 新增 POCO 对象与元数据（Metadata）自动绑定能力，并升级枚举与颜色属性编辑器为真实的 Enum / Color 弹出选择器（Real Enum/Color Popups）；
+- **Markdown 视图增强（`MacMarkdownView`）**：
+  - 为 `MacMarkdownView` 新增正文文本选择与复制（Text Selection / Copy）交互，并为围栏代码块新增语法高亮（Syntax-Highlighted Code Blocks）渲染支持。
+
+### 全控件一致性专项治理（Cross-Control Uniformity Sweep）
+- **视觉树卸载弹窗清理与指针捕获恢复（`OnDetachedFromVisualTree` & `OnPointerCaptureLost`）**：
+  - 统一排查并加固带弹出层的控件，在 `OnDetachedFromVisualTree` 时自动关闭并清理挂起的弹出窗口与服务句柄，杜绝孤儿弹窗与资源泄漏；
+  - 跨交互控件统一实现 `OnPointerCaptureLost` 处理，确保外部焦点切换或合成器取消捕获时可靠复位按压与拖拽状态；
+- **命令、校验、输入法与双向绑定统一覆盖（`ICommand`, `IMacValidatable`, IME & Two-Way `MacBindableExtensions`）**：
+  - 统一扩展 `ICommand` 命令绑定与 `CanExecute` 联动覆盖面，以及 `IMacValidatable` 输入校验契约在表单与可编辑控件中的一致接入；
+  - 全面补齐输入控件的 IME 输入法组合支持，并完善双向数据绑定流式扩展 `MacBindableExtensions`，提供一致的 MVVM 开发体验。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.8.0-rc.3`。
+
+---
+
 ## [V0.8-RC2] (0.8.0-rc.2) - 2026-12-15
 
 **MacUI.Sharp** V0.8 系列企业级数据表格、树形视图与代码/文本编辑器候选版（对应 NuGet 包版本 `0.8.0-rc.2` / Series 0.8 Enterprise DataGrid, TreeView & Code/Text Editors）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 全面升级核心数据展示与文本编辑体验，围绕 `MacDataGrid`、`MacTreeView` / `MacTreeDataGrid`、`MacCodeEditor` / `MacTextArea`、`MacTextField`、全新共享单行编辑内核 `MacSingleLineEditCore` 及 `MacForm` 落地完整的企业级桌面交互能力。

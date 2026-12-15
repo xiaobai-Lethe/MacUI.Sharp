@@ -233,6 +233,17 @@ public class MacRangeSlider : MacElement
         InvalidateVisual();
     }
 
+    /// <inheritdoc />
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_draggingThumb != ActiveThumb.None)
+        {
+            _draggingThumb = ActiveThumb.None;
+            InvalidateVisual();
+        }
+    }
+
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (!IsEnabled)

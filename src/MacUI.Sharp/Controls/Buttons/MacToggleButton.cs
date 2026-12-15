@@ -202,6 +202,7 @@ public class MacToggleButton : MacElement
 
     public override void OnPointerCaptureLost()
     {
+        base.OnPointerCaptureLost();
         if (_pressedInside)
         {
             _pressedInside = false;

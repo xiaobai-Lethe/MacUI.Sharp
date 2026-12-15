@@ -2,6 +2,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Input;
+using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -415,6 +416,22 @@ public abstract class MacElement
     /// Optional screen-reader help description exposed to OS accessibility frameworks.
     /// </summary>
     public string? AccessibilityHelpText { get; set; }
+
+    /// <summary>
+    /// Optional tooltip text displayed automatically by <see cref="MacTooltipService"/> when the pointer hovers over this element.
+    /// </summary>
+    public string? Tooltip { get; set; }
+
+    /// <summary>
+    /// Optional keyboard shortcut hint (for example <c>"⌘S"</c> or <c>"Ctrl+S"</c>) shown alongside <see cref="Tooltip"/>.
+    /// </summary>
+    public string? TooltipShortcut { get; set; }
+
+    /// <summary>
+    /// Preferred placement of the hover tooltip bubble relative to this element
+    /// (defaults to <see cref="MacTooltipPlacement.Auto"/>).
+    /// </summary>
+    public MacTooltipPlacement TooltipPlacement { get; set; } = MacTooltipPlacement.Auto;
 
     public bool IsHovered { get; internal set; }
     public bool IsPressed { get; internal set; }
@@ -971,6 +988,7 @@ public abstract class MacElement
             }
 
             OnDetachedFromVisualTree();
+            MacWindowRoot.FindFor(this)?.TooltipService.OnElementDetached(this);
             DetachedFromVisualTree?.Invoke();
         }
     }
@@ -989,6 +1007,7 @@ public abstract class MacElement
     /// </summary>
     protected virtual void OnDetachedFromVisualTree()
     {
+        MacWindowRoot.FindFor(this)?.TooltipService.OnElementDetached(this);
     }
 
     /// <summary>
@@ -1018,6 +1037,9 @@ public abstract class MacElement
         MacWindowRoot? root = MacWindowRoot.FindFor(this);
         if (root != null)
         {
+            if (!_isVisible)
+                root.TooltipService.OnElementDetached(this);
+
             FocusManager? focusManager = root.FocusManager;
             if (focusManager != null &&
                 focusManager.FocusedElement != null &&
@@ -1924,6 +1946,17 @@ public abstract class MacElement
             stroke: ApplyElementOpacity(theme.FocusRingColor),
             strokeWidth: 3f,
             squircle: true);
+    }
+
+    /// <summary>
+    /// Resolves the tooltip text and optional keyboard shortcut hint for the given pointer position
+    /// in window DIP coordinates. Override in composite controls (such as status bars or toolbars)
+    /// to return item-specific tooltips based on <paramref name="windowPoint"/>.
+    /// </summary>
+    public virtual string? ResolveTooltipText(MacPoint windowPoint, out string? shortcut)
+    {
+        shortcut = TooltipShortcut;
+        return Tooltip;
     }
 
     /// <summary>

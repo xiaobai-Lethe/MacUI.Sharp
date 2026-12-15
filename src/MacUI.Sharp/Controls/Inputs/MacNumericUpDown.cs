@@ -42,6 +42,8 @@ public class MacNumericUpDown : MacElement, IMacValidatable
     private bool _syncingStepper;
     private double _caretTimer;
     private bool _caretVisible = true;
+    private string _imeCompositionText = string.Empty;
+    private int _imeCursorIndex;
 
     public event Action<double>? ValueChanged;
     public event Action<MacValidationResult>? ValidationStateChanged;
@@ -90,6 +92,7 @@ public class MacNumericUpDown : MacElement, IMacValidatable
 
             if (!_isEditingText)
             {
+                ClearImeCompositionState();
                 SyncEditBufferFromValue(collapseCaretToEnd: true);
             }
 
@@ -269,6 +272,7 @@ public class MacNumericUpDown : MacElement, IMacValidatable
         if (!IsEnabled)
             return;
 
+        ClearImeCompositionState();
         CommitPendingEditIfNeeded();
         double next = _value + _step;
         if (double.IsInfinity(next) || next > _maximum)
@@ -287,6 +291,7 @@ public class MacNumericUpDown : MacElement, IMacValidatable
         if (!IsEnabled)
             return;
 
+        ClearImeCompositionState();
         CommitPendingEditIfNeeded();
         double next = _value - _step;
         if (double.IsInfinity(next) || next < _minimum)
@@ -302,6 +307,7 @@ public class MacNumericUpDown : MacElement, IMacValidatable
 
     public void SelectAll()
     {
+        ClearImeCompositionState();
         _isEditingText = true;
         _selection = MacTextSelection.SelectAll(_editBuffer);
         _caretIndex = _selection.Caret;
@@ -313,6 +319,8 @@ public class MacNumericUpDown : MacElement, IMacValidatable
     {
         if (e.Button != MacPointerButton.Left || !IsEnabled)
             return;
+
+        ClearImeCompositionState();
 
         if (!_stepper.Bounds.IsEmpty && _stepper.Bounds.Contains(e.Position))
         {
@@ -389,11 +397,12 @@ public class MacNumericUpDown : MacElement, IMacValidatable
     public override void OnPointerCaptureLost()
     {
         base.OnPointerCaptureLost();
-        bool changed = _isSelectingWithPointer || _forwardedPressToStepper;
+        bool stepperActive = _forwardedPressToStepper || _stepper.HasActiveAnimation;
+        bool changed = _isSelectingWithPointer || stepperActive;
         _isSelectingWithPointer = false;
-        if (_forwardedPressToStepper)
+        _forwardedPressToStepper = false;
+        if (stepperActive)
         {
-            _forwardedPressToStepper = false;
             _stepper.OnPointerCaptureLost();
             _stepper.OnPointerReleased(new MacPointerEventArgs(new MacPoint(-1f, -1f), MacPointerButton.Left));
         }
@@ -417,10 +426,59 @@ public class MacNumericUpDown : MacElement, IMacValidatable
 
     public override void OnTextInput(MacTextInputEventArgs e)
     {
-        if (!IsEnabled || string.IsNullOrEmpty(e.Text))
+        if (e == null || !IsEnabled || string.IsNullOrEmpty(e.Text))
             return;
 
+        ClearImeCompositionState();
         InsertNumericCharacters(e.Text);
+        e.Handled = true;
+    }
+
+    public override void OnImeComposition(MacImeCompositionEventArgs e)
+    {
+        if (e == null || !IsEnabled)
+            return;
+
+        if (e.IsCommitted)
+        {
+            bool hadComposition = ClearImeCompositionState();
+            if (!string.IsNullOrEmpty(e.CompositionText))
+            {
+                InsertNumericCharacters(e.CompositionText);
+            }
+            else if (hadComposition)
+            {
+                ResetCaretBlink();
+                InvalidateVisual();
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (e.IsActive)
+        {
+            string composition = MacInputHelpers.SanitizeSingleLineText(e.CompositionText);
+            _imeCompositionText = composition;
+            _imeCursorIndex = MathHelper.Clamp(e.CursorIndex, 0, composition.Length);
+            if (composition.Length > 0 && !_isEditingText)
+            {
+                _isEditingText = true;
+                _selection = MacTextSelection.SelectAll(_editBuffer);
+                _caretIndex = _selection.Caret;
+            }
+            ResetCaretBlink();
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+
+        if (ClearImeCompositionState())
+        {
+            ResetCaretBlink();
+            InvalidateVisual();
+        }
+
         e.Handled = true;
     }
 
@@ -428,6 +486,12 @@ public class MacNumericUpDown : MacElement, IMacValidatable
     {
         if (!IsEnabled)
             return;
+
+        if (_imeCompositionText.Length > 0)
+        {
+            e.Handled = true;
+            return;
+        }
 
         bool primary = MacInputHelpers.HasPrimaryShortcutModifier(e.Modifiers);
         bool shift = MacInputHelpers.HasShiftModifier(e.Modifiers);
@@ -590,6 +654,7 @@ public class MacNumericUpDown : MacElement, IMacValidatable
     {
         if (isFocused)
         {
+            ClearImeCompositionState();
             _editBuffer = FormatNumericValue(_value);
             _isEditingText = true;
             _selection = MacTextSelection.SelectAll(_editBuffer);
@@ -598,6 +663,7 @@ public class MacNumericUpDown : MacElement, IMacValidatable
         }
         else
         {
+            ClearImeCompositionState();
             CommitEditAndFormat();
             _caretVisible = false;
             _isSelectingWithPointer = false;
@@ -605,6 +671,18 @@ public class MacNumericUpDown : MacElement, IMacValidatable
 
         InvalidateVisual();
     }
+
+    /// <summary>
+    /// Current in-progress native IME pre-edit composition text, or empty when not composing.
+    /// </summary>
+    public string ImeCompositionText => _imeCompositionText;
+
+    /// <summary>
+    /// Indicates whether a native IME composition session is currently active in this numeric input.
+    /// </summary>
+    public bool IsImeComposing => _imeCompositionText.Length > 0;
+
+    public override bool SupportsInlineImeComposition => true;
 
     public override bool IsAcceptingTextInput => IsEnabled;
 
@@ -645,11 +723,11 @@ public class MacNumericUpDown : MacElement, IMacValidatable
 
         MacTheme theme = EffectiveTheme;
         MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
-        string numericText = _isEditingText ? _editBuffer : FormatNumericValue(_value);
+        string rawNumericText = _isEditingText ? _editBuffer : FormatNumericValue(_value);
+        string numericText = BuildCompositionDisplay(rawNumericText, out _, out _, out int visualCaretIndex);
         string fullText = _prefix + numericText + _suffix;
-        int clampedCaret = MathHelper.Clamp(_caretIndex, 0, numericText.Length);
 
-        float caretOffset = MacTextMetrics.MeasurePrefixWidth(fullText, _prefix.Length + clampedCaret, style);
+        float caretOffset = MacTextMetrics.MeasurePrefixWidth(fullText, _prefix.Length + visualCaretIndex, style);
         float caretX = MathHelper.Clamp(textRect.X + caretOffset, textRect.Left, textRect.Right);
         float caretH = Math.Min(Math.Max(1f, textRect.Height - 8f), style.FontSize * 1.25f);
         float caretY = textRect.Y + (textRect.Height - caretH) * 0.5f;
@@ -740,7 +818,9 @@ public class MacNumericUpDown : MacElement, IMacValidatable
         if (!textRect.IsEmpty)
         {
             MacTextStyle style = BuildTextStyle(theme, theme.LabelColor);
-            string numericText = _isEditingText ? _editBuffer : FormatNumericValue(_value);
+            string rawNumericText = _isEditingText ? _editBuffer : FormatNumericValue(_value);
+            string numericText = BuildCompositionDisplay(rawNumericText, out int compStart, out int compLength, out int visualCaretIndex);
+            bool hasComposition = compLength > 0;
             string fullText = _prefix + numericText + _suffix;
 
             canvas.Save();
@@ -752,8 +832,8 @@ public class MacNumericUpDown : MacElement, IMacValidatable
                     ? MacInputHelpers.MeasurePrefixWidth(canvas, fullText, _prefix.Length, style)
                     : 0f;
 
-                // Selection highlight strictly over the editable numeric range
-                if (IsFocused && !_selection.IsEmpty && numericText.Length > 0)
+                // Selection highlight strictly over the editable numeric range (hidden while IME pre-edit replaces it)
+                if (!hasComposition && IsFocused && !_selection.IsEmpty && numericText.Length > 0)
                 {
                     MacTextSelection clampedSel = _selection.Clamp(numericText.Length);
                     if (!clampedSel.IsEmpty)
@@ -774,11 +854,23 @@ public class MacNumericUpDown : MacElement, IMacValidatable
 
                 canvas.DrawText(fullText, textRect, style);
 
-                if (IsFocused && _caretVisible && IsEnabled && _selection.IsEmpty)
+                if (hasComposition)
                 {
-                    int clampedCaret = MathHelper.Clamp(_caretIndex, 0, numericText.Length);
+                    float compStartX = MacInputHelpers.MeasurePrefixWidth(canvas, fullText, _prefix.Length + compStart, style);
+                    float compEndX = MacInputHelpers.MeasurePrefixWidth(canvas, fullText, _prefix.Length + compStart + compLength, style);
+                    float underlineY = Math.Min(textRect.Bottom - 3f, textRect.CenterY + style.FontSize * 0.62f);
+                    canvas.DrawLine(
+                        new MacPoint(textRect.X + compStartX, underlineY),
+                        new MacPoint(textRect.X + Math.Max(compStartX + 4f, compEndX), underlineY),
+                        ApplyElementOpacity(hasError ? errorRed : theme.AccentColor),
+                        1.5f,
+                        roundCap: true);
+                }
+
+                if (IsFocused && _caretVisible && IsEnabled && (_selection.IsEmpty || hasComposition))
+                {
                     float caretOffset = numericText.Length > 0
-                        ? MacInputHelpers.MeasurePrefixWidth(canvas, fullText, _prefix.Length + clampedCaret, style)
+                        ? MacInputHelpers.MeasurePrefixWidth(canvas, fullText, _prefix.Length + visualCaretIndex, style)
                         : prefixOffset;
                     float caretX = textRect.X + caretOffset;
                     float caretH = Math.Min(textRect.Height - 8f, style.FontSize * 1.25f);
@@ -857,7 +949,7 @@ public class MacNumericUpDown : MacElement, IMacValidatable
         var filtered = new StringBuilder(incoming.Length);
         for (int i = 0; i < incoming.Length; i++)
         {
-            char c = incoming[i];
+            char c = NormalizeNumericChar(incoming[i]);
             if (c >= '0' && c <= '9')
             {
                 filtered.Append(c);
@@ -1044,6 +1136,54 @@ public class MacNumericUpDown : MacElement, IMacValidatable
             VerticalAlignment = MacVerticalAlignment.Center,
             Trimming = MacTextTrimming.None
         };
+
+    private static char NormalizeNumericChar(char c)
+    {
+        if (c >= '\uFF10' && c <= '\uFF19')
+            return (char)('0' + (c - '\uFF10'));
+        if (c == '\uFF0D' || c == '\u2212')
+            return '-';
+        if (c == '\uFF0E' || c == '\u3002')
+            return '.';
+        return c;
+    }
+
+    private bool ClearImeCompositionState()
+    {
+        if (_imeCompositionText.Length == 0 && _imeCursorIndex == 0)
+            return false;
+
+        _imeCompositionText = string.Empty;
+        _imeCursorIndex = 0;
+        return true;
+    }
+
+    private string BuildCompositionDisplay(
+        string baseNumericText,
+        out int compositionStart,
+        out int compositionLength,
+        out int visualCaretIndex)
+    {
+        if (_imeCompositionText.Length == 0 || !IsEnabled)
+        {
+            compositionStart = 0;
+            compositionLength = 0;
+            visualCaretIndex = MathHelper.Clamp(_caretIndex, 0, baseNumericText.Length);
+            return baseNumericText;
+        }
+
+        int insertStart = _selection.IsEmpty
+            ? MathHelper.Clamp(_caretIndex, 0, baseNumericText.Length)
+            : MathHelper.Clamp(_selection.Start, 0, baseNumericText.Length);
+        int insertEnd = _selection.IsEmpty
+            ? insertStart
+            : MathHelper.Clamp(_selection.End, insertStart, baseNumericText.Length);
+
+        compositionStart = insertStart;
+        compositionLength = _imeCompositionText.Length;
+        visualCaretIndex = insertStart + MathHelper.Clamp(_imeCursorIndex, 0, _imeCompositionText.Length);
+        return baseNumericText.Substring(0, insertStart) + _imeCompositionText + baseNumericText.Substring(insertEnd);
+    }
 
     private void ResetCaretBlink()
     {

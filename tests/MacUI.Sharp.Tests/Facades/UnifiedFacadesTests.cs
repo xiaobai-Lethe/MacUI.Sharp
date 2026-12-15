@@ -14,6 +14,7 @@ using Xunit;
 
 namespace MacUI.Sharp.Tests.Facades;
 
+[Collection("MacConfigGlobal")]
 public sealed class UnifiedFacadesTests : IDisposable
 {
     public UnifiedFacadesTests()

@@ -1,5 +1,6 @@
 using System.Globalization;
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Overlay;
@@ -35,7 +36,7 @@ public enum MacTimePickerStyle
 /// embedded <see cref="MacStepper"/>, direct digit typing, keyboard stepping, and a photorealistic
 /// interactive analog clock dial rendered inline or inside a frosted <see cref="MacPopupLayer"/> popover.
 /// </summary>
-public sealed class MacTimePicker : MacElement
+public sealed class MacTimePicker : MacElement, IMacValidatable
 {
     private const int SecondsPerDay = 86400;
     private const float StepperGap = 4f;
@@ -56,6 +57,7 @@ public sealed class MacTimePicker : MacElement
     private int _activeSegment;
     private bool _isClockOpen;
     private Theme.ControlSize _controlSize = Theme.ControlSize.Regular;
+    private MacValidationResult? _validation;
 
     private int _hoveredSegment = -1;
     private bool _isClockButtonHovered;
@@ -79,6 +81,11 @@ public sealed class MacTimePicker : MacElement
     /// Raised whenever the floating clock popover opens or closes.
     /// </summary>
     public event Action<bool>? ClockOpenChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="ValidationState"/> changes.
+    /// </summary>
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacTimePicker()
         : this(initialTime: null, style: MacTimePickerStyle.Combined, controlSize: Theme.ControlSize.Regular)
@@ -269,6 +276,99 @@ public sealed class MacTimePicker : MacElement
     public MacStepper Stepper => _stepper;
 
     /// <summary>
+    /// Optional synchronous validation delegate evaluated by <see cref="Validate"/> against <see cref="SelectedTime"/>.
+    /// </summary>
+    public Func<TimeSpan, MacValidationResult>? Validator { get; set; }
+
+    /// <summary>
+    /// Explicit validation outcome attached to this time picker, or <see langword="null"/> when unset.
+    /// </summary>
+    public MacValidationResult? Validation
+    {
+        get => _validation;
+        set
+        {
+            if (Equals(_validation, value))
+                return;
+
+            MacValidationResult previousState = ValidationState;
+            _validation = value;
+            InvalidateVisual();
+
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
+        }
+    }
+
+    /// <inheritdoc />
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    /// <summary>
+    /// Optional validation message associated with <see cref="ValidationState"/>.
+    /// </summary>
+    public string? ValidationMessage => _validation?.Message;
+
+    /// <inheritdoc />
+    public MacValidationResult Validate()
+    {
+        Func<TimeSpan, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(_selectedTime) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
+    }
+
+    /// <summary>
+    /// Clears any active validation state back to <see cref="MacValidationResult.Success"/>.
+    /// </summary>
+    public void ClearValidation()
+    {
+        Validation = null;
+    }
+
+    /// <summary>
+    /// Applies a validation outcome built from <paramref name="severity"/> and an optional <paramref name="message"/>.
+    /// </summary>
+    public void SetValidation(MacValidationSeverity severity, string? message = null)
+    {
+        Validation = severity switch
+        {
+            MacValidationSeverity.None => MacValidationResult.Success,
+            MacValidationSeverity.Info => new MacValidationResult(true, MacValidationSeverity.Info, message),
+            MacValidationSeverity.Warning => new MacValidationResult(true, MacValidationSeverity.Warning, message),
+            MacValidationSeverity.Error => new MacValidationResult(false, MacValidationSeverity.Error, message),
+            _ => MacValidationResult.Success
+        };
+    }
+
+    private bool TryGetValidationAccentColor(MacTheme theme, out MacColor color)
+    {
+        if (_validation != null)
+        {
+            if (!_validation.IsValid || _validation.Severity == MacValidationSeverity.Error)
+            {
+                color = MacInputHelpers.ResolveValidationErrorColor(theme);
+                return true;
+            }
+
+            if (_validation.Severity == MacValidationSeverity.Warning)
+            {
+                color = MacSystemColors.SystemOrange.Resolve(theme.IsDark);
+                return true;
+            }
+        }
+
+        color = default;
+        return false;
+    }
+
+    /// <summary>
     /// Sets <see cref="SelectedTime"/> from hour, minute, and optional second components, wrapping cleanly modulo 24 hours.
     /// </summary>
     public void SetTime(int hours, int minutes, int seconds = 0)
@@ -379,6 +479,13 @@ public sealed class MacTimePicker : MacElement
 
         InvalidateVisual();
         ClockOpenChanged?.Invoke(false);
+    }
+
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        CloseClock();
+        base.OnDetachedFromVisualTree();
     }
 
     /// <inheritdoc />
@@ -522,6 +629,29 @@ public sealed class MacTimePicker : MacElement
     }
 
     /// <inheritdoc />
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        bool changed = _isClockButtonPressed || _forwardedPressToStepper || _forwardedPressToClock;
+        if (_forwardedPressToStepper)
+        {
+            _forwardedPressToStepper = false;
+            _stepper.OnPointerCaptureLost();
+            _stepper.OnPointerReleased(new MacPointerEventArgs(new MacPoint(-1f, -1f), MacPointerButton.Left));
+        }
+
+        if (_forwardedPressToClock)
+        {
+            _forwardedPressToClock = false;
+            _inlineClock.OnPointerCaptureLost();
+        }
+
+        _isClockButtonPressed = false;
+        if (changed)
+            InvalidateVisual();
+    }
+
+    /// <inheritdoc />
     public override void OnScrollWheel(MacScrollEventArgs e)
     {
         if (!IsEnabled || Math.Abs(e.DeltaY) < 0.001f)
@@ -560,7 +690,15 @@ public sealed class MacTimePicker : MacElement
                 break;
 
             case MacKey.Down:
-                DecrementActiveSegment();
+                if ((e.Modifiers & MacKeyModifiers.Alt) != 0 && _style == MacTimePickerStyle.Combined && !_isClockOpen)
+                {
+                    _pendingDigit = -1;
+                    OpenClock();
+                }
+                else
+                {
+                    DecrementActiveSegment();
+                }
                 e.Handled = true;
                 break;
 
@@ -588,6 +726,16 @@ public sealed class MacTimePicker : MacElement
                 {
                     _suppressNextTextInputChar = 'p';
                     SetMeridiem(isPm: true);
+                    e.Handled = true;
+                }
+                break;
+
+            case MacKey.Enter:
+                _pendingDigit = -1;
+                if (_style == MacTimePickerStyle.Combined)
+                {
+                    if (_isClockOpen) CloseClock();
+                    else OpenClock();
                     e.Handled = true;
                 }
                 break;
@@ -771,9 +919,10 @@ public sealed class MacTimePicker : MacElement
 
         if (_style == MacTimePickerStyle.GraphicalClock)
         {
-            if (IsFocused && IsEnabled)
+            MacTheme dialTheme = EffectiveTheme;
+            bool hasDialValidation = TryGetValidationAccentColor(dialTheme, out MacColor dialValidationColor);
+            if ((IsFocused && IsEnabled && ShowFocusRing) || hasDialValidation)
             {
-                MacTheme focusTheme = EffectiveTheme;
                 MacRect clockBounds = _inlineClock.Bounds.IsEmpty ? Bounds.Deflate(Padding) : _inlineClock.Bounds;
                 float side = Math.Min(clockBounds.Width, clockBounds.Height);
                 MacRect ringRect = new(
@@ -781,11 +930,26 @@ public sealed class MacTimePicker : MacElement
                     clockBounds.CenterY - side * 0.5f,
                     side,
                     side);
-                canvas.DrawEllipse(
-                    ringRect.Inflate(3f, 3f),
-                    fill: null,
-                    stroke: ApplyElementOpacity(focusTheme.FocusRingColor),
-                    strokeWidth: 3f);
+                if (IsFocused && IsEnabled && ShowFocusRing)
+                {
+                    MacColor ringColor = hasDialValidation
+                        ? dialValidationColor.WithOpacity(dialTheme.IsDark ? 0.42 : 0.32)
+                        : dialTheme.FocusRingColor;
+                    canvas.DrawEllipse(
+                        ringRect.Inflate(3f, 3f),
+                        fill: null,
+                        stroke: ApplyElementOpacity(ringColor),
+                        strokeWidth: 3f);
+                }
+
+                if (hasDialValidation)
+                {
+                    canvas.DrawEllipse(
+                        ringRect.Inflate(1f, 1f),
+                        fill: null,
+                        stroke: ApplyElementOpacity(dialValidationColor.WithOpacity(IsFocused ? 0.95 : 0.85)),
+                        strokeWidth: 1.25f);
+                }
             }
             return;
         }
@@ -796,17 +960,40 @@ public sealed class MacTimePicker : MacElement
             return;
 
         float radius = ControlSizeMetrics.GetCornerRadius(_controlSize, theme.IsLiquidGlass);
+        bool focusedOrOpen = IsFocused || _isClockOpen;
+        bool hasValidationAccent = TryGetValidationAccentColor(theme, out MacColor validationColor);
 
         // 1. Recessed Apple macOS input well + focus halo
+        if (hasValidationAccent && focusedOrOpen && IsEnabled && ShowFocusRing)
+        {
+            MacButtonChrome.DrawFocusRing(
+                canvas,
+                fieldRect,
+                radius,
+                ApplyElementOpacity(validationColor.WithOpacity(theme.IsDark ? 0.42 : 0.32)),
+                squircle: true);
+        }
+
         MacSelectorChrome.DrawInputWell(
             canvas,
             fieldRect,
             radius,
             theme,
-            IsFocused || _isClockOpen,
+            focusedOrOpen && !hasValidationAccent,
             IsEnabled,
             ApplyElementOpacity,
             isHovered: IsHovered);
+
+        if (hasValidationAccent)
+        {
+            canvas.DrawRoundRect(
+                fieldRect,
+                new MacCornerRadius(radius),
+                fill: null,
+                stroke: ApplyElementOpacity(validationColor.WithOpacity(focusedOrOpen ? 0.95 : 0.85)),
+                strokeWidth: focusedOrOpen ? 1.25f : 1.15f,
+                squircle: true);
+        }
 
         // 2. Segmented HH : MM (: SS) [AM/PM] pills
         SegmentLayout[] layout = ComputeSegmentLayouts(fieldRect, theme);
@@ -1695,6 +1882,16 @@ public sealed class MacTimePicker : MacElement
             {
                 _dragHand = ClockDragHand.None;
                 e.Handled = true;
+                InvalidateVisual();
+            }
+        }
+
+        public override void OnPointerCaptureLost()
+        {
+            base.OnPointerCaptureLost();
+            if (_dragHand != ClockDragHand.None)
+            {
+                _dragHand = ClockDragHand.None;
                 InvalidateVisual();
             }
         }

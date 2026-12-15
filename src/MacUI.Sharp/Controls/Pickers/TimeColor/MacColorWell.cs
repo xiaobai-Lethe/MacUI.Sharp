@@ -1,4 +1,5 @@
 using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Binding;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Primitives;
@@ -12,7 +13,7 @@ namespace MacUI.Sharp.Controls;
 /// support, top specular bevel highlight, optional Hex label, and an attached frosted
 /// <see cref="MacColorPicker"/> popover hosted via <see cref="MacUI.Sharp.Overlay.MacPopupLayer"/>.
 /// </summary>
-public sealed class MacColorWell : MacElement
+public sealed class MacColorWell : MacElement, IMacValidatable
 {
     private MacColor _color;
     private bool _showAlphaCheckerboard = true;
@@ -26,6 +27,7 @@ public sealed class MacColorWell : MacElement
 
     private bool _pressedInside;
     private bool _syncingColor;
+    private MacValidationResult? _validation;
     private MacPopover? _popover;
     private MacColorPicker? _colorPicker;
 
@@ -43,6 +45,11 @@ public sealed class MacColorWell : MacElement
     /// Raised whenever the attached color picker popover opens or closes.
     /// </summary>
     public event Action<bool>? PickerOpenChanged;
+
+    /// <summary>
+    /// Raised whenever <see cref="ValidationState"/> changes.
+    /// </summary>
+    public event Action<MacValidationResult>? ValidationStateChanged;
 
     public MacColorWell()
         : this(MacSystemColors.SystemBlue.Light)
@@ -216,6 +223,99 @@ public sealed class MacColorWell : MacElement
     public MacColorPicker? ActiveColorPicker => _colorPicker;
 
     /// <summary>
+    /// Optional synchronous validation delegate evaluated by <see cref="Validate"/> against <see cref="Color"/>.
+    /// </summary>
+    public Func<MacColor, MacValidationResult>? Validator { get; set; }
+
+    /// <summary>
+    /// Explicit validation outcome attached to this color well, or <see langword="null"/> when unset.
+    /// </summary>
+    public MacValidationResult? Validation
+    {
+        get => _validation;
+        set
+        {
+            if (Equals(_validation, value))
+                return;
+
+            MacValidationResult previousState = ValidationState;
+            _validation = value;
+            InvalidateVisual();
+
+            MacValidationResult nextState = ValidationState;
+            if (!Equals(previousState, nextState))
+                ValidationStateChanged?.Invoke(nextState);
+        }
+    }
+
+    /// <inheritdoc />
+    public MacValidationResult ValidationState
+    {
+        get => _validation ?? MacValidationResult.Success;
+        set => Validation = value ?? MacValidationResult.Success;
+    }
+
+    /// <summary>
+    /// Optional validation message associated with <see cref="ValidationState"/>.
+    /// </summary>
+    public string? ValidationMessage => _validation?.Message;
+
+    /// <inheritdoc />
+    public MacValidationResult Validate()
+    {
+        Func<MacColor, MacValidationResult>? validator = Validator;
+        if (validator != null)
+        {
+            ValidationState = validator(_color) ?? MacValidationResult.Success;
+        }
+        return ValidationState;
+    }
+
+    /// <summary>
+    /// Clears any active validation state back to <see cref="MacValidationResult.Success"/>.
+    /// </summary>
+    public void ClearValidation()
+    {
+        Validation = null;
+    }
+
+    /// <summary>
+    /// Applies a validation outcome built from <paramref name="severity"/> and an optional <paramref name="message"/>.
+    /// </summary>
+    public void SetValidation(MacValidationSeverity severity, string? message = null)
+    {
+        Validation = severity switch
+        {
+            MacValidationSeverity.None => MacValidationResult.Success,
+            MacValidationSeverity.Info => new MacValidationResult(true, MacValidationSeverity.Info, message),
+            MacValidationSeverity.Warning => new MacValidationResult(true, MacValidationSeverity.Warning, message),
+            MacValidationSeverity.Error => new MacValidationResult(false, MacValidationSeverity.Error, message),
+            _ => MacValidationResult.Success
+        };
+    }
+
+    private bool TryGetValidationAccentColor(MacTheme theme, out MacColor color)
+    {
+        if (_validation != null)
+        {
+            if (!_validation.IsValid || _validation.Severity == MacValidationSeverity.Error)
+            {
+                color = MacInputHelpers.ResolveValidationErrorColor(theme);
+                return true;
+            }
+
+            if (_validation.Severity == MacValidationSeverity.Warning)
+            {
+                color = MacSystemColors.SystemOrange.Resolve(theme.IsDark);
+                return true;
+            }
+        }
+
+        color = default;
+        return false;
+    }
+
+    /// <summary>
     /// Opens the attached frosted <see cref="MacColorPicker"/> popover via <see cref="MacUI.Sharp.Overlay.MacPopupLayer"/>.
     /// </summary>
     public void OpenPicker()
@@ -248,6 +348,13 @@ public sealed class MacColorWell : MacElement
 
         InvalidateVisual();
         PickerOpenChanged?.Invoke(false);
+    }
+
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        ClosePicker();
+        base.OnDetachedFromVisualTree();
     }
 
     /// <summary>
@@ -294,6 +401,17 @@ public sealed class MacColorWell : MacElement
     }
 
     /// <inheritdoc />
+    public override void OnPointerCaptureLost()
+    {
+        base.OnPointerCaptureLost();
+        if (_pressedInside)
+        {
+            _pressedInside = false;
+            InvalidateVisual();
+        }
+    }
+
+    /// <inheritdoc />
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (!IsEnabled)
@@ -304,6 +422,11 @@ public sealed class MacColorWell : MacElement
             e.Handled = true;
             Clicked?.Invoke();
             TogglePicker();
+        }
+        else if (e.Key == MacKey.Down && !_isPickerOpen)
+        {
+            e.Handled = true;
+            OpenPicker();
         }
         else if (e.Key == MacKey.Escape && _isPickerOpen)
         {
@@ -356,15 +479,19 @@ public sealed class MacColorWell : MacElement
         float radius = ControlSizeMetrics.GetCornerRadius(_controlSize, theme.IsLiquidGlass);
         MacCornerRadius outerCorner = new(radius);
         bool activeVisual = IsPressed || _pressedInside || _isPickerOpen;
+        bool hasValidationAccent = TryGetValidationAccentColor(theme, out MacColor validationColor);
 
         // 1. Focus ring halo
-        if ((IsFocused || _isPickerOpen) && IsEnabled)
+        if ((IsFocused || _isPickerOpen) && IsEnabled && ShowFocusRing)
         {
+            MacColor focusColor = hasValidationAccent
+                ? validationColor.WithOpacity(theme.IsDark ? 0.42 : 0.32)
+                : theme.FocusRingColor;
             MacButtonChrome.DrawFocusRing(
                 canvas,
                 Bounds,
                 radius,
-                ApplyElementOpacity(theme.FocusRingColor),
+                ApplyElementOpacity(focusColor),
                 squircle: true);
         }
 
@@ -381,8 +508,18 @@ public sealed class MacColorWell : MacElement
             squircle: true,
             drawOuterShadow: !activeVisual);
 
-        // Active accent border glow when picker popover is open
-        if (_isPickerOpen && IsEnabled)
+        // Validation border or active accent border glow when picker popover is open
+        if (hasValidationAccent)
+        {
+            canvas.DrawRoundRect(
+                Bounds,
+                outerCorner,
+                fill: null,
+                stroke: ApplyElementOpacity(validationColor.WithOpacity(IsFocused || _isPickerOpen ? 0.95 : 0.85)),
+                strokeWidth: IsFocused || _isPickerOpen ? 1.25f : 1.15f,
+                squircle: true);
+        }
+        else if (_isPickerOpen && IsEnabled)
         {
             canvas.DrawRoundRect(
                 Bounds,

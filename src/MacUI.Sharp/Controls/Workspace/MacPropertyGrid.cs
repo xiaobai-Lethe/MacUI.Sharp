@@ -1,8 +1,11 @@
+using System.ComponentModel;
 using System.Globalization;
+using System.Reflection;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Core;
 using MacUI.Sharp.Localization;
+using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -17,9 +20,107 @@ public enum MacPropertyKind
     Number = 1,
     Toggle = 2,
     Choice = 3,
+    /// <summary>
+    /// Alias of <see cref="Choice"/> for enumerated option dropdown rows.
+    /// </summary>
+    Enum = Choice,
     Color = 4,
     Slider = 5,
     ReadOnly = 6
+}
+
+/// <summary>
+/// Zero-reflection, NativeAOT-safe typed property descriptor used by <see cref="MacPropertyGrid.BindTarget{T}"/>
+/// to project a strongly-typed model member into <see cref="MacPropertyGrid"/> with live write-back.
+/// </summary>
+/// <typeparam name="T">Target model type being inspected.</typeparam>
+public sealed class MacPropertyDescriptor<T>
+{
+    public MacPropertyDescriptor()
+    {
+    }
+
+    public MacPropertyDescriptor(
+        string key,
+        string name,
+        string category,
+        MacPropertyKind kind,
+        Func<T, object?> getter,
+        Action<T, object?>? setter = null,
+        string? description = null,
+        IReadOnlyList<string>? options = null,
+        double? min = null,
+        double? max = null,
+        double? step = null)
+    {
+        Key = key ?? string.Empty;
+        Name = name ?? string.Empty;
+        Category = category ?? string.Empty;
+        Description = description;
+        Kind = kind;
+        Getter = getter ?? throw new ArgumentNullException(nameof(getter));
+        Setter = setter;
+        Options = options;
+        Min = min;
+        Max = max;
+        Step = step;
+    }
+
+    /// <summary>
+    /// Unique stable key identifying this property within <see cref="MacPropertyGrid"/>.
+    /// </summary>
+    public string Key { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Human-readable display label rendered in the left inspector column.
+    /// </summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Category section name under which this property row is grouped.
+    /// </summary>
+    public string Category { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Optional detailed description displayed in the bottom inspector footer.
+    /// </summary>
+    public string? Description { get; set; }
+
+    /// <summary>
+    /// Editor presentation kind used for this property row.
+    /// </summary>
+    public MacPropertyKind Kind { get; set; } = MacPropertyKind.Text;
+
+    /// <summary>
+    /// Zero-reflection value reader delegate evaluated against the bound target instance.
+    /// </summary>
+    public Func<T, object?> Getter { get; set; } = static _ => null;
+
+    /// <summary>
+    /// Optional zero-reflection write-back delegate invoked when the property is edited in the grid.
+    /// When <see langword="null"/>, the property row is treated as read-only.
+    /// </summary>
+    public Action<T, object?>? Setter { get; set; }
+
+    /// <summary>
+    /// Optional list of selectable option names for <see cref="MacPropertyKind.Enum"/> / <see cref="MacPropertyKind.Choice"/> rows.
+    /// </summary>
+    public IReadOnlyList<string>? Options { get; set; }
+
+    /// <summary>
+    /// Optional minimum numeric bound for <see cref="MacPropertyKind.Number"/> and <see cref="MacPropertyKind.Slider"/> rows.
+    /// </summary>
+    public double? Min { get; set; }
+
+    /// <summary>
+    /// Optional maximum numeric bound for <see cref="MacPropertyKind.Number"/> and <see cref="MacPropertyKind.Slider"/> rows.
+    /// </summary>
+    public double? Max { get; set; }
+
+    /// <summary>
+    /// Optional numeric increment step for <see cref="MacPropertyKind.Number"/> and <see cref="MacPropertyKind.Slider"/> rows.
+    /// </summary>
+    public double? Step { get; set; }
 }
 
 /// <summary>
@@ -66,6 +167,17 @@ public sealed class MacPropertyItem
     public MacPropertyKind Kind { get; set; } = MacPropertyKind.Text;
     public object? Value { get; set; }
     public IReadOnlyList<string>? Choices { get; set; }
+
+    /// <summary>
+    /// Alias of <see cref="Choices"/> representing the available option labels for
+    /// <see cref="MacPropertyKind.Enum"/> / <see cref="MacPropertyKind.Choice"/> rows.
+    /// </summary>
+    public IReadOnlyList<string>? Options
+    {
+        get => Choices;
+        set => Choices = value;
+    }
+
     public float MinValue { get; set; } = 0f;
     public float MaxValue { get; set; } = 100f;
     public float Step { get; set; } = 1f;
@@ -107,6 +219,7 @@ public class MacPropertyGrid : MacElement
     };
 
     private readonly List<MacPropertyItem> _items = new();
+    private readonly Dictionary<MacPropertyItem, BoundPropertyAccessor> _bindings = new();
     private readonly HashSet<string> _collapsedCategories = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<DisplayRow> _rows = new();
 
@@ -140,6 +253,13 @@ public class MacPropertyGrid : MacElement
     private int _inlineCaretIndex;
     private double _caretTimer;
     private bool _caretVisible = true;
+
+    // Active overlay popups (Enum/Choice MacContextMenu & Color MacColorPicker MacPopover)
+    private MacPropertyItem? _activePopupItem;
+    private MacContextMenu? _activeChoiceMenu;
+    private MacPopover? _activeColorPopover;
+    private MacColorPicker? _activeColorPicker;
+    private bool _syncingColorPicker;
 
     public event Action<MacPropertyItem, object?>? PropertyValueChanged;
     public event Action<MacPropertyItem?>? SelectedPropertyChanged;
@@ -218,6 +338,7 @@ public class MacPropertyGrid : MacElement
                 return;
 
             _searchQuery = next;
+            CloseActivePopup();
             if (!_syncingSearchText)
             {
                 _syncingSearchText = true;
@@ -263,6 +384,9 @@ public class MacPropertyGrid : MacElement
             if (_editingTextItem != null && !ReferenceEquals(_editingTextItem, value))
                 EndTextEdit();
 
+            if (IsPopupOpen && !ReferenceEquals(_activePopupItem, value))
+                CloseActivePopup();
+
             _selectedProperty = value;
             InvalidateVisual();
             SelectedPropertyChanged?.Invoke(_selectedProperty);
@@ -277,6 +401,8 @@ public class MacPropertyGrid : MacElement
             if (value == null || value.Count == 0)
                 return;
             _colorPalette = value;
+            if (_activeColorPicker != null)
+                _activeColorPicker.PresetSwatches = value;
             InvalidateVisual();
         }
     }
@@ -292,6 +418,8 @@ public class MacPropertyGrid : MacElement
                 return;
 
             _scrollOffsetY = clamped;
+            if (IsPopupOpen)
+                CloseActivePopup();
             if (!_syncingScrollBar)
             {
                 _syncingScrollBar = true;
@@ -312,7 +440,373 @@ public class MacPropertyGrid : MacElement
 
     public bool IsEditingText => _editingTextItem != null;
 
+    /// <summary>
+    /// Currently bound target instance supplied via <see cref="BindTarget{T}"/> or <see cref="BindObject"/>,
+    /// or <see langword="null"/> when items were populated manually or cleared.
+    /// </summary>
+    public object? SelectedObject { get; private set; }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when an Enum/Choice dropdown menu or Color picker popup is currently open.
+    /// </summary>
+    public bool IsPopupOpen =>
+        (_activeChoiceMenu != null && _activeChoiceMenu.IsOpen) ||
+        (_activeColorPopover != null && _activeColorPopover.IsOpen);
+
+    /// <summary>
+    /// Currently open frosted <see cref="MacContextMenu"/> for an Enum/Choice row, or <see langword="null"/> if closed.
+    /// </summary>
+    public MacContextMenu? ActiveChoiceMenu =>
+        _activeChoiceMenu != null && _activeChoiceMenu.IsOpen ? _activeChoiceMenu : null;
+
+    /// <summary>
+    /// Currently open frosted <see cref="MacColorPicker"/> for a Color row, or <see langword="null"/> if closed.
+    /// </summary>
+    public MacColorPicker? ActiveColorPicker =>
+        _activeColorPopover != null && _activeColorPopover.IsOpen ? _activeColorPicker : null;
+
+    /// <summary>
+    /// The <see cref="MacPropertyItem"/> row currently anchored to an open popup, or <see langword="null"/>.
+    /// </summary>
+    public MacPropertyItem? ActivePopupItem => IsPopupOpen ? _activePopupItem : null;
+
     public override bool IsAcceptingTextInput => IsEnabled && IsEditingText;
+
+    /// <summary>
+    /// Dismisses any currently open Enum/Choice <see cref="MacContextMenu"/> or Color <see cref="MacColorPicker"/> popup.
+    /// </summary>
+    public void CloseActivePopup()
+    {
+        MacContextMenu? menu = _activeChoiceMenu;
+        MacPopover? popover = _activeColorPopover;
+        bool hadAny = menu != null || popover != null || _activeColorPicker != null || _activePopupItem != null;
+
+        _activeChoiceMenu = null;
+        _activeColorPopover = null;
+        _activeColorPicker = null;
+        _activePopupItem = null;
+
+        if (menu != null && menu.IsOpen)
+            menu.Close();
+
+        if (popover != null && popover.IsOpen)
+            popover.Close();
+
+        if (hadAny)
+            InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Binds a strongly-typed target object using zero-reflection, NativeAOT-compatible
+    /// <see cref="MacPropertyDescriptor{T}"/> metadata entries with live write-back on every edit.
+    /// </summary>
+    /// <typeparam name="T">Target model type.</typeparam>
+    /// <param name="target">Target object instance to inspect and edit.</param>
+    /// <param name="descriptors">Ordered property metadata descriptors.</param>
+    public void BindTarget<T>(T target, IEnumerable<MacPropertyDescriptor<T>> descriptors)
+    {
+        if (descriptors == null)
+            throw new ArgumentNullException(nameof(descriptors));
+
+        CloseActivePopup();
+        _bindings.Clear();
+        _items.Clear();
+        _editingTextItem = null;
+        _draggingSliderItem = null;
+
+        if (target is null)
+        {
+            SelectedObject = null;
+            SelectedProperty = null;
+            _rowsDirty = true;
+            _scrollOffsetY = 0f;
+            InvalidateMeasure();
+            InvalidateVisual();
+            return;
+        }
+
+        SelectedObject = target;
+
+        foreach (MacPropertyDescriptor<T> descriptor in descriptors)
+        {
+            if (descriptor == null)
+                continue;
+
+            string key = !string.IsNullOrEmpty(descriptor.Key) ? descriptor.Key : descriptor.Name;
+            string displayName = !string.IsNullOrEmpty(descriptor.Name) ? descriptor.Name : key;
+            string category = descriptor.Category ?? string.Empty;
+            string description = descriptor.Description ?? string.Empty;
+            MacPropertyKind kind = descriptor.Kind;
+            Func<T, object?> getter = descriptor.Getter ?? (static _ => null);
+            Action<T, object?>? setter = descriptor.Setter;
+            bool isReadOnly = kind == MacPropertyKind.ReadOnly || setter == null;
+            object? initialValue = getter(target);
+
+            float minValue;
+            float maxValue;
+            float step;
+            if (kind == MacPropertyKind.Slider)
+            {
+                minValue = descriptor.Min.HasValue ? (float)descriptor.Min.Value : 0f;
+                maxValue = descriptor.Max.HasValue ? (float)descriptor.Max.Value : 100f;
+                step = descriptor.Step.HasValue && descriptor.Step.Value > 0.0 ? (float)descriptor.Step.Value : 1f;
+            }
+            else if (kind == MacPropertyKind.Number)
+            {
+                minValue = descriptor.Min.HasValue ? (float)descriptor.Min.Value : float.NegativeInfinity;
+                maxValue = descriptor.Max.HasValue ? (float)descriptor.Max.Value : float.PositiveInfinity;
+                step = descriptor.Step.HasValue && descriptor.Step.Value > 0.0 ? (float)descriptor.Step.Value : 1f;
+            }
+            else
+            {
+                minValue = 0f;
+                maxValue = 100f;
+                step = 1f;
+            }
+
+            var item = new MacPropertyItem(
+                key: key,
+                displayName: displayName,
+                category: category,
+                kind: kind,
+                value: initialValue,
+                description: description,
+                choices: descriptor.Options,
+                minValue: minValue,
+                maxValue: maxValue,
+                step: step,
+                isReadOnly: isReadOnly);
+
+            _items.Add(item);
+            _bindings[item] = new BoundPropertyAccessor(
+                () => getter(target),
+                setter != null ? nextValue => setter(target, nextValue) : null);
+        }
+
+        SelectedProperty = null;
+        _rowsDirty = true;
+        _scrollOffsetY = 0f;
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Inspects public instance readable properties on <paramref name="target"/> using reflection and
+    /// <c>System.ComponentModel</c> attributes (<see cref="DisplayNameAttribute"/>,
+    /// <see cref="CategoryAttribute"/>, <see cref="DescriptionAttribute"/>, <see cref="BrowsableAttribute"/>,
+    /// and <see cref="ReadOnlyAttribute"/>), wiring live getter and safe type-converting setter write-back.
+    /// For NativeAOT and trimming compatibility, prefer <see cref="BindTarget{T}"/>.
+    /// </summary>
+    /// <param name="target">Target POCO instance to inspect, or <see langword="null"/> to clear.</param>
+#if NET8_0_OR_GREATER
+    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode(
+        "BindObject uses reflection to inspect public properties on the target object. Use BindTarget<T> with MacPropertyDescriptor<T> for NativeAOT and trimming compatibility.")]
+#endif
+    public void BindObject(object? target)
+    {
+        CloseActivePopup();
+        _bindings.Clear();
+        _items.Clear();
+        _editingTextItem = null;
+        _draggingSliderItem = null;
+
+        if (target == null)
+        {
+            SelectedObject = null;
+            SelectedProperty = null;
+            _rowsDirty = true;
+            _scrollOffsetY = 0f;
+            InvalidateMeasure();
+            InvalidateVisual();
+            return;
+        }
+
+        SelectedObject = target;
+
+        Type targetType = target.GetType();
+        PropertyInfo[] properties = targetType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int i = 0; i < properties.Length; i++)
+        {
+            PropertyInfo prop = properties[i];
+            if (!prop.CanRead || prop.GetIndexParameters().Length > 0)
+                continue;
+
+            if (prop.GetGetMethod(nonPublic: false) == null)
+                continue;
+
+            if (!seenNames.Add(prop.Name))
+                continue;
+
+            BrowsableAttribute? browsableAttr = prop.GetCustomAttribute<BrowsableAttribute>(inherit: true);
+            if (browsableAttr != null && !browsableAttr.Browsable)
+                continue;
+
+            DisplayNameAttribute? displayNameAttr = prop.GetCustomAttribute<DisplayNameAttribute>(inherit: true);
+            string displayName = displayNameAttr != null && !string.IsNullOrWhiteSpace(displayNameAttr.DisplayName)
+                ? displayNameAttr.DisplayName
+                : prop.Name;
+
+            CategoryAttribute? categoryAttr = prop.GetCustomAttribute<CategoryAttribute>(inherit: true);
+            string category = categoryAttr != null && !string.IsNullOrWhiteSpace(categoryAttr.Category)
+                ? categoryAttr.Category
+                : string.Empty;
+
+            DescriptionAttribute? descriptionAttr = prop.GetCustomAttribute<DescriptionAttribute>(inherit: true);
+            string description = descriptionAttr?.Description ?? string.Empty;
+
+            ReadOnlyAttribute? readOnlyAttr = prop.GetCustomAttribute<ReadOnlyAttribute>(inherit: true);
+            MethodInfo? publicSetter = prop.CanWrite ? prop.GetSetMethod(nonPublic: false) : null;
+            bool isReadOnly = publicSetter == null || (readOnlyAttr != null && readOnlyAttr.IsReadOnly);
+
+            Type rawType = prop.PropertyType;
+            Type underlyingType = Nullable.GetUnderlyingType(rawType) ?? rawType;
+
+            MacPropertyKind kind;
+            IReadOnlyList<string>? options = null;
+            float minValue = 0f;
+            float maxValue = 100f;
+            float step = 1f;
+
+            if (underlyingType == typeof(bool))
+            {
+                kind = MacPropertyKind.Toggle;
+            }
+            else if (IsSupportedNumericType(underlyingType))
+            {
+                kind = MacPropertyKind.Number;
+                minValue = float.NegativeInfinity;
+                maxValue = float.PositiveInfinity;
+                step = 1f;
+            }
+            else if (underlyingType == typeof(string))
+            {
+                kind = MacPropertyKind.Text;
+            }
+            else if (underlyingType.IsEnum)
+            {
+                kind = MacPropertyKind.Enum;
+                options = Enum.GetNames(underlyingType);
+            }
+            else if (underlyingType == typeof(MacColor))
+            {
+                kind = MacPropertyKind.Color;
+            }
+            else
+            {
+                kind = MacPropertyKind.ReadOnly;
+                isReadOnly = true;
+            }
+
+            object? initialValue = ReadReflectedPropertyValue(prop, target, underlyingType, kind);
+            var item = new MacPropertyItem(
+                key: prop.Name,
+                displayName: displayName,
+                category: category,
+                kind: kind,
+                value: initialValue,
+                description: description,
+                choices: options,
+                minValue: minValue,
+                maxValue: maxValue,
+                step: step,
+                isReadOnly: isReadOnly);
+
+            PropertyInfo capturedProp = prop;
+            Type capturedRawType = rawType;
+            Type capturedUnderlyingType = underlyingType;
+            MacPropertyKind capturedKind = kind;
+            bool canWriteBack = !isReadOnly && publicSetter != null;
+
+            _items.Add(item);
+            _bindings[item] = new BoundPropertyAccessor(
+                () => ReadReflectedPropertyValue(capturedProp, target, capturedUnderlyingType, capturedKind),
+                canWriteBack ? nextValue => WriteReflectedPropertyValue(capturedProp, target, nextValue, capturedRawType) : null);
+        }
+
+        SelectedProperty = null;
+        _rowsDirty = true;
+        _scrollOffsetY = 0f;
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Re-reads live property values from <see cref="SelectedObject"/> into all bound property rows
+    /// without raising <see cref="PropertyValueChanged"/>.
+    /// </summary>
+    public void RefreshValues()
+    {
+        if (_bindings.Count == 0)
+            return;
+
+        bool anyChanged = false;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            MacPropertyItem item = _items[i];
+            if (!_bindings.TryGetValue(item, out BoundPropertyAccessor? binding))
+                continue;
+
+            object? liveValue = binding.Read();
+            if (!Equals(item.Value, liveValue))
+            {
+                item.Value = liveValue;
+                anyChanged = true;
+
+                if (_activeColorPicker != null &&
+                    !_syncingColorPicker &&
+                    ReferenceEquals(_activePopupItem, item) &&
+                    liveValue is MacColor liveColor)
+                {
+                    _syncingColorPicker = true;
+                    try
+                    {
+                        _activeColorPicker.SetColor(liveColor);
+                    }
+                    finally
+                    {
+                        _syncingColorPicker = false;
+                    }
+                }
+            }
+        }
+
+        if (anyChanged)
+            InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Opens a frosted <see cref="MacContextMenu"/> dropdown anchored beneath the specified
+    /// <see cref="MacPropertyKind.Enum"/> / <see cref="MacPropertyKind.Choice"/> row.
+    /// Returns <see langword="false"/> if the item is read-only, has no options, or is not hosted in a <see cref="MacWindowRoot"/>.
+    /// </summary>
+    public bool OpenChoicePopup(MacPropertyItem item)
+    {
+        if (item == null || IsEffectivelyReadOnly(item) || item.Kind != MacPropertyKind.Choice)
+            return false;
+
+        ComputeLayoutRects();
+        RebuildRowsIfNeeded();
+        MacRect anchorRect = TryGetEditorRectForItem(item, out MacRect editorRect) ? editorRect : Bounds;
+        return OpenChoicePopupCore(item, anchorRect);
+    }
+
+    /// <summary>
+    /// Opens an interactive frosted <see cref="MacColorPicker"/> popover anchored to the specified
+    /// <see cref="MacPropertyKind.Color"/> row.
+    /// Returns <see langword="false"/> if the item is read-only or not hosted in a <see cref="MacWindowRoot"/>.
+    /// </summary>
+    public bool OpenColorPopup(MacPropertyItem item)
+    {
+        if (item == null || IsEffectivelyReadOnly(item) || item.Kind != MacPropertyKind.Color)
+            return false;
+
+        ComputeLayoutRects();
+        RebuildRowsIfNeeded();
+        MacRect anchorRect = TryGetEditorRectForItem(item, out MacRect editorRect) ? editorRect : Bounds;
+        return OpenColorPopupCore(item, anchorRect);
+    }
 
     public MacPropertyGrid AddItem(MacPropertyItem item)
     {
@@ -348,6 +842,9 @@ public class MacPropertyGrid : MacElement
         if (items == null)
             throw new ArgumentNullException(nameof(items));
 
+        CloseActivePopup();
+        _bindings.Clear();
+        SelectedObject = null;
         _items.Clear();
         _editingTextItem = null;
         _draggingSliderItem = null;
@@ -368,6 +865,9 @@ public class MacPropertyGrid : MacElement
 
     public void ClearItems()
     {
+        CloseActivePopup();
+        _bindings.Clear();
+        SelectedObject = null;
         _items.Clear();
         _editingTextItem = null;
         _draggingSliderItem = null;
@@ -412,6 +912,12 @@ public class MacPropertyGrid : MacElement
             string.Equals(NormalizeCategory(_editingTextItem.Category), normalized, StringComparison.OrdinalIgnoreCase))
         {
             EndTextEdit();
+        }
+
+        if (collapsed && _activePopupItem != null &&
+            string.Equals(NormalizeCategory(_activePopupItem.Category), normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            CloseActivePopup();
         }
 
         _rowsDirty = true;
@@ -489,10 +995,10 @@ public class MacPropertyGrid : MacElement
         if (item.Kind != MacPropertyKind.Number && item.Kind != MacPropertyKind.Slider)
             return false;
 
-        float step = item.Step > 0f ? item.Step : 1f;
-        float current = ExtractFloat(item.Value, item.MinValue);
-        float next = MathHelper.Clamp(current + direction * step, item.MinValue, item.MaxValue);
-        next = SnapNumericValue(next, item);
+        double step = item.Step > 0f && !float.IsNaN(item.Step) && !float.IsInfinity(item.Step) ? item.Step : 1.0;
+        double current = ExtractDouble(item.Value, GetSafeNumericFallback(item));
+        double next = ClampToItemRange(current + direction * step, item);
+        next = ClampToItemRange(SnapNumericValue(next, item), item);
         return ApplyPropertyValue(item, BoxNumericLikeExisting(next, item));
     }
 
@@ -730,6 +1236,7 @@ public class MacPropertyGrid : MacElement
         if (rowIdx < 0 || rowIdx >= _rows.Count)
         {
             EndTextEdit();
+            CloseActivePopup();
             return;
         }
 
@@ -737,6 +1244,7 @@ public class MacPropertyGrid : MacElement
         if (row.IsCategoryHeader)
         {
             EndTextEdit();
+            CloseActivePopup();
             ToggleCategory(row.Category);
             e.Handled = true;
             return;
@@ -753,6 +1261,7 @@ public class MacPropertyGrid : MacElement
         if (IsEffectivelyReadOnly(item))
         {
             EndTextEdit();
+            CloseActivePopup();
             e.Handled = true;
             return;
         }
@@ -761,6 +1270,7 @@ public class MacPropertyGrid : MacElement
         {
             case MacPropertyKind.Toggle:
                 EndTextEdit();
+                CloseActivePopup();
                 if (editorRect.Contains(e.Position))
                     ToggleProperty(item);
                 e.Handled = true;
@@ -768,6 +1278,7 @@ public class MacPropertyGrid : MacElement
 
             case MacPropertyKind.Slider:
                 EndTextEdit();
+                CloseActivePopup();
                 if (editorRect.Contains(e.Position))
                 {
                     MacRect trackRect = GetSliderTrackRect(editorRect);
@@ -780,6 +1291,7 @@ public class MacPropertyGrid : MacElement
 
             case MacPropertyKind.Number:
                 EndTextEdit();
+                CloseActivePopup();
                 GetNumberEditorRects(editorRect, out _, out MacRect minusRect, out MacRect plusRect);
                 if (minusRect.Contains(e.Position))
                     StepProperty(item, -1);
@@ -791,18 +1303,45 @@ public class MacPropertyGrid : MacElement
             case MacPropertyKind.Choice:
                 EndTextEdit();
                 if (editorRect.Contains(e.Position))
-                    CycleChoice(item, +1);
+                {
+                    if (IsPopupOpen && ReferenceEquals(_activePopupItem, item))
+                    {
+                        CloseActivePopup();
+                    }
+                    else if (!OpenChoicePopupCore(item, editorRect))
+                    {
+                        CycleChoice(item, +1);
+                    }
+                }
+                else
+                {
+                    CloseActivePopup();
+                }
                 e.Handled = true;
                 break;
 
             case MacPropertyKind.Color:
                 EndTextEdit();
                 if (editorRect.Contains(e.Position))
-                    CycleColor(item, +1);
+                {
+                    if (IsPopupOpen && ReferenceEquals(_activePopupItem, item))
+                    {
+                        CloseActivePopup();
+                    }
+                    else if (!OpenColorPopupCore(item, editorRect))
+                    {
+                        CycleColor(item, +1);
+                    }
+                }
+                else
+                {
+                    CloseActivePopup();
+                }
                 e.Handled = true;
                 break;
 
             case MacPropertyKind.Text:
+                CloseActivePopup();
                 if (editorRect.Contains(e.Position))
                 {
                     BeginTextEdit(item);
@@ -816,6 +1355,7 @@ public class MacPropertyGrid : MacElement
 
             default:
                 EndTextEdit();
+                CloseActivePopup();
                 e.Handled = true;
                 break;
         }
@@ -834,12 +1374,32 @@ public class MacPropertyGrid : MacElement
 
     public override void OnPointerCaptureLost()
     {
+        base.OnPointerCaptureLost();
+
         if (_draggingSliderItem != null)
         {
             _draggingSliderItem = null;
             _draggingSliderTrackRect = MacRect.Empty;
             InvalidateVisual();
         }
+
+        if (IsPopupOpen)
+        {
+            CloseActivePopup();
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        CloseActivePopup();
+        if (_draggingSliderItem != null)
+        {
+            _draggingSliderItem = null;
+            _draggingSliderTrackRect = MacRect.Empty;
+        }
+
+        base.OnDetachedFromVisualTree();
     }
 
     public override void OnScrollWheel(MacScrollEventArgs e)
@@ -993,6 +1553,14 @@ public class MacPropertyGrid : MacElement
                 }
                 break;
 
+            case MacKey.Escape:
+                if (IsPopupOpen)
+                {
+                    CloseActivePopup();
+                    e.Handled = true;
+                }
+                break;
+
             case MacKey.Space:
             case MacKey.Enter:
                 if (_selectedProperty != null && !IsEffectivelyReadOnly(_selectedProperty))
@@ -1003,10 +1571,12 @@ public class MacPropertyGrid : MacElement
                             ToggleProperty(_selectedProperty);
                             break;
                         case MacPropertyKind.Choice:
-                            CycleChoice(_selectedProperty, +1);
+                            if (!OpenChoicePopup(_selectedProperty))
+                                CycleChoice(_selectedProperty, +1);
                             break;
                         case MacPropertyKind.Color:
-                            CycleColor(_selectedProperty, +1);
+                            if (!OpenColorPopup(_selectedProperty))
+                                CycleColor(_selectedProperty, +1);
                             break;
                         case MacPropertyKind.Text:
                             BeginTextEdit(_selectedProperty);
@@ -1178,6 +1748,20 @@ public class MacPropertyGrid : MacElement
         finally
         {
             _suppressChildLayoutInvalidation = false;
+        }
+
+        if (_activeColorPopover != null && _activeColorPopover.IsOpen && _activePopupItem != null)
+        {
+            if (TryGetEditorRectForItem(_activePopupItem, out MacRect activeEditorRect) &&
+                activeEditorRect.Bottom > _listViewportRect.Top &&
+                activeEditorRect.Top < _listViewportRect.Bottom)
+            {
+                _activeColorPopover.Anchor = TransformRectToWindow(activeEditorRect);
+            }
+            else
+            {
+                CloseActivePopup();
+            }
         }
     }
 
@@ -1496,9 +2080,14 @@ public class MacPropertyGrid : MacElement
 
     private void DrawSliderEditor(IMacCanvas canvas, MacPropertyItem item, MacRect editorRect, bool readOnly, MacTheme theme)
     {
-        float val = MathHelper.Clamp(ExtractFloat(item.Value, item.MinValue), item.MinValue, item.MaxValue);
-        float range = Math.Max(0.0001f, item.MaxValue - item.MinValue);
-        float norm = MathHelper.Clamp((val - item.MinValue) / range, 0f, 1f);
+        float minVal = float.IsNaN(item.MinValue) || float.IsInfinity(item.MinValue) ? 0f : item.MinValue;
+        float maxVal = float.IsNaN(item.MaxValue) || float.IsInfinity(item.MaxValue) ? 100f : item.MaxValue;
+        if (maxVal < minVal)
+            maxVal = minVal;
+
+        float val = MathHelper.Clamp((float)ExtractDouble(item.Value, minVal), minVal, maxVal);
+        float range = Math.Max(0.0001f, maxVal - minVal);
+        float norm = MathHelper.Clamp((val - minVal) / range, 0f, 1f);
 
         MacRect trackArea = GetSliderTrackRect(editorRect);
         float thumbD = 13f;
@@ -1564,7 +2153,7 @@ public class MacPropertyGrid : MacElement
             strokeWidth: 0.85f,
             squircle: true);
 
-        float val = ExtractFloat(item.Value, item.MinValue);
+        double val = ExtractDouble(item.Value, GetSafeNumericFallback(item));
         string text = FormatNumericValue(val, item.Unit);
         MacTextStyle numStyle = new(
             MacCodeEditor.DefaultMonospaceFontFamily,
@@ -1608,12 +2197,13 @@ public class MacPropertyGrid : MacElement
     private void DrawChoiceEditor(IMacCanvas canvas, MacPropertyItem item, MacRect editorRect, bool readOnly, MacTheme theme)
     {
         float radius = theme.IsLiquidGlass ? 7f : 5f;
+        bool isPopupActive = IsPopupOpen && ReferenceEquals(_activePopupItem, item);
         canvas.DrawRoundRect(
             editorRect,
             new MacCornerRadius(radius),
             new MacSolidBrush(ApplyElementOpacity(theme.ControlBackground)),
-            stroke: ApplyElementOpacity(theme.BorderMid),
-            strokeWidth: 0.85f,
+            stroke: ApplyElementOpacity(isPopupActive ? theme.AccentColor.WithOpacity(0.88) : theme.BorderMid),
+            strokeWidth: isPopupActive ? 1.15f : 0.85f,
             squircle: true);
 
         string display = item.Value?.ToString() ??
@@ -1651,17 +2241,32 @@ public class MacPropertyGrid : MacElement
     {
         MacColor swatchColor = ExtractColor(item.Value, theme.AccentColor);
         float radius = theme.IsLiquidGlass ? 7f : 5f;
+        bool isPopupActive = IsPopupOpen && ReferenceEquals(_activePopupItem, item);
 
         canvas.DrawRoundRect(
             editorRect,
             new MacCornerRadius(radius),
             new MacSolidBrush(ApplyElementOpacity(theme.ControlBackground)),
-            stroke: ApplyElementOpacity(theme.BorderMid),
-            strokeWidth: 0.85f,
+            stroke: ApplyElementOpacity(isPopupActive ? theme.AccentColor.WithOpacity(0.88) : theme.BorderMid),
+            strokeWidth: isPopupActive ? 1.15f : 0.85f,
             squircle: true);
 
         MacRect swatchRect = new(editorRect.X + 4f, editorRect.Y + 3f, 22f, Math.Max(10f, editorRect.Height - 6f));
         MacCornerRadius swatchRadius = new(Math.Max(3f, radius - 2f));
+        if (swatchColor.A < 255)
+        {
+            canvas.Save();
+            try
+            {
+                canvas.ClipRoundRect(swatchRect, swatchRadius, squircle: true);
+                MacColorSpaceMath.DrawCheckerboard(canvas, swatchRect, 4f, theme.IsDark, EffectiveOpacity);
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+        }
+
         canvas.DrawRoundRect(
             swatchRect,
             swatchRadius,
@@ -1889,7 +2494,7 @@ public class MacPropertyGrid : MacElement
         object? normalized = value;
         if (item.Kind == MacPropertyKind.Number || item.Kind == MacPropertyKind.Slider)
         {
-            float num = MathHelper.Clamp(ExtractFloat(value, item.MinValue), item.MinValue, item.MaxValue);
+            double num = ClampToItemRange(ExtractDouble(value, GetSafeNumericFallback(item)), item);
             normalized = BoxNumericLikeExisting(num, item);
         }
         else if (item.Kind == MacPropertyKind.Toggle)
@@ -1900,11 +2505,41 @@ public class MacPropertyGrid : MacElement
         {
             normalized = ExtractColor(value, EffectiveTheme.AccentColor);
         }
+        else if (item.Kind == MacPropertyKind.Choice)
+        {
+            if (item.Value is Enum && normalized is string textChoice &&
+                string.Equals(item.Value.ToString(), textChoice, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
 
         if (Equals(item.Value, normalized))
             return false;
 
         item.Value = normalized;
+
+        if (_bindings.TryGetValue(item, out BoundPropertyAccessor? binding))
+        {
+            binding.Write(item.Value);
+        }
+
+        if (_activeColorPicker != null &&
+            !_syncingColorPicker &&
+            ReferenceEquals(_activePopupItem, item) &&
+            item.Value is MacColor updatedColor)
+        {
+            _syncingColorPicker = true;
+            try
+            {
+                _activeColorPicker.SetColor(updatedColor);
+            }
+            finally
+            {
+                _syncingColorPicker = false;
+            }
+        }
+
         InvalidateVisual();
         PropertyValueChanged?.Invoke(item, item.Value);
         return true;
@@ -1912,13 +2547,18 @@ public class MacPropertyGrid : MacElement
 
     private void UpdateSliderFromPointer(MacPropertyItem item, MacRect trackArea, float pointerX)
     {
+        float minVal = float.IsNaN(item.MinValue) || float.IsInfinity(item.MinValue) ? 0f : item.MinValue;
+        float maxVal = float.IsNaN(item.MaxValue) || float.IsInfinity(item.MaxValue) ? 100f : item.MaxValue;
+        if (maxVal < minVal)
+            maxVal = minVal;
+
         float thumbD = 13f;
         float halfThumb = thumbD * 0.5f;
         float trackStart = trackArea.X + halfThumb;
         float trackWidth = Math.Max(1f, trackArea.Width - thumbD);
         float ratio = MathHelper.Clamp((pointerX - trackStart) / trackWidth, 0f, 1f);
-        float raw = item.MinValue + ratio * (item.MaxValue - item.MinValue);
-        float snapped = MathHelper.Clamp(SnapNumericValue(raw, item), item.MinValue, item.MaxValue);
+        double raw = minVal + ratio * (double)(maxVal - minVal);
+        double snapped = ClampToItemRange(SnapNumericValue(raw, item), item);
         ApplyPropertyValue(item, BoxNumericLikeExisting(snapped, item));
     }
 
@@ -2120,8 +2760,431 @@ public class MacPropertyGrid : MacElement
         if (_syncingScrollBar)
             return;
 
-        _scrollOffsetY = MathHelper.Clamp(offset, 0f, ComputeMaxScrollOffsetY());
+        float next = MathHelper.Clamp(offset, 0f, ComputeMaxScrollOffsetY());
+        if (!MathHelper.Approximately(_scrollOffsetY, next))
+        {
+            _scrollOffsetY = next;
+            if (IsPopupOpen)
+                CloseActivePopup();
+            InvalidateVisual();
+        }
+    }
+
+    private bool OpenChoicePopupCore(MacPropertyItem item, MacRect editorRect)
+    {
+        IReadOnlyList<string>? options = item.Choices;
+        if (options == null || options.Count == 0)
+            return false;
+
+        MacPopupLayer? layer = MacWindowRoot.FindFor(this)?.PopupLayer;
+        if (layer == null)
+            return false;
+
+        CloseActivePopup();
+
+        var menu = new MacContextMenu
+        {
+            LocalTheme = LocalTheme,
+            MinWidth = Math.Max(140f, editorRect.Width)
+        };
+
+        string currentText = item.Value?.ToString() ?? string.Empty;
+        int checkedIndex = -1;
+        for (int i = 0; i < options.Count; i++)
+        {
+            string option = options[i] ?? string.Empty;
+            bool isSelected = string.Equals(option, currentText, StringComparison.Ordinal);
+            if (isSelected)
+                checkedIndex = i;
+
+            string capturedOption = option;
+            menu.AddItem(
+                title: capturedOption,
+                onClick: () => ApplyPropertyValue(item, capturedOption),
+                isChecked: isSelected);
+        }
+
+        if (checkedIndex >= 0)
+        {
+            menu.HoveredIndex = checkedIndex;
+        }
+
+        menu.Closed += () =>
+        {
+            if (ReferenceEquals(_activeChoiceMenu, menu))
+            {
+                _activeChoiceMenu = null;
+                if (ReferenceEquals(_activePopupItem, item))
+                    _activePopupItem = null;
+                InvalidateVisual();
+            }
+        };
+
+        _activeChoiceMenu = menu;
+        _activePopupItem = item;
+
+        MacRect anchor = TransformRectToWindow(editorRect);
+        menu.Show(layer, anchor, MacPopupPlacement.BottomStart, offset: 2f);
         InvalidateVisual();
+        return true;
+    }
+
+    private bool OpenColorPopupCore(MacPropertyItem item, MacRect editorRect)
+    {
+        MacPopupLayer? layer = MacWindowRoot.FindFor(this)?.PopupLayer;
+        if (layer == null)
+            return false;
+
+        CloseActivePopup();
+
+        MacColor currentColor = ExtractColor(item.Value, EffectiveTheme.AccentColor);
+        var picker = new MacColorPicker(currentColor)
+        {
+            ShowContainerChrome = false,
+            Padding = new MacThickness(2f),
+            ShowAlphaSlider = true,
+            ShowOklchReadout = true,
+            ShowApplePresets = true
+        };
+
+        if (!ReferenceEquals(_colorPalette, DefaultApplePalette) && _colorPalette.Count > 0)
+        {
+            picker.PresetSwatches = _colorPalette;
+        }
+
+        picker.ColorChanged += nextColor =>
+        {
+            if (_syncingColorPicker)
+                return;
+
+            _syncingColorPicker = true;
+            try
+            {
+                bool changed = ApplyPropertyValue(item, nextColor);
+                if (changed)
+                {
+                    ColorEditRequested?.Invoke(item, nextColor);
+                }
+            }
+            finally
+            {
+                _syncingColorPicker = false;
+            }
+        };
+
+        var popover = new MacPopover(title: null, content: picker)
+        {
+            Placement = MacPopupPlacement.BottomCenter,
+            ShowArrow = true,
+            Padding = new MacThickness(10f),
+            Offset = 4f,
+            LightDismiss = true,
+            CloseOnEscape = true,
+            LocalTheme = LocalTheme
+        };
+
+        popover.Closed += () =>
+        {
+            if (ReferenceEquals(_activeColorPopover, popover))
+            {
+                _activeColorPopover = null;
+                _activeColorPicker = null;
+                if (ReferenceEquals(_activePopupItem, item))
+                    _activePopupItem = null;
+                InvalidateVisual();
+            }
+        };
+
+        _activeColorPicker = picker;
+        _activeColorPopover = popover;
+        _activePopupItem = item;
+
+        MacRect anchor = TransformRectToWindow(editorRect);
+        popover.Open(layer, anchor);
+        InvalidateVisual();
+        return true;
+    }
+
+    private bool TryGetEditorRectForItem(MacPropertyItem item, out MacRect rect)
+    {
+        rect = MacRect.Empty;
+        if (Bounds.IsEmpty)
+            return false;
+
+        ComputeLayoutRects();
+        RebuildRowsIfNeeded();
+
+        for (int i = 0; i < _rows.Count; i++)
+        {
+            DisplayRow row = _rows[i];
+            if (!row.IsCategoryHeader && ReferenceEquals(row.Item, item))
+            {
+                MacRect rowRect = GetRowScreenRect(row);
+                rect = GetEditorRect(rowRect);
+                return !rect.IsEmpty;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSupportedNumericType(Type type) =>
+        type == typeof(int) ||
+        type == typeof(long) ||
+        type == typeof(float) ||
+        type == typeof(double) ||
+        type == typeof(decimal) ||
+        type == typeof(short) ||
+        type == typeof(ushort) ||
+        type == typeof(byte) ||
+        type == typeof(sbyte) ||
+        type == typeof(uint) ||
+        type == typeof(ulong);
+
+    private static object? ReadReflectedPropertyValue(
+        PropertyInfo prop,
+        object target,
+        Type underlyingType,
+        MacPropertyKind kind)
+    {
+        object? raw;
+        try
+        {
+            raw = prop.GetValue(target);
+        }
+        catch (TargetInvocationException)
+        {
+            return null;
+        }
+        catch (MethodAccessException)
+        {
+            return null;
+        }
+        catch (MemberAccessException)
+        {
+            return null;
+        }
+
+        if (raw == null)
+            return null;
+
+        if (underlyingType.IsEnum)
+            return raw.ToString() ?? string.Empty;
+
+        if (kind == MacPropertyKind.ReadOnly)
+            return raw.ToString() ?? string.Empty;
+
+        return raw;
+    }
+
+    private static void WriteReflectedPropertyValue(
+        PropertyInfo prop,
+        object target,
+        object? value,
+        Type rawPropertyType)
+    {
+        if (!TryConvertForProperty(value, rawPropertyType, out object? converted))
+            return;
+
+        try
+        {
+            prop.SetValue(target, converted);
+        }
+        catch (TargetInvocationException)
+        {
+            // Ignore target setter validation rejections without crashing the UI loop.
+        }
+        catch (ArgumentException)
+        {
+            // Ignore incompatible type assignments defensively.
+        }
+        catch (MethodAccessException)
+        {
+            // Ignore inaccessible setter defensively.
+        }
+    }
+
+    private static bool TryConvertForProperty(object? value, Type targetType, out object? converted)
+    {
+        Type? nullableUnderlying = Nullable.GetUnderlyingType(targetType);
+        Type underlyingType = nullableUnderlying ?? targetType;
+        bool isNullable = !targetType.IsValueType || nullableUnderlying != null;
+
+        if (value == null)
+        {
+            if (isNullable)
+            {
+                converted = null;
+                return true;
+            }
+
+            if (underlyingType == typeof(string))
+            {
+                converted = string.Empty;
+                return true;
+            }
+
+            converted = null;
+            return false;
+        }
+
+        if (underlyingType.IsInstanceOfType(value))
+        {
+            converted = value;
+            return true;
+        }
+
+        if (underlyingType == typeof(bool))
+        {
+            converted = ExtractBool(value);
+            return true;
+        }
+
+        if (underlyingType == typeof(string))
+        {
+            converted = value.ToString() ?? string.Empty;
+            return true;
+        }
+
+        if (underlyingType == typeof(MacColor))
+        {
+            if (value is MacColor c)
+            {
+                converted = c;
+                return true;
+            }
+
+            if (value is string hex && MacColorSpaceMath.TryParseHex(hex, out MacColor parsedColor))
+            {
+                converted = parsedColor;
+                return true;
+            }
+
+            converted = null;
+            return false;
+        }
+
+        if (underlyingType.IsEnum)
+        {
+            string? enumText = value as string ?? Convert.ToString(value, CultureInfo.InvariantCulture);
+            if (!string.IsNullOrWhiteSpace(enumText))
+            {
+                try
+                {
+                    converted = Enum.Parse(underlyingType, enumText!, ignoreCase: true);
+                    return true;
+                }
+                catch (ArgumentException)
+                {
+                    converted = null;
+                    return false;
+                }
+                catch (OverflowException)
+                {
+                    converted = null;
+                    return false;
+                }
+            }
+
+            converted = null;
+            return false;
+        }
+
+        if (IsSupportedNumericType(underlyingType))
+        {
+            double numeric = ExtractDouble(value, double.NaN);
+            if (double.IsNaN(numeric) || double.IsInfinity(numeric))
+            {
+                converted = null;
+                return false;
+            }
+
+            if (underlyingType == typeof(int))
+            {
+                converted = (int)Math.Round(MathHelper.Clamp(numeric, int.MinValue, int.MaxValue));
+                return true;
+            }
+
+            if (underlyingType == typeof(long))
+            {
+                if (numeric >= (double)long.MaxValue)
+                    converted = long.MaxValue;
+                else if (numeric <= (double)long.MinValue)
+                    converted = long.MinValue;
+                else
+                    converted = (long)Math.Round(numeric);
+                return true;
+            }
+
+            if (underlyingType == typeof(float))
+            {
+                converted = (float)numeric;
+                return true;
+            }
+
+            if (underlyingType == typeof(double))
+            {
+                converted = numeric;
+                return true;
+            }
+
+            if (underlyingType == typeof(decimal))
+            {
+                if (value is decimal decValue)
+                {
+                    converted = decValue;
+                    return true;
+                }
+
+                double clampedDec = MathHelper.Clamp(numeric, -7.9e28, 7.9e28);
+                converted = (decimal)clampedDec;
+                return true;
+            }
+
+            if (underlyingType == typeof(short))
+            {
+                converted = (short)Math.Round(MathHelper.Clamp(numeric, short.MinValue, short.MaxValue));
+                return true;
+            }
+
+            if (underlyingType == typeof(ushort))
+            {
+                converted = (ushort)Math.Round(MathHelper.Clamp(numeric, ushort.MinValue, ushort.MaxValue));
+                return true;
+            }
+
+            if (underlyingType == typeof(byte))
+            {
+                converted = (byte)Math.Round(MathHelper.Clamp(numeric, byte.MinValue, byte.MaxValue));
+                return true;
+            }
+
+            if (underlyingType == typeof(sbyte))
+            {
+                converted = (sbyte)Math.Round(MathHelper.Clamp(numeric, sbyte.MinValue, sbyte.MaxValue));
+                return true;
+            }
+
+            if (underlyingType == typeof(uint))
+            {
+                converted = (uint)Math.Round(MathHelper.Clamp(numeric, uint.MinValue, uint.MaxValue));
+                return true;
+            }
+
+            if (underlyingType == typeof(ulong))
+            {
+                if (numeric <= 0.0)
+                    converted = 0UL;
+                else if (numeric >= (double)ulong.MaxValue)
+                    converted = ulong.MaxValue;
+                else
+                    converted = (ulong)Math.Round(numeric);
+                return true;
+            }
+        }
+
+        converted = null;
+        return false;
     }
 
     private string ResolveSearchPlaceholder() =>
@@ -2144,20 +3207,36 @@ public class MacPropertyGrid : MacElement
         return false;
     }
 
-    private static float ExtractFloat(object? value, float fallback)
+    private static double ExtractDouble(object? value, double fallback)
     {
         if (value == null)
             return fallback;
+        if (value is double d) return d;
         if (value is float f) return f;
-        if (value is double d) return (float)d;
         if (value is int i) return i;
         if (value is long l) return l;
-        if (value is decimal m) return (float)m;
+        if (value is decimal m) return (double)m;
         if (value is short sh) return sh;
+        if (value is ushort ush) return ush;
         if (value is byte by) return by;
-        if (value is string s && float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+        if (value is sbyte sby) return sby;
+        if (value is uint ui) return ui;
+        if (value is ulong ul) return ul;
+        if (value is string s && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
             return parsed;
         return fallback;
+    }
+
+    private static double GetSafeNumericFallback(MacPropertyItem item) =>
+        float.IsNaN(item.MinValue) || float.IsInfinity(item.MinValue) ? 0.0 : item.MinValue;
+
+    private static double ClampToItemRange(double value, MacPropertyItem item)
+    {
+        double min = float.IsNaN(item.MinValue) ? double.NegativeInfinity : item.MinValue;
+        double max = float.IsNaN(item.MaxValue) ? double.PositiveInfinity : item.MaxValue;
+        if (min > max)
+            return min;
+        return MathHelper.Clamp(value, min, max);
     }
 
     private static MacColor ExtractColor(object? value, MacColor fallback)
@@ -2182,33 +3261,70 @@ public class MacPropertyGrid : MacElement
         return fallback;
     }
 
-    private static float SnapNumericValue(float value, MacPropertyItem item)
+    private static double SnapNumericValue(double value, MacPropertyItem item)
     {
-        if (item.Step <= 0f)
+        if (item.Step <= 0f || float.IsNaN(item.Step) || float.IsInfinity(item.Step))
             return value;
 
-        double steps = Math.Round((value - item.MinValue) / item.Step);
-        double snapped = item.MinValue + steps * item.Step;
-        return (float)Math.Round(snapped, 4);
+        double origin = float.IsNaN(item.MinValue) || float.IsInfinity(item.MinValue) ? 0.0 : item.MinValue;
+        double steps = Math.Round((value - origin) / item.Step);
+        double snapped = origin + steps * item.Step;
+        return Math.Round(snapped, 4);
     }
 
-    private static object BoxNumericLikeExisting(float value, MacPropertyItem item)
+    private static object BoxNumericLikeExisting(double value, MacPropertyItem item)
     {
         bool integralStep = item.Step > 0f && Math.Abs(item.Step - Math.Round(item.Step)) < 0.0001f;
         if (item.Value is int && integralStep)
-            return (int)Math.Round(value);
+            return (int)Math.Round(MathHelper.Clamp(value, int.MinValue, int.MaxValue));
+        if (item.Value is long && integralStep)
+        {
+            if (value >= (double)long.MaxValue)
+                return long.MaxValue;
+            if (value <= (double)long.MinValue)
+                return long.MinValue;
+            return (long)Math.Round(value);
+        }
+        if (item.Value is decimal)
+            return (decimal)Math.Round(MathHelper.Clamp(value, -7.9e28, 7.9e28), 6);
         if (item.Value is double)
-            return (double)value;
-        return value;
+            return Math.Round(value, 6);
+        return (float)value;
     }
 
-    private static string FormatNumericValue(float value, string? unit)
+    private static string FormatNumericValue(double value, string? unit)
     {
-        string formatted = Math.Abs(value - Math.Round(value)) < 0.001f
-            ? ((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture)
-            : value.ToString("0.##", CultureInfo.InvariantCulture);
+        string formatted;
+        if (double.IsNaN(value) || double.IsInfinity(value))
+        {
+            formatted = "0";
+        }
+        else if (Math.Abs(value - Math.Round(value)) < 0.001 && Math.Abs(value) <= 9_000_000_000_000_000.0)
+        {
+            formatted = ((long)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            formatted = value.ToString("0.##", CultureInfo.InvariantCulture);
+        }
 
         return string.IsNullOrEmpty(unit) ? formatted : formatted + " " + unit;
+    }
+
+    private sealed class BoundPropertyAccessor
+    {
+        private readonly Func<object?> _getter;
+        private readonly Action<object?>? _setter;
+
+        public BoundPropertyAccessor(Func<object?> getter, Action<object?>? setter)
+        {
+            _getter = getter;
+            _setter = setter;
+        }
+
+        public object? Read() => _getter();
+
+        public void Write(object? value) => _setter?.Invoke(value);
     }
 
     private readonly record struct DisplayRow(

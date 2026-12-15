@@ -119,9 +119,13 @@ public class MacWindowRoot : MacElement
         AnimationClock = new AnimationClock();
         AnimationClock.AnimationRegistered += OnAnimationClockRegistered;
         Hotkeys = new MacHotkeyManager();
+        TooltipService = new MacTooltipService();
+        TooltipService.StateChanged = OnTooltipServiceStateChanged;
 
         PopupLayer.PopupOpened += entry =>
         {
+            TooltipService.Hide();
+
             if (_isZoomButtonHoveredFromOs)
                 SetOsMaximizeButtonHover(false);
 
@@ -259,6 +263,21 @@ public class MacWindowRoot : MacElement
         _attachedWindow?.Invalidate();
     }
 
+    private void OnTooltipServiceStateChanged(bool visualChanged)
+    {
+        if (visualChanged)
+        {
+            InvalidateVisual();
+            return;
+        }
+
+        if (!_wasAnimatingLastFrame && TooltipService.HasActiveAnimation)
+        {
+            _lastFrameTicks = _frameWatch.ElapsedTicks;
+            _attachedWindow?.Invalidate();
+        }
+    }
+
     public MacTitleBar TitleBar { get; }
 
     public MacSidebar? Sidebar
@@ -336,6 +355,8 @@ public class MacWindowRoot : MacElement
             if (_isWindowActive == value) return;
             _isWindowActive = value;
             TitleBar.IsWindowActive = value;
+            if (!value)
+                TooltipService.OnWindowDeactivated();
             InvalidateVisual();
         }
     }
@@ -366,6 +387,12 @@ public class MacWindowRoot : MacElement
     public AnimationClock AnimationClock { get; }
     public MacHotkeyManager Hotkeys { get; }
     public MacPopupLayer PopupLayer { get; }
+
+    /// <summary>
+    /// Window-level hover tooltip coordinator managing hover delays, warm-window transitions,
+    /// viewport-clamped placement, and top-most tooltip rendering.
+    /// </summary>
+    public MacTooltipService TooltipService { get; }
     public IMacClipboard Clipboard { get; set; } = new InMemoryClipboard();
 
     /// <summary>
@@ -790,6 +817,7 @@ public class MacWindowRoot : MacElement
         _overlayAnimating ||
         _exitingOverlay != null ||
         _themeTransitionActive ||
+        TooltipService.HasActiveAnimation ||
         base.HasActiveAnimation;
 
     /// <summary>
@@ -811,6 +839,23 @@ public class MacWindowRoot : MacElement
         {
             activeContinuousCount++;
             minDelay = 0.0;
+        }
+
+        double? tooltipDelay = TooltipService.GetNextWakeDelaySeconds();
+        if (tooltipDelay.HasValue)
+        {
+            double d = tooltipDelay.Value;
+            if (double.IsNaN(d) || double.IsInfinity(d) || d <= 0.0001)
+            {
+                activeContinuousCount++;
+                minDelay = 0.0;
+            }
+            else
+            {
+                scheduledWakeCount++;
+                if (!minDelay.HasValue || d < minDelay.Value)
+                    minDelay = d;
+            }
         }
 
         IReadOnlyList<MacElement> children = Children;
@@ -868,6 +913,7 @@ public class MacWindowRoot : MacElement
         _overlayAnimating ||
         _exitingOverlay != null ||
         _themeTransitionActive ||
+        TooltipService.HasActiveAnimation ||
         AnimationClock.HasActiveAnimations ||
         HasAnyActiveElementAnimations();
 
@@ -892,6 +938,7 @@ public class MacWindowRoot : MacElement
         if (overlay == null) throw new ArgumentNullException(nameof(overlay));
 
         PopupLayer.DismissAllLightDismiss();
+        TooltipService.Hide();
         PointerRouter.CancelCapture();
         if (_isZoomButtonHoveredFromOs)
             SetOsMaximizeButtonHover(false);
@@ -969,6 +1016,7 @@ public class MacWindowRoot : MacElement
             return;
 
         PopupLayer.DismissAllLightDismiss();
+        TooltipService.Hide();
         PointerRouter.CancelCapture();
         if (_isZoomButtonHoveredFromOs)
             SetOsMaximizeButtonHover(false);
@@ -1187,6 +1235,7 @@ public class MacWindowRoot : MacElement
         detach?.Invoke();
 
         PopupLayer.AttachOsPopupHost(null);
+        TooltipService.OnWindowDeactivated();
         DragDropManager.CancelDrag();
         _attachedWindow = null;
         _lastReportedImeRect = null;
@@ -1453,9 +1502,20 @@ public class MacWindowRoot : MacElement
 
             PointerRouter.RouteMove(this, e);
             SyncTrafficLightsHoverAfterClientPointer(wasOsZoomHovered);
+
+            if (DragDropManager.IsDragging || PointerRouter.CapturedElement != null)
+            {
+                TooltipService.OnPointerPressed();
+            }
+            else
+            {
+                TooltipService.OnPointerMoved(PointerRouter.HoveredElement, e.Position);
+            }
         };
         Action<MacPointerEventArgs> onPress = e =>
         {
+            TooltipService.OnPointerPressed();
+
             bool wasOsZoomHovered = _isZoomButtonHoveredFromOs;
             if (wasOsZoomHovered)
                 _isZoomButtonHoveredFromOs = false;
@@ -1518,6 +1578,7 @@ public class MacWindowRoot : MacElement
         Action onExit = () =>
         {
             PointerRouter.RouteExit(this);
+            TooltipService.OnPointerMoved(null, new MacPoint(-1f, -1f));
             if (_isZoomButtonHoveredFromOs &&
                 TitleBar.IsVisible &&
                 TitleBar.ShowTrafficLights &&
@@ -1529,7 +1590,12 @@ public class MacWindowRoot : MacElement
                 TitleBar.TrafficLights.InvalidateVisual();
             }
         };
-        Action<MacScrollEventArgs> onScroll = e => PointerRouter.RouteScroll(this, e);
+        Action<MacScrollEventArgs> onScroll = e =>
+        {
+            if (TooltipService.IsTooltipVisible || TooltipService.HasActiveAnimation)
+                TooltipService.Hide();
+            PointerRouter.RouteScroll(this, e);
+        };
 
         Action<MacKeyEventArgs> onKeyDown = e =>
         {
@@ -1558,6 +1624,7 @@ public class MacWindowRoot : MacElement
             IsWindowActive = active;
             if (!active)
             {
+                TooltipService.OnWindowDeactivated();
                 PopupLayer.DismissAllLightDismiss();
                 if (!DragDropManager.IsExternalOsDrag)
                     DragDropManager.CancelDrag();
@@ -1724,9 +1791,21 @@ public class MacWindowRoot : MacElement
                 _isSteppingAnimations = false;
         }
 
+        double? tooltipWake = TooltipService.GetNextWakeDelaySeconds();
+        bool tooltipIsContinuous = tooltipWake.HasValue &&
+                                   (double.IsNaN(tooltipWake.Value) ||
+                                    double.IsInfinity(tooltipWake.Value) ||
+                                    tooltipWake.Value <= 0.0001);
+        double tooltipDt = tooltipIsContinuous ? continuousDt : timedDt;
+        bool tooltipTicked = tooltipDt > 0.0 && TooltipService.Step(tooltipDt);
+        if (tooltipTicked)
+        {
+            InvalidateVisual();
+        }
+
         bool tickInvalidated = _visualInvalidated;
         _visualInvalidated = wasInvalidated || tickInvalidated;
-        return clockTicked || tickInvalidated;
+        return clockTicked || tooltipTicked || tickInvalidated;
     }
 
     private static void CollectVisibleElements(MacElement node, List<MacElement> target)
@@ -1781,6 +1860,8 @@ public class MacWindowRoot : MacElement
             (_exitingOverlay != null && _exitingOverlay.IsVisible) ||
             _themeTransitionActive ||
             DragDropManager.IsDragging ||
+            TooltipService.IsTooltipVisible ||
+            TooltipService.Opacity > 0.001f ||
             (PopupLayer.HasOpenPopups && PopupLayer.IsVisible);
         bool hasTranslucentWindowBackdrop =
             _backdrop != MacWindowBackdropType.None ||
@@ -2010,6 +2091,12 @@ public class MacWindowRoot : MacElement
                 PopupLayer.Render(canvas);
             }
 
+            // 5b2. Top-most managed hover tooltip overlay
+            if (TooltipService.IsTooltipVisible || TooltipService.Opacity > 0.001f)
+            {
+                TooltipService.Render(canvas, windowRect, theme);
+            }
+
             // 5c. Smooth theme switch veil (softens Light<->Dark and Classic<->LiquidGlass transitions)
             if (_themeTransitionActive)
             {
@@ -2220,6 +2307,7 @@ public class MacWindowRoot : MacElement
         _overlayAnimating ||
         _exitingOverlay != null ||
         _themeTransitionActive ||
+        TooltipService.HasActiveAnimation ||
         AnimationClock.HasActiveAnimations ||
         HasAnyActiveElementAnimations();
 
@@ -2465,6 +2553,7 @@ public class MacWindowRoot : MacElement
         }
 
         PopupLayer.Arrange(bounds);
+        TooltipService.UpdateViewportBounds(bounds);
     }
 
     private static void ArrangeOverlayElement(MacElement overlay, MacRect bounds, float titleH)
@@ -2491,6 +2580,8 @@ public class MacWindowRoot : MacElement
     {
         if (e == null)
             return;
+
+        TooltipService.OnKeyDown();
 
         if (DragDropManager.IsDragging && e.Key == MacKey.Escape)
         {

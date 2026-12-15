@@ -347,18 +347,24 @@ public sealed class NewControlsBatch2Tests
         grid.OnPointerPressed(new MacPointerEventArgs(minusClick, MacPointerButton.Left));
         Assert.Equal(12, radiusItem.Value);
 
-        // Interactive Choice click cycles options
+        // Interactive Choice click opens real frosted dropdown menu (V0.8-RC3)
         Assert.True(grid.TryGetEditorRect("style", out MacRect choiceEditor));
         grid.OnPointerPressed(new MacPointerEventArgs(choiceEditor.Center, MacPointerButton.Left));
+        Assert.True(grid.IsPopupOpen);
+        Assert.NotNull(grid.ActiveChoiceMenu);
+        Assert.True(grid.ActiveChoiceMenu!.InvokeItem(1));
         Assert.Equal("Liquid Glass", styleItem.Value);
-        grid.OnPointerPressed(new MacPointerEventArgs(choiceEditor.Center, MacPointerButton.Left));
-        Assert.Equal("Classic", styleItem.Value);
+        Assert.False(grid.IsPopupOpen);
 
-        // Interactive Color click cycles Apple palette
+        // Interactive Color click opens real frosted MacColorPicker popover (V0.8-RC3)
         Assert.True(grid.TryGetEditorRect("accent", out MacRect colorEditor));
         MacColor beforeColor = (MacColor)accentItem.Value!;
         grid.OnPointerPressed(new MacPointerEventArgs(colorEditor.Center, MacPointerButton.Left));
+        Assert.True(grid.IsPopupOpen);
+        Assert.NotNull(grid.ActiveColorPicker);
+        grid.ActiveColorPicker!.SelectedColor = MacColor.FromHex("#FF2D55");
         Assert.NotEqual(beforeColor, accentItem.Value);
+        grid.CloseActivePopup();
 
         // Interactive Slider drag
         Assert.True(grid.TryGetEditorRect("opacity", out MacRect sliderEditor));
