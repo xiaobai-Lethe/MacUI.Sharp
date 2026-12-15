@@ -100,6 +100,8 @@ public sealed class SkiaImageCache : IDisposable
     /// Initializes a new isolated <see cref="SkiaImageCache"/> with the specified entry-count bound
     /// and the global <see cref="MaxCacheBytes"/> pixel byte budget.
     /// </summary>
+    /// <param name="maxEntries">Maximum number of decoded images retained before LRU eviction occurs (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxEntries"/> is less than 1.</exception>
     public SkiaImageCache(int maxEntries = DefaultMaxEntries)
         : this(maxEntries, explicitMaxBytes: 0L, isSharedInstance: false)
     {
@@ -109,6 +111,11 @@ public sealed class SkiaImageCache : IDisposable
     /// Initializes a new isolated <see cref="SkiaImageCache"/> with explicit entry-count and
     /// decoded pixel byte-budget bounds.
     /// </summary>
+    /// <param name="maxEntries">Maximum number of decoded images retained before LRU eviction occurs (must be at least 1).</param>
+    /// <param name="maxCacheBytes">Maximum decoded pixel byte budget retained by this cache instance (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="maxEntries"/> or <paramref name="maxCacheBytes"/> is less than 1.
+    /// </exception>
     public SkiaImageCache(int maxEntries, long maxCacheBytes)
         : this(maxEntries, ValidateExplicitMaxBytes(maxCacheBytes), isSharedInstance: false)
     {
@@ -193,12 +200,15 @@ public sealed class SkiaImageCache : IDisposable
     /// <summary>
     /// Retrieves a cached <see cref="SKImage"/> for <paramref name="source"/> or decodes and caches it on demand.
     /// Automatically re-decodes in-place when <see cref="MacImageSource.PixelVersion"/> advances on mutable buffers.
-    /// Returns <see langword="null"/> if the source cannot be decoded.
     /// Prefer <see cref="WithDecodedImage(MacImageSource, Action{SKImage})"/> to hold a deterministic cache lease
     /// across concurrent LRU evictions; images retrieved via <see cref="GetOrDecode"/> are protected by a bounded
     /// deferred-retirement grace queue so active draws never suffer immediate use-after-dispose.
     /// Callers MUST NOT dispose the returned image.
     /// </summary>
+    /// <param name="source">Image source to look up or decode.</param>
+    /// <returns>The cached or freshly decoded <see cref="SKImage"/>, or <see langword="null"/> if <paramref name="source"/> cannot be decoded.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public SKImage? GetOrDecode(MacImageSource source)
     {
         if (source is null)
@@ -213,9 +223,13 @@ public sealed class SkiaImageCache : IDisposable
     /// <summary>
     /// Executes <paramref name="action"/> with a lease-protected decoded <see cref="SKImage"/>
     /// so concurrent LRU evictions or mutable buffer refreshes never dispose the image while it is actively being used.
-    /// Returns <see langword="false"/> if <paramref name="source"/> cannot be decoded.
     /// Callers MUST NOT dispose the supplied image.
     /// </summary>
+    /// <param name="source">Image source to look up or decode.</param>
+    /// <param name="action">Callback invoked with the lease-protected decoded <see cref="SKImage"/>.</param>
+    /// <returns><see langword="true"/> if <paramref name="source"/> was decoded and <paramref name="action"/> was invoked; otherwise <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> or <paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public bool WithDecodedImage(MacImageSource source, Action<SKImage> action)
     {
         if (source is null)
@@ -244,6 +258,12 @@ public sealed class SkiaImageCache : IDisposable
     /// <see langword="null"/> if decoding fails) and returns the computed result.
     /// Callers MUST NOT dispose the supplied image.
     /// </summary>
+    /// <typeparam name="TResult">Return type computed by <paramref name="func"/>.</typeparam>
+    /// <param name="source">Image source to look up or decode.</param>
+    /// <param name="func">Callback invoked with the lease-protected decoded <see cref="SKImage"/>, or <see langword="null"/> if decoding fails.</param>
+    /// <returns>The result returned by <paramref name="func"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> or <paramref name="func"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public TResult WithDecodedImage<TResult>(MacImageSource source, Func<SKImage?, TResult> func)
     {
         if (source is null)
@@ -280,6 +300,7 @@ public sealed class SkiaImageCache : IDisposable
     /// has elapsed or that exceed <see cref="DefaultMaxDeferredRetirements"/>.
     /// Safe to invoke at frame boundaries without disturbing recently retired unleased images.
     /// </summary>
+    /// <returns>The number of expired retired <see cref="SKImage"/> instances disposed.</returns>
     public int TrimExpired()
     {
         if (Volatile.Read(ref _retiredCount) == 0)
@@ -310,6 +331,7 @@ public sealed class SkiaImageCache : IDisposable
     /// Disposes all evicted or replaced images currently held in the deferred-retirement grace queue.
     /// Safe to invoke when idle between frames to promptly reclaim native memory.
     /// </summary>
+    /// <returns>The number of retired <see cref="SKImage"/> instances disposed.</returns>
     public int TrimRetired()
     {
         List<SKImage>? toDispose = null;
@@ -331,6 +353,8 @@ public sealed class SkiaImageCache : IDisposable
     /// <summary>
     /// Removes and releases the cached image associated with <paramref name="cacheId"/>, if present.
     /// </summary>
+    /// <param name="cacheId">Unique <see cref="MacImageSource.CacheId"/> identifying the cached entry to evict.</param>
+    /// <returns><see langword="true"/> if an entry matching <paramref name="cacheId"/> was found and removed; otherwise <see langword="false"/>.</returns>
     public bool Remove(Guid cacheId)
     {
         List<SKImage>? toDispose = null;

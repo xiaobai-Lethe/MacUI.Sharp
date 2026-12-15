@@ -15,6 +15,13 @@ namespace MacUI.Sharp.Animation;
 /// easing curve entering this keyframe from the preceding keyframe (falling back to the animation's
 /// default easing or linear interpolation when <see langword="null"/>).
 /// </summary>
+/// <typeparam name="T">Value type interpolated across keyframes.</typeparam>
+/// <param name="Progress">Normalized timeline position along the animation cycle, clamped to <c>[0..1]</c>.</param>
+/// <param name="Value">Target value reached at <paramref name="Progress"/>.</param>
+/// <param name="Easing">
+/// Optional easing curve applied to the segment entering this keyframe, or <see langword="null"/> to fall back
+/// to the owning animation's easing or linear interpolation.
+/// </param>
 public readonly record struct MacKeyFrame<T>(double Progress, T Value, Func<double, double>? Easing = null)
 {
     private readonly double _progress = ClampProgress(Progress);
@@ -31,6 +38,9 @@ public readonly record struct MacKeyFrame<T>(double Progress, T Value, Func<doub
     /// <summary>
     /// Initializes a new <see cref="MacKeyFrame{T}"/> using a built-in <see cref="MacEasingType"/> curve.
     /// </summary>
+    /// <param name="progress">Normalized timeline position along the animation cycle, clamped to <c>[0..1]</c>.</param>
+    /// <param name="value">Target value reached at <paramref name="progress"/>.</param>
+    /// <param name="easing">Built-in <see cref="MacEasingType"/> curve applied to the segment entering this keyframe.</param>
     public MacKeyFrame(double progress, T value, MacEasingType easing)
         : this(progress, value, MacEasingDelegates.Get(easing))
     {
@@ -75,6 +85,9 @@ public interface IMacAnimation
     /// Advances the animation by <paramref name="deltaSeconds"/>.
     /// Returns <see langword="true"/> while still running, or <see langword="false"/> once completed.
     /// </summary>
+    /// <param name="deltaSeconds">Elapsed frame time in seconds to advance the animation by.</param>
+    /// <param name="reduceMotion">When <see langword="true"/>, snaps immediately to the final value without motion.</param>
+    /// <returns><see langword="true"/> while the animation remains active; <see langword="false"/> once completed.</returns>
     bool Step(double deltaSeconds, bool reduceMotion = false);
 
     /// <summary>
@@ -138,6 +151,10 @@ public static class MacInterpolators
     /// <summary>
     /// Linearly interpolates between <paramref name="from"/> and <paramref name="to"/> at <paramref name="t"/>.
     /// </summary>
+    /// <param name="from">Start value at <c>t = 0</c>.</param>
+    /// <param name="to">Target value at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress (overshoot values outside <c>[0..1]</c> are preserved).</param>
+    /// <returns>The interpolated single-precision value.</returns>
     public static float Float(float from, float to, double t)
     {
         if (double.IsNaN(t) || double.IsNegativeInfinity(t) || t == 0.0)
@@ -150,6 +167,10 @@ public static class MacInterpolators
     /// <summary>
     /// Linearly interpolates between <paramref name="from"/> and <paramref name="to"/> at <paramref name="t"/>.
     /// </summary>
+    /// <param name="from">Start value at <c>t = 0</c>.</param>
+    /// <param name="to">Target value at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress (overshoot values outside <c>[0..1]</c> are preserved).</param>
+    /// <returns>The interpolated double-precision value.</returns>
     public static double Double(double from, double to, double t)
     {
         if (double.IsNaN(t) || double.IsNegativeInfinity(t) || t == 0.0)
@@ -163,6 +184,10 @@ public static class MacInterpolators
     /// Linearly interpolates between <paramref name="from"/> and <paramref name="to"/> at <paramref name="t"/>,
     /// rounding to the nearest 32-bit signed integer without overflow.
     /// </summary>
+    /// <param name="from">Start integer value at <c>t = 0</c>.</param>
+    /// <param name="to">Target integer value at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress (clamped to the <see cref="int"/> range on overshoot).</param>
+    /// <returns>The interpolated and rounded 32-bit signed integer.</returns>
     public static int Int32(int from, int to, double t)
     {
         if (double.IsNaN(t) || double.IsNegativeInfinity(t) || t == 0.0)
@@ -178,6 +203,10 @@ public static class MacInterpolators
     /// <summary>
     /// Interpolates between two <see cref="MacColor"/> values via <see cref="MacColor.Lerp"/>.
     /// </summary>
+    /// <param name="from">Start color at <c>t = 0</c>.</param>
+    /// <param name="to">Target color at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress.</param>
+    /// <returns>The interpolated <see cref="MacColor"/>.</returns>
     public static MacColor Color(MacColor from, MacColor to, double t)
     {
         if (double.IsNaN(t) || double.IsNegativeInfinity(t))
@@ -190,6 +219,10 @@ public static class MacInterpolators
     /// <summary>
     /// Component-wise linear interpolation between two <see cref="MacPoint"/> values.
     /// </summary>
+    /// <param name="from">Start point at <c>t = 0</c>.</param>
+    /// <param name="to">Target point at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress.</param>
+    /// <returns>The interpolated <see cref="MacPoint"/>.</returns>
     public static MacPoint Point(MacPoint from, MacPoint to, double t) =>
         new(
             Float(from.X, to.X, t),
@@ -198,6 +231,10 @@ public static class MacInterpolators
     /// <summary>
     /// Component-wise linear interpolation between two <see cref="MacSize"/> values.
     /// </summary>
+    /// <param name="from">Start size at <c>t = 0</c>.</param>
+    /// <param name="to">Target size at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress.</param>
+    /// <returns>The interpolated <see cref="MacSize"/>.</returns>
     public static MacSize Size(MacSize from, MacSize to, double t) =>
         new(
             Float(from.Width, to.Width, t),
@@ -206,6 +243,10 @@ public static class MacInterpolators
     /// <summary>
     /// Component-wise linear interpolation between two <see cref="MacRect"/> values.
     /// </summary>
+    /// <param name="from">Start rectangle at <c>t = 0</c>.</param>
+    /// <param name="to">Target rectangle at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress.</param>
+    /// <returns>The interpolated <see cref="MacRect"/>.</returns>
     public static MacRect Rect(MacRect from, MacRect to, double t) =>
         new(
             Float(from.X, to.X, t),
@@ -216,6 +257,10 @@ public static class MacInterpolators
     /// <summary>
     /// Component-wise linear interpolation between two <see cref="MacThickness"/> values.
     /// </summary>
+    /// <param name="from">Start thickness at <c>t = 0</c>.</param>
+    /// <param name="to">Target thickness at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress.</param>
+    /// <returns>The interpolated <see cref="MacThickness"/>.</returns>
     public static MacThickness Thickness(MacThickness from, MacThickness to, double t) =>
         new(
             Float(from.Left, to.Left, t),
@@ -227,6 +272,10 @@ public static class MacInterpolators
     /// Component-wise linear interpolation between two <see cref="MacTransform2D"/> values
     /// (translation, scale, and rotation degrees).
     /// </summary>
+    /// <param name="from">Start 2D transform at <c>t = 0</c>.</param>
+    /// <param name="to">Target 2D transform at <c>t = 1</c>.</param>
+    /// <param name="t">Interpolation progress.</param>
+    /// <returns>The interpolated <see cref="MacTransform2D"/>.</returns>
     public static MacTransform2D Transform2D(MacTransform2D from, MacTransform2D to, double t) =>
         new(
             Float(from.TranslateX, to.TranslateX, t),
@@ -241,6 +290,8 @@ public static class MacInterpolators
     /// <see cref="MacPoint"/>, <see cref="MacSize"/>, <see cref="MacRect"/>, <see cref="MacThickness"/>,
     /// or <see cref="MacTransform2D"/>); otherwise <see langword="null"/>.
     /// </summary>
+    /// <typeparam name="T">Animated value type to look up a built-in interpolator for.</typeparam>
+    /// <returns>The built-in interpolator delegate for <typeparamref name="T"/>, or <see langword="null"/> if unsupported.</returns>
     public static Func<T, T, double, T>? TryGetDefault<T>()
     {
         if (typeof(T) == typeof(float))
@@ -268,6 +319,9 @@ public static class MacInterpolators
     /// <summary>
     /// Attempts to retrieve the built-in zero-reflection interpolator for <typeparamref name="T"/>.
     /// </summary>
+    /// <typeparam name="T">Animated value type to look up a built-in interpolator for.</typeparam>
+    /// <param name="interpolator">Receives the built-in interpolator delegate when supported; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if a built-in interpolator exists for <typeparamref name="T"/>; otherwise <see langword="false"/>.</returns>
     public static bool TryGetDefault<T>(
 #if NET8_0_OR_GREATER
         [NotNullWhen(true)]
@@ -284,6 +338,7 @@ public static class MacInterpolators
 /// and multi-stop <see cref="KeyFrames"/> with per-segment easing, delays, repetition, auto-reverse,
 /// and reduced-motion accessibility snapping.
 /// </summary>
+/// <typeparam name="T">Type of property value animated by this instance.</typeparam>
 public sealed class MacPropertyAnimation<T> : IMacAnimation, IMacOverflowAnimation
 {
     private const double DefaultDurationSeconds = 0.25;
@@ -307,6 +362,12 @@ public sealed class MacPropertyAnimation<T> : IMacAnimation, IMacOverflowAnimati
     /// Initializes a new <see cref="MacPropertyAnimation{T}"/> with explicit endpoints, duration,
     /// optional target <paramref name="setter"/>, <paramref name="easing"/>, and custom <paramref name="interpolator"/>.
     /// </summary>
+    /// <param name="from">Starting value when <see cref="KeyFrames"/> is empty.</param>
+    /// <param name="to">Target value when <see cref="KeyFrames"/> is empty.</param>
+    /// <param name="durationSeconds">Duration of a single animation cycle in seconds (default <c>0.25</c>).</param>
+    /// <param name="setter">Optional callback invoked with each evaluated value.</param>
+    /// <param name="easing">Optional easing curve mapping linear progress <c>[0..1]</c> to eased progress.</param>
+    /// <param name="interpolator">Optional custom interpolator overriding the default from <see cref="MacInterpolators.TryGetDefault{T}()"/>.</param>
     public MacPropertyAnimation(
         T from,
         T to,
@@ -400,6 +461,10 @@ public sealed class MacPropertyAnimation<T> : IMacAnimation, IMacOverflowAnimati
     /// <summary>
     /// Adds a keyframe stop to <see cref="KeyFrames"/> and returns this instance for fluent configuration.
     /// </summary>
+    /// <param name="progress">Normalized timeline position clamped to <c>[0..1]</c>.</param>
+    /// <param name="value">Target value reached at <paramref name="progress"/>.</param>
+    /// <param name="easing">Optional easing function applied to the segment entering this keyframe.</param>
+    /// <returns>This <see cref="MacPropertyAnimation{T}"/> instance for fluent chaining.</returns>
     public MacPropertyAnimation<T> AddKeyFrame(double progress, T value, Func<double, double>? easing = null)
     {
         _keyFrames.Add(new MacKeyFrame<T>(progress, value, easing));
@@ -409,6 +474,10 @@ public sealed class MacPropertyAnimation<T> : IMacAnimation, IMacOverflowAnimati
     /// <summary>
     /// Adds a keyframe stop using a built-in <see cref="MacEasingType"/> curve and returns this instance.
     /// </summary>
+    /// <param name="progress">Normalized timeline position clamped to <c>[0..1]</c>.</param>
+    /// <param name="value">Target value reached at <paramref name="progress"/>.</param>
+    /// <param name="easing">Built-in <see cref="MacEasingType"/> curve applied to the segment entering this keyframe.</param>
+    /// <returns>This <see cref="MacPropertyAnimation{T}"/> instance for fluent chaining.</returns>
     public MacPropertyAnimation<T> AddKeyFrame(double progress, T value, MacEasingType easing)
     {
         _keyFrames.Add(new MacKeyFrame<T>(progress, value, easing));
@@ -770,6 +839,8 @@ public sealed class MacStoryboard : IDisposable
     /// <summary>
     /// Appends <paramref name="animation"/> to <see cref="Children"/> and returns this storyboard for fluent chaining.
     /// </summary>
+    /// <param name="animation">Child animation to append to this storyboard.</param>
+    /// <returns>This <see cref="MacStoryboard"/> instance for fluent chaining.</returns>
     public MacStoryboard Add(IMacAnimation animation)
     {
         if (animation is null)
@@ -786,6 +857,7 @@ public sealed class MacStoryboard : IDisposable
     /// subscription is released automatically upon completion, <see cref="Stop"/>, or <see cref="Dispose"/>.
     /// Pass <see langword="null"/> to drive playback deterministically via <see cref="Step"/>.
     /// </summary>
+    /// <param name="clock">Optional <see cref="AnimationClock"/> that automatically ticks this storyboard, or <see langword="null"/> for manual stepping.</param>
     public void Begin(AnimationClock? clock = null)
     {
         if (_disposed)
@@ -881,6 +953,12 @@ public sealed class MacStoryboard : IDisposable
     /// Returns <see langword="true"/> while the storyboard remains active (including while paused),
     /// or <see langword="false"/> once completed or stopped.
     /// </summary>
+    /// <param name="deltaSeconds">Elapsed frame time in seconds to advance active child animations by.</param>
+    /// <param name="reduceMotionOverride">
+    /// Optional explicit override for reduced-motion snapping; when <see langword="null"/>, falls back to
+    /// <see cref="MacConfig.ReduceMotion"/> and <see cref="MacConfig.AnimationEnabled"/>.
+    /// </param>
+    /// <returns><see langword="true"/> while the storyboard remains active (including while paused); otherwise <see langword="false"/>.</returns>
     public bool Step(double deltaSeconds, bool? reduceMotionOverride = null)
     {
         if (_disposed || IsCompleted || !IsRunning)

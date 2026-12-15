@@ -28,7 +28,7 @@ internal static class Program
         MacConfig.Language = initialLanguage;
 
         using var viewModel = new MainViewModel();
-        string activePage = PageWorkspace;
+        var shell = new ShellViewModel(PageWorkspace);
         var pageHost = new MacTransitionContentControl
         {
             FollowGlobalConfig = true,
@@ -37,7 +37,8 @@ internal static class Program
         };
 
         MacDesktopApp.Create()
-            .UseTitle("MacUIMvvmApp", T("MVVM 多窗口工作台", "MVVM Multi-Window Workspace"))
+            .UseDevTools(MacKey.F12)
+            .UseTitle("MacUIMvvmApp", shell.Subtitle)
             .UseSize(1080, 740, minWidth: 780, minHeight: 540)
             .UseHighDpi(true)
             .UseTextRendering(MacTextRenderingMode.Auto)
@@ -48,25 +49,38 @@ internal static class Program
                 var windowService = new WorkspaceWindowService(root, viewModel);
                 viewModel.AttachWindowService(windowService);
 
-                var sidebar = new MacSidebar();
-                PopulateSidebar(sidebar, activePage);
+                var sidebar = new MacSidebar()
+                    .WithAutomationId("shell.sidebar");
+                PopulateSidebar(sidebar, shell.ActivePage.Value);
+
+                IDisposable subtitleSub = shell.Subscribe(
+                    nameof(ShellViewModel.Subtitle),
+                    () => root.TitleBar.Subtitle = shell.Subtitle);
+
+                IDisposable pageSub = shell.ActivePage.Subscribe(nextPage =>
+                {
+                    if (!_isRefreshing && !string.Equals(sidebar.SelectedId, nextPage, StringComparison.Ordinal))
+                        sidebar.SelectedId = nextPage;
+                }, emitInitial: false);
 
                 sidebar.SelectionChanged += item =>
                 {
-                    if (_isRefreshing || string.Equals(activePage, item.Id, StringComparison.Ordinal))
+                    string currentPage = shell.ActivePage.Value;
+                    if (_isRefreshing || string.Equals(currentPage, item.Id, StringComparison.Ordinal))
                         return;
 
-                    MacTransitionDirection direction = GetPageIndex(item.Id) >= GetPageIndex(activePage)
+                    MacTransitionDirection direction = GetPageIndex(item.Id) >= GetPageIndex(currentPage)
                         ? MacTransitionDirection.Forward
                         : MacTransitionDirection.Backward;
-                    activePage = item.Id;
-                    NavigatePage(root, pageHost, viewModel, activePage, direction);
+                    shell.ActivePage.Value = item.Id;
+                    NavigatePage(root, pageHost, viewModel, item.Id, direction);
                 };
 
                 Action<string> onLanguageChanged = _ =>
                 {
+                    shell.RefreshLocalizedText();
                     viewModel.RefreshLocalizedText();
-                    RefreshLocalizedShell(root, sidebar, pageHost, viewModel, activePage);
+                    RefreshLocalizedShell(root, sidebar, pageHost, viewModel, shell.ActivePage.Value);
                 };
 
                 MacConfig.LanguageChanged += onLanguageChanged;
@@ -76,6 +90,8 @@ internal static class Program
                 {
                     MacConfig.LanguageChanged -= onLanguageChanged;
                     root.DetachedFromVisualTree -= onDetached;
+                    subtitleSub.Dispose();
+                    pageSub.Dispose();
                     viewModel.AttachWindowService(null);
                     windowService.Dispose();
                 };
@@ -86,7 +102,7 @@ internal static class Program
             .UseContent(root =>
             {
                 pageHost.TransitionTo(
-                    MainViewBuilder.BuildPageContent(root, viewModel, activePage),
+                    MainViewBuilder.BuildPageContent(root, viewModel, shell.ActivePage.Value),
                     overrideTransition: MacPageTransitionKind.None);
                 return pageHost;
             })
@@ -143,7 +159,6 @@ internal static class Program
         _isRefreshing = true;
         try
         {
-            root.TitleBar.Subtitle = T("MVVM 多窗口工作台", "MVVM Multi-Window Workspace");
             PopulateSidebar(sidebar, activePage);
             NavigatePage(
                 root,
@@ -158,6 +173,34 @@ internal static class Program
             _isRefreshing = false;
         }
     }
+}
+
+/// <summary>
+/// Lightweight shell ViewModel built on <see cref="MacBindableObject"/> and
+/// <see cref="MacObservableProperty{T}"/> to keep window chrome and navigation state decoupled from views.
+/// </summary>
+internal sealed class ShellViewModel : MacBindableObject
+{
+    private string _subtitle;
+
+    public ShellViewModel(string initialPage)
+    {
+        ActivePage = new MacObservableProperty<string>(initialPage);
+        _subtitle = FormatSubtitle();
+    }
+
+    public MacObservableProperty<string> ActivePage { get; }
+
+    public string Subtitle
+    {
+        get => _subtitle;
+        private set => SetProperty(ref _subtitle, value);
+    }
+
+    public void RefreshLocalizedText() => Subtitle = FormatSubtitle();
+
+    private static string FormatSubtitle() =>
+        MacLocalization.Current.Pick("MVVM 多窗口工作台", "MVVM Multi-Window Workspace");
 }
 
 internal static class MainViewBuilder
@@ -185,15 +228,17 @@ internal static class MainViewBuilder
 
         var runtimeLead = new MacLabel(
             T(
-                $"基于 MacDesktopApp 零反射引导与当前渲染API：{root.ActiveBackendLabel}，支持 NativeAOT 裁剪与多窗口实时状态同步。",
-                $"Powered by reflection-free MacDesktopApp and active graphics API: {root.ActiveBackendLabel}, ready for NativeAOT trimming and live multi-window state sync."),
+                $"基于 MacDesktopApp 零反射引导与当前渲染API：{root.ActiveBackendLabel}，支持 NativeAOT 裁剪、多窗口实时同步与 F12 开发者工具。",
+                $"Powered by reflection-free MacDesktopApp and active graphics API: {root.ActiveBackendLabel}, ready for NativeAOT trimming, live multi-window sync, and built-in F12 DevTools."),
             MacTypographyRole.Footnote)
         {
             IsSecondary = true,
             WordWrap = true
         };
 
-        var titleInput = new MacTextField(T("输入文档标题（3–60 个字符）...", "Enter document title (3–60 chars)..."));
+        var titleInput = new MacTextField(T("输入文档标题（3–60 个字符）...", "Enter document title (3–60 chars)..."))
+            .WithAutomationId("workspace.title-field")
+            .WithTooltip(T("与 MainViewModel.DocumentTitle 双向绑定，按 Enter 校验并保存", "Two-way bound to MainViewModel.DocumentTitle; press Enter to validate and save"));
         titleInput.BindText(
                 vm,
                 nameof(MainViewModel.DocumentTitle),
@@ -209,7 +254,9 @@ internal static class MainViewBuilder
             hint: T("清空或少于 3 个字符将实时触发 INotifyDataErrorInfo 校验错误", "Clearing or entering fewer than 3 characters triggers live INotifyDataErrorInfo validation"));
         titleField.BindValidation(vm, nameof(MainViewModel.DocumentTitle)).DisposeWith(scope);
 
-        var emailInput = new MacTextField(T("输入作者邮箱...", "Enter author email..."));
+        var emailInput = new MacTextField(T("输入作者邮箱...", "Enter author email..."))
+            .WithAutomationId("workspace.email-field")
+            .WithTooltip(T("与 MainViewModel.AuthorEmail 双向绑定并实时校验邮箱格式", "Two-way bound to MainViewModel.AuthorEmail with live email validation"));
         emailInput.BindText(
                 vm,
                 nameof(MainViewModel.AuthorEmail),
@@ -252,31 +299,41 @@ internal static class MainViewBuilder
         {
             Icon = MacIconGlyph.Folder,
             Command = vm.OpenFileCommand
-        };
+        }
+            .WithAutomationId("workspace.open-button")
+            .WithTooltip(T("通过系统文件对话框打开文档（按 F12 可随时打开开发者工具）", "Open a document via the native file dialog (press F12 anytime for DevTools)"));
 
         var saveBtn = new MacPushButton(T("另存为...", "Save As..."), MacButtonVariant.Secondary)
         {
             Icon = MacIconGlyph.Save,
             Command = vm.SaveFileCommand
-        };
+        }
+            .WithAutomationId("workspace.save-button")
+            .WithTooltip(T("表单全部校验通过后自动启用保存命令", "Enabled automatically once all form fields pass validation"));
 
         var exportBtn = new MacPushButton(T("异步导出报告", "Async Export"), MacButtonVariant.Secondary)
         {
             Icon = MacIconGlyph.Export,
             Command = vm.ExportReportCommand
-        };
+        }
+            .WithAutomationId("workspace.export-button")
+            .WithTooltip(T("演示 MacAsyncRelayCommand 异步执行与实时进度条绑定", "Runs MacAsyncRelayCommand with live progress bar updates"));
 
         var cancelExportBtn = new MacPushButton(T("取消导出", "Cancel Export"), MacButtonVariant.Destructive)
         {
             Icon = MacIconGlyph.Close,
             Command = vm.CancelExportCommand
-        };
+        }
+            .WithAutomationId("workspace.cancel-export-button")
+            .WithTooltip(T("协作式取消正在进行的异步导出任务", "Cooperatively cancel the running async export task"));
 
         var langBtn = new MacPushButton(T("切换为 English", "Switch to 简体中文"), MacButtonVariant.Secondary)
         {
             Icon = MacIconGlyph.Settings,
             Command = vm.ToggleLanguageCommand
-        };
+        }
+            .WithAutomationId("workspace.language-button")
+            .WithTooltip(T("无需重启，即时切换界面与 ViewModel 语言", "Switch UI and ViewModel copy live without restarting"));
 
         var primaryActionsRow = new MacWrapPanel(MacOrientation.Horizontal, itemSpacing: 10f, lineSpacing: 8f)
             .AddRange(openBtn, saveBtn, exportBtn, cancelExportBtn, langBtn);
@@ -287,13 +344,10 @@ internal static class MainViewBuilder
         exportProgressBar.BindVisible(vm, nameof(MainViewModel.IsExporting), m => m.IsExporting)
             .DisposeWith(scope);
 
-        var darkSwitch = new MacSwitch(vm.IsDarkMode.Value, T("深色模式（双向绑定）", "Dark Mode (Two-Way Bound)"));
-        darkSwitch.BindIsOn(
-                vm.IsDarkMode,
-                nameof(MacObservableProperty<bool>.Value),
-                p => p.Value,
-                (p, isDark) => p.Value = isDark)
-            .DisposeWith(scope);
+        var darkSwitch = new MacSwitch(vm.IsDarkMode.Value, T("深色模式（BindTwoWay 双向绑定）", "Dark Mode (BindTwoWay)"))
+            .WithAutomationId("workspace.dark-mode-switch")
+            .WithTooltip(T("使用 BindTwoWay 与 MainViewModel.IsDarkMode 双向同步", "Bound two-way to MainViewModel.IsDarkMode via BindTwoWay"));
+        darkSwitch.BindTwoWay(vm.IsDarkMode, scope);
 
         var statusLabel = new MacLabel(vm.StatusText, MacTypographyRole.Callout)
         {
@@ -305,8 +359,8 @@ internal static class MainViewBuilder
         var documentCard = new MacCard(
             T("文档表单与异步命令（MainViewModel）", "Document Form & Async Commands (MainViewModel)"),
             T(
-                "演示 MacBindableValidationObject、MacFormField 校验、MacPushButton.Command 与 MacAsyncRelayCommand",
-                "Demonstrates MacBindableValidationObject, MacFormField validation, MacPushButton.Command, and MacAsyncRelayCommand"))
+                "演示 MacBindableObject / MacBindableValidationObject、MacObservableProperty<T>、BindTwoWay、MacRelayCommand 与 MacAsyncRelayCommand",
+                "Demonstrates MacBindableObject / MacBindableValidationObject, MacObservableProperty<T>, BindTwoWay, MacRelayCommand, and MacAsyncRelayCommand"))
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                 .AddRange(documentForm, pathLabel, primaryActionsRow, exportProgressBar, darkSwitch, statusLabel)
@@ -351,19 +405,25 @@ internal static class MainViewBuilder
         {
             Icon = MacIconGlyph.Plus,
             Command = vm.OpenInspectorWindowCommand
-        };
+        }
+            .WithAutomationId("windows.open-inspector-button")
+            .WithTooltip(T("打开共享同一份 MainViewModel 状态的独立检查器窗口", "Open a modeless inspector window sharing the live MainViewModel"));
 
         var openDialogBtn = new MacPushButton(T("打开偏好设置对话框", "Open Preferences Dialog"), MacButtonVariant.Secondary)
         {
             Icon = MacIconGlyph.Sliders,
             Command = vm.OpenSettingsDialogCommand
-        };
+        }
+            .WithAutomationId("windows.open-preferences-button")
+            .WithTooltip(T("打开与主窗口实时同步外观的模态偏好设置窗口", "Open a modal preferences dialog synced with the main window"));
 
         var closeAllBtn = new MacPushButton(T("关闭全部子窗口", "Close All Child Windows"), MacButtonVariant.Destructive)
         {
             Icon = MacIconGlyph.Close,
             Command = vm.CloseAllChildWindowsCommand
-        };
+        }
+            .WithAutomationId("windows.close-all-button")
+            .WithTooltip(T("关闭所有由 MacWindowManager 托管的子窗口", "Close all child windows managed by MacWindowManager"));
 
         var controlsRow = new MacWrapPanel(MacOrientation.Horizontal, itemSpacing: 10f, lineSpacing: 8f)
             .AddRange(openInspectorBtn, openDialogBtn, closeAllBtn);
@@ -394,7 +454,9 @@ internal static class MainViewBuilder
             WordWrap = true
         };
 
-        var darkToggle = new MacSwitch(vm.IsDarkMode.Value, T("同步全局深色模式", "Sync Global Dark Mode"));
+        var darkToggle = new MacSwitch(vm.IsDarkMode.Value, T("同步全局深色模式", "Sync Global Dark Mode"))
+            .WithAutomationId($"inspector-{index}.dark-mode-switch")
+            .WithTooltip(T("与主窗口共享同一个 MacObservableProperty<bool> 并双向同步", "Bound two-way to the shared MacObservableProperty<bool>"));
 
         var card = new MacCard(
             T("MVVM 状态快照", "MVVM State Snapshot"),
@@ -407,33 +469,36 @@ internal static class MainViewBuilder
         MacBindingScope scope = MacBindingScope.AttachTo(card);
         docLabel.BindText(vm, nameof(MainViewModel.DocumentSnapshotText), m => m.DocumentSnapshotText)
             .DisposeWith(scope);
-        darkToggle.BindIsOn(
-                vm.IsDarkMode,
-                nameof(MacObservableProperty<bool>.Value),
-                p => p.Value,
-                (p, isDark) => p.Value = isDark)
-            .DisposeWith(scope);
+        darkToggle.BindTwoWay(vm.IsDarkMode, scope);
 
         return card.WithMargin(20f);
     }
 
     public static MacElement BuildPreferencesDialogContent(MainViewModel vm, Action closeDialog)
     {
-        var darkSwitch = new MacSwitch(vm.IsDarkMode.Value, T("深色模式", "Dark Mode"));
+        var darkSwitch = new MacSwitch(vm.IsDarkMode.Value, T("深色模式", "Dark Mode"))
+            .WithAutomationId("preferences.dark-mode-switch")
+            .WithTooltip(T("通过 BindTwoWay 实时同步到主窗口与所有子窗口", "Synced live across all windows via BindTwoWay"));
 
         var styleControl = new MacSegmentedControl(
             T("经典 Sequoia", "Classic Sequoia"),
-            T("液态玻璃", "Liquid Glass"));
+            T("液态玻璃", "Liquid Glass"))
+            .WithAutomationId("preferences.visual-style-segmented")
+            .WithTooltip(T("在经典 Sequoia 与液态玻璃视觉风格之间切换", "Switch between Classic Sequoia and Liquid Glass styles"));
 
-        var closeBtn = new MacPushButton(T("完成", "Done"), MacButtonVariant.Primary)
-        {
-            Icon = MacIconGlyph.Check
-        };
-        closeBtn.Clicked += () =>
+        var doneCommand = new MacRelayCommand(() =>
         {
             MacMessage.Success(T("偏好设置已实时应用。", "Preferences applied live."));
             closeDialog();
-        };
+        });
+
+        var closeBtn = new MacPushButton(T("完成", "Done"), MacButtonVariant.Primary)
+        {
+            Icon = MacIconGlyph.Check,
+            Command = doneCommand
+        }
+            .WithAutomationId("preferences.done-button")
+            .WithTooltip(T("保留当前设置并关闭偏好设置对话框", "Keep your changes and close the preferences dialog"));
 
         var card = new MacCard(
             T("全局外观设置", "Global Appearance"),
@@ -444,12 +509,7 @@ internal static class MainViewBuilder
         };
 
         MacBindingScope scope = MacBindingScope.AttachTo(card);
-        darkSwitch.BindIsOn(
-                vm.IsDarkMode,
-                nameof(MacObservableProperty<bool>.Value),
-                p => p.Value,
-                (p, isDark) => p.Value = isDark)
-            .DisposeWith(scope);
+        darkSwitch.BindTwoWay(vm.IsDarkMode, scope);
         styleControl.BindSelectedIndex(
                 vm,
                 nameof(MainViewModel.VisualStyleIndex),

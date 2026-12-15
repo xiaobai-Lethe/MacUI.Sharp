@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -9,14 +10,16 @@ using MacUI.Sharp.Platform;
 namespace MacUI.Sharp.Linux;
 
 /// <summary>
-/// Dynamic P/Invoke bindings, C-ABI Wayland wire protocol descriptors (<c>wl_registry</c>, <c>wl_compositor</c>,
+/// Low-level dynamic P/Invoke bindings, C-ABI Wayland wire protocol descriptors (<c>wl_registry</c>, <c>wl_compositor</c>,
 /// <c>wl_surface</c>, <c>wl_shm</c>, <c>wl_shm_pool</c>, <c>wl_buffer</c>, <c>wl_output</c> v4, <c>wl_seat</c>,
 /// <c>wl_pointer</c> v8/v9, <c>wl_keyboard</c>, <c>wl_data_device_manager</c>, <c>xdg-shell</c> v3,
 /// <c>wp_fractional_scale_v1</c>, <c>wp_viewporter</c>, <c>wp_cursor_shape_v1</c>, <c>zwp_text_input_v3</c>,
 /// <c>zxdg_exporter_v2</c>), <c>libwayland-cursor.so.0</c> and <c>libxkbcommon.so.0</c> compose/buffer bindings,
 /// shared-memory helpers, and Linux evdev keycode translation for native Linux Wayland.
-/// Compatible with .NET Framework 4.8 and .NET 8-11 (including NativeAOT).
+/// Intended for internal Linux platform backend and advanced interop use; compatible with .NET Framework 4.8
+/// and .NET 8-11 (including NativeAOT).
 /// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class WaylandNative
 {
     public const string LibWaylandClient = "libwayland-client.so.0";
@@ -239,6 +242,7 @@ public static class WaylandNative
     private static readonly UTF8Encoding s_strictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static WaylandProtocolInterfaces? s_interfaces;
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct wl_message
     {
@@ -247,6 +251,7 @@ public static class WaylandNative
         public IntPtr types;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct wl_interface
     {
@@ -258,6 +263,7 @@ public static class WaylandNative
         public IntPtr events;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct wl_array
     {
@@ -266,6 +272,7 @@ public static class WaylandNative
         public IntPtr data;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Explicit)]
     public struct wl_argument
     {
@@ -279,6 +286,7 @@ public static class WaylandNative
         [FieldOffset(0)] public int h;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct wl_cursor_image
     {
@@ -289,6 +297,7 @@ public static class WaylandNative
         public uint delay;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct wl_cursor
     {

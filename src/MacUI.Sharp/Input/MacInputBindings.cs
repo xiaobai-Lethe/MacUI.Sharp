@@ -15,6 +15,9 @@ public sealed class MacKeyChord : IEquatable<MacKeyChord>
     /// Initializes a new keyboard chord with a required <paramref name="first"/> gesture and an optional
     /// <paramref name="second"/> gesture for two-step chord sequences.
     /// </summary>
+    /// <param name="first">The first (or sole) keyboard gesture in the chord. Must specify a valid <see cref="MacKey"/>.</param>
+    /// <param name="second">Optional second keyboard gesture for a two-step chord. When specified, must contain a valid <see cref="MacKey"/>.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="first"/> is empty, or when <paramref name="second"/> is provided and empty.</exception>
     public MacKeyChord(MacKeyGesture first, MacKeyGesture? second = null)
     {
         if (first.IsEmpty)
@@ -46,6 +49,8 @@ public sealed class MacKeyChord : IEquatable<MacKeyChord>
     /// Parses a single-step shortcut (for example <c>"Ctrl+S"</c>) or a two-step chord
     /// (for example <c>"Ctrl+K, Ctrl+C"</c>) into a <see cref="MacKeyChord"/>.
     /// </summary>
+    /// <param name="chordText">Textual shortcut or two-step chord representation to parse.</param>
+    /// <returns>The parsed <see cref="MacKeyChord"/> instance.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="chordText"/> is <see langword="null"/>.</exception>
     /// <exception cref="FormatException">Thrown when <paramref name="chordText"/> cannot be parsed into one or two valid key gestures.</exception>
     public static MacKeyChord Parse(string chordText)
@@ -62,6 +67,9 @@ public sealed class MacKeyChord : IEquatable<MacKeyChord>
     /// <summary>
     /// Attempts to parse a single-step shortcut or two-step chord string without throwing.
     /// </summary>
+    /// <param name="chordText">Textual shortcut or two-step chord representation to parse.</param>
+    /// <param name="chord">When this method returns <see langword="true"/>, contains the parsed <see cref="MacKeyChord"/>; otherwise, <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if <paramref name="chordText"/> was successfully parsed; otherwise, <see langword="false"/>.</returns>
 #if NET8_0_OR_GREATER
     public static bool TryParse(string? chordText, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out MacKeyChord? chord)
 #else
@@ -95,12 +103,15 @@ public sealed class MacKeyChord : IEquatable<MacKeyChord>
     /// <summary>
     /// Formats this chord for display using cross-platform labels (for example <c>"Ctrl+S"</c> or <c>"Ctrl+K, Ctrl+C"</c>).
     /// </summary>
+    /// <returns>The formatted display string for this chord.</returns>
     public string ToDisplayString() => ToDisplayString(macSymbols: false);
 
     /// <summary>
     /// Formats this chord for display using either Apple macOS glyphs (for example <c>"⌃K, ⌃C"</c>)
     /// or cross-platform textual labels (for example <c>"Ctrl+K, Ctrl+C"</c>).
     /// </summary>
+    /// <param name="macSymbols">When <see langword="true"/>, uses macOS modifier/key glyphs; otherwise, uses cross-platform text labels.</param>
+    /// <returns>The formatted display string for this chord.</returns>
     public string ToDisplayString(bool macSymbols)
     {
         string firstText = First.FormatDisplay(macSymbols);
@@ -110,10 +121,17 @@ public sealed class MacKeyChord : IEquatable<MacKeyChord>
         return firstText + ", " + Second.Value.FormatDisplay(macSymbols);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the cross-platform display representation of this chord.
+    /// </summary>
+    /// <returns>The formatted chord string produced by <see cref="ToDisplayString()"/>.</returns>
     public override string ToString() => ToDisplayString();
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Determines whether this chord represents the same key gesture sequence as <paramref name="other"/>.
+    /// </summary>
+    /// <param name="other">Another <see cref="MacKeyChord"/> to compare with this instance.</param>
+    /// <returns><see langword="true"/> if both chords have identical <see cref="First"/> and <see cref="Second"/> gestures; otherwise, <see langword="false"/>.</returns>
     public bool Equals(MacKeyChord? other)
     {
         if (ReferenceEquals(this, other))
@@ -124,10 +142,17 @@ public sealed class MacKeyChord : IEquatable<MacKeyChord>
         return First == other.First && Second == other.Second;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Determines whether the specified object is a <see cref="MacKeyChord"/> equal to this instance.
+    /// </summary>
+    /// <param name="obj">The object to compare with this instance.</param>
+    /// <returns><see langword="true"/> if <paramref name="obj"/> is an equal <see cref="MacKeyChord"/>; otherwise, <see langword="false"/>.</returns>
     public override bool Equals(object? obj) => obj is MacKeyChord other && Equals(other);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns a hash code computed from <see cref="First"/> and <see cref="Second"/>.
+    /// </summary>
+    /// <returns>A 32-bit signed integer hash code for this chord.</returns>
     public override int GetHashCode()
     {
         unchecked
@@ -139,10 +164,20 @@ public sealed class MacKeyChord : IEquatable<MacKeyChord>
         }
     }
 
-    /// <summary>Determines whether two <see cref="MacKeyChord"/> instances represent the same chord.</summary>
+    /// <summary>
+    /// Determines whether two <see cref="MacKeyChord"/> instances represent the same chord.
+    /// </summary>
+    /// <param name="left">The first chord to compare.</param>
+    /// <param name="right">The second chord to compare.</param>
+    /// <returns><see langword="true"/> if both chords are equal; otherwise, <see langword="false"/>.</returns>
     public static bool operator ==(MacKeyChord? left, MacKeyChord? right) => Equals(left, right);
 
-    /// <summary>Determines whether two <see cref="MacKeyChord"/> instances differ.</summary>
+    /// <summary>
+    /// Determines whether two <see cref="MacKeyChord"/> instances differ.
+    /// </summary>
+    /// <param name="left">The first chord to compare.</param>
+    /// <param name="right">The second chord to compare.</param>
+    /// <returns><see langword="true"/> if the chords are not equal; otherwise, <see langword="false"/>.</returns>
     public static bool operator !=(MacKeyChord? left, MacKeyChord? right) => !Equals(left, right);
 
     private static bool TrySplitChordSteps(string trimmed, out string firstStep, out string? secondStep)
@@ -566,6 +601,8 @@ public abstract class MacInputBinding
     /// <summary>
     /// Initializes a new instance of <see cref="MacInputBinding"/> with an optional command and parameter.
     /// </summary>
+    /// <param name="command">Optional <see cref="ICommand"/> invoked when this binding matches.</param>
+    /// <param name="commandParameter">Optional parameter passed to <see cref="ICommand.CanExecute"/> and <see cref="ICommand.Execute"/>.</param>
     protected MacInputBinding(ICommand? command, object? commandParameter = null)
     {
         Command = command;
@@ -593,6 +630,8 @@ public abstract class MacInputBinding
     /// when <see cref="CommandParameter"/> is <see langword="null"/>) if this binding is enabled and
     /// <see cref="ICommand.CanExecute"/> returns <see langword="true"/>.
     /// </summary>
+    /// <param name="fallbackParameter">Optional parameter used when <see cref="CommandParameter"/> is <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if the command was executed; otherwise, <see langword="false"/>.</returns>
     public bool TryExecute(object? fallbackParameter = null)
     {
         if (!IsEnabled)
@@ -621,6 +660,10 @@ public sealed class MacKeyBinding : MacInputBinding
     /// <summary>
     /// Initializes a single-step key binding for <paramref name="gesture"/>.
     /// </summary>
+    /// <param name="gesture">The keyboard gesture that triggers this binding. Must specify a valid <see cref="MacKey"/>.</param>
+    /// <param name="command">Optional <see cref="ICommand"/> invoked when the gesture matches.</param>
+    /// <param name="parameter">Optional parameter passed to <paramref name="command"/>.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="gesture"/> is empty.</exception>
     public MacKeyBinding(MacKeyGesture gesture, ICommand? command = null, object? parameter = null)
         : this(new MacKeyChord(gesture), command, parameter)
     {
@@ -629,6 +672,10 @@ public sealed class MacKeyBinding : MacInputBinding
     /// <summary>
     /// Initializes a key binding for a single-step or two-step <paramref name="chord"/>.
     /// </summary>
+    /// <param name="chord">The single-step shortcut or two-step chord that triggers this binding.</param>
+    /// <param name="command">Optional <see cref="ICommand"/> invoked when the chord matches.</param>
+    /// <param name="parameter">Optional parameter passed to <paramref name="command"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="chord"/> is <see langword="null"/>.</exception>
     public MacKeyBinding(MacKeyChord chord, ICommand? command = null, object? parameter = null)
         : base(command, parameter)
     {
@@ -638,6 +685,7 @@ public sealed class MacKeyBinding : MacInputBinding
     /// <summary>
     /// Gets or sets the keyboard shortcut or two-step chord that triggers this binding.
     /// </summary>
+    /// <exception cref="ArgumentNullException">Thrown when assigned a <see langword="null"/> value.</exception>
     public MacKeyChord Chord
     {
         get => _chord;
@@ -663,6 +711,11 @@ public sealed class MacMouseBinding : MacInputBinding
     /// Initializes a new mouse binding matching <paramref name="button"/>, <paramref name="modifiers"/>,
     /// and <paramref name="clickCount"/>.
     /// </summary>
+    /// <param name="button">The pointer button required to trigger this binding.</param>
+    /// <param name="modifiers">The keyboard modifiers required while pressing <paramref name="button"/>.</param>
+    /// <param name="clickCount">The required click count (values less than <c>1</c> are clamped to <c>1</c>).</param>
+    /// <param name="command">Optional <see cref="ICommand"/> invoked when the mouse input matches.</param>
+    /// <param name="parameter">Optional parameter passed to <paramref name="command"/>.</param>
     public MacMouseBinding(
         MacPointerButton button,
         MacKeyModifiers modifiers = MacKeyModifiers.None,
@@ -700,6 +753,8 @@ public sealed class MacMouseBinding : MacInputBinding
     /// Returns <see langword="true"/> when <paramref name="args"/> matches this binding's
     /// <see cref="Button"/>, <see cref="Modifiers"/>, and <see cref="ClickCount"/>.
     /// </summary>
+    /// <param name="args">The pointer event arguments to evaluate.</param>
+    /// <returns><see langword="true"/> if <paramref name="args"/> is non-null and matches this binding's button, modifiers, and click count; otherwise, <see langword="false"/>.</returns>
     public bool Matches(MacPointerEventArgs args)
     {
         if (args == null)
@@ -760,6 +815,10 @@ public sealed class MacChordGestureRouter
     /// two-step chord completion/cancellation, prefix arming (prioritized over single-step bindings),
     /// and single-step key binding execution.
     /// </summary>
+    /// <param name="args">The key-down event arguments to inspect and mark as handled when consumed.</param>
+    /// <param name="bindings">The sequence of input bindings to match against.</param>
+    /// <param name="nowSeconds">Optional monotonic timestamp in seconds used for deterministic chord timeout evaluation. When <see langword="null"/>, uses the high-resolution system clock.</param>
+    /// <returns><see langword="true"/> if the key event armed a chord prefix, canceled a pending chord, or executed a matching binding; otherwise, <see langword="false"/>.</returns>
     public bool ProcessKeyDown(
         MacKeyEventArgs args,
         IEnumerable<MacInputBinding> bindings,
@@ -868,6 +927,9 @@ public sealed class MacChordGestureRouter
     /// Processes a pointer-down event against <paramref name="bindings"/>, executing the first matching
     /// enabled <see cref="MacMouseBinding"/> whose command can execute.
     /// </summary>
+    /// <param name="args">The pointer-down event arguments to inspect and mark as handled when consumed.</param>
+    /// <param name="bindings">The sequence of input bindings to match against.</param>
+    /// <returns><see langword="true"/> if a matching mouse binding executed its command; otherwise, <see langword="false"/>.</returns>
     public bool ProcessMouseDown(MacPointerEventArgs args, IEnumerable<MacInputBinding> bindings)
     {
         if (args == null || args.Handled || bindings == null)

@@ -38,6 +38,8 @@ public sealed class MacObservableProperty<T> : INotifyPropertyChanged
     /// <summary>
     /// Initializes a new observable property with <paramref name="initialValue"/>.
     /// </summary>
+    /// <param name="initialValue">The initial value stored by the property.</param>
+    /// <param name="comparer">Optional equality comparer used to detect value changes. Defaults to <see cref="EqualityComparer{T}.Default"/>.</param>
     public MacObservableProperty(T initialValue, IEqualityComparer<T>? comparer = null)
     {
         _value = initialValue;
@@ -55,8 +57,10 @@ public sealed class MacObservableProperty<T> : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Updates <see cref="Value"/> and returns <see langword="true"/> if the value actually changed.
+    /// Updates <see cref="Value"/> and notifies listeners if the value actually changed.
     /// </summary>
+    /// <param name="value">The new value to assign.</param>
+    /// <returns><see langword="true"/> if the value changed and notifications were raised; otherwise, <see langword="false"/>.</returns>
     public bool SetValue(T value)
     {
         if (_comparer.Equals(_value, value))
@@ -75,6 +79,7 @@ public sealed class MacObservableProperty<T> : INotifyPropertyChanged
     /// <param name="observer">Callback invoked with the property value.</param>
     /// <param name="emitInitial">When <see langword="true"/>, immediately emits the current value.</param>
     /// <returns>An <see cref="IDisposable"/> handle that unsubscribes when disposed.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="observer"/> is <see langword="null"/>.</exception>
     public IDisposable Subscribe(Action<T> observer, bool emitInitial = true)
     {
         if (observer == null)
@@ -98,7 +103,9 @@ public sealed class MacObservableProperty<T> : INotifyPropertyChanged
     /// Establishes a loop-safe bidirectional synchronization between this property and <paramref name="other"/>.
     /// Immediately synchronizes <paramref name="other"/> to match this property's current value.
     /// </summary>
+    /// <param name="other">The peer observable property to synchronize bidirectionally with this property.</param>
     /// <returns>An <see cref="IDisposable"/> handle that severs the two-way binding when disposed.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is <see langword="null"/>.</exception>
     public IDisposable BindTwoWay(MacObservableProperty<T> other)
     {
         if (other == null)
@@ -114,6 +121,10 @@ public sealed class MacObservableProperty<T> : INotifyPropertyChanged
     /// Creates a derived computed <see cref="MacObservableProperty{TResult}"/> that automatically updates
     /// whenever this source property changes.
     /// </summary>
+    /// <typeparam name="TResult">Type of the projected derived value.</typeparam>
+    /// <param name="selector">Projection function mapping this property's value to the derived value.</param>
+    /// <returns>A new observable property bound upstream to this property. Call <see cref="Detach"/> to sever the upstream subscription.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="selector"/> is <see langword="null"/>.</exception>
     public MacObservableProperty<TResult> Select<TResult>(Func<T, TResult> selector)
     {
         if (selector == null)
@@ -128,6 +139,12 @@ public sealed class MacObservableProperty<T> : INotifyPropertyChanged
     /// <summary>
     /// Creates a derived computed property combining this property with <paramref name="other"/>.
     /// </summary>
+    /// <typeparam name="TOther">Type of the value held by <paramref name="other"/>.</typeparam>
+    /// <typeparam name="TResult">Type of the combined derived value.</typeparam>
+    /// <param name="other">The second source observable property to combine with this property.</param>
+    /// <param name="combiner">Function combining the values of both source properties into a derived result.</param>
+    /// <returns>A new observable property bound upstream to both sources. Call <see cref="Detach"/> to sever the upstream subscriptions.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> or <paramref name="combiner"/> is <see langword="null"/>.</exception>
     public MacObservableProperty<TResult> Combine<TOther, TResult>(
         MacObservableProperty<TOther> other,
         Func<T, TOther, TResult> combiner)
@@ -154,7 +171,10 @@ public sealed class MacObservableProperty<T> : INotifyPropertyChanged
         upstream?.Dispose();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the string representation of <see cref="Value"/>, or an empty string when <see cref="Value"/> is <see langword="null"/>.
+    /// </summary>
+    /// <returns>The string representation of the current value.</returns>
     public override string ToString() => _value?.ToString() ?? string.Empty;
 
     internal void SetUpstreamBinding(IDisposable upstream)

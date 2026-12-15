@@ -28,6 +28,8 @@ public static class MacFileDialog
     /// <summary>
     /// Registers the active <see cref="IMacFileDialogProvider"/> used for native OS file dialogs.
     /// </summary>
+    /// <param name="provider">The platform or custom file dialog provider to register.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="provider"/> is <see langword="null"/>.</exception>
     public static void RegisterProvider(IMacFileDialogProvider provider)
     {
         if (provider == null)
@@ -49,6 +51,11 @@ public static class MacFileDialog
     /// <summary>
     /// Opens a single-file native OS picker dialog.
     /// </summary>
+    /// <param name="title">Optional dialog title text.</param>
+    /// <param name="filters">Optional file extension filters displayed in the dialog.</param>
+    /// <param name="initialDirectory">Optional starting directory path.</param>
+    /// <param name="ownerHandle">Optional native owner window handle; falls back to the active <see cref="MacUIContext.Window"/> handle when <see cref="IntPtr.Zero"/>.</param>
+    /// <returns>A <see cref="MacFileDialogResult"/> containing the selected path, or <see cref="MacFileDialogResult.Cancelled"/> when cancelled or when no provider is registered.</returns>
     public static MacFileDialogResult OpenFile(
         string? title = null,
         IReadOnlyList<MacFileDialogFilter>? filters = null,
@@ -68,6 +75,9 @@ public static class MacFileDialog
     /// <summary>
     /// Opens a native OS file picker dialog with full options (including multi-select).
     /// </summary>
+    /// <param name="options">Open-file dialog configuration options.</param>
+    /// <returns>A <see cref="MacFileDialogResult"/> containing the selected path(s), or <see cref="MacFileDialogResult.Cancelled"/> when cancelled or when no provider is registered.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
     public static MacFileDialogResult OpenFiles(MacOpenFileOptions options)
     {
         if (options == null)
@@ -86,12 +96,19 @@ public static class MacFileDialog
             OwnerHandle = ResolveOwnerHandle(options.OwnerHandle)
         };
 
-        return provider.ShowOpenFileDialog(effectiveOptions);
+        return provider.ShowOpenFileDialog(effectiveOptions) ?? MacFileDialogResult.Cancelled;
     }
 
     /// <summary>
     /// Opens a native OS save-file dialog.
     /// </summary>
+    /// <param name="title">Optional dialog title text.</param>
+    /// <param name="suggestedFileName">Optional initial file name suggested to the user.</param>
+    /// <param name="filters">Optional file extension filters displayed in the dialog.</param>
+    /// <param name="defaultExtension">Optional default file extension appended when omitted by the user.</param>
+    /// <param name="initialDirectory">Optional starting directory path.</param>
+    /// <param name="ownerHandle">Optional native owner window handle; falls back to the active <see cref="MacUIContext.Window"/> handle when <see cref="IntPtr.Zero"/>.</param>
+    /// <returns>A <see cref="MacFileDialogResult"/> containing the chosen destination path, or <see cref="MacFileDialogResult.Cancelled"/> when cancelled or when no provider is registered.</returns>
     public static MacFileDialogResult SaveFile(
         string? title = null,
         string? suggestedFileName = null,
@@ -114,6 +131,9 @@ public static class MacFileDialog
     /// <summary>
     /// Opens a native OS save-file dialog with full options.
     /// </summary>
+    /// <param name="options">Save-file dialog configuration options.</param>
+    /// <returns>A <see cref="MacFileDialogResult"/> containing the chosen destination path, or <see cref="MacFileDialogResult.Cancelled"/> when cancelled or when no provider is registered.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
     public static MacFileDialogResult SaveFile(MacSaveFileOptions options)
     {
         if (options == null)
@@ -133,12 +153,16 @@ public static class MacFileDialog
             OwnerHandle = ResolveOwnerHandle(options.OwnerHandle)
         };
 
-        return provider.ShowSaveFileDialog(effectiveOptions);
+        return provider.ShowSaveFileDialog(effectiveOptions) ?? MacFileDialogResult.Cancelled;
     }
 
     /// <summary>
     /// Opens a native OS folder picker dialog.
     /// </summary>
+    /// <param name="title">Optional dialog title text.</param>
+    /// <param name="initialDirectory">Optional starting directory path.</param>
+    /// <param name="ownerHandle">Optional native owner window handle; falls back to the active <see cref="MacUIContext.Window"/> handle when <see cref="IntPtr.Zero"/>.</param>
+    /// <returns>A <see cref="MacFileDialogResult"/> containing the selected folder path, or <see cref="MacFileDialogResult.Cancelled"/> when cancelled or when no provider is registered.</returns>
     public static MacFileDialogResult OpenFolder(
         string? title = null,
         string? initialDirectory = null,
@@ -155,6 +179,9 @@ public static class MacFileDialog
     /// <summary>
     /// Opens a native OS folder picker dialog with full options.
     /// </summary>
+    /// <param name="options">Folder picker dialog configuration options.</param>
+    /// <returns>A <see cref="MacFileDialogResult"/> containing the selected folder path, or <see cref="MacFileDialogResult.Cancelled"/> when cancelled or when no provider is registered.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
     public static MacFileDialogResult OpenFolder(MacFolderPickerOptions options)
     {
         if (options == null)
@@ -171,9 +198,17 @@ public static class MacFileDialog
             OwnerHandle = ResolveOwnerHandle(options.OwnerHandle)
         };
 
-        return provider.ShowFolderPickerDialog(effectiveOptions);
+        return provider.ShowFolderPickerDialog(effectiveOptions) ?? MacFileDialogResult.Cancelled;
     }
 
+    /// <summary>
+    /// Asynchronously wraps <see cref="OpenFile(string, IReadOnlyList{MacFileDialogFilter}, string, IntPtr)"/> for async/await callers.
+    /// </summary>
+    /// <param name="title">Optional dialog title text.</param>
+    /// <param name="filters">Optional file extension filters displayed in the dialog.</param>
+    /// <param name="initialDirectory">Optional starting directory path.</param>
+    /// <param name="ownerHandle">Optional native owner window handle; falls back to the active <see cref="MacUIContext.Window"/> handle when <see cref="IntPtr.Zero"/>.</param>
+    /// <returns>A completed task containing the resulting <see cref="MacFileDialogResult"/>.</returns>
     public static Task<MacFileDialogResult> OpenFileAsync(
         string? title = null,
         IReadOnlyList<MacFileDialogFilter>? filters = null,
@@ -181,6 +216,16 @@ public static class MacFileDialog
         IntPtr ownerHandle = default) =>
         Task.FromResult(OpenFile(title, filters, initialDirectory, ownerHandle));
 
+    /// <summary>
+    /// Asynchronously wraps <see cref="SaveFile(string, string, IReadOnlyList{MacFileDialogFilter}, string, string, IntPtr)"/> for async/await callers.
+    /// </summary>
+    /// <param name="title">Optional dialog title text.</param>
+    /// <param name="suggestedFileName">Optional initial file name suggested to the user.</param>
+    /// <param name="filters">Optional file extension filters displayed in the dialog.</param>
+    /// <param name="defaultExtension">Optional default file extension appended when omitted by the user.</param>
+    /// <param name="initialDirectory">Optional starting directory path.</param>
+    /// <param name="ownerHandle">Optional native owner window handle; falls back to the active <see cref="MacUIContext.Window"/> handle when <see cref="IntPtr.Zero"/>.</param>
+    /// <returns>A completed task containing the resulting <see cref="MacFileDialogResult"/>.</returns>
     public static Task<MacFileDialogResult> SaveFileAsync(
         string? title = null,
         string? suggestedFileName = null,
@@ -190,6 +235,13 @@ public static class MacFileDialog
         IntPtr ownerHandle = default) =>
         Task.FromResult(SaveFile(title, suggestedFileName, filters, defaultExtension, initialDirectory, ownerHandle));
 
+    /// <summary>
+    /// Asynchronously wraps <see cref="OpenFolder(string, string, IntPtr)"/> for async/await callers.
+    /// </summary>
+    /// <param name="title">Optional dialog title text.</param>
+    /// <param name="initialDirectory">Optional starting directory path.</param>
+    /// <param name="ownerHandle">Optional native owner window handle; falls back to the active <see cref="MacUIContext.Window"/> handle when <see cref="IntPtr.Zero"/>.</param>
+    /// <returns>A completed task containing the resulting <see cref="MacFileDialogResult"/>.</returns>
     public static Task<MacFileDialogResult> OpenFolderAsync(
         string? title = null,
         string? initialDirectory = null,

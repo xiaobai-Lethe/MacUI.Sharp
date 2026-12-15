@@ -44,6 +44,7 @@ public sealed class MacStyle
     /// Creates a <see cref="MacStyle"/> matching any <see cref="MacElement"/> carrying <paramref name="className"/>.
     /// </summary>
     /// <param name="className">Non-empty style class name to match.</param>
+    /// <returns>A new <see cref="MacStyle"/> targeting elements that carry <paramref name="className"/>.</returns>
     public static MacStyle ForClass(string className)
     {
         if (className is null)
@@ -65,6 +66,7 @@ public sealed class MacStyle
     /// <param name="matchDerivedTypes">
     /// Whether subclasses of <typeparamref name="TElement"/> also match (defaults to <see langword="true"/>).
     /// </param>
+    /// <returns>A new <see cref="MacStyle"/> targeting <typeparamref name="TElement"/>.</returns>
     public static MacStyle ForType<TElement>(string? className = null, bool matchDerivedTypes = true)
         where TElement : MacElement
     {
@@ -98,6 +100,8 @@ public sealed class MacStyle
     /// <summary>
     /// Registers a fluent setter invoked on matching <see cref="MacElement"/> instances.
     /// </summary>
+    /// <param name="setter">Callback applied to each matching <see cref="MacElement"/>.</param>
+    /// <returns>This <see cref="MacStyle"/> instance for fluent chaining.</returns>
     public MacStyle Set(Action<MacElement> setter)
     {
         if (setter is null)
@@ -111,6 +115,9 @@ public sealed class MacStyle
     /// Registers a strongly typed fluent setter invoked when a matching element is an instance of
     /// <typeparamref name="TElement"/>.
     /// </summary>
+    /// <typeparam name="TElement">Target <see cref="MacElement"/> subtype expected by <paramref name="setter"/>.</typeparam>
+    /// <param name="setter">Strongly typed callback applied to matching <typeparamref name="TElement"/> instances.</param>
+    /// <returns>This <see cref="MacStyle"/> instance for fluent chaining.</returns>
     public MacStyle Set<TElement>(Action<TElement> setter)
         where TElement : MacElement
     {
@@ -129,6 +136,11 @@ public sealed class MacStyle
     /// Evaluates whether <paramref name="element"/> satisfies this style's <see cref="TargetType"/>
     /// and <see cref="SelectorClass"/> predicates.
     /// </summary>
+    /// <param name="element">Element to test against this style's selectors.</param>
+    /// <returns>
+    /// <see langword="true"/> if <paramref name="element"/> is non-null and matches all selectors;
+    /// otherwise <see langword="false"/>.
+    /// </returns>
     public bool Matches(MacElement element)
     {
         if (element is null)
@@ -152,6 +164,7 @@ public sealed class MacStyle
     /// <summary>
     /// Invokes all registered setters in insertion order if <see cref="Matches(MacElement)"/> succeeds.
     /// </summary>
+    /// <param name="element">Element to evaluate and apply registered setters to.</param>
     /// <returns>
     /// <see langword="true"/> if this style matched <paramref name="element"/> and was applied;
     /// otherwise <see langword="false"/>.
@@ -188,6 +201,7 @@ public sealed class MacStyleSheet
     /// <summary>
     /// Initializes a <see cref="MacStyleSheet"/> populated with <paramref name="styles"/> in enumeration order.
     /// </summary>
+    /// <param name="styles">Initial sequence of <see cref="MacStyle"/> rules to append.</param>
     public MacStyleSheet(IEnumerable<MacStyle> styles)
     {
         if (styles is null)
@@ -207,6 +221,8 @@ public sealed class MacStyleSheet
     /// <summary>
     /// Appends <paramref name="style"/> to this stylesheet in insertion order and returns this instance.
     /// </summary>
+    /// <param name="style">Style rule to append to this stylesheet.</param>
+    /// <returns>This <see cref="MacStyleSheet"/> instance for fluent chaining.</returns>
     public MacStyleSheet Add(MacStyle style)
     {
         if (style is null)
@@ -219,6 +235,8 @@ public sealed class MacStyleSheet
     /// <summary>
     /// Removes the first occurrence of <paramref name="style"/> from this stylesheet.
     /// </summary>
+    /// <param name="style">Style rule to remove.</param>
+    /// <returns><see langword="true"/> if <paramref name="style"/> was found and removed; otherwise <see langword="false"/>.</returns>
     public bool Remove(MacStyle style)
     {
         if (style is null)
@@ -238,6 +256,7 @@ public sealed class MacStyleSheet
     /// <summary>
     /// Applies all matching styles in insertion order to <paramref name="element"/>.
     /// </summary>
+    /// <param name="element">Target element to evaluate and style.</param>
     /// <returns>The number of matching styles applied to <paramref name="element"/>.</returns>
     public int ApplyTo(MacElement element)
     {
@@ -258,6 +277,7 @@ public sealed class MacStyleSheet
     /// Iteratively walks <paramref name="root"/> and all descendants in depth-first pre-order
     /// (without recursion, avoiding stack overflow on deep trees) and applies matching styles to each element.
     /// </summary>
+    /// <param name="root">Root element of the visual subtree to style.</param>
     /// <returns>The cumulative number of style applications across the entire subtree.</returns>
     public int ApplyToSubtree(MacElement root)
     {

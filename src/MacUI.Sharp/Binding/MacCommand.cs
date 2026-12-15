@@ -35,6 +35,8 @@ public interface IMacAsyncCommand : IMacCommand
     /// <summary>
     /// Executes the command asynchronously when <see cref="ICommand.CanExecute"/> allows execution.
     /// </summary>
+    /// <param name="parameter">Optional command parameter passed to the asynchronous execution delegate.</param>
+    /// <returns>A <see cref="Task"/> representing the asynchronous command execution.</returns>
     Task ExecuteAsync(object? parameter = null);
 
     /// <summary>
@@ -56,22 +58,34 @@ public sealed class MacRelayCommand : IMacCommand
     private readonly Action _execute;
     private readonly Func<bool>? _canExecute;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raised when changes occur that affect whether the command should execute.
+    /// </summary>
     public event EventHandler? CanExecuteChanged;
 
     /// <summary>
     /// Initializes a new relay command with <paramref name="execute"/> and an optional <paramref name="canExecute"/> predicate.
     /// </summary>
+    /// <param name="execute">The delegate invoked when the command executes.</param>
+    /// <param name="canExecute">Optional predicate determining whether the command can execute. When <see langword="null"/>, the command is always executable.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="execute"/> is <see langword="null"/>.</exception>
     public MacRelayCommand(Action execute, Func<bool>? canExecute = null)
     {
         _execute = execute ?? throw new ArgumentNullException(nameof(execute));
         _canExecute = canExecute;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Determines whether this command can execute in its current state.
+    /// </summary>
+    /// <param name="parameter">Ignored by this parameterless command.</param>
+    /// <returns><see langword="true"/> if the command can execute; otherwise, <see langword="false"/>.</returns>
     public bool CanExecute(object? parameter = null) => _canExecute?.Invoke() ?? true;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Executes the command delegate if <see cref="CanExecute"/> returns <see langword="true"/>.
+    /// </summary>
+    /// <param name="parameter">Ignored by this parameterless command.</param>
     public void Execute(object? parameter = null)
     {
         if (!CanExecute(parameter))
@@ -80,7 +94,9 @@ public sealed class MacRelayCommand : IMacCommand
         _execute();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raises <see cref="CanExecuteChanged"/> so bound controls re-query <see cref="CanExecute"/>.
+    /// </summary>
     public void NotifyCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 }
 
@@ -93,19 +109,28 @@ public sealed class MacRelayCommand<T> : IMacCommand
     private readonly Action<T?> _execute;
     private readonly Func<T?, bool>? _canExecute;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raised when changes occur that affect whether the command should execute.
+    /// </summary>
     public event EventHandler? CanExecuteChanged;
 
     /// <summary>
     /// Initializes a new typed relay command with <paramref name="execute"/> and an optional <paramref name="canExecute"/> predicate.
     /// </summary>
+    /// <param name="execute">The delegate invoked with the converted parameter when the command executes.</param>
+    /// <param name="canExecute">Optional predicate determining whether the command can execute for the given parameter. When <see langword="null"/>, any compatible parameter is executable.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="execute"/> is <see langword="null"/>.</exception>
     public MacRelayCommand(Action<T?> execute, Func<T?, bool>? canExecute = null)
     {
         _execute = execute ?? throw new ArgumentNullException(nameof(execute));
         _canExecute = canExecute;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Determines whether this command can execute with the specified <paramref name="parameter"/>.
+    /// </summary>
+    /// <param name="parameter">Command parameter, which must be compatible with <typeparamref name="T"/> (or <see langword="null"/> when <typeparamref name="T"/> is nullable).</param>
+    /// <returns><see langword="true"/> if <paramref name="parameter"/> is compatible and the predicate allows execution; otherwise, <see langword="false"/>.</returns>
     public bool CanExecute(object? parameter)
     {
         if (!TryConvertParameter(parameter, out T? typed))
@@ -114,7 +139,11 @@ public sealed class MacRelayCommand<T> : IMacCommand
         return _canExecute?.Invoke(typed) ?? true;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Executes the command delegate with <paramref name="parameter"/> if it is compatible with <typeparamref name="T"/>
+    /// and <see cref="CanExecute"/> permits execution.
+    /// </summary>
+    /// <param name="parameter">Command parameter passed to the delegate after type conversion.</param>
     public void Execute(object? parameter)
     {
         if (!TryConvertParameter(parameter, out T? typed))
@@ -126,7 +155,9 @@ public sealed class MacRelayCommand<T> : IMacCommand
         _execute(typed);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raises <see cref="CanExecuteChanged"/> so bound controls re-query <see cref="CanExecute"/>.
+    /// </summary>
     public void NotifyCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 
     private static bool TryConvertParameter(object? parameter, out T? result)
@@ -165,15 +196,24 @@ public sealed class MacAsyncRelayCommand : IMacAsyncCommand
     private readonly List<CancellationTokenSource> _activeCancellationSources = new();
     private int _runningCount;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raised when changes occur that affect whether the command should execute or be canceled.
+    /// </summary>
     public event EventHandler? CanExecuteChanged;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raised whenever <see cref="IsRunning"/> transitions between <see langword="false"/> and <see langword="true"/>.
+    /// </summary>
     public event Action<bool>? IsRunningChanged;
 
     /// <summary>
     /// Initializes a new asynchronous relay command using a parameterless async delegate.
     /// </summary>
+    /// <param name="execute">The asynchronous delegate invoked when the command executes.</param>
+    /// <param name="canExecute">Optional predicate determining whether the command can execute. When <see langword="null"/>, execution is allowed unless blocked by an active run.</param>
+    /// <param name="allowConcurrentExecutions">When <see langword="true"/>, permits overlapping executions; otherwise, re-entrant invocations are ignored while running.</param>
+    /// <param name="onException">Optional callback invoked when <paramref name="execute"/> throws a non-cancellation exception.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="execute"/> is <see langword="null"/>.</exception>
     public MacAsyncRelayCommand(
         Func<Task> execute,
         Func<bool>? canExecute = null,
@@ -189,6 +229,11 @@ public sealed class MacAsyncRelayCommand : IMacAsyncCommand
     /// <summary>
     /// Initializes a new cancellable asynchronous relay command accepting a <see cref="CancellationToken"/>.
     /// </summary>
+    /// <param name="execute">The asynchronous delegate invoked with a cooperative <see cref="CancellationToken"/> when the command executes.</param>
+    /// <param name="canExecute">Optional predicate determining whether the command can execute. When <see langword="null"/>, execution is allowed unless blocked by an active run.</param>
+    /// <param name="allowConcurrentExecutions">When <see langword="true"/>, permits overlapping executions; otherwise, re-entrant invocations are ignored while running.</param>
+    /// <param name="onException">Optional callback invoked when <paramref name="execute"/> throws a non-cancellation exception.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="execute"/> is <see langword="null"/>.</exception>
     public MacAsyncRelayCommand(
         Func<CancellationToken, Task> execute,
         Func<bool>? canExecute = null,
@@ -201,7 +246,9 @@ public sealed class MacAsyncRelayCommand : IMacAsyncCommand
         _onException = onException;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets a value indicating whether one or more executions of this command are currently in progress.
+    /// </summary>
     public bool IsRunning
     {
         get
@@ -216,7 +263,9 @@ public sealed class MacAsyncRelayCommand : IMacAsyncCommand
     /// </summary>
     public bool SupportsCancellation => _executeWithCancellation != null;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets a value indicating whether this command supports cancellation and has at least one active uncanceled execution.
+    /// </summary>
     public bool CanBeCanceled
     {
         get
@@ -237,7 +286,11 @@ public sealed class MacAsyncRelayCommand : IMacAsyncCommand
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Determines whether this command can execute in its current state.
+    /// </summary>
+    /// <param name="parameter">Ignored by this parameterless command.</param>
+    /// <returns><see langword="true"/> if the command is not blocked by an active run and its predicate allows execution; otherwise, <see langword="false"/>.</returns>
     public bool CanExecute(object? parameter = null)
     {
         if (!_allowConcurrentExecutions && IsRunning)
@@ -246,19 +299,29 @@ public sealed class MacAsyncRelayCommand : IMacAsyncCommand
         return _canExecute?.Invoke() ?? true;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Triggers asynchronous execution in fire-and-forget mode for <see cref="ICommand"/> bindings,
+    /// routing non-cancellation exceptions to the configured handler without faulting unobserved tasks.
+    /// </summary>
+    /// <param name="parameter">Ignored by this parameterless command.</param>
     public void Execute(object? parameter = null)
     {
         _ = ExecuteFireAndForgetAsync();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Executes the command asynchronously when <see cref="CanExecute"/> allows execution.
+    /// </summary>
+    /// <param name="parameter">Ignored by this parameterless command.</param>
+    /// <returns>A <see cref="Task"/> representing the asynchronous command execution.</returns>
     public Task ExecuteAsync(object? parameter = null)
     {
         return ExecuteInternalAsync(swallowUnhandledExceptions: false);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Requests cooperative cancellation of all currently active uncanceled executions when <see cref="SupportsCancellation"/> is <see langword="true"/>.
+    /// </summary>
     public void Cancel()
     {
         if (_executeWithCancellation == null)
@@ -295,7 +358,9 @@ public sealed class MacAsyncRelayCommand : IMacAsyncCommand
             NotifyCanExecuteChanged();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raises <see cref="CanExecuteChanged"/> so bound controls re-query <see cref="CanExecute"/>.
+    /// </summary>
     public void NotifyCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 
     private async Task ExecuteFireAndForgetAsync()
@@ -409,15 +474,24 @@ public sealed class MacAsyncRelayCommand<T> : IMacAsyncCommand
     private readonly List<CancellationTokenSource> _activeCancellationSources = new();
     private int _runningCount;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raised when changes occur that affect whether the command should execute or be canceled.
+    /// </summary>
     public event EventHandler? CanExecuteChanged;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raised whenever <see cref="IsRunning"/> transitions between <see langword="false"/> and <see langword="true"/>.
+    /// </summary>
     public event Action<bool>? IsRunningChanged;
 
     /// <summary>
     /// Initializes a new typed asynchronous relay command.
     /// </summary>
+    /// <param name="execute">The asynchronous delegate invoked with the converted parameter when the command executes.</param>
+    /// <param name="canExecute">Optional predicate determining whether the command can execute for the given parameter.</param>
+    /// <param name="allowConcurrentExecutions">When <see langword="true"/>, permits overlapping executions; otherwise, re-entrant invocations are ignored while running.</param>
+    /// <param name="onException">Optional callback invoked when <paramref name="execute"/> throws a non-cancellation exception.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="execute"/> is <see langword="null"/>.</exception>
     public MacAsyncRelayCommand(
         Func<T?, Task> execute,
         Func<T?, bool>? canExecute = null,
@@ -433,6 +507,11 @@ public sealed class MacAsyncRelayCommand<T> : IMacAsyncCommand
     /// <summary>
     /// Initializes a new cancellable typed asynchronous relay command accepting a <see cref="CancellationToken"/>.
     /// </summary>
+    /// <param name="execute">The asynchronous delegate invoked with the converted parameter and a cooperative <see cref="CancellationToken"/>.</param>
+    /// <param name="canExecute">Optional predicate determining whether the command can execute for the given parameter.</param>
+    /// <param name="allowConcurrentExecutions">When <see langword="true"/>, permits overlapping executions; otherwise, re-entrant invocations are ignored while running.</param>
+    /// <param name="onException">Optional callback invoked when <paramref name="execute"/> throws a non-cancellation exception.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="execute"/> is <see langword="null"/>.</exception>
     public MacAsyncRelayCommand(
         Func<T?, CancellationToken, Task> execute,
         Func<T?, bool>? canExecute = null,
@@ -445,7 +524,9 @@ public sealed class MacAsyncRelayCommand<T> : IMacAsyncCommand
         _onException = onException;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets a value indicating whether one or more executions of this command are currently in progress.
+    /// </summary>
     public bool IsRunning
     {
         get
@@ -460,7 +541,9 @@ public sealed class MacAsyncRelayCommand<T> : IMacAsyncCommand
     /// </summary>
     public bool SupportsCancellation => _executeWithCancellation != null;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets a value indicating whether this command supports cancellation and has at least one active uncanceled execution.
+    /// </summary>
     public bool CanBeCanceled
     {
         get
@@ -481,7 +564,11 @@ public sealed class MacAsyncRelayCommand<T> : IMacAsyncCommand
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Determines whether this command can execute with the specified <paramref name="parameter"/>.
+    /// </summary>
+    /// <param name="parameter">Command parameter, which must be compatible with <typeparamref name="T"/> (or <see langword="null"/> when <typeparamref name="T"/> is nullable).</param>
+    /// <returns><see langword="true"/> if the command is not blocked by an active run, <paramref name="parameter"/> is compatible, and the predicate allows execution; otherwise, <see langword="false"/>.</returns>
     public bool CanExecute(object? parameter = null)
     {
         if (!_allowConcurrentExecutions && IsRunning)
@@ -493,19 +580,29 @@ public sealed class MacAsyncRelayCommand<T> : IMacAsyncCommand
         return _canExecute?.Invoke(typed) ?? true;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Triggers asynchronous execution in fire-and-forget mode for <see cref="ICommand"/> bindings,
+    /// routing non-cancellation exceptions to the configured handler without faulting unobserved tasks.
+    /// </summary>
+    /// <param name="parameter">Command parameter passed to the delegate after type conversion.</param>
     public void Execute(object? parameter = null)
     {
         _ = ExecuteFireAndForgetAsync(parameter);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Executes the command asynchronously with <paramref name="parameter"/> when <see cref="CanExecute"/> allows execution.
+    /// </summary>
+    /// <param name="parameter">Command parameter passed to the asynchronous delegate after type conversion.</param>
+    /// <returns>A <see cref="Task"/> representing the asynchronous command execution.</returns>
     public Task ExecuteAsync(object? parameter = null)
     {
         return ExecuteInternalAsync(parameter, swallowUnhandledExceptions: false);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Requests cooperative cancellation of all currently active uncanceled executions when <see cref="SupportsCancellation"/> is <see langword="true"/>.
+    /// </summary>
     public void Cancel()
     {
         if (_executeWithCancellation == null)
@@ -542,7 +639,9 @@ public sealed class MacAsyncRelayCommand<T> : IMacAsyncCommand
             NotifyCanExecuteChanged();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Raises <see cref="CanExecuteChanged"/> so bound controls re-query <see cref="CanExecute"/>.
+    /// </summary>
     public void NotifyCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 
     private async Task ExecuteFireAndForgetAsync(object? parameter)

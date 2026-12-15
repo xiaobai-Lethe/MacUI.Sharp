@@ -33,6 +33,7 @@ internal static class Program
         };
 
         MacDesktopApp.Create()
+            .UseDevTools(MacKey.F12)
             .UseTitle("MacUIApp", T("跨平台桌面应用", "Cross-Platform Desktop App"))
             .UseSize(1020, 680, minWidth: 720, minHeight: 480)
             .UseHighDpi(true)
@@ -41,7 +42,8 @@ internal static class Program
             .UseLanguage(initialLanguage)
             .UseSidebar(root =>
             {
-                var sidebar = new MacSidebar();
+                var sidebar = new MacSidebar()
+                    .WithAutomationId("shell.sidebar");
                 PopulateSidebar(sidebar, activePage);
 
                 sidebar.SelectionChanged += item =>
@@ -164,8 +166,8 @@ internal static class Program
 
         var lead = new MacLabel(
             T(
-                "基于 SkiaSharp 渲染API 的跨平台仿 macOS 桌面应用模板，已启用 Per-Monitor V2 高分屏、ClearType 清晰文字、流畅页面过渡与中英文热切换。",
-                "Cross-platform macOS-style desktop starter powered by the SkiaSharp graphics API with Per-Monitor V2 HiDPI, ClearType text rendering, smooth page transitions, and live bilingual localization."),
+                "基于 SkiaSharp 渲染API 的跨平台桌面应用模板，内置高分屏清晰文字、流畅页面过渡、中英文热切换与 F12 开发者工具。",
+                "A clean cross-platform desktop starter powered by the SkiaSharp graphics API, with crisp HiDPI text, smooth page transitions, live bilingual switching, and built-in F12 DevTools."),
             MacTypographyRole.Body)
         {
             IsSecondary = true,
@@ -175,12 +177,16 @@ internal static class Program
         var nameField = new MacTextField(T("输入你的名字...", "Enter your name..."))
         {
             Text = "MacUIApp"
-        };
+        }
+            .WithAutomationId("overview.name-field")
+            .WithTooltip(T("输入名字后按 Enter 即可发送问候", "Type your name and press Enter to say hello"));
 
         var greetBtn = new MacPushButton(T("发送问候", "Say Hello"), MacButtonVariant.Primary)
         {
             Icon = MacIconGlyph.Sparkles
-        };
+        }
+            .WithAutomationId("overview.greet-button")
+            .WithTooltip(T("弹出问候提示（按 F12 可随时打开开发者工具）", "Show a friendly greeting toast (press F12 anytime to toggle DevTools)"));
         greetBtn.Clicked += () =>
         {
             string name = string.IsNullOrWhiteSpace(nameField.Text)
@@ -193,22 +199,26 @@ internal static class Program
         var notifyBtn = new MacPushButton(T("通知横幅", "Notification"), MacButtonVariant.Secondary)
         {
             Icon = MacIconGlyph.Bell
-        };
+        }
+            .WithAutomationId("overview.notify-button")
+            .WithTooltip(T("查看当前正在使用的渲染API 信息", "Display a banner with the active graphics API"));
         notifyBtn.Clicked += () =>
             MacNotification.Info(
                 T("运行环境", "Runtime Info"),
                 T($"当前渲染API：{root.ActiveBackendLabel}", $"Active graphics API: {root.ActiveBackendLabel}"));
 
-        var dialogBtn = new MacPushButton(T("关于弹窗", "About Modal"), MacButtonVariant.Secondary)
+        var dialogBtn = new MacPushButton(T("关于弹窗", "About"), MacButtonVariant.Secondary)
         {
             Icon = MacIconGlyph.Info
-        };
+        }
+            .WithAutomationId("overview.about-button")
+            .WithTooltip(T("打开应用简介弹窗", "Open the application overview dialog"));
         dialogBtn.Clicked += () =>
             MacModal.Info(
                 "MacUIApp",
                 T(
-                    "面向 Windows (Win32) 与 Linux (X11/Wayland) 的现代 C# 桌面界面框架（NativeAOT / 裁剪就绪）。",
-                    "Modern C# desktop UI framework targeting Windows (Win32) and Linux (X11/Wayland), NativeAOT & trimming ready."));
+                    "面向 Windows (Win32) 与 Linux (X11 / Wayland) 的现代 C# 桌面界面框架，支持 .NET 4.8 与 .NET 8–11（NativeAOT / 裁剪就绪），按 F12 可随时打开内置开发者工具。",
+                    "A modern C# desktop UI framework targeting Windows (Win32) and Linux (X11 / Wayland), supporting .NET 4.8 and .NET 8–11 (NativeAOT & trimming ready). Press F12 anytime to open built-in DevTools."));
 
         var actionRow = new MacStackPanel(MacOrientation.Horizontal, 10f)
         {
@@ -216,8 +226,8 @@ internal static class Program
         }.AddRange(greetBtn, notifyBtn, dialogBtn);
 
         var quickStartCard = new MacCard(
-            T("快速交互示例", "Quick Interactive Demo"),
-            T("体验输入框、消息提示与通知中心", "Try inputs, toast messages, and notification banners"))
+            T("快速体验", "Quick Start"),
+            T("试试输入框、悬停提示、通知横幅与 F12 开发者工具", "Try the text field, hover tooltips, notifications, and F12 DevTools"))
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                 .AddRange(nameField, actionRow)
@@ -231,10 +241,12 @@ internal static class Program
     private static MacElement BuildAppearancePage()
     {
         var heading = new MacLabel(
-            T("外观、主题与高分屏设置", "Appearance, Theme & HiDPI"),
+            T("外观与偏好", "Appearance & Preferences"),
             MacTypographyRole.Title1);
 
-        var darkSwitch = new MacSwitch(MacConfig.IsDark, T("深色模式 (Dark Mode)", "Dark Mode"));
+        var darkSwitch = new MacSwitch(MacConfig.IsDark, T("深色模式", "Dark Mode"))
+            .WithAutomationId("appearance.dark-mode-switch")
+            .WithTooltip(T("在浅色与深色主题之间即时切换", "Switch instantly between light and dark themes"));
         darkSwitch.Toggled += isDark => MacConfig.SetDarkMode(isDark);
 
         var styleControl = new MacSegmentedControl(
@@ -242,7 +254,9 @@ internal static class Program
             T("液态玻璃 Liquid Glass", "Liquid Glass"))
         {
             SelectedIndex = MacConfig.IsLiquidGlass ? 1 : 0
-        };
+        }
+            .WithAutomationId("appearance.visual-style-segmented")
+            .WithTooltip(T("在经典 macOS 与液态玻璃外观风格之间切换", "Choose between classic macOS and Liquid Glass visual styles"));
         styleControl.SelectedIndexChanged += index =>
             MacConfig.SetVisualStyle(index == 1 ? MacVisualStyle.LiquidGlass : MacVisualStyle.Classic);
 
@@ -251,12 +265,14 @@ internal static class Program
             MacButtonVariant.Secondary)
         {
             Icon = MacIconGlyph.Settings
-        };
+        }
+            .WithAutomationId("appearance.language-button")
+            .WithTooltip(T("无需重启，即时切换界面语言", "Switch UI language live without restarting"));
         langBtn.Clicked += () => MacConfig.ToggleLanguage();
 
         var themeCard = new MacCard(
-            T("实时外观切换", "Live Appearance Controls"),
-            T("所有更改自动同步到当前窗口", "Changes synchronize across all open windows automatically"))
+            T("实时外观切换", "Live Appearance"),
+            T("所有设置会即时应用并同步到当前所有窗口", "Changes apply immediately across all open windows"))
         {
             Content = new MacStackPanel(MacOrientation.Vertical, 14f)
                 .AddRange(darkSwitch, styleControl, langBtn)

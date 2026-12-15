@@ -100,6 +100,13 @@ public sealed class MacTooltipService
     private long _warmStartTicks;
 
     /// <summary>
+    /// Initializes a new <see cref="MacTooltipService"/> with default hover show, hide, and warm-transition timings.
+    /// </summary>
+    public MacTooltipService()
+    {
+    }
+
+    /// <summary>
     /// Optional internal notification raised by <see cref="MacTooltipService"/> whenever visual state
     /// (<c>true</c>) or timed hover wake scheduling (<c>false</c>) changes.
     /// </summary>
@@ -178,7 +185,7 @@ public sealed class MacTooltipService
     /// </summary>
     internal void UpdateViewportBounds(MacRect viewportBounds)
     {
-        if (!viewportBounds.IsEmpty)
+        if (IsFiniteNonEmpty(viewportBounds))
             _lastViewportBounds = viewportBounds;
     }
 
@@ -186,6 +193,8 @@ public sealed class MacTooltipService
     /// Updates hover tooltip state for the hit-tested element at <paramref name="windowPoint"/>.
     /// Walks up the parent chain calling <see cref="MacElement.ResolveTooltipText"/> to locate the nearest tooltip.
     /// </summary>
+    /// <param name="hitElement">The deepest visual element under the pointer, or <see langword="null"/> if outside content.</param>
+    /// <param name="windowPoint">The pointer position in window DIP coordinates.</param>
     public void OnPointerMoved(MacElement? hitElement, MacPoint windowPoint)
     {
         if (!TryResolveTooltip(hitElement, windowPoint, out MacElement? resolvedTarget, out string? resolvedText, out string? resolvedShortcut) ||
@@ -288,6 +297,7 @@ public sealed class MacTooltipService
     /// Dismisses any active or pending tooltip belonging to <paramref name="element"/> or any of its descendants
     /// when detached from the visual tree or hidden.
     /// </summary>
+    /// <param name="element">The element being detached or hidden; ignored if <see langword="null"/>.</param>
     public void OnElementDetached(MacElement element)
     {
         if (element == null)
@@ -309,8 +319,12 @@ public sealed class MacTooltipService
 
     /// <summary>
     /// Immediately displays a tooltip for <paramref name="target"/> at full opacity without waiting for
-    /// <see cref="ShowDelaySeconds"/>. Passing a null target or empty text hides any active tooltip.
+    /// <see cref="ShowDelaySeconds"/>. Passing a <see langword="null"/> target or empty text hides any active tooltip.
     /// </summary>
+    /// <param name="target">The visual element that owns the tooltip.</param>
+    /// <param name="text">The tooltip text to display.</param>
+    /// <param name="shortcut">Optional keyboard shortcut hint rendered alongside <paramref name="text"/>.</param>
+    /// <param name="anchorPoint">Optional anchor position in window DIP coordinates; when <see langword="null"/>, defaults to the bottom center of <paramref name="target"/>.</param>
     public void ShowImmediate(
         MacElement target,
         string text,
@@ -332,7 +346,7 @@ public sealed class MacTooltipService
         else
         {
             MacRect bounds = target.GetTransformedBounds();
-            resolvedAnchor = !bounds.IsEmpty
+            resolvedAnchor = IsFiniteNonEmpty(bounds)
                 ? new MacPoint(bounds.CenterX, bounds.Bottom)
                 : MacPoint.Zero;
         }
@@ -351,8 +365,9 @@ public sealed class MacTooltipService
 
     /// <summary>
     /// Advances the hover show timer, smooth fade-in/out opacity transitions, and warm-window elapsed time.
-    /// Returns <see langword="true"/> when visual appearance changed and requires a repaint.
     /// </summary>
+    /// <param name="deltaSeconds">Elapsed time in seconds since the previous step; non-positive or non-finite values are ignored.</param>
+    /// <returns><see langword="true"/> when visual appearance changed and requires a repaint; otherwise, <see langword="false"/>.</returns>
     public bool Step(double deltaSeconds)
     {
         if (double.IsNaN(deltaSeconds) || double.IsInfinity(deltaSeconds) || deltaSeconds <= 0.0)
@@ -448,6 +463,7 @@ public sealed class MacTooltipService
     /// <c>0.0</c> during continuous fade animations, a positive delay while waiting on a hover timer,
     /// or <see langword="null"/> when completely idle (zero idle CPU).
     /// </summary>
+    /// <returns>The wake delay in seconds, <c>0.0</c> for continuous animation, or <see langword="null"/> when idle.</returns>
     public double? GetNextWakeDelaySeconds()
     {
         switch (_state)
@@ -479,6 +495,12 @@ public sealed class MacTooltipService
     /// below the target/cursor, flips above when clipped, and clamps strictly inside
     /// <paramref name="viewportBounds"/> with an 8 DIP margin.
     /// </summary>
+    /// <param name="tooltipSize">The measured size of the tooltip bubble in DIPs.</param>
+    /// <param name="targetBounds">The bounding rectangle of the target element in window DIP coordinates.</param>
+    /// <param name="pointerPoint">The pointer or anchor position in window DIP coordinates.</param>
+    /// <param name="viewportBounds">The host viewport rectangle in window DIP coordinates used for flipping and clamping.</param>
+    /// <param name="placement">Preferred placement relative to the target (default <see cref="MacTooltipPlacement.Auto"/>).</param>
+    /// <returns>The computed viewport-clamped tooltip rectangle in window DIP coordinates.</returns>
     public MacRect ComputePlacement(
         MacSize tooltipSize,
         MacRect targetBounds,
@@ -493,7 +515,7 @@ public sealed class MacTooltipService
             ? 0f
             : Math.Max(0f, tooltipSize.Height);
 
-        bool hasViewport = !viewportBounds.IsEmpty;
+        bool hasViewport = IsFiniteNonEmpty(viewportBounds);
         float minX = 0f;
         float maxX = 0f;
         float minY = 0f;
@@ -516,13 +538,12 @@ public sealed class MacTooltipService
                 h = maxAllowedH;
         }
 
+        bool hasTarget = IsFiniteNonEmpty(targetBounds);
         bool pointerValid = !float.IsNaN(pointerPoint.X) && !float.IsInfinity(pointerPoint.X) &&
                             !float.IsNaN(pointerPoint.Y) && !float.IsInfinity(pointerPoint.Y);
         MacPoint safePointer = pointerValid
             ? pointerPoint
-            : (!targetBounds.IsEmpty ? targetBounds.Center : MacPoint.Zero);
-
-        bool hasTarget = !targetBounds.IsEmpty;
+            : (hasTarget ? targetBounds.Center : MacPoint.Zero);
 
         float anchorCenterX = hasTarget
             ? (targetBounds.Width > LargeTargetWidthThreshold &&
@@ -649,12 +670,15 @@ public sealed class MacTooltipService
     /// Measures, places, arranges, and renders the managed <see cref="MacTooltip"/> bubble with the current
     /// fade opacity onto <paramref name="canvas"/> when visible.
     /// </summary>
+    /// <param name="canvas">The drawing surface to render onto; no-op if <see langword="null"/>.</param>
+    /// <param name="viewportBounds">The current window viewport bounds in DIPs used for layout and clamping.</param>
+    /// <param name="theme">The theme used to style the tooltip bubble; falls back to the active target's theme or light theme when <see langword="null"/>.</param>
     public void Render(IMacCanvas canvas, MacRect viewportBounds, MacTheme theme)
     {
         if (canvas == null)
             return;
 
-        if (!viewportBounds.IsEmpty)
+        if (IsFiniteNonEmpty(viewportBounds))
             _lastViewportBounds = viewportBounds;
 
         if (!IsTooltipVisible || _opacity <= 0.001f || string.IsNullOrWhiteSpace(_activeText))
@@ -858,10 +882,11 @@ public sealed class MacTooltipService
         _tooltipControl.Text = _activeText ?? string.Empty;
         _tooltipControl.Shortcut = _activeShortcut;
 
-        float maxMeasureW = !viewportBounds.IsEmpty
+        bool hasViewport = IsFiniteNonEmpty(viewportBounds);
+        float maxMeasureW = hasViewport
             ? Math.Max(28f, viewportBounds.Width - ViewportMargin * 2f)
             : float.PositiveInfinity;
-        float maxMeasureH = !viewportBounds.IsEmpty
+        float maxMeasureH = hasViewport
             ? Math.Max(24f, viewportBounds.Height - ViewportMargin * 2f)
             : float.PositiveInfinity;
 
@@ -897,6 +922,13 @@ public sealed class MacTooltipService
 
     private static bool ShouldAnimateFade() =>
         MacConfig.AnimationEnabled && !MacConfig.ReduceMotion;
+
+    private static bool IsFiniteNonEmpty(MacRect rect) =>
+        !rect.IsEmpty &&
+        !float.IsNaN(rect.X) && !float.IsInfinity(rect.X) &&
+        !float.IsNaN(rect.Y) && !float.IsInfinity(rect.Y) &&
+        !float.IsNaN(rect.Width) && !float.IsInfinity(rect.Width) &&
+        !float.IsNaN(rect.Height) && !float.IsInfinity(rect.Height);
 
     private static double SanitizeDuration(double value, double fallback)
     {

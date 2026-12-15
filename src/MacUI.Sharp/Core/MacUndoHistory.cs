@@ -54,6 +54,7 @@ public sealed class MacDelegateUndoAction : IMacUndoableAction
     /// <param name="execute">Callback invoked to execute or redo the action.</param>
     /// <param name="undo">Callback invoked to undo the action.</param>
     /// <param name="tryMerge">Optional callback invoked to coalesce a subsequent action into this action.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="description"/>, <paramref name="execute"/>, or <paramref name="undo"/> is <see langword="null"/>.</exception>
     public MacDelegateUndoAction(
         string description,
         Action execute,
@@ -66,16 +67,26 @@ public sealed class MacDelegateUndoAction : IMacUndoableAction
         _tryMerge = tryMerge;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets the human-readable description of this action.
+    /// </summary>
     public string Description { get; }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Invokes the configured execute callback to apply or reapply this action.
+    /// </summary>
     public void Execute() => _execute();
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Invokes the configured undo callback to revert this action.
+    /// </summary>
     public void Undo() => _undo();
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Invokes the optional merge callback to attempt coalescing <paramref name="next"/> into this action.
+    /// </summary>
+    /// <param name="next">The immediately following action that was just applied.</param>
+    /// <returns><see langword="true"/> if a merge callback was configured and merged <paramref name="next"/>; otherwise, <see langword="false"/>.</returns>
     public bool TryMerge(IMacUndoableAction next)
     {
         if (next == null || _tryMerge == null)
@@ -99,6 +110,8 @@ public sealed class MacCompositeUndoAction : IMacUndoableAction
     /// </summary>
     /// <param name="description">Human-readable description of the composite operation.</param>
     /// <param name="actions">Ordered sequence of child actions to execute forward and undo in reverse.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="description"/> or <paramref name="actions"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="actions"/> contains a <see langword="null"/> element.</exception>
     public MacCompositeUndoAction(string description, IEnumerable<IMacUndoableAction> actions)
     {
         Description = description ?? throw new ArgumentNullException(nameof(description));
@@ -123,6 +136,8 @@ public sealed class MacCompositeUndoAction : IMacUndoableAction
     /// </summary>
     /// <param name="description">Human-readable description of the composite operation.</param>
     /// <param name="actions">Ordered child actions to execute forward and undo in reverse.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="description"/> or <paramref name="actions"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="actions"/> contains a <see langword="null"/> element.</exception>
     public MacCompositeUndoAction(string description, params IMacUndoableAction[] actions)
     {
         Description = description ?? throw new ArgumentNullException(nameof(description));
@@ -157,7 +172,9 @@ public sealed class MacCompositeUndoAction : IMacUndoableAction
     internal static MacCompositeUndoAction CreateInternal(string description, IMacUndoableAction[] ownedActions) =>
         new(ownedActions, description);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets the human-readable description of this composite action.
+    /// </summary>
     public string Description { get; }
 
     /// <summary>
@@ -170,7 +187,9 @@ public sealed class MacCompositeUndoAction : IMacUndoableAction
     /// </summary>
     public int Count => _actions.Length;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Executes all child actions in forward order, rolling back previously executed children in reverse order if an exception occurs.
+    /// </summary>
     public void Execute()
     {
         for (int i = 0; i < _actions.Length; i++)
@@ -198,7 +217,9 @@ public sealed class MacCompositeUndoAction : IMacUndoableAction
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Undoes all child actions in strict reverse order, restoring previously undone children in forward order if an exception occurs.
+    /// </summary>
     public void Undo()
     {
         for (int i = _actions.Length - 1; i >= 0; i--)
@@ -226,7 +247,11 @@ public sealed class MacCompositeUndoAction : IMacUndoableAction
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Composite actions do not coalesce with subsequent actions and always return <see langword="false"/>.
+    /// </summary>
+    /// <param name="next">The immediately following action.</param>
+    /// <returns>Always <see langword="false"/>.</returns>
     public bool TryMerge(IMacUndoableAction next) => false;
 }
 
@@ -258,6 +283,7 @@ public sealed class MacUndoHistory
     /// Initializes a new undo/redo history manager with the specified maximum undo depth.
     /// </summary>
     /// <param name="maxDepth">Maximum number of history entries retained (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxDepth"/> is less than <c>1</c>.</exception>
     public MacUndoHistory(int maxDepth)
     {
         if (maxDepth < 1)
@@ -277,6 +303,7 @@ public sealed class MacUndoHistory
     /// Maximum number of entries retained in the history stacks (defaults to 100).
     /// Reducing this value immediately trims the oldest entries when exceeded.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when assigned a value less than <c>1</c>.</exception>
     public int MaxDepth
     {
         get => _maxDepth;
@@ -356,6 +383,8 @@ public sealed class MacUndoHistory
     /// <see cref="IMacUndoableAction.TryMerge"/>, clears the redo stack, trims to <see cref="MaxDepth"/>,
     /// and raises <see cref="HistoryChanged"/>.
     /// </summary>
+    /// <param name="action">The reversible action to execute and record.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="action"/> is <see langword="null"/>.</exception>
     public void ExecuteAndPush(IMacUndoableAction action)
     {
         if (action == null)
@@ -371,6 +400,11 @@ public sealed class MacUndoHistory
     /// <summary>
     /// Creates a <see cref="MacDelegateUndoAction"/>, executes it, and pushes it onto the history stack.
     /// </summary>
+    /// <param name="description">Human-readable description of the action.</param>
+    /// <param name="execute">Callback invoked to execute or redo the action.</param>
+    /// <param name="undo">Callback invoked to undo the action.</param>
+    /// <param name="tryMerge">Optional callback invoked to coalesce a subsequent action into this action.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="description"/>, <paramref name="execute"/>, or <paramref name="undo"/> is <see langword="null"/>.</exception>
     public void ExecuteAndPush(
         string description,
         Action execute,
@@ -383,6 +417,8 @@ public sealed class MacUndoHistory
     /// without invoking <see cref="IMacUndoableAction.Execute"/> again.
     /// Re-entrant calls made while <see cref="IsExecutingHistory"/> is <see langword="true"/> are safely ignored.
     /// </summary>
+    /// <param name="action">The already-executed reversible action to record.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="action"/> is <see langword="null"/>.</exception>
     public void PushExecuted(IMacUndoableAction action)
     {
         if (action == null)
@@ -398,6 +434,11 @@ public sealed class MacUndoHistory
     /// Creates a <see cref="MacDelegateUndoAction"/> for a mutation already applied by a UI control
     /// and records it without re-invoking <paramref name="execute"/>.
     /// </summary>
+    /// <param name="description">Human-readable description of the action.</param>
+    /// <param name="execute">Callback invoked later if this action is redone.</param>
+    /// <param name="undo">Callback invoked to undo the already-applied mutation.</param>
+    /// <param name="tryMerge">Optional callback invoked to coalesce a subsequent action into this action.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="description"/>, <paramref name="execute"/>, or <paramref name="undo"/> is <see langword="null"/>.</exception>
     public void PushExecuted(
         string description,
         Action execute,
@@ -475,6 +516,7 @@ public sealed class MacUndoHistory
     /// </summary>
     /// <param name="description">Human-readable description assigned to the committed composite action.</param>
     /// <returns>An <see cref="IDisposable"/> scope that commits the transaction upon disposal.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="description"/> is <see langword="null"/>.</exception>
     public IDisposable BeginTransaction(string description)
     {
         if (description == null)
@@ -553,11 +595,13 @@ public sealed class MacUndoHistory
     /// <summary>
     /// Returns an immutable snapshot of undo action descriptions ordered from most recent to oldest.
     /// </summary>
+    /// <returns>A read-only list of undo action descriptions in top-down stack order.</returns>
     public IReadOnlyList<string> GetUndoDescriptions() => CopyDescriptionsTopDown(_undoStack);
 
     /// <summary>
     /// Returns an immutable snapshot of redo action descriptions ordered from next-to-redo to furthest.
     /// </summary>
+    /// <returns>A read-only list of redo action descriptions in top-down stack order.</returns>
     public IReadOnlyList<string> GetRedoDescriptions() => CopyDescriptionsTopDown(_redoStack);
 
     private void RecordExecutedAction(IMacUndoableAction action)

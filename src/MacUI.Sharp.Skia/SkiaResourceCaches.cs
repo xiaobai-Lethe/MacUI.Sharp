@@ -101,6 +101,8 @@ public static class SkiaResourceCaches
     /// (bucketed to 0.25x quarter-steps with a 1.0x minimum) so HiDPI displays render crisp
     /// 1-physical-pixel micro-grain. Callers MUST NOT dispose the returned shader.
     /// </summary>
+    /// <param name="dpiScale">Target display DPI scale factor (clamped and quantized in 0.25x steps within <c>[1.0, 4.0]</c>; non-finite or values &lt;= <c>1.0</c> use <c>1.0</c>).</param>
+    /// <returns>The cached Perlin micro-grain <see cref="SKShader"/>, or <see langword="null"/> if Skia shader creation fails.</returns>
     public static SKShader? GetFrostedGrainShader(float dpiScale = 1f) =>
         FrostedGrainShaderCache.GetOrCreate(dpiScale);
 
@@ -301,6 +303,8 @@ public static class FrostedGrainShaderCache
     /// inversely scaled for <paramref name="dpiScale"/> (bucketed to 0.25x quarter-steps,
     /// minimum 1.0x). Callers MUST NOT dispose the returned shader.
     /// </summary>
+    /// <param name="dpiScale">Target display DPI scale factor (clamped and quantized in 0.25x steps within <c>[1.0, 4.0]</c>; non-finite or values &lt;= <c>1.0</c> use <c>1.0</c>).</param>
+    /// <returns>The cached micro-grain <see cref="SKShader"/>, or <see langword="null"/> if Skia shader creation fails.</returns>
     public static SKShader? GetOrCreate(float dpiScale = 1f)
     {
         QuantizeDpiScale(dpiScale, out int scaleQuarter);
@@ -348,6 +352,8 @@ public sealed class SquirclePathCache : IDisposable
     /// <summary>
     /// Initializes a new isolated <see cref="SquirclePathCache"/> with the specified capacity bound.
     /// </summary>
+    /// <param name="maxEntries">Maximum number of squircle geometries retained before LRU eviction occurs (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxEntries"/> is less than 1.</exception>
     public SquirclePathCache(int maxEntries = DefaultMaxEntries)
         : this(maxEntries, isSharedInstance: false)
     {
@@ -398,6 +404,12 @@ public sealed class SquirclePathCache : IDisposable
     /// (<c>0, 0, rect.Width, rect.Height</c>) squircle <see cref="SKPath"/>.
     /// Callers MUST NOT mutate or dispose the supplied path.
     /// </summary>
+    /// <param name="rect">Target rectangle whose width and height define the squircle geometry.</param>
+    /// <param name="radius">Per-corner radii in DIPs.</param>
+    /// <param name="action">Callback invoked with the read-only origin-normalized <see cref="SKPath"/>.</param>
+    /// <param name="smoothing">Apple continuous corner smoothing factor in <c>[0, 1]</c>; defaults to <see cref="SquirclePathBuilder.DefaultSmoothing"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public void WithOriginPath(
         SKRect rect,
         MacCornerRadius radius,
@@ -412,6 +424,13 @@ public sealed class SquirclePathCache : IDisposable
     /// (<c>0, 0, width, height</c>) squircle <see cref="SKPath"/>.
     /// Callers MUST NOT mutate or dispose the supplied path.
     /// </summary>
+    /// <param name="width">Target width in DIPs.</param>
+    /// <param name="height">Target height in DIPs.</param>
+    /// <param name="radius">Per-corner radii in DIPs.</param>
+    /// <param name="smoothing">Apple continuous corner smoothing factor in <c>[0, 1]</c> (<see cref="float.NaN"/> falls back to <see cref="SquirclePathBuilder.DefaultSmoothing"/>).</param>
+    /// <param name="action">Callback invoked with the read-only origin-normalized <see cref="SKPath"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public void WithOriginPath(
         float width,
         float height,
@@ -483,6 +502,12 @@ public sealed class SquirclePathCache : IDisposable
     /// translated to (<c>rect.Left</c>, <c>rect.Top</c>), replacing any prior contents of
     /// <paramref name="destination"/> without allocating a new native <see cref="SKPath"/>.
     /// </summary>
+    /// <param name="rect">Target bounding rectangle in canvas coordinates.</param>
+    /// <param name="radius">Per-corner radii in DIPs.</param>
+    /// <param name="destination">Existing <see cref="SKPath"/> that is rewound and populated with the translated squircle.</param>
+    /// <param name="smoothing">Apple continuous corner smoothing factor in <c>[0, 1]</c>; defaults to <see cref="SquirclePathBuilder.DefaultSmoothing"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="destination"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public void CopyTranslatedTo(
         SKRect rect,
         MacCornerRadius radius,
@@ -550,6 +575,12 @@ public sealed class SquirclePathCache : IDisposable
     /// (<c>rect.Left</c>, <c>rect.Top</c>) onto <paramref name="destination"/> without
     /// allocating an intermediate <see cref="SKPath"/>.
     /// </summary>
+    /// <param name="rect">Target bounding rectangle in canvas coordinates.</param>
+    /// <param name="radius">Per-corner radii in DIPs.</param>
+    /// <param name="destination">Existing <see cref="SKPath"/> onto which the translated squircle contour is appended.</param>
+    /// <param name="smoothing">Apple continuous corner smoothing factor in <c>[0, 1]</c>; defaults to <see cref="SquirclePathBuilder.DefaultSmoothing"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="destination"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public void AddTranslatedTo(
         SKRect rect,
         MacCornerRadius radius,
@@ -619,6 +650,11 @@ public sealed class SquirclePathCache : IDisposable
     /// Creates an owned <see cref="SKPath"/> copy of the cached squircle translated to <paramref name="rect"/>.
     /// The caller is responsible for disposing the returned <see cref="SKPath"/>.
     /// </summary>
+    /// <param name="rect">Target bounding rectangle in canvas coordinates.</param>
+    /// <param name="radius">Per-corner radii in DIPs.</param>
+    /// <param name="smoothing">Apple continuous corner smoothing factor in <c>[0, 1]</c>; defaults to <see cref="SquirclePathBuilder.DefaultSmoothing"/>.</param>
+    /// <returns>A newly allocated caller-owned <see cref="SKPath"/> containing the translated squircle geometry.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public SKPath CreateTranslatedCopy(
         SKRect rect,
         MacCornerRadius radius,
@@ -1070,6 +1106,8 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// <summary>
     /// Initializes a new isolated <see cref="SkiaBlurFilterCache"/> with the specified per-table capacity bound.
     /// </summary>
+    /// <param name="maxEntries">Maximum number of cached entries retained per filter category before LRU eviction occurs (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxEntries"/> is less than 1.</exception>
     public SkiaBlurFilterCache(int maxEntries = DefaultMaxEntries)
         : this(maxEntries, isSharedInstance: false)
     {
@@ -1153,6 +1191,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// immediate use-after-dispose during active draws.
     /// Callers MUST NOT dispose the returned filter.
     /// </summary>
+    /// <param name="sigma">Gaussian blur standard deviation in pixels; non-finite values or values &lt;= <c>0.01</c> return <see langword="null"/>.</param>
+    /// <param name="downsampled"><see langword="true"/> to build a half-resolution downsampled backdrop blur chain; <see langword="false"/> for full resolution.</param>
+    /// <returns>The cached <see cref="SKImageFilter"/>, or <see langword="null"/> if <paramref name="sigma"/> is invalid or filter creation fails.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public SKImageFilter? GetOrCreateBlurImageFilter(float sigma, bool downsampled)
     {
         if (!TryQuantizeBlurImageSigma(sigma, out int sigmaHalfPx, out float qSigma))
@@ -1173,6 +1215,11 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// so concurrent LRU evictions never dispose the filter while it is actively bound to a canvas layer.
     /// Callers MUST NOT dispose the supplied filter.
     /// </summary>
+    /// <param name="sigma">Gaussian blur standard deviation in pixels; non-finite values or values &lt;= <c>0.01</c> supply <see langword="null"/> to <paramref name="action"/>.</param>
+    /// <param name="downsampled"><see langword="true"/> to acquire a half-resolution downsampled backdrop blur chain; <see langword="false"/> for full resolution.</param>
+    /// <param name="action">Callback invoked with the lease-protected <see cref="SKImageFilter"/> (or <see langword="null"/>).</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public void WithBlurImageFilter(float sigma, bool downsampled, Action<SKImageFilter?> action)
     {
         if (action is null)
@@ -1192,6 +1239,9 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// immediate use-after-dispose during active draws.
     /// Callers MUST NOT dispose the returned filter.
     /// </summary>
+    /// <param name="sigma">Gaussian mask blur standard deviation in pixels; non-finite values or values &lt;= <c>0.01</c> return <see langword="null"/>.</param>
+    /// <returns>The cached <see cref="SKMaskFilter"/>, or <see langword="null"/> if <paramref name="sigma"/> is invalid or filter creation fails.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public SKMaskFilter? GetOrCreateMaskBlurFilter(float sigma)
     {
         if (!TryQuantizeMaskBlurSigma(sigma, out int sigmaQuarterPx, out float qSigma))
@@ -1221,6 +1271,7 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// grace period has elapsed, without disturbing unexpired burst-evicted filters or active leases.
     /// Uses a lock-free fast path when no retired filters are queued.
     /// </summary>
+    /// <returns>The total number of expired image and mask blur filters disposed.</returns>
     public int TrimExpired()
     {
         if (Volatile.Read(ref _retiredCount) == 0)
@@ -1254,6 +1305,7 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// Disposes all evicted unleased blur filters currently held in the deferred-retirement grace queues.
     /// Safe to invoke when idle between frames to promptly reclaim native handles without disturbing active leases.
     /// </summary>
+    /// <returns>The total number of retired image and mask blur filters disposed.</returns>
     public int TrimRetired()
     {
         if (Volatile.Read(ref _retiredCount) == 0)
@@ -1284,6 +1336,10 @@ public sealed class SkiaBlurFilterCache : IDisposable
     /// so concurrent LRU evictions never dispose the filter while it is actively bound to a paint.
     /// Callers MUST NOT dispose the supplied filter.
     /// </summary>
+    /// <param name="sigma">Gaussian mask blur standard deviation in pixels; non-finite values or values &lt;= <c>0.01</c> supply <see langword="null"/> to <paramref name="action"/>.</param>
+    /// <param name="action">Callback invoked with the lease-protected <see cref="SKMaskFilter"/> (or <see langword="null"/>).</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public void WithMaskBlurFilter(float sigma, Action<SKMaskFilter?> action)
     {
         if (action is null)
@@ -2136,6 +2192,8 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     /// <summary>
     /// Initializes a new isolated <see cref="SkiaShadowBitmapCache"/> with the specified capacity bound.
     /// </summary>
+    /// <param name="maxEntries">Maximum number of cached shadow bitmaps retained per table before LRU eviction occurs (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxEntries"/> is less than 1.</exception>
     public SkiaShadowBitmapCache(int maxEntries = DefaultMaxEntries)
         : this(maxEntries, DefaultMaxCacheBytes, isSharedInstance: false)
     {
@@ -2144,6 +2202,11 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     /// <summary>
     /// Initializes a new isolated <see cref="SkiaShadowBitmapCache"/> with custom entry-count and byte-budget bounds.
     /// </summary>
+    /// <param name="maxEntries">Maximum number of cached shadow bitmaps retained per table before LRU eviction occurs (must be at least 1).</param>
+    /// <param name="maxCacheBytes">Maximum decoded pixel byte budget retained per shadow table (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="maxEntries"/> or <paramref name="maxCacheBytes"/> is less than 1.
+    /// </exception>
     public SkiaShadowBitmapCache(int maxEntries, long maxCacheBytes)
         : this(maxEntries, maxCacheBytes, isSharedInstance: false)
     {
@@ -2242,10 +2305,20 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     /// Retrieves or renders a cached outer shadow <see cref="SKImage"/> at 1.0x scale for the given geometry and
     /// shadow style, invoking <paramref name="drawAction"/> with the borrowed image and its uniform DIP padding
     /// while protected by a reference-counted lease (so concurrent LRU eviction never disposes the image mid-draw).
-    /// Returns <see langword="false"/> if the shadow is ineligible for bitmap caching (for example inset shadows,
-    /// zero blur, or dimensions exceeding <see cref="MaxCacheableWidthDip"/> x <see cref="MaxCacheableHeightDip"/>).
     /// Callers MUST NOT dispose the supplied <see cref="SKImage"/>.
     /// </summary>
+    /// <param name="rect">Target shape bounding rectangle in DIPs (width and height are bucketed to whole DIPs).</param>
+    /// <param name="radius">Per-corner radii in DIPs.</param>
+    /// <param name="shadow">Outer box-shadow style (inset, zero-blur, transparent, or oversized shadows are skipped).</param>
+    /// <param name="squircle"><see langword="true"/> to rasterize Apple continuous-curvature squircle corners; <see langword="false"/> for standard rounded corners.</param>
+    /// <param name="drawAction">Callback invoked with the borrowed <see cref="SKImage"/> and its uniform outer blur padding in DIPs.</param>
+    /// <returns>
+    /// <see langword="true"/> if a cached shadow bitmap was acquired and <paramref name="drawAction"/> was invoked;
+    /// <see langword="false"/> if the shadow is ineligible for bitmap caching (for example inset shadows, zero blur,
+    /// or dimensions exceeding <see cref="MaxCacheableWidthDip"/> x <see cref="MaxCacheableHeightDip"/>).
+    /// </returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="drawAction"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public bool WithShadowBitmap(
         SKRect rect,
         MacCornerRadius radius,
@@ -2261,6 +2334,18 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     /// while protected by a reference-counted lease.
     /// Callers MUST NOT dispose the supplied <see cref="SKImage"/>.
     /// </summary>
+    /// <param name="rect">Target shape bounding rectangle in DIPs (width and height are bucketed to whole DIPs).</param>
+    /// <param name="radius">Per-corner radii in DIPs.</param>
+    /// <param name="shadow">Outer box-shadow style (inset, zero-blur, transparent, or oversized shadows are skipped).</param>
+    /// <param name="squircle"><see langword="true"/> to rasterize Apple continuous-curvature squircle corners; <see langword="false"/> for standard rounded corners.</param>
+    /// <param name="rasterScale">Target HiDPI rasterization scale factor (quantized to 0.25x steps within <c>[1.0, 3.0]</c>).</param>
+    /// <param name="drawAction">Callback invoked with the borrowed <see cref="SKImage"/> and its uniform outer blur padding in DIPs.</param>
+    /// <returns>
+    /// <see langword="true"/> if a cached shadow bitmap was acquired and <paramref name="drawAction"/> was invoked;
+    /// otherwise <see langword="false"/>.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="drawAction"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public bool WithShadowBitmap(
         SKRect rect,
         MacCornerRadius radius,
@@ -2315,6 +2400,7 @@ public sealed class SkiaShadowBitmapCache : IDisposable
     /// <param name="centerSlice">When this method returns <see langword="true"/>, receives the pixel-space stretchable center slice for <see cref="SKCanvas"/> 9-patch drawing.</param>
     /// <param name="ninePatchInset">When this method returns <see langword="true"/>, receives the symmetric logical outer blur inset (in DIPs) by which to inflate the destination rectangle before shifting by <c>(shadow.OffsetX, shadow.OffsetY)</c>.</param>
     /// <returns><see langword="true"/> if a 9-slice shadow patch was acquired; otherwise <see langword="false"/>.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public bool TryAcquireNineSliceShadow(
         MacCornerRadius radius,
         MacBoxShadow shadow,
@@ -3401,6 +3487,7 @@ public sealed class SkiaFontCache : IDisposable
 
     private const float SizeQuantizationScale = 100f;
     private const float SizeQuantizationStep = 0.01f;
+    private const float MaxQuantizableFontSize = 16384f;
 
     private readonly object _sync = new();
     private readonly Dictionary<FontCacheKey, LinkedListNode<FontEntry>> _entries = new();
@@ -3419,6 +3506,8 @@ public sealed class SkiaFontCache : IDisposable
     /// <summary>
     /// Initializes a new isolated <see cref="SkiaFontCache"/> with the specified capacity bound.
     /// </summary>
+    /// <param name="maxEntries">Maximum number of cached <see cref="SKFont"/> instances retained before LRU eviction occurs (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxEntries"/> is less than 1.</exception>
     public SkiaFontCache(int maxEntries = DefaultMaxEntries)
         : this(maxEntries, isSharedInstance: false)
     {
@@ -3468,6 +3557,14 @@ public sealed class SkiaFontCache : IDisposable
     /// Returns the precomputed <see cref="SKFontMetrics"/> value struct for the requested font configuration
     /// with zero managed heap allocation on cache hit.
     /// </summary>
+    /// <param name="typeface">Target typeface (falls back to <see cref="SKTypeface.Default"/> if <see langword="null"/> or disposed).</param>
+    /// <param name="fontSize">Logical font size in DIPs; non-positive or non-finite values fall back to <c>13</c> DIPs, and very large values are clamped to <c>16384</c> DIPs.</param>
+    /// <param name="subpixel">Whether subpixel glyph positioning is enabled.</param>
+    /// <param name="edging">Skia glyph edging mode.</param>
+    /// <param name="hinting">Skia glyph hinting level.</param>
+    /// <param name="baselineSnap">Whether baselines snap to integer pixel boundaries.</param>
+    /// <returns>The precomputed <see cref="SKFontMetrics"/> for the resolved font configuration.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public SKFontMetrics GetMetrics(
         SKTypeface typeface,
         float fontSize,
@@ -3484,6 +3581,15 @@ public sealed class SkiaFontCache : IDisposable
     /// Executes <paramref name="action"/> with a lease-protected cached <see cref="SKFont"/> and its
     /// precomputed <see cref="SKFontMetrics"/>. Callers MUST NOT mutate or dispose the supplied font.
     /// </summary>
+    /// <param name="typeface">Target typeface (falls back to <see cref="SKTypeface.Default"/> if <see langword="null"/> or disposed).</param>
+    /// <param name="fontSize">Logical font size in DIPs; non-positive or non-finite values fall back to <c>13</c> DIPs, and very large values are clamped to <c>16384</c> DIPs.</param>
+    /// <param name="action">Callback invoked with the borrowed <see cref="SKFont"/> and its precomputed <see cref="SKFontMetrics"/>.</param>
+    /// <param name="subpixel">Whether subpixel glyph positioning is enabled.</param>
+    /// <param name="edging">Skia glyph edging mode.</param>
+    /// <param name="hinting">Skia glyph hinting level.</param>
+    /// <param name="baselineSnap">Whether baselines snap to integer pixel boundaries.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public void WithFont(
         SKTypeface typeface,
         float fontSize,
@@ -3507,6 +3613,17 @@ public sealed class SkiaFontCache : IDisposable
     /// precomputed <see cref="SKFontMetrics"/>, returning the computed value.
     /// Callers MUST NOT mutate or dispose the supplied font.
     /// </summary>
+    /// <typeparam name="TResult">Return type computed by <paramref name="func"/>.</typeparam>
+    /// <param name="typeface">Target typeface (falls back to <see cref="SKTypeface.Default"/> if <see langword="null"/> or disposed).</param>
+    /// <param name="fontSize">Logical font size in DIPs; non-positive or non-finite values fall back to <c>13</c> DIPs, and very large values are clamped to <c>16384</c> DIPs.</param>
+    /// <param name="func">Callback invoked with the borrowed <see cref="SKFont"/> and its precomputed <see cref="SKFontMetrics"/>.</param>
+    /// <param name="subpixel">Whether subpixel glyph positioning is enabled.</param>
+    /// <param name="edging">Skia glyph edging mode.</param>
+    /// <param name="hinting">Skia glyph hinting level.</param>
+    /// <param name="baselineSnap">Whether baselines snap to integer pixel boundaries.</param>
+    /// <returns>The value returned by <paramref name="func"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="func"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public TResult WithFont<TResult>(
         SKTypeface typeface,
         float fontSize,
@@ -3529,6 +3646,14 @@ public sealed class SkiaFontCache : IDisposable
     /// Acquires a zero-allocation reference-counted <see cref="FontLease"/> for a cached <see cref="SKFont"/>
     /// and its precomputed <see cref="SKFontMetrics"/>. Dispose the returned lease when finished drawing or measuring.
     /// </summary>
+    /// <param name="typeface">Target typeface (falls back to <see cref="SKTypeface.Default"/> if <see langword="null"/> or disposed).</param>
+    /// <param name="fontSize">Logical font size in DIPs; non-positive or non-finite values fall back to <c>13</c> DIPs, and very large values are clamped to <c>16384</c> DIPs.</param>
+    /// <param name="subpixel">Whether subpixel glyph positioning is enabled.</param>
+    /// <param name="edging">Skia glyph edging mode.</param>
+    /// <param name="hinting">Skia glyph hinting level.</param>
+    /// <param name="baselineSnap">Whether baselines snap to integer pixel boundaries.</param>
+    /// <returns>An active <see cref="FontLease"/> guarding the cached <see cref="SKFont"/> until disposed.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public FontLease Acquire(
         SKTypeface typeface,
         float fontSize,
@@ -3542,7 +3667,7 @@ public sealed class SkiaFontCache : IDisposable
             : SKTypeface.Default;
 
         float safeSize = fontSize > 0f && !float.IsNaN(fontSize) && !float.IsInfinity(fontSize)
-            ? fontSize
+            ? Math.Min(fontSize, MaxQuantizableFontSize)
             : 13f;
         int sizeHundredths = Math.Max(1, (int)Math.Round(safeSize * SizeQuantizationScale, MidpointRounding.AwayFromZero));
         float qSize = sizeHundredths * SizeQuantizationStep;
@@ -3671,6 +3796,7 @@ public sealed class SkiaFontCache : IDisposable
     /// Temporarily suppresses LCD RGB subpixel text edging on the current thread so transparent
     /// offscreen snapshots render crisp grayscale glyphs with zero ClearType rainbow fringing.
     /// </summary>
+    /// <returns>An <see cref="LcdSuppressionScope"/> that restores the prior thread-local suppression state when disposed.</returns>
     public static LcdSuppressionScope SuppressLcdSubpixel() => new LcdSuppressionScope();
 
     /// <summary>
@@ -4069,6 +4195,8 @@ public sealed class SkiaGradientShaderCache : IDisposable
     /// <summary>
     /// Initializes a new isolated <see cref="SkiaGradientShaderCache"/> with the specified capacity bound.
     /// </summary>
+    /// <param name="maxEntries">Maximum number of cached gradient shaders retained before LRU eviction occurs (must be at least 1).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxEntries"/> is less than 1.</exception>
     public SkiaGradientShaderCache(int maxEntries = DefaultMaxEntries)
         : this(maxEntries, isSharedInstance: false)
     {
@@ -4130,9 +4258,17 @@ public sealed class SkiaGradientShaderCache : IDisposable
 
     /// <summary>
     /// Acquires a lease-protected cached linear gradient <see cref="SKShader"/> for the specified
-    /// <paramref name="bounds"/> and <paramref name="brush"/>. Returns <see langword="false"/> if the
-    /// brush is invalid, has fewer than 2 stops, or produces a degenerate zero-length gradient.
+    /// <paramref name="bounds"/> and <paramref name="brush"/>.
     /// </summary>
+    /// <param name="bounds">Target paint bounds in DIPs used to map normalized gradient endpoints.</param>
+    /// <param name="brush">Linear gradient brush defining normalized start/end points and color stops.</param>
+    /// <param name="lease">When this method returns <see langword="true"/>, receives the active <see cref="GradientShaderLease"/>; otherwise receives <see langword="default"/>.</param>
+    /// <returns>
+    /// <see langword="true"/> if a cached linear gradient shader was acquired; <see langword="false"/> if
+    /// <paramref name="brush"/> is <see langword="null"/>, has fewer than 2 stops, has invalid bounds/coordinates,
+    /// or produces a degenerate zero-length gradient.
+    /// </returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public bool TryAcquireLinear(MacRect bounds, MacLinearGradientBrush brush, out GradientShaderLease lease)
     {
         if (brush is null ||
@@ -4155,9 +4291,17 @@ public sealed class SkiaGradientShaderCache : IDisposable
 
     /// <summary>
     /// Acquires a lease-protected cached radial gradient <see cref="SKShader"/> for the specified
-    /// <paramref name="bounds"/> and <paramref name="brush"/>. Returns <see langword="false"/> if the
-    /// brush is invalid, has fewer than 2 stops, or has non-positive radius or bounds.
+    /// <paramref name="bounds"/> and <paramref name="brush"/>.
     /// </summary>
+    /// <param name="bounds">Target paint bounds in DIPs used to map the normalized gradient center and radius.</param>
+    /// <param name="brush">Radial gradient brush defining normalized center, radius, and color stops.</param>
+    /// <param name="lease">When this method returns <see langword="true"/>, receives the active <see cref="GradientShaderLease"/>; otherwise receives <see langword="default"/>.</param>
+    /// <returns>
+    /// <see langword="true"/> if a cached radial gradient shader was acquired; <see langword="false"/> if
+    /// <paramref name="brush"/> is <see langword="null"/>, has fewer than 2 stops, or has non-positive or invalid
+    /// radius or bounds.
+    /// </returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this isolated cache instance has been disposed.</exception>
     public bool TryAcquireRadial(MacRect bounds, MacRadialGradientBrush brush, out GradientShaderLease lease)
     {
         if (brush is null ||
@@ -4191,6 +4335,7 @@ public sealed class SkiaGradientShaderCache : IDisposable
     /// period has elapsed, without disturbing unexpired burst-evicted shaders or active leases.
     /// Uses a lock-free fast path when the retirement queue is empty.
     /// </summary>
+    /// <returns>The number of expired retired <see cref="SKShader"/> instances disposed.</returns>
     public int TrimExpired()
     {
         if (Volatile.Read(ref _retiredCount) == 0)
@@ -4219,6 +4364,7 @@ public sealed class SkiaGradientShaderCache : IDisposable
     /// Immediately disposes all evicted unleased gradient shaders currently held in the deferred-retirement
     /// queue without evicting active cached entries or disturbing active leases.
     /// </summary>
+    /// <returns>The number of retired <see cref="SKShader"/> instances disposed.</returns>
     public int TrimRetired()
     {
         if (Volatile.Read(ref _retiredCount) == 0)

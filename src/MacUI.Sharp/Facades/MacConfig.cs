@@ -14,11 +14,34 @@ namespace MacUI.Sharp.Facades;
 /// </summary>
 public enum MacSubpixelGeometry
 {
+    /// <summary>
+    /// Automatically selects subpixel LCD geometry from the host platform or defaults to standard RGB horizontal ordering.
+    /// </summary>
     Auto = 0,
+
+    /// <summary>
+    /// Subpixel geometry is unknown; falls back to grayscale text anti-aliasing.
+    /// </summary>
     Unknown = 1,
+
+    /// <summary>
+    /// Horizontal Red-Green-Blue subpixel stripe ordering (standard desktop LCD panels).
+    /// </summary>
     RgbHorizontal = 2,
+
+    /// <summary>
+    /// Horizontal Blue-Green-Red subpixel stripe ordering.
+    /// </summary>
     BgrHorizontal = 3,
+
+    /// <summary>
+    /// Vertical Red-Green-Blue subpixel stripe ordering (for example, portrait-rotated panels).
+    /// </summary>
     RgbVertical = 4,
+
+    /// <summary>
+    /// Vertical Blue-Green-Red subpixel stripe ordering.
+    /// </summary>
     BgrVertical = 5
 }
 
@@ -123,6 +146,7 @@ public static class MacConfig
     /// <summary>
     /// Gets or sets the active global <see cref="MacTheme"/>.
     /// </summary>
+    /// <exception cref="ArgumentNullException">Thrown when attempting to set a <see langword="null"/> theme.</exception>
     public static MacTheme Theme
     {
         get
@@ -502,6 +526,8 @@ public static class MacConfig
     /// <summary>
     /// Applies a new global <see cref="MacTheme"/> and synchronizes all attached windows.
     /// </summary>
+    /// <param name="theme">The theme instance to apply globally.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="theme"/> is <see langword="null"/>.</exception>
     public static void SetTheme(MacTheme theme)
     {
         if (theme == null)
@@ -542,6 +568,9 @@ public static class MacConfig
     /// <summary>
     /// Creates and applies a global theme from the specified mode, visual style, and accent color.
     /// </summary>
+    /// <param name="mode">Brightness appearance mode (<see cref="MacThemeMode.Light"/> or <see cref="MacThemeMode.Dark"/>).</param>
+    /// <param name="style">Visual aesthetic generation (<see cref="MacVisualStyle.Classic"/> or <see cref="MacVisualStyle.LiquidGlass"/>).</param>
+    /// <param name="accent">Apple system accent color.</param>
     public static void SetTheme(
         MacThemeMode mode,
         MacVisualStyle style = MacVisualStyle.LiquidGlass,
@@ -553,6 +582,7 @@ public static class MacConfig
     /// <summary>
     /// Switches between Light and Dark mode while preserving the active visual style and accent color.
     /// </summary>
+    /// <param name="isDark"><see langword="true"/> to activate Dark Mode; <see langword="false"/> for Light Mode.</param>
     public static void SetDarkMode(bool isDark)
     {
         MacTheme current = Theme;
@@ -574,6 +604,7 @@ public static class MacConfig
     /// <summary>
     /// Switches between Classic Sequoia and Liquid Glass visual styles while preserving mode and accent color.
     /// </summary>
+    /// <param name="style">The target visual aesthetic generation to apply.</param>
     public static void SetVisualStyle(MacVisualStyle style)
     {
         MacTheme current = Theme;
@@ -597,6 +628,7 @@ public static class MacConfig
     /// <summary>
     /// Updates the global Apple system accent color while preserving mode and visual style.
     /// </summary>
+    /// <param name="accent">The system accent color to apply globally.</param>
     public static void SetAccent(MacAccentColor accent)
     {
         MacTheme current = Theme;
@@ -610,6 +642,8 @@ public static class MacConfig
     /// Updates the global minimize/restore transition effect and optional duration,
     /// synchronizing all attached <see cref="IPlatformWindow"/> instances.
     /// </summary>
+    /// <param name="effect">Minimize/restore transition effect to apply.</param>
+    /// <param name="durationMs">Optional duration in milliseconds (clamped to <c>[80 .. 2000]</c>); when <see langword="null"/>, preserves the current duration.</param>
     public static void SetMinimizeEffect(MacWindowMinimizeEffect effect, int? durationMs = null)
     {
         int resolvedDuration;
@@ -659,6 +693,8 @@ public static class MacConfig
     /// Updates the global maximize/fullscreen/restore transition effect and optional duration,
     /// synchronizing all attached <see cref="IPlatformWindow"/> instances.
     /// </summary>
+    /// <param name="effect">Maximize/fullscreen/restore transition effect to apply.</param>
+    /// <param name="durationMs">Optional duration in milliseconds (clamped to <c>[80 .. 2000]</c>); when <see langword="null"/>, preserves the current duration.</param>
     public static void SetMaximizeEffect(MacWindowMaximizeEffect effect, int? durationMs = null)
     {
         int resolvedDuration;
@@ -708,6 +744,8 @@ public static class MacConfig
     /// Updates the global default page transition kind and optional duration in seconds
     /// (clamped to <c>[0.06 .. 1.5]</c>), raising <see cref="PageTransitionChanged"/> when modified.
     /// </summary>
+    /// <param name="kind">Default page transition style.</param>
+    /// <param name="durationSeconds">Optional duration in seconds (clamped to <c>[0.06 .. 1.5]</c>; non-finite values fall back to <c>0.28</c>).</param>
     public static void SetPageTransition(MacPageTransitionKind kind, double? durationSeconds = null)
     {
         double resolvedDuration;
@@ -735,6 +773,7 @@ public static class MacConfig
     /// <summary>
     /// Updates the global OS translucent window backdrop material and synchronizes all attached windows.
     /// </summary>
+    /// <param name="backdrop">The OS-level backdrop material to apply.</param>
     public static void SetBackdrop(MacWindowBackdropType backdrop)
     {
         bool changed;
@@ -774,6 +813,7 @@ public static class MacConfig
     /// Updates the global <see cref="MacPerformanceMode"/> profile, synchronizes all attached windows
     /// implementing <see cref="IPerformanceWindowCapability"/>, and triggers a full repaint of each window root.
     /// </summary>
+    /// <param name="mode">The performance-vs-fidelity profile to apply globally.</param>
     public static void SetPerformanceMode(MacPerformanceMode mode)
     {
         bool changed;
@@ -820,6 +860,8 @@ public static class MacConfig
     /// (<c>0</c> = auto display refresh), synchronizing all attached windows implementing
     /// <see cref="IPerformanceWindowCapability"/>.
     /// </summary>
+    /// <param name="mode">The animation frame-rate limit mode to apply.</param>
+    /// <param name="targetFps">Optional explicit FPS cap (<c>0</c> for automatic display refresh; positive values are normalized via <see cref="MacPerformancePolicy.NormalizeTargetFps(int)"/>).</param>
     public static void SetFrameRateLimit(MacFrameRateLimitMode mode, int targetFps = 0)
     {
         int normalizedFps = MacPerformancePolicy.NormalizeTargetFps(targetFps);
@@ -865,9 +907,13 @@ public static class MacConfig
 
     /// <summary>
     /// Attaches a <see cref="MacWindowRoot"/> (and optional native <see cref="IPlatformWindow"/>) so that
-    /// future <see cref="MacConfig"/> theme, language, and minimize-effect updates synchronize automatically.
+    /// future <see cref="MacConfig"/> theme, language, backdrop, transition, and performance updates synchronize automatically.
     /// Uses weak references internally and detaches deterministically when the returned handle is disposed.
     /// </summary>
+    /// <param name="root">The window visual tree root to synchronize.</param>
+    /// <param name="platformWindow">Optional native platform window associated with <paramref name="root"/>.</param>
+    /// <returns>An <see cref="IDisposable"/> attachment handle that detaches the window when disposed.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static IDisposable AttachWindow(MacWindowRoot root, IPlatformWindow? platformWindow = null)
     {
         if (root == null)
@@ -1041,6 +1087,8 @@ public static class MacConfig
     /// Broadcasts a dynamic display DPI scale change notification to <see cref="DpiScaleChanged"/> subscribers.
     /// Non-finite values, values <c>&lt;= 0</c>, and deltas <c>&lt; 0.01</c> are ignored.
     /// </summary>
+    /// <param name="oldDpiScale">Previous display DPI scale factor (for example, <c>1.0f</c>).</param>
+    /// <param name="newDpiScale">New display DPI scale factor (for example, <c>1.5f</c> or <c>2.0f</c>).</param>
     public static void NotifyDpiScaleChanged(float oldDpiScale, float newDpiScale)
     {
         if (float.IsNaN(oldDpiScale) || float.IsInfinity(oldDpiScale) ||
@@ -1091,6 +1139,7 @@ public static class MacConfig
     /// <summary>
     /// Updates the global text rendering mode and repaints all attached windows.
     /// </summary>
+    /// <param name="mode">The text anti-aliasing and sharpness rendering mode to apply.</param>
     public static void SetTextRenderingMode(MacTextRenderingMode mode)
     {
         if (MacTextMetrics.TextRenderingMode == mode)

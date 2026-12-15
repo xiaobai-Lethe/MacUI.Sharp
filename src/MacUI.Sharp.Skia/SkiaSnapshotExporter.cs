@@ -22,6 +22,16 @@ public static class SkiaSnapshotExporter
     /// Renders the drawing callback onto an offscreen software surface scaled by <paramref name="dpiScale"/>
     /// and encodes the result as lossless PNG bytes.
     /// </summary>
+    /// <param name="logicalSize">Logical canvas dimensions in DIPs; both width and height must be finite and greater than zero.</param>
+    /// <param name="dpiScale">Display DPI scale factor applied to the offscreen surface; non-positive or non-finite values fall back to <c>1.0</c>.</param>
+    /// <param name="draw">Callback invoked to render content onto the offscreen <see cref="IMacCanvas"/>.</param>
+    /// <returns>The encoded lossless PNG byte array.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="logicalSize"/> is not finite and positive, or when the scaled physical
+    /// dimensions exceed <see cref="MaxSnapshotDimensionPx"/> on either axis.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to encode the rendered snapshot.</exception>
     public static byte[] RenderToPngBytes(MacSize logicalSize, float dpiScale, Action<IMacCanvas, MacSize> draw) =>
         RenderToEncodedBytes(logicalSize, dpiScale, MacImageExportFormat.Png, 100, draw);
 
@@ -29,6 +39,17 @@ public static class SkiaSnapshotExporter
     /// Renders the drawing callback onto an offscreen high-DPI surface and saves the PNG image to
     /// <paramref name="outputPath"/>, automatically creating any missing parent directories.
     /// </summary>
+    /// <param name="outputPath">Destination file path for the PNG image.</param>
+    /// <param name="logicalSize">Logical canvas dimensions in DIPs; both width and height must be finite and greater than zero.</param>
+    /// <param name="dpiScale">Display DPI scale factor applied to the offscreen surface; non-positive or non-finite values fall back to <c>1.0</c>.</param>
+    /// <param name="draw">Callback invoked to render content onto the offscreen <see cref="IMacCanvas"/>.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="outputPath"/> is <see langword="null"/>, empty, or whitespace.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="logicalSize"/> is not finite and positive, or when the scaled physical
+    /// dimensions exceed <see cref="MaxSnapshotDimensionPx"/> on either axis.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to encode the rendered snapshot.</exception>
     public static void RenderToPngFile(
         string outputPath,
         MacSize logicalSize,
@@ -41,6 +62,18 @@ public static class SkiaSnapshotExporter
     /// and encodes the result in the requested <paramref name="format"/> using <paramref name="quality"/>
     /// (clamped to the inclusive range <c>1..100</c>).
     /// </summary>
+    /// <param name="logicalSize">Logical canvas dimensions in DIPs; both width and height must be finite and greater than zero.</param>
+    /// <param name="dpiScale">Display DPI scale factor applied to the offscreen surface; non-positive or non-finite values fall back to <c>1.0</c>.</param>
+    /// <param name="format">Target raster encoding format (PNG, WebP, or JPEG).</param>
+    /// <param name="quality">Encoder quality factor, clamped to the inclusive range <c>1..100</c>.</param>
+    /// <param name="draw">Callback invoked to render content onto the offscreen <see cref="IMacCanvas"/>.</param>
+    /// <returns>The encoded image bytes in the requested <paramref name="format"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="logicalSize"/> is not finite and positive, when the scaled physical
+    /// dimensions exceed <see cref="MaxSnapshotDimensionPx"/>, or when <paramref name="format"/> is unsupported.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to encode the rendered snapshot.</exception>
     public static byte[] RenderToEncodedBytes(
         MacSize logicalSize,
         float dpiScale,
@@ -57,6 +90,19 @@ public static class SkiaSnapshotExporter
     /// and writes the encoded <paramref name="format"/> image data directly to <paramref name="destination"/>
     /// without closing the stream.
     /// </summary>
+    /// <param name="destination">Writable output stream receiving the encoded image data.</param>
+    /// <param name="logicalSize">Logical canvas dimensions in DIPs; both width and height must be finite and greater than zero.</param>
+    /// <param name="dpiScale">Display DPI scale factor applied to the offscreen surface; non-positive or non-finite values fall back to <c>1.0</c>.</param>
+    /// <param name="format">Target raster encoding format (PNG, WebP, or JPEG).</param>
+    /// <param name="quality">Encoder quality factor, clamped to the inclusive range <c>1..100</c>.</param>
+    /// <param name="draw">Callback invoked to render content onto the offscreen <see cref="IMacCanvas"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="destination"/> or <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="destination"/> is not writable.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="logicalSize"/> is not finite and positive, when the scaled physical
+    /// dimensions exceed <see cref="MaxSnapshotDimensionPx"/>, or when <paramref name="format"/> is unsupported.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to encode the rendered snapshot.</exception>
     public static void RenderToStream(
         Stream destination,
         MacSize logicalSize,
@@ -76,6 +122,19 @@ public static class SkiaSnapshotExporter
     /// <paramref name="format"/> image to <paramref name="outputPath"/>, automatically creating any
     /// missing parent directories.
     /// </summary>
+    /// <param name="outputPath">Destination file path for the encoded image.</param>
+    /// <param name="logicalSize">Logical canvas dimensions in DIPs; both width and height must be finite and greater than zero.</param>
+    /// <param name="dpiScale">Display DPI scale factor applied to the offscreen surface; non-positive or non-finite values fall back to <c>1.0</c>.</param>
+    /// <param name="format">Target raster encoding format (PNG, WebP, or JPEG).</param>
+    /// <param name="quality">Encoder quality factor, clamped to the inclusive range <c>1..100</c>.</param>
+    /// <param name="draw">Callback invoked to render content onto the offscreen <see cref="IMacCanvas"/>.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="outputPath"/> is <see langword="null"/>, empty, or whitespace.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="logicalSize"/> is not finite and positive, when the scaled physical
+    /// dimensions exceed <see cref="MaxSnapshotDimensionPx"/>, or when <paramref name="format"/> is unsupported.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to encode the rendered snapshot.</exception>
     public static void RenderToFile(
         string outputPath,
         MacSize logicalSize,
@@ -94,6 +153,12 @@ public static class SkiaSnapshotExporter
     /// Renders the drawing callback onto a vector <see cref="SKSvgCanvas"/> sized to
     /// <paramref name="logicalSize"/> and returns the UTF-8 encoded SVG document bytes.
     /// </summary>
+    /// <param name="logicalSize">Logical SVG viewport dimensions in DIPs; both width and height must be finite and greater than zero.</param>
+    /// <param name="draw">Callback invoked to render vector content onto the <see cref="IMacCanvas"/>.</param>
+    /// <returns>The UTF-8 encoded SVG document bytes.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="logicalSize"/> is not finite and positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to create the SVG canvas.</exception>
     public static byte[] RenderToSvgBytes(MacSize logicalSize, Action<IMacCanvas, MacSize> draw)
     {
         if (draw is null)
@@ -131,6 +196,12 @@ public static class SkiaSnapshotExporter
     /// Renders the drawing callback onto a vector <see cref="SKSvgCanvas"/> sized to
     /// <paramref name="logicalSize"/> and returns the UTF-8 decoded SVG markup string.
     /// </summary>
+    /// <param name="logicalSize">Logical SVG viewport dimensions in DIPs; both width and height must be finite and greater than zero.</param>
+    /// <param name="draw">Callback invoked to render vector content onto the <see cref="IMacCanvas"/>.</param>
+    /// <returns>The UTF-8 decoded SVG XML markup string.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="logicalSize"/> is not finite and positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to create the SVG canvas.</exception>
     public static string RenderToSvgString(MacSize logicalSize, Action<IMacCanvas, MacSize> draw)
     {
         byte[] svgBytes = RenderToSvgBytes(logicalSize, draw);
@@ -142,6 +213,13 @@ public static class SkiaSnapshotExporter
     /// <paramref name="logicalSize"/> and writes the UTF-8 SVG document to <paramref name="outputPath"/>,
     /// automatically creating any missing parent directories.
     /// </summary>
+    /// <param name="outputPath">Destination file path for the SVG document.</param>
+    /// <param name="logicalSize">Logical SVG viewport dimensions in DIPs; both width and height must be finite and greater than zero.</param>
+    /// <param name="draw">Callback invoked to render vector content onto the <see cref="IMacCanvas"/>.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="outputPath"/> is <see langword="null"/>, empty, or whitespace.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="logicalSize"/> is not finite and positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to create the SVG canvas.</exception>
     public static void RenderToSvgFile(string outputPath, MacSize logicalSize, Action<IMacCanvas, MacSize> draw)
     {
         string fullPath = ResolveOutputPath(outputPath);
@@ -154,6 +232,13 @@ public static class SkiaSnapshotExporter
     /// Renders one or more vector <paramref name="pages"/> into a multi-page PDF document using
     /// <see cref="SKDocument"/> and returns the encoded PDF bytes.
     /// </summary>
+    /// <param name="pages">Ordered list containing at least one valid <see cref="MacPdfPage"/> to render.</param>
+    /// <param name="metadata">Optional PDF document metadata and rasterization DPI settings.</param>
+    /// <returns>The encoded PDF document byte array.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="pages"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="pages"/> is empty or contains a <see langword="null"/> page or draw callback.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when any page has non-finite or non-positive dimensions.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to create the PDF document or begin a page.</exception>
     public static byte[] RenderToPdfBytes(IReadOnlyList<MacPdfPage> pages, MacPdfMetadata? metadata = null)
     {
         ValidatePdfPages(pages);
@@ -167,6 +252,13 @@ public static class SkiaSnapshotExporter
     /// Convenience overload that renders a single vector PDF page of size <paramref name="pageSize"/>
     /// using <paramref name="draw"/> and returns the encoded PDF bytes.
     /// </summary>
+    /// <param name="pageSize">Logical page dimensions in PDF points; both width and height must be finite and greater than zero.</param>
+    /// <param name="draw">Callback invoked to render the single page onto the target <see cref="IMacCanvas"/>.</param>
+    /// <param name="metadata">Optional PDF document metadata and rasterization DPI settings.</param>
+    /// <returns>The encoded single-page PDF document byte array.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="draw"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="pageSize"/> is not finite and positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to create the PDF document or begin the page.</exception>
     public static byte[] RenderToPdfBytes(
         MacSize pageSize,
         Action<IMacCanvas, MacSize> draw,
@@ -180,6 +272,16 @@ public static class SkiaSnapshotExporter
     /// Renders one or more vector <paramref name="pages"/> into a multi-page PDF document and writes
     /// the finalized PDF directly to <paramref name="destination"/> without closing the stream.
     /// </summary>
+    /// <param name="destination">Writable output stream receiving the finalized PDF document.</param>
+    /// <param name="pages">Ordered list containing at least one valid <see cref="MacPdfPage"/> to render.</param>
+    /// <param name="metadata">Optional PDF document metadata and rasterization DPI settings.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="destination"/> or <paramref name="pages"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="destination"/> is not writable, or when <paramref name="pages"/> is empty
+    /// or contains a <see langword="null"/> page or draw callback.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when any page has non-finite or non-positive dimensions.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to create the PDF document or begin a page.</exception>
     public static void RenderToPdfStream(
         Stream destination,
         IReadOnlyList<MacPdfPage> pages,
@@ -241,6 +343,16 @@ public static class SkiaSnapshotExporter
     /// the finalized PDF to <paramref name="outputPath"/>, automatically creating any missing parent
     /// directories.
     /// </summary>
+    /// <param name="outputPath">Destination file path for the PDF document.</param>
+    /// <param name="pages">Ordered list containing at least one valid <see cref="MacPdfPage"/> to render.</param>
+    /// <param name="metadata">Optional PDF document metadata and rasterization DPI settings.</param>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="outputPath"/> is <see langword="null"/>, empty, or whitespace,
+    /// or when <paramref name="pages"/> is empty or contains a <see langword="null"/> page or draw callback.
+    /// </exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="pages"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when any page has non-finite or non-positive dimensions.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when Skia fails to create the PDF document or begin a page.</exception>
     public static void RenderToPdfFile(
         string outputPath,
         IReadOnlyList<MacPdfPage> pages,

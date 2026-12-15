@@ -6,11 +6,16 @@
     <AssemblyName>MacUI.Sharp.Skia</AssemblyName>
     <PackageId>MacUI.Sharp.Skia</PackageId>
     <Title>MacUI.Sharp.Skia</Title>
-    <Description>MacUI.Sharp 的 SkiaSharp 渲染后端（.NET 4.8 及 .NET 8-11），提供苹果超椭圆圆角、液态玻璃毛玻璃模糊、ClearType 高分屏像素对齐文字渲染与 GPU/软件画布。 | SkiaSharp rendering backend for MacUI.Sharp (.NET 4.8 &amp; .NET 8-11) providing Apple Squircle paths, Liquid Glass backdrop blur, HiDPI pixel-snapped ClearType text, and GPU/software surface hosting.</Description>
+    <Description>MacUI.Sharp 的 SkiaSharp 渲染API 后端（.NET 4.8 及 .NET 8-11），提供苹果超椭圆圆角、液态玻璃毛玻璃模糊、ClearType 高分屏像素对齐文字渲染与 GPU/软件画布。 | SkiaSharp rendering API backend for MacUI.Sharp (.NET 4.8 &amp; .NET 8-11) providing Apple Squircle paths, Liquid Glass backdrop blur, HiDPI pixel-snapped ClearType text, and GPU/software surface hosting.</Description>
     <PackageTags>$(PackageTags);skia;skiasharp;rendering;squircle;backdrop-blur;graphics</PackageTags>
+    <EnablePackageValidation>true</EnablePackageValidation>
     <IsTrimmable Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsTrimmable>
     <IsAotCompatible Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MacUI.Sharp.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" />

@@ -72,6 +72,7 @@ public sealed class MacHeadlessWindow :
     /// <param name="platformOptions">Optional platform rendering policy options.</param>
     /// <param name="dpiScale">Initial display DPI scale factor (must be finite and positive; defaults to <c>1.0</c>).</param>
     /// <param name="clipboard">Optional shared in-memory clipboard; a dedicated instance is created when <see langword="null"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="dpiScale"/> is not finite and positive.</exception>
     public MacHeadlessWindow(
         MacWindowOptions? options = null,
         MacPlatformOptions? platformOptions = null,
@@ -90,6 +91,7 @@ public sealed class MacHeadlessWindow :
     /// <param name="height">Initial logical height in DIPs.</param>
     /// <param name="dpiScale">Initial display DPI scale factor (must be finite and positive; defaults to <c>1.0</c>).</param>
     /// <param name="clipboard">Optional shared in-memory clipboard; a dedicated instance is created when <see langword="null"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="dpiScale"/> is not finite and positive.</exception>
     public MacHeadlessWindow(
         string title,
         float width,
@@ -827,6 +829,7 @@ public sealed class MacHeadlessWindow :
     /// <see cref="DpiChanged"/> when the scale changes.
     /// </summary>
     /// <param name="dpiScale">New finite positive DPI scale factor (for example <c>1.0</c>, <c>1.5</c>, or <c>2.0</c>).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="dpiScale"/> is not finite and positive.</exception>
     public void SetDpiScale(float dpiScale)
     {
         ValidateDpiScale(dpiScale, nameof(dpiScale));
@@ -921,6 +924,9 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer move event at <paramref name="position"/> in logical DIP coordinates.
     /// </summary>
+    /// <param name="position">Pointer location in window logical DIP coordinates.</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <returns>The constructed <see cref="MacPointerEventArgs"/> dispatched to <see cref="PointerMoved"/>.</returns>
     public MacPointerEventArgs InjectPointerMove(
         MacPoint position,
         MacKeyModifiers modifiers = MacKeyModifiers.None)
@@ -933,6 +939,10 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer move event at (<paramref name="x"/>, <paramref name="y"/>) in logical DIP coordinates.
     /// </summary>
+    /// <param name="x">Horizontal pointer coordinate in window logical DIPs.</param>
+    /// <param name="y">Vertical pointer coordinate in window logical DIPs.</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <returns>The constructed <see cref="MacPointerEventArgs"/> dispatched to <see cref="PointerMoved"/>.</returns>
     public MacPointerEventArgs InjectPointerMove(
         float x,
         float y,
@@ -942,6 +952,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer move event using a pre-constructed <see cref="MacPointerEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The pointer event payload to dispatch to <see cref="PointerMoved"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectPointerMove(MacPointerEventArgs args)
     {
         if (args == null)
@@ -956,6 +968,11 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer button press event at <paramref name="position"/> in logical DIP coordinates.
     /// </summary>
+    /// <param name="position">Pointer location in window logical DIP coordinates.</param>
+    /// <param name="button">Pointer button pressed (defaults to <see cref="MacPointerButton.Left"/>).</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <param name="clickCount">Click count reported on the press event (clamped to at least <c>1</c>; defaults to <c>1</c>).</param>
+    /// <returns>The constructed <see cref="MacPointerEventArgs"/> dispatched to <see cref="PointerPressed"/>.</returns>
     public MacPointerEventArgs InjectPointerDown(
         MacPoint position,
         MacPointerButton button = MacPointerButton.Left,
@@ -970,6 +987,12 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer button press event at (<paramref name="x"/>, <paramref name="y"/>) in logical DIP coordinates.
     /// </summary>
+    /// <param name="x">Horizontal pointer coordinate in window logical DIPs.</param>
+    /// <param name="y">Vertical pointer coordinate in window logical DIPs.</param>
+    /// <param name="button">Pointer button pressed (defaults to <see cref="MacPointerButton.Left"/>).</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <param name="clickCount">Click count reported on the press event (clamped to at least <c>1</c>; defaults to <c>1</c>).</param>
+    /// <returns>The constructed <see cref="MacPointerEventArgs"/> dispatched to <see cref="PointerPressed"/>.</returns>
     public MacPointerEventArgs InjectPointerDown(
         float x,
         float y,
@@ -981,6 +1004,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer button press event using a pre-constructed <see cref="MacPointerEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The pointer event payload to dispatch to <see cref="PointerPressed"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectPointerDown(MacPointerEventArgs args)
     {
         if (args == null)
@@ -995,6 +1020,11 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer button release event at <paramref name="position"/> in logical DIP coordinates.
     /// </summary>
+    /// <param name="position">Pointer location in window logical DIP coordinates.</param>
+    /// <param name="button">Pointer button released (defaults to <see cref="MacPointerButton.Left"/>).</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <param name="clickCount">Click count associated with the release event (clamped to at least <c>1</c>; defaults to <c>1</c>).</param>
+    /// <returns>The constructed <see cref="MacPointerEventArgs"/> dispatched to <see cref="PointerReleased"/>.</returns>
     public MacPointerEventArgs InjectPointerUp(
         MacPoint position,
         MacPointerButton button = MacPointerButton.Left,
@@ -1009,6 +1039,12 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer button release event at (<paramref name="x"/>, <paramref name="y"/>) in logical DIP coordinates.
     /// </summary>
+    /// <param name="x">Horizontal pointer coordinate in window logical DIPs.</param>
+    /// <param name="y">Vertical pointer coordinate in window logical DIPs.</param>
+    /// <param name="button">Pointer button released (defaults to <see cref="MacPointerButton.Left"/>).</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <param name="clickCount">Click count associated with the release event (clamped to at least <c>1</c>; defaults to <c>1</c>).</param>
+    /// <returns>The constructed <see cref="MacPointerEventArgs"/> dispatched to <see cref="PointerReleased"/>.</returns>
     public MacPointerEventArgs InjectPointerUp(
         float x,
         float y,
@@ -1020,6 +1056,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a pointer button release event using a pre-constructed <see cref="MacPointerEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The pointer event payload to dispatch to <see cref="PointerReleased"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectPointerUp(MacPointerEventArgs args)
     {
         if (args == null)
@@ -1056,6 +1094,12 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a scroll wheel event at <paramref name="position"/> in logical DIP coordinates.
     /// </summary>
+    /// <param name="position">Pointer location in window logical DIP coordinates.</param>
+    /// <param name="deltaX">Horizontal scroll delta.</param>
+    /// <param name="deltaY">Vertical scroll delta.</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <param name="isPrecisionTouchpad"><see langword="true"/> to mark the event as high-precision touchpad scrolling; otherwise <see langword="false"/>.</param>
+    /// <returns>The constructed <see cref="MacScrollEventArgs"/> dispatched to <see cref="ScrollWheel"/>.</returns>
     public MacScrollEventArgs InjectPointerWheel(
         MacPoint position,
         float deltaX,
@@ -1071,6 +1115,13 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a scroll wheel event at (<paramref name="x"/>, <paramref name="y"/>) in logical DIP coordinates.
     /// </summary>
+    /// <param name="x">Horizontal pointer coordinate in window logical DIPs.</param>
+    /// <param name="y">Vertical pointer coordinate in window logical DIPs.</param>
+    /// <param name="deltaX">Horizontal scroll delta.</param>
+    /// <param name="deltaY">Vertical scroll delta.</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <param name="isPrecisionTouchpad"><see langword="true"/> to mark the event as high-precision touchpad scrolling; otherwise <see langword="false"/>.</param>
+    /// <returns>The constructed <see cref="MacScrollEventArgs"/> dispatched to <see cref="ScrollWheel"/>.</returns>
     public MacScrollEventArgs InjectPointerWheel(
         float x,
         float y,
@@ -1083,6 +1134,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a scroll wheel event using a pre-constructed <see cref="MacScrollEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The scroll wheel event payload to dispatch to <see cref="ScrollWheel"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectPointerWheel(MacScrollEventArgs args)
     {
         if (args == null)
@@ -1097,6 +1150,10 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a keyboard key-down event.
     /// </summary>
+    /// <param name="key">Keyboard key pressed.</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <param name="isRepeat"><see langword="true"/> if this event represents an auto-repeat keystroke; otherwise <see langword="false"/>.</param>
+    /// <returns>The constructed <see cref="MacKeyEventArgs"/> dispatched to <see cref="KeyDown"/>.</returns>
     public MacKeyEventArgs InjectKeyDown(
         MacKey key,
         MacKeyModifiers modifiers = MacKeyModifiers.None,
@@ -1110,6 +1167,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a keyboard key-down event using a pre-constructed <see cref="MacKeyEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The keyboard event payload to dispatch to <see cref="KeyDown"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectKeyDown(MacKeyEventArgs args)
     {
         if (args == null)
@@ -1123,6 +1182,9 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a keyboard key-up event.
     /// </summary>
+    /// <param name="key">Keyboard key released.</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <returns>The constructed <see cref="MacKeyEventArgs"/> dispatched to <see cref="KeyUp"/>.</returns>
     public MacKeyEventArgs InjectKeyUp(
         MacKey key,
         MacKeyModifiers modifiers = MacKeyModifiers.None)
@@ -1135,6 +1197,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects a keyboard key-up event using a pre-constructed <see cref="MacKeyEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The keyboard event payload to dispatch to <see cref="KeyUp"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectKeyUp(MacKeyEventArgs args)
     {
         if (args == null)
@@ -1148,6 +1212,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects committed Unicode text input (equivalent to OS <c>WM_CHAR</c> / text commit).
     /// </summary>
+    /// <param name="text">Committed Unicode text string (treated as empty when <see langword="null"/>).</param>
+    /// <returns>The constructed <see cref="MacTextInputEventArgs"/> dispatched to <see cref="TextInput"/>.</returns>
     public MacTextInputEventArgs InjectTextInput(string text)
     {
         var args = new MacTextInputEventArgs(text ?? string.Empty);
@@ -1158,6 +1224,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects committed Unicode text input using a pre-constructed <see cref="MacTextInputEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The text input event payload to dispatch to <see cref="TextInput"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectTextInput(MacTextInputEventArgs args)
     {
         if (args == null)
@@ -1171,6 +1239,12 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects an IME (CJK) pre-edit or committed composition event.
     /// </summary>
+    /// <param name="compositionText">Composition string (or committed text when <paramref name="isCommitted"/> is <see langword="true"/>).</param>
+    /// <param name="cursorIndex">Caret index within <paramref name="compositionText"/> (defaults to <c>0</c>).</param>
+    /// <param name="isActive"><see langword="true"/> while an IME composition session is active (defaults to <see langword="true"/>).</param>
+    /// <param name="isCommitted"><see langword="true"/> when <paramref name="compositionText"/> is finalized and committed (defaults to <see langword="false"/>).</param>
+    /// <param name="clauses">Optional per-clause IME attribute spans.</param>
+    /// <returns>The constructed <see cref="MacImeCompositionEventArgs"/> dispatched to <see cref="ImeComposition"/>.</returns>
     public MacImeCompositionEventArgs InjectImeComposition(
         string compositionText,
         int cursorIndex = 0,
@@ -1189,6 +1263,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects an IME composition event using a pre-constructed <see cref="MacImeCompositionEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The IME composition event payload to dispatch to <see cref="ImeComposition"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectImeComposition(MacImeCompositionEventArgs args)
     {
         if (args == null)
@@ -1202,6 +1278,10 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects an OS shell file drop event at <paramref name="position"/>.
     /// </summary>
+    /// <param name="position">Drop location in window logical DIP coordinates.</param>
+    /// <param name="files">Dropped file system paths.</param>
+    /// <param name="modifiers">Active keyboard modifier keys (defaults to <see cref="MacKeyModifiers.None"/>).</param>
+    /// <returns>The constructed <see cref="MacFileDropEventArgs"/> dispatched to <see cref="FilesDropped"/>.</returns>
     public MacFileDropEventArgs InjectFilesDropped(
         MacPoint position,
         IReadOnlyList<string> files,
@@ -1215,6 +1295,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects an OS shell file drop event using a pre-constructed <see cref="MacFileDropEventArgs"/> payload.
     /// </summary>
+    /// <param name="args">The file drop event payload to dispatch to <see cref="FilesDropped"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectFilesDropped(MacFileDropEventArgs args)
     {
         if (args == null)
@@ -1228,6 +1310,7 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Updates <see cref="SystemThemeMode"/> and raises <see cref="SystemThemeChanged"/>.
     /// </summary>
+    /// <param name="mode">The new simulated OS theme mode.</param>
     public void InjectSystemThemeChanged(MacThemeMode mode)
     {
         if (IsClosed)
@@ -1240,6 +1323,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects an external OS drag-enter notification.
     /// </summary>
+    /// <param name="args">The OS drag event payload to dispatch to <see cref="OsDragEntered"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectOsDragEnter(MacDragEventArgs args)
     {
         if (args == null)
@@ -1253,6 +1338,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects an external OS drag-over notification.
     /// </summary>
+    /// <param name="args">The OS drag event payload to dispatch to <see cref="OsDragOver"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectOsDragOver(MacDragEventArgs args)
     {
         if (args == null)
@@ -1277,6 +1364,8 @@ public sealed class MacHeadlessWindow :
     /// <summary>
     /// Injects an external OS drop completion notification.
     /// </summary>
+    /// <param name="args">The OS drag event payload to dispatch to <see cref="OsDropped"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="args"/> is <see langword="null"/>.</exception>
     public void InjectOsDrop(MacDragEventArgs args)
     {
         if (args == null)

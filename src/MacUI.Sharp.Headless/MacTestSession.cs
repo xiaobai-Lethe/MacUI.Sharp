@@ -170,6 +170,7 @@ public sealed class MacTestSession : IDisposable
     /// <param name="width">New logical viewport width in DIPs (must be finite and positive).</param>
     /// <param name="height">New logical viewport height in DIPs (must be finite and positive).</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="width"/> or <paramref name="height"/> is not finite and positive.</exception>
     public MacTestSession Resize(float width, float height)
     {
         ThrowIfDisposed();
@@ -193,6 +194,7 @@ public sealed class MacTestSession : IDisposable
     /// </summary>
     /// <param name="dpiScale">New DPI scale factor (must be finite and positive).</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="dpiScale"/> is not finite and positive.</exception>
     public MacTestSession SetDpiScale(float dpiScale)
     {
         ThrowIfDisposed();
@@ -259,6 +261,7 @@ public sealed class MacTestSession : IDisposable
     /// <param name="element">Target element to hover.</param>
     /// <param name="modifiers">Active keyboard modifier keys.</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="element"/> is <see langword="null"/>.</exception>
     public MacTestSession MoveTo(MacElement element, MacKeyModifiers modifiers = MacKeyModifiers.None)
     {
         return MoveTo(GetElementCenter(element), modifiers);
@@ -272,6 +275,7 @@ public sealed class MacTestSession : IDisposable
     /// <param name="modifiers">Active keyboard modifier keys.</param>
     /// <param name="clickCount">Click count reported on press (must be at least 1).</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="clickCount"/> is less than <c>1</c>.</exception>
     public MacTestSession Click(
         MacPoint windowPoint,
         MacPointerButton button = MacPointerButton.Left,
@@ -298,6 +302,8 @@ public sealed class MacTestSession : IDisposable
     /// <param name="modifiers">Active keyboard modifier keys.</param>
     /// <param name="clickCount">Click count reported on press (must be at least 1).</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="element"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="clickCount"/> is less than <c>1</c>.</exception>
     public MacTestSession Click(
         MacElement element,
         MacPointerButton button = MacPointerButton.Left,
@@ -332,6 +338,7 @@ public sealed class MacTestSession : IDisposable
     /// </summary>
     /// <param name="element">Target element to double click.</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="element"/> is <see langword="null"/>.</exception>
     public MacTestSession DoubleClick(MacElement element)
     {
         return DoubleClick(GetElementCenter(element));
@@ -352,6 +359,7 @@ public sealed class MacTestSession : IDisposable
     /// </summary>
     /// <param name="element">Target element to right-click.</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="element"/> is <see langword="null"/>.</exception>
     public MacTestSession RightClick(MacElement element)
     {
         return Click(GetElementCenter(element), MacPointerButton.Right, MacKeyModifiers.None, clickCount: 1);
@@ -367,6 +375,7 @@ public sealed class MacTestSession : IDisposable
     /// <param name="button">Mouse button held during the drag.</param>
     /// <param name="modifiers">Active keyboard modifier keys.</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="steps"/> is less than <c>1</c>.</exception>
     public MacTestSession Drag(
         MacPoint from,
         MacPoint to,
@@ -411,6 +420,8 @@ public sealed class MacTestSession : IDisposable
     /// <param name="button">Mouse button held during the drag.</param>
     /// <param name="modifiers">Active keyboard modifier keys.</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="from"/> or <paramref name="to"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="steps"/> is less than <c>1</c>.</exception>
     public MacTestSession Drag(
         MacElement from,
         MacElement to,
@@ -458,6 +469,7 @@ public sealed class MacTestSession : IDisposable
     /// <param name="deltaY">Vertical scroll delta.</param>
     /// <param name="modifiers">Active keyboard modifier keys.</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="element"/> is <see langword="null"/>.</exception>
     public MacTestSession ScrollWheel(
         MacElement element,
         float deltaX,
@@ -633,6 +645,7 @@ public sealed class MacTestSession : IDisposable
     /// <param name="totalSeconds">Total simulated time in seconds (must be finite and non-negative).</param>
     /// <param name="steps">Number of animation increments to execute (must be at least 1).</param>
     /// <returns>This <see cref="MacTestSession"/> for fluent chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="totalSeconds"/> is not finite and non-negative or <paramref name="steps"/> is less than <c>1</c>.</exception>
     public MacTestSession StepTime(double totalSeconds, int steps = 1)
     {
         ThrowIfDisposed();
@@ -674,6 +687,7 @@ public sealed class MacTestSession : IDisposable
     /// <param name="maxSeconds">Maximum simulated duration in seconds (must be finite and non-negative).</param>
     /// <param name="stepSeconds">Per-step increment in seconds (must be finite and positive; defaults to 60 FPS).</param>
     /// <returns>The number of animation steps executed.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxSeconds"/> is not finite and non-negative or <paramref name="stepSeconds"/> is not finite and positive.</exception>
     public int PumpUntilIdle(double maxSeconds = 2.0, double stepSeconds = 1.0 / 60.0)
     {
         ThrowIfDisposed();

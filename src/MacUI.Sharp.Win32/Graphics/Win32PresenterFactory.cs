@@ -18,8 +18,8 @@ public static class Win32PresenterFactory
 
     /// <summary>
     /// Gets the cumulative count of fallback transitions recorded by <see cref="Win32PresenterFactory"/>,
-    /// including both startup backend fallbacks in <see cref="CreatePresenter"/> and runtime self-healing
-    /// GPU-to-Software transitions via <see cref="CreateSoftwareFallback"/>.
+    /// including startup backend fallbacks in <see cref="CreatePresenter"/> and runtime self-healing
+    /// GPU-to-Software transitions via <see cref="CreateSoftwareFallback"/> or <see cref="RecoverPresenter"/>.
     /// </summary>
     public static long TotalFallbackTransitions => Interlocked.Read(ref s_totalFallbackTransitions);
 
@@ -30,9 +30,17 @@ public static class Win32PresenterFactory
     public static string? LastFallbackReason => s_lastFallbackReason;
 
     /// <summary>
-    /// Returns <see langword="true"/> when <paramref name="backend"/> represents a hardware-accelerated GPU
+    /// Determines whether <paramref name="backend"/> represents a hardware-accelerated GPU
     /// rendering backend rather than CPU software rasterization or <see cref="RenderBackendType.Auto"/>.
     /// </summary>
+    /// <param name="backend">The rendering backend identifier to inspect.</param>
+    /// <returns>
+    /// <see langword="true"/> if <paramref name="backend"/> is a hardware-accelerated GPU backend
+    /// (<see cref="RenderBackendType.AngleEgl"/>, <see cref="RenderBackendType.Wgl"/>,
+    /// <see cref="RenderBackendType.Glx"/>, <see cref="RenderBackendType.Egl"/>,
+    /// <see cref="RenderBackendType.Vulkan"/>, or <see cref="RenderBackendType.WaylandEgl"/>);
+    /// otherwise, <see langword="false"/>.
+    /// </returns>
     public static bool IsGpuBackend(RenderBackendType backend) => backend switch
     {
         RenderBackendType.AngleEgl => true,
@@ -45,9 +53,16 @@ public static class Win32PresenterFactory
     };
 
     /// <summary>
-    /// Computes the ordered backend evaluation sequence for Windows.
-    /// Defaults to ANGLE (D3D11) -&gt; WGL -&gt; Software, inserting Vulkan probe when <see cref="MacPlatformOptions.EnableVulkan"/> is enabled.
+    /// Computes the ordered rendering backend evaluation sequence for Windows.
+    /// Defaults to ANGLE (D3D11) -&gt; WGL -&gt; Software, inserting a Vulkan probe when
+    /// <see cref="MacPlatformOptions.EnableVulkan"/> is enabled, and always appending
+    /// <see cref="RenderBackendType.Software"/> as the guaranteed final fallback.
     /// </summary>
+    /// <param name="options">
+    /// Platform configuration supplying <see cref="MacPlatformOptions.PreferredBackends"/> and
+    /// <see cref="MacPlatformOptions.EnableVulkan"/>; when <see langword="null"/>, default options are used.
+    /// </param>
+    /// <returns>A deduplicated, priority-ordered list of <see cref="RenderBackendType"/> candidates to evaluate.</returns>
     public static IReadOnlyList<RenderBackendType> GetDefaultOrder(MacPlatformOptions options)
     {
         options ??= new MacPlatformOptions();
@@ -97,9 +112,24 @@ public static class Win32PresenterFactory
     }
 
     /// <summary>
-    /// Attempts each candidate backend in priority order and guarantees a working presenter
-    /// by falling back to <see cref="Win32SoftwarePresenter"/> when GPU contexts are unavailable or blacklisted.
+    /// Evaluates each candidate Win32 backend in priority order and guarantees a working
+    /// <see cref="ISurfacePresenter"/> by falling back to <see cref="Win32SoftwarePresenter"/>
+    /// whenever GPU contexts are unavailable, unsupported, or blacklisted.
     /// </summary>
+    /// <param name="hwnd">Target Win32 window handle (or <see cref="IntPtr.Zero"/> for headless testing).</param>
+    /// <param name="width">Initial surface width in physical pixels.</param>
+    /// <param name="height">Initial surface height in physical pixels.</param>
+    /// <param name="options">
+    /// Platform backend preferences, performance mode, and frame-rate policy;
+    /// when <see langword="null"/>, default <see cref="MacPlatformOptions"/> are applied.
+    /// </param>
+    /// <param name="preferDirectComposition">
+    /// When <see langword="true"/>, prefers ANGLE DirectComposition surfaces for per-pixel alpha transparency.
+    /// </param>
+    /// <returns>
+    /// A tuple containing the initialized <see cref="ISurfacePresenter"/> and the structured
+    /// <see cref="BackendSelectionResult"/> diagnostics recording every candidate attempt.
+    /// </returns>
     public static (ISurfacePresenter Presenter, BackendSelectionResult Diagnostics) CreatePresenter(
         IntPtr hwnd,
         int width,

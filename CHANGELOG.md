@@ -4,6 +4,38 @@
 
 ---
 
+## [V0.9-RC2] (0.9.0-rc.2) - 2026-12-15
+
+**MacUI.Sharp** V0.9 系列 1.0 正式版前公共 API 清理、二进制兼容闸门与流式 API 全面焕新候选版（对应 NuGet 包版本 `0.9.0-rc.2` / Pre-1.0 Public API Cleanup, Binary Compatibility Gate & `MacFluentExtensions` Overhaul）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 收敛 1.0 正式版前的全部公开 API 边界，在全部 6 个核心类库包启用 `<EnablePackageValidation>true</EnablePackageValidation>` 与 `[InternalsVisibleTo]`，将底层原始 P/Invoke 与 polyfill 辅助类型标注 `[EditorBrowsable(Never)]` 并完成全部 7 个官方包的 XML 文档注释审计；全面重构扩充 `MacFluentExtensions` 覆盖 0.6–0.9 全系列控件；新增零反射 `MacFrameworkInfo` 运行时元数据，面向全部 7 个官方包同步更新 `dotnet new` 模板与 `NUGET_README.md`，并新增覆盖 6 个核心程序集的自动化公共 API 卫生测试。
+
+### 1.0 前公共 API 清理与二进制兼容闸门（Pre-1.0 Public API Cleanup & Binary Compatibility Gate）
+- **包验证与友元程序集治理（`<EnablePackageValidation>true</EnablePackageValidation>` & `[InternalsVisibleTo]`）**：
+  - 在全部 6 个核心类库包（`MacUI.Sharp`、`MacUI.Sharp.Skia`、`MacUI.Sharp.Win32`、`MacUI.Sharp.Linux`、`MacUI.Sharp.Desktop`、`MacUI.Sharp.Headless`）中启用 `<EnablePackageValidation>true</EnablePackageValidation>` 二进制兼容性校验闸门，持续验证跨 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）的程序集与包面一致性；
+  - 为全部 6 个核心类库包统一配置 `[InternalsVisibleTo]`，收敛内部实现细节并允许测试与协同程序集安全访问，避免向外部用户暴露不必要的公有 API；
+- **底层原生 P/Invoke 与多目标 Polyfill 隐藏（`[EditorBrowsable(Never)]` for Raw Win32/X11/Wayland P/Invoke & Polyfill Helpers）**：
+  - 为 Windows（Win32）与 Linux（X11 / 原生 Wayland）底层原始 P/Invoke 辅助类以及 `.NET 4.8` / `.NET 8`–`.NET 11` 多目标 polyfill 辅助类型统一标注 `[EditorBrowsable(EditorBrowsableState.Never)]`，净化 IDE 智能提示列表，聚焦稳定的面向应用公共接口；
+- **全部 7 个官方包 XML 文档注释审计（Complete XML Documentation Audit Across All 7 Packages）**：
+  - 对全部 7 个官方 NuGet 包（上述 6 个核心类库包与 `MacUI.Sharp.Templates`）完成系统性 XML 文档注释审计与补全，确保公开类型、成员与 `<see cref="..."/>` 引用完整规范且保持零文档告警。
+
+### `MacFluentExtensions` 全面重构与全控件覆盖（Complete `MacFluentExtensions` Overhaul for Series 0.6–0.9 Controls）
+- **0.6–0.9 全系列控件流式扩展（Series 0.6–0.9 Controls Fluent Builders）**：
+  - 全面重构与扩充 `MacFluentExtensions`，完整覆盖 `MacCanvas`、`MacGridSplitter`、`MacRichTextBlock`、`MacDrawingSurface`、`MacWebView`、`MacDateTimePicker`、`MacTabStrip`、`MacCollectionView`、`MacDataGrid`、`MacChart`、`MacTextField`、`MacCodeEditor` / `MacTextArea`、`MacForm` 与 `MacWindowRoot` 等 0.6–0.9 全系列控件，提供强类型、可链式组合且零反射的声明式 C# UI 编写体验；
+- **通用元素交互与元数据流式辅助方法（Unified Element Fluent Helpers）**：
+  - 统一补充与增强 `WithTooltip`、`WithClass`、`WithEventHandler` 与 `WithKeyChord` 通用扩展方法，支持以简洁流式语法配置工具提示、样式类、控件/路由事件处理器与键盘快捷键和弦。
+
+### 运行时元数据、官方模板同步与公共 API 卫生测试（`MacFrameworkInfo`, Templates / `NUGET_README.md` & 6-Assembly Public API Hygiene Tests）
+- **零反射运行时元数据（Reflection-Free `MacFrameworkInfo`）**：
+  - 新增 `MacFrameworkInfo` 运行时元数据辅助类型，完全不依赖运行时反射即可读取框架版本、目标平台与运行时能力信息，原生兼容 `.NET 8`–`.NET 11` 裁剪与 NativeAOT 发布；
+- **全部 7 个官方包 `dotnet new` 模板与 `NUGET_README.md` 同步（Updated `dotnet new` Templates & `NUGET_README.md`）**：
+  - 面向全部 7 个官方 NuGet 包同步更新 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）与 `NUGET_README.md`，保持快速开始、包矩阵与版本依赖全面一致；
+- **6 程序集自动化公共 API 卫生测试（Automated 6-Assembly Public API Hygiene Tests）**：
+  - 新增覆盖全部 6 个核心类库程序集的自动化公共 API 卫生测试，持续校验公开 API 命名规范、`[EditorBrowsable(Never)]` 标注完整性与内部实现隔离边界。
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.9.0-rc.2`。
+
+---
+
 ## [V0.9-RC1] (0.9.0-rc.1) - 2026-12-15
 
 **MacUI.Sharp** V0.9 系列无头自动化测试框架与内置 `F12` 开发者工具候选版（对应 NuGet 包版本 `0.9.0-rc.1` / Headless UI Testing & Built-in F12 DevTools）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 推出全新第 7 个 NuGet 包 `MacUI.Sharp.Headless`，提供确定性无头 UI 自动化测试与离屏快照回归能力；同步上线内置 `F12` 开发者工具 `MacDevToolsOverlay`，集性能监控、可视化诊断、元素拾取、零反射属性检查、事件日志与无障碍树预览于一体，并在 `MacWindowRoot` 开放公共无头输入分发辅助接口，全面纳入 NativeAOT 冒烟验证。

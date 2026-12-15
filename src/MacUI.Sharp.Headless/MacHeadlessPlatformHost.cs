@@ -46,6 +46,9 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// When <see langword="true"/> (default), <see cref="Run(IPlatformWindow)"/> pumps initial frames and exits
     /// cleanly without blocking so headless tests never hang.
     /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="dpiScale"/> is not finite and positive, or <paramref name="defaultScreenSize"/> does not have finite positive dimensions.
+    /// </exception>
     public MacHeadlessPlatformHost(
         float dpiScale = 1f,
         MacSize? defaultScreenSize = null,
@@ -69,6 +72,7 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// <summary>
     /// Gets or sets the default display DPI scale factor assigned to new headless windows and the default virtual screen.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the assigned value is not finite and positive.</exception>
     public float DpiScale
     {
         get => _dpiScale;
@@ -82,6 +86,7 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// <summary>
     /// Gets or sets the logical DIP dimensions of the default virtual display monitor.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the assigned size does not have finite positive width and height.</exception>
     public MacSize DefaultScreenSize
     {
         get => _defaultScreenSize;
@@ -95,6 +100,7 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// <summary>
     /// Gets or sets the simulated display refresh rate in Hz reported by virtual screens (defaults to <c>60</c>).
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the assigned refresh rate is less than or equal to zero.</exception>
     public int RefreshRateHz
     {
         get => _refreshRateHz;
@@ -180,6 +186,7 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// <param name="windowOptions">Optional window options; defaults to <see cref="MacWindowOptions"/> defaults when <see langword="null"/>.</param>
     /// <param name="platformOptions">Optional platform rendering policy options.</param>
     /// <returns>The newly created and tracked <see cref="MacHeadlessWindow"/>.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when this host has been disposed.</exception>
     public MacHeadlessWindow CreateWindow(
         MacWindowOptions? windowOptions = null,
         MacPlatformOptions? platformOptions = null)
@@ -229,6 +236,8 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// forcing an extra render frame.
     /// </summary>
     /// <param name="deltaSeconds">Non-negative finite elapsed virtual time in seconds.</param>
+    /// <exception cref="ObjectDisposedException">Thrown when this host has been disposed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="deltaSeconds"/> is negative, <see cref="double.NaN"/>, or infinite.</exception>
     public void AdvanceTime(double deltaSeconds)
     {
         ThrowIfDisposed();
@@ -265,6 +274,8 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// </summary>
     /// <param name="count">Number of frames to pump (must be non-negative; defaults to <c>1</c>).</param>
     /// <param name="deltaSecondsPerFrame">Virtual elapsed time in seconds per frame (defaults to <c>1.0 / 60.0</c>).</param>
+    /// <exception cref="ObjectDisposedException">Thrown when this host has been disposed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="count"/> is negative or <paramref name="deltaSecondsPerFrame"/> is not finite and non-negative.</exception>
     public void PumpFrames(int count = 1, double deltaSecondsPerFrame = DefaultFrameDeltaSeconds) =>
         PumpFrames(count, deltaSecondsPerFrame, renderWithSkia: false);
 
@@ -278,6 +289,8 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// <see langword="true"/> to rasterize each frame with Skia and capture PNG bytes into
     /// <see cref="MacHeadlessWindow.LastRenderedPngBytes"/>; <see langword="false"/> to use <see cref="RecordingCanvas"/>.
     /// </param>
+    /// <exception cref="ObjectDisposedException">Thrown when this host has been disposed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="count"/> is negative or <paramref name="deltaSecondsPerFrame"/> is not finite and non-negative.</exception>
     public void PumpFrames(int count, double deltaSecondsPerFrame, bool renderWithSkia)
     {
         ThrowIfDisposed();
@@ -340,6 +353,8 @@ public sealed class MacHeadlessPlatformHost : IPlatformHost, IMacScreenProvider
     /// <see cref="RequestExit"/>, or <paramref name="mainWindow"/> closes.
     /// </summary>
     /// <param name="mainWindow">The primary platform window to run.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="mainWindow"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this host has been disposed.</exception>
     public void Run(IPlatformWindow mainWindow)
     {
         if (mainWindow == null)

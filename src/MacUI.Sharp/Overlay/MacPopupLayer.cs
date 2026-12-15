@@ -14,13 +14,51 @@ namespace MacUI.Sharp.Overlay;
 /// </summary>
 public sealed class MacPopupOptions
 {
+    /// <summary>
+    /// Initializes a new <see cref="MacPopupOptions"/> instance with default popup behavior.
+    /// </summary>
+    public MacPopupOptions()
+    {
+    }
+
+    /// <summary>
+    /// Gets or sets the preferred popup placement relative to the anchor rectangle (default <see cref="MacPopupPlacement.BottomStart"/>).
+    /// </summary>
     public MacPopupPlacement Placement { get; set; } = MacPopupPlacement.BottomStart;
+
+    /// <summary>
+    /// Gets or sets the gap in DIPs between the anchor rectangle and the popup along the placement axis (default <c>6</c>).
+    /// </summary>
     public float Offset { get; set; } = 6f;
+
+    /// <summary>
+    /// Gets or sets an optional viewport edge margin in DIPs overriding <see cref="MacPopupLayer.ViewportMargin"/>.
+    /// </summary>
     public float? ViewportMargin { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether clicking outside the popup automatically closes it (default <see langword="true"/>).
+    /// </summary>
     public bool LightDismiss { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether pressing Escape closes the popup when topmost (default <see langword="true"/>).
+    /// </summary>
     public bool CloseOnEscape { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the popup is modal, trapping Tab focus and blocking outside clicks from passing through.
+    /// </summary>
     public bool IsModal { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether to host the popup in a borderless OS top-level floating window when supported by the attached host.
+    /// </summary>
     public bool UseNativeTopLevelWindow { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional callback invoked immediately after the popup closes.
+    /// </summary>
     public Action? OnClosed { get; set; }
 }
 
@@ -29,6 +67,18 @@ public sealed class MacPopupOptions
 /// </summary>
 public sealed class MacPopupEntry
 {
+    /// <summary>
+    /// Initializes a new <see cref="MacPopupEntry"/> with the specified content, anchor, placement, and dismissal behavior.
+    /// </summary>
+    /// <param name="content">The visual element displayed inside the popup.</param>
+    /// <param name="anchor">The anchor rectangle in window DIP coordinates.</param>
+    /// <param name="placement">Preferred placement relative to <paramref name="anchor"/> (default <see cref="MacPopupPlacement.BottomStart"/>).</param>
+    /// <param name="offset">Gap in DIPs between <paramref name="anchor"/> and the popup along the placement axis (default <c>6</c>).</param>
+    /// <param name="lightDismiss">Whether clicking outside the popup automatically closes it (default <see langword="true"/>).</param>
+    /// <param name="closeOnEscape">Whether pressing Escape closes the popup when topmost (default <see langword="true"/>).</param>
+    /// <param name="onClosed">Optional callback invoked after the popup closes.</param>
+    /// <param name="isModal">Whether this popup traps Tab focus and blocks outside clicks from passing through.</param>
+    /// <param name="useNativeTopLevelWindow">Whether to host this popup in an OS top-level floating window when supported.</param>
     public MacPopupEntry(
         MacElement content,
         MacRect anchor,
@@ -151,6 +201,14 @@ public sealed class MacPopupLayer : MacElement
     private readonly List<MacPopupEntry> _entries = new();
     private IOsPopupHostCapability? _osPopupHost;
     private MacPopupEntry? _activeOsPopupDispatchEntry;
+    private float _viewportMargin = 8f;
+
+    /// <summary>
+    /// Initializes a new empty <see cref="MacPopupLayer"/> overlay container.
+    /// </summary>
+    public MacPopupLayer()
+    {
+    }
 
     /// <summary>
     /// Raised immediately after a popup entry is opened.
@@ -198,14 +256,19 @@ public sealed class MacPopupLayer : MacElement
     }
 
     /// <summary>
-    /// Default viewport edge margin in DIP applied to newly opened popups.
+    /// Default viewport edge margin in DIPs applied to newly opened popups (default <c>8</c>; negative values clamp to <c>0</c>, non-finite values reset to <c>8</c>).
     /// </summary>
-    public float ViewportMargin { get; set; } = 8f;
+    public float ViewportMargin
+    {
+        get => _viewportMargin;
+        set => _viewportMargin = (float.IsNaN(value) || float.IsInfinity(value)) ? 8f : Math.Max(0f, value);
+    }
 
     /// <summary>
     /// Attaches or detaches an optional <see cref="IOsPopupHostCapability"/> used to host popups
     /// in borderless OS top-level floating windows when requested or overflowing the owner window.
     /// </summary>
+    /// <param name="host">The platform OS popup host capability, or <see langword="null"/> to detach any existing host.</param>
     public void AttachOsPopupHost(IOsPopupHostCapability? host)
     {
         if (ReferenceEquals(_osPopupHost, host))
@@ -224,7 +287,10 @@ public sealed class MacPopupLayer : MacElement
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Marks this popup layer and any visible OS top-level floating popup surfaces as needing repaint.
+    /// </summary>
+    /// <param name="dirtyBounds">Optional dirty sub-rectangle in window DIP coordinates, or <see langword="null"/> to invalidate the full layer.</param>
     public override void InvalidateVisual(MacRect? dirtyBounds)
     {
         base.InvalidateVisual(dirtyBounds);
@@ -242,7 +308,9 @@ public sealed class MacPopupLayer : MacElement
     /// <inheritdoc />
     protected override bool CanCullSubtreeByBounds => false;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets a value indicating whether any open popup is running its entrance transition or any child element has an active animation.
+    /// </summary>
     public override bool HasActiveAnimation
     {
         get
@@ -280,6 +348,16 @@ public sealed class MacPopupLayer : MacElement
     /// Opens a popup displaying <paramref name="content"/> anchored to <paramref name="anchor"/>.
     /// If <paramref name="content"/> is already open in this layer, its previous entry is closed first.
     /// </summary>
+    /// <param name="content">The visual element to display inside the popup.</param>
+    /// <param name="anchor">The anchor rectangle in window DIP coordinates.</param>
+    /// <param name="placement">Preferred placement relative to <paramref name="anchor"/> (default <see cref="MacPopupPlacement.BottomStart"/>).</param>
+    /// <param name="offset">Gap in DIPs between <paramref name="anchor"/> and the popup along the placement axis (default <c>6</c>).</param>
+    /// <param name="lightDismiss">Whether clicking outside the popup automatically closes it (default <see langword="true"/>).</param>
+    /// <param name="closeOnEscape">Whether pressing Escape closes the popup when topmost (default <see langword="true"/>).</param>
+    /// <param name="onClosed">Optional callback invoked after the popup closes.</param>
+    /// <param name="isModal">Whether this popup traps Tab focus and blocks outside clicks from passing through.</param>
+    /// <param name="useNativeTopLevelWindow">Whether to host this popup in an OS top-level floating window when supported.</param>
+    /// <returns>The created <see cref="MacPopupEntry"/> representing the opened popup.</returns>
     public MacPopupEntry Open(
         MacElement content,
         MacRect anchor,
@@ -307,12 +385,20 @@ public sealed class MacPopupLayer : MacElement
     /// <summary>
     /// Opens a popup displaying <paramref name="content"/> configured via <paramref name="options"/>.
     /// </summary>
+    /// <param name="content">The visual element to display inside the popup.</param>
+    /// <param name="anchor">The anchor rectangle in window DIP coordinates.</param>
+    /// <param name="options">Configuration options controlling placement, margins, dismissal, and native window hosting.</param>
+    /// <returns>The created <see cref="MacPopupEntry"/> representing the opened popup.</returns>
     public MacPopupEntry Open(MacElement content, MacRect anchor, MacPopupOptions options)
     {
+        if (content == null)
+            throw new ArgumentNullException(nameof(content));
         if (options == null)
             throw new ArgumentNullException(nameof(options));
 
-        float effectiveViewportMargin = options.ViewportMargin.HasValue
+        float effectiveViewportMargin = options.ViewportMargin.HasValue &&
+                                        !float.IsNaN(options.ViewportMargin.Value) &&
+                                        !float.IsInfinity(options.ViewportMargin.Value)
             ? Math.Max(0f, options.ViewportMargin.Value)
             : ViewportMargin;
 
@@ -335,6 +421,16 @@ public sealed class MacPopupLayer : MacElement
     /// (<see cref="MacElement.PointToWindow(MacPoint)"/>) and any hosting OS popup offset
     /// (<see cref="MacPopupEntry.PopupOriginInOwner"/>).
     /// </summary>
+    /// <param name="content">The visual element to display inside the popup.</param>
+    /// <param name="anchorElement">The element whose transformed bounds provide the popup anchor rectangle.</param>
+    /// <param name="placement">Preferred placement relative to <paramref name="anchorElement"/> (default <see cref="MacPopupPlacement.BottomStart"/>).</param>
+    /// <param name="offset">Gap in DIPs between the anchor and the popup along the placement axis (default <c>6</c>).</param>
+    /// <param name="lightDismiss">Whether clicking outside the popup automatically closes it (default <see langword="true"/>).</param>
+    /// <param name="closeOnEscape">Whether pressing Escape closes the popup when topmost (default <see langword="true"/>).</param>
+    /// <param name="onClosed">Optional callback invoked after the popup closes.</param>
+    /// <param name="isModal">Whether this popup traps Tab focus and blocks outside clicks from passing through.</param>
+    /// <param name="useNativeTopLevelWindow">Whether to host this popup in an OS top-level floating window when supported.</param>
+    /// <returns>The created <see cref="MacPopupEntry"/> representing the opened popup.</returns>
     public MacPopupEntry Open(
         MacElement content,
         MacElement anchorElement,
@@ -346,6 +442,8 @@ public sealed class MacPopupLayer : MacElement
         bool isModal = false,
         bool useNativeTopLevelWindow = false)
     {
+        if (content == null)
+            throw new ArgumentNullException(nameof(content));
         if (anchorElement == null)
             throw new ArgumentNullException(nameof(anchorElement));
 
@@ -372,14 +470,22 @@ public sealed class MacPopupLayer : MacElement
     /// Opens a popup displaying <paramref name="content"/> anchored to <paramref name="anchorElement"/>
     /// and configured via <paramref name="options"/>.
     /// </summary>
+    /// <param name="content">The visual element to display inside the popup.</param>
+    /// <param name="anchorElement">The element whose transformed bounds provide the popup anchor rectangle.</param>
+    /// <param name="options">Configuration options controlling placement, margins, dismissal, and native window hosting.</param>
+    /// <returns>The created <see cref="MacPopupEntry"/> representing the opened popup.</returns>
     public MacPopupEntry Open(MacElement content, MacElement anchorElement, MacPopupOptions options)
     {
+        if (content == null)
+            throw new ArgumentNullException(nameof(content));
         if (anchorElement == null)
             throw new ArgumentNullException(nameof(anchorElement));
         if (options == null)
             throw new ArgumentNullException(nameof(options));
 
-        float effectiveViewportMargin = options.ViewportMargin.HasValue
+        float effectiveViewportMargin = options.ViewportMargin.HasValue &&
+                                        !float.IsNaN(options.ViewportMargin.Value) &&
+                                        !float.IsInfinity(options.ViewportMargin.Value)
             ? Math.Max(0f, options.ViewportMargin.Value)
             : ViewportMargin;
 
@@ -408,6 +514,8 @@ public sealed class MacPopupLayer : MacElement
     /// <see cref="MacPopupEntry.PopupOriginInOwner"/> when <paramref name="anchorElement"/> resides inside an
     /// OS top-level popup window.
     /// </summary>
+    /// <param name="anchorElement">The element whose owner-window bounding rectangle to resolve.</param>
+    /// <returns>The resolved anchor bounds in owner-window DIP coordinates, or <see cref="MacRect.Empty"/> if unarranged.</returns>
     public MacRect ResolveAnchorBounds(MacElement anchorElement)
     {
         if (anchorElement == null)
@@ -486,19 +594,24 @@ public sealed class MacPopupLayer : MacElement
             appliedParentOrigin = parentOsEntry.PopupOriginInOwner;
         }
 
+        float safeOffset = (float.IsNaN(offset) || float.IsInfinity(offset)) ? 0f : offset;
+        float safeMargin = (float.IsNaN(viewportMargin) || float.IsInfinity(viewportMargin))
+            ? ViewportMargin
+            : Math.Max(0f, viewportMargin);
+
         bool shouldAnimate = !MacConfig.ReduceMotion && MacConfig.AnimationEnabled;
         var entry = new MacPopupEntry(
             content,
             resolvedAnchor,
             placement,
-            offset,
+            safeOffset,
             lightDismiss,
             closeOnEscape,
             onClosed,
             isModal,
             useNativeTopLevelWindow)
         {
-            ViewportMargin = viewportMargin,
+            ViewportMargin = safeMargin,
             IsOpen = true,
             IsEntering = shouldAnimate,
             EnterElapsed = shouldAnimate ? 0.0 : PopupEnterDurationSeconds,
@@ -523,12 +636,18 @@ public sealed class MacPopupLayer : MacElement
     /// <summary>
     /// Alias for <see cref="Open(MacElement, MacRect, MacPopupOptions)"/> with optional <paramref name="options"/>.
     /// </summary>
+    /// <param name="content">The visual element to display inside the popup.</param>
+    /// <param name="anchor">The anchor rectangle in window DIP coordinates.</param>
+    /// <param name="options">Optional popup configuration; uses defaults when <see langword="null"/>.</param>
+    /// <returns>The created <see cref="MacPopupEntry"/> representing the opened popup.</returns>
     public MacPopupEntry ShowPopup(MacElement content, MacRect anchor, MacPopupOptions? options = null) =>
         options != null ? Open(content, anchor, options) : Open(content, anchor);
 
     /// <summary>
     /// Closes the specified <paramref name="entry"/> and invokes its <see cref="MacPopupEntry.OnClosed"/> callback.
     /// </summary>
+    /// <param name="entry">The popup entry to close.</param>
+    /// <returns><see langword="true"/> if <paramref name="entry"/> was open in this layer and closed; otherwise, <see langword="false"/>.</returns>
     public bool Close(MacPopupEntry entry)
     {
         if (entry == null)
@@ -555,6 +674,8 @@ public sealed class MacPopupLayer : MacElement
     /// <summary>
     /// Closes the popup hosting <paramref name="content"/>, if open.
     /// </summary>
+    /// <param name="content">The popup content element whose entry should be closed.</param>
+    /// <returns><see langword="true"/> if a matching open popup was found and closed; otherwise, <see langword="false"/>.</returns>
     public bool Close(MacElement content)
     {
         if (content == null)
@@ -601,8 +722,9 @@ public sealed class MacPopupLayer : MacElement
 
     /// <summary>
     /// Closes all open popups that have <see cref="MacPopupEntry.LightDismiss"/> enabled,
-    /// in top-to-bottom (LIFO) order. Returns <see langword="true"/> if at least one popup was closed.
+    /// in top-to-bottom (LIFO) order.
     /// </summary>
+    /// <returns><see langword="true"/> if at least one popup was closed; otherwise, <see langword="false"/>.</returns>
     public bool DismissAllLightDismiss()
     {
         if (_entries.Count == 0)
@@ -627,8 +749,9 @@ public sealed class MacPopupLayer : MacElement
 
     /// <summary>
     /// Dismisses any light-dismiss popups stacked strictly above the popup containing <paramref name="position"/>.
-    /// Returns <see langword="true"/> if one or more higher popups were closed.
     /// </summary>
+    /// <param name="position">The pointer position in window DIP coordinates.</param>
+    /// <returns><see langword="true"/> if one or more higher popups were closed; otherwise, <see langword="false"/>.</returns>
     public bool TrimLightDismissPopupsAbove(MacPoint position)
     {
         if (_entries.Count == 0)
@@ -659,8 +782,9 @@ public sealed class MacPopupLayer : MacElement
 
     /// <summary>
     /// Handles a pointer press at <paramref name="position"/> for click-outside light-dismiss.
-    /// Returns <see langword="true"/> if one or more light-dismiss popups were closed.
     /// </summary>
+    /// <param name="position">The pointer press position in window DIP coordinates.</param>
+    /// <returns><see langword="true"/> if one or more light-dismiss popups were closed; otherwise, <see langword="false"/>.</returns>
     public bool HandlePointerPressed(MacPoint position)
     {
         if (_entries.Count == 0)
@@ -670,7 +794,10 @@ public sealed class MacPopupLayer : MacElement
         return DismissLightDismissEntriesAbove(hitIndex);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Dismisses light-dismiss popups above the clicked popup (or all eligible popups on outside clicks) and absorbs outside clicks for modal popups.
+    /// </summary>
+    /// <param name="e">The pointer press event arguments.</param>
     public override void OnPointerPressed(MacPointerEventArgs e)
     {
         if (e == null || !IsEffectivelyEnabled || _entries.Count == 0)
@@ -694,7 +821,10 @@ public sealed class MacPopupLayer : MacElement
         DismissLightDismissEntriesAbove(hitIndex);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Handles <see cref="MacKey.Escape"/> to dismiss the topmost eligible popup with <see cref="MacPopupEntry.CloseOnEscape"/> enabled.
+    /// </summary>
+    /// <param name="e">The key down event arguments.</param>
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (e == null || e.Handled || !IsEffectivelyEnabled || _entries.Count == 0)
@@ -767,10 +897,12 @@ public sealed class MacPopupLayer : MacElement
     /// <inheritdoc />
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
-        float availW = float.IsInfinity(availableSize.Width)
+        bool unboundedW = float.IsInfinity(availableSize.Width) || float.IsNaN(availableSize.Width);
+        bool unboundedH = float.IsInfinity(availableSize.Height) || float.IsNaN(availableSize.Height);
+        float availW = unboundedW
             ? float.PositiveInfinity
             : Math.Max(0f, availableSize.Width - ViewportMargin * 2f);
-        float availH = float.IsInfinity(availableSize.Height)
+        float availH = unboundedH
             ? float.PositiveInfinity
             : Math.Max(0f, availableSize.Height - ViewportMargin * 2f);
 
@@ -789,8 +921,8 @@ public sealed class MacPopupLayer : MacElement
         }
 
         return new MacSize(
-            float.IsInfinity(availableSize.Width) ? 0f : availableSize.Width,
-            float.IsInfinity(availableSize.Height) ? 0f : availableSize.Height);
+            unboundedW ? 0f : Math.Max(0f, availableSize.Width),
+            unboundedH ? 0f : Math.Max(0f, availableSize.Height));
     }
 
     /// <inheritdoc />
@@ -802,7 +934,10 @@ public sealed class MacPopupLayer : MacElement
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Advances entrance opacity and scale animations for newly opened popups by <paramref name="deltaTime"/> seconds.
+    /// </summary>
+    /// <param name="deltaTime">Elapsed frame time in seconds; non-positive or non-finite values are ignored.</param>
     public override void OnAnimationTick(double deltaTime)
     {
         base.OnAnimationTick(deltaTime);
@@ -833,6 +968,9 @@ public sealed class MacPopupLayer : MacElement
     /// <inheritdoc />
     protected override void RenderChildren(IMacCanvas canvas)
     {
+        if (canvas == null)
+            return;
+
         // Render bottom-to-top so topmost popups paint above older popups.
         for (int i = 0; i < _entries.Count; i++)
         {
@@ -947,7 +1085,12 @@ public sealed class MacPopupLayer : MacElement
             }
         }
 
-        float margin = Math.Max(0f, entry.ViewportMargin);
+        float margin = (float.IsNaN(entry.ViewportMargin) || float.IsInfinity(entry.ViewportMargin))
+            ? 0f
+            : Math.Max(0f, entry.ViewportMargin);
+        float safeOffset = (float.IsNaN(entry.Offset) || float.IsInfinity(entry.Offset))
+            ? 0f
+            : entry.Offset;
         bool canUseOsHost = _osPopupHost != null && _osPopupHost.SupportsOsTopLevelPopups;
 
         if (canUseOsHost)
@@ -973,7 +1116,7 @@ public sealed class MacPopupLayer : MacElement
                 naturalDesired,
                 screenViewport,
                 entry.Placement,
-                entry.Offset,
+                safeOffset,
                 margin,
                 out MacPopupPlacement osResolved);
 
@@ -1004,7 +1147,7 @@ public sealed class MacPopupLayer : MacElement
             desired,
             viewport,
             entry.Placement,
-            entry.Offset,
+            safeOffset,
             margin,
             out MacPopupPlacement resolved);
 

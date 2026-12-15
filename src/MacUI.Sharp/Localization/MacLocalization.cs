@@ -15,7 +15,14 @@ namespace MacUI.Sharp.Localization;
 /// </summary>
 public sealed class MacLocalization
 {
+    /// <summary>
+    /// Canonical BCP-47 language tag for United States English (<c>"en-US"</c>).
+    /// </summary>
     public const string English = "en-US";
+
+    /// <summary>
+    /// Canonical BCP-47 language tag for Simplified Chinese (<c>"zh-CN"</c>).
+    /// </summary>
     public const string ChineseSimplified = "zh-CN";
 
     private const int JsonMaxDepth = 64;
@@ -43,11 +50,20 @@ public sealed class MacLocalization
     /// </summary>
     public event Action<string>? LanguageChanged;
 
+    /// <summary>
+    /// Initializes a new localization service defaulting to Simplified Chinese (<see cref="ChineseSimplified"/>)
+    /// with all built-in framework dictionaries pre-registered.
+    /// </summary>
     public MacLocalization()
     {
         RegisterBuiltInDefaults();
     }
 
+    /// <summary>
+    /// Initializes a new localization service configured with <paramref name="initialLanguage"/>
+    /// and all built-in framework dictionaries pre-registered.
+    /// </summary>
+    /// <param name="initialLanguage">Initial BCP-47 language tag or alias (normalized via <see cref="NormalizeLanguageCode"/>; defaults to <see cref="English"/> when null or whitespace).</param>
     public MacLocalization(string initialLanguage)
     {
         _currentLanguage = NormalizeLanguageCode(initialLanguage);
@@ -113,6 +129,7 @@ public sealed class MacLocalization
     /// <summary>
     /// Toggles cleanly between Simplified Chinese (<c>zh-CN</c>) and English (<c>en-US</c>).
     /// </summary>
+    /// <returns>The newly active canonical language tag (<see cref="English"/> or <see cref="ChineseSimplified"/>).</returns>
     public string ToggleChineseEnglish()
     {
         string next = IsChinese ? English : ChineseSimplified;
@@ -123,6 +140,9 @@ public sealed class MacLocalization
     /// <summary>
     /// Registers or merges a dictionary of key/value translations for <paramref name="languageCode"/>.
     /// </summary>
+    /// <param name="languageCode">Target BCP-47 language tag or alias.</param>
+    /// <param name="entries">Key/value localization entries to merge into the language dictionary.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="entries"/> is <see langword="null"/>.</exception>
     public void RegisterDictionary(string languageCode, IReadOnlyDictionary<string, string> entries)
     {
         if (entries == null)
@@ -139,7 +159,10 @@ public sealed class MacLocalization
 
             foreach (KeyValuePair<string, string> kv in entries)
             {
-                table[kv.Key] = kv.Value;
+                if (string.IsNullOrEmpty(kv.Key))
+                    continue;
+
+                table[kv.Key] = kv.Value ?? string.Empty;
             }
         }
     }
@@ -147,6 +170,10 @@ public sealed class MacLocalization
     /// <summary>
     /// Sets or updates a single translation entry.
     /// </summary>
+    /// <param name="languageCode">Target BCP-47 language tag or alias.</param>
+    /// <param name="key">Non-empty localization key to set or overwrite.</param>
+    /// <param name="value">Localized string value (<see langword="null"/> is stored as an empty string).</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is <see langword="null"/> or empty.</exception>
     public void SetTranslation(string languageCode, string key, string value)
     {
         if (string.IsNullOrEmpty(key))
@@ -171,7 +198,11 @@ public sealed class MacLocalization
     /// Supports both flat objects (<c>{"key": "value"}</c>) and nested objects flattened via
     /// dot notation (<c>{"dialog": {"ok": "OK"}}</c> -&gt; <c>"dialog.ok"</c>).
     /// </summary>
+    /// <param name="languageTag">Target BCP-47 language tag or alias.</param>
+    /// <param name="json">JSON document whose root is an object containing string values or nested objects.</param>
     /// <returns>The number of localization entries loaded from <paramref name="json"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="json"/> is <see langword="null"/>.</exception>
+    /// <exception cref="FormatException">Thrown when <paramref name="json"/> is malformed, exceeds the nesting depth limit, or does not have a JSON object root.</exception>
     public int LoadJsonDictionary(string languageTag, string json)
     {
         if (json == null)
@@ -189,7 +220,12 @@ public sealed class MacLocalization
     /// Reads a UTF-8 encoded JSON localization dictionary file from <paramref name="filePath"/>
     /// and merges all flattened entries into <paramref name="languageTag"/>.
     /// </summary>
+    /// <param name="languageTag">Target BCP-47 language tag or alias.</param>
+    /// <param name="filePath">Path to the UTF-8 encoded JSON localization file.</param>
     /// <returns>The number of localization entries loaded from the file.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="filePath"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="filePath"/> is empty or whitespace-only.</exception>
+    /// <exception cref="FormatException">Thrown when the file contents are not a valid JSON localization object.</exception>
     public int LoadJsonFile(string languageTag, string filePath)
     {
         if (filePath == null)
@@ -206,6 +242,9 @@ public sealed class MacLocalization
     /// Resolves a localized string by key with automatic hierarchical BCP-47 fallback chain:
     /// <c>CurrentLanguage -&gt; parent/primary language (e.g. zh-Hant-TW -&gt; zh-Hant -&gt; zh) -&gt; en-US / en -&gt; zh-CN -&gt; fallback -&gt; key</c>.
     /// </summary>
+    /// <param name="key">Localization key to look up.</param>
+    /// <param name="fallback">Optional fallback string returned if <paramref name="key"/> is missing across all fallback dictionaries.</param>
+    /// <returns>The resolved localized string, <paramref name="fallback"/> if provided, or <paramref name="key"/>.</returns>
     public string Get(string key, string? fallback = null)
     {
         if (string.IsNullOrEmpty(key))
@@ -225,6 +264,10 @@ public sealed class MacLocalization
     /// formatting it with <paramref name="formatArgs"/> (or <paramref name="count"/> as <c>{0}</c> when
     /// <paramref name="formatArgs"/> is empty).
     /// </summary>
+    /// <param name="baseKey">Base localization key (suffixed with <c>.zero</c>, <c>.one</c>, <c>.few</c>, or <c>.other</c>).</param>
+    /// <param name="count">Numeric quantity used both for CLDR plural category selection and default <c>{0}</c> formatting.</param>
+    /// <param name="formatArgs">Optional format arguments overriding the default <paramref name="count"/> argument when non-empty.</param>
+    /// <returns>The pluralized and formatted localized string, or an empty string when <paramref name="baseKey"/> is null or empty.</returns>
     /// <remarks>
     /// Plural category selection follows CLDR rules by primary language:
     /// <list type="bullet">
@@ -285,6 +328,9 @@ public sealed class MacLocalization
     /// using the active language's <see cref="CultureInfo"/> (falling back to <see cref="CultureInfo.InvariantCulture"/>).
     /// Malformed format templates safely return the raw template without throwing.
     /// </summary>
+    /// <param name="key">Localization key of the format template.</param>
+    /// <param name="args">Arguments substituted into the format template.</param>
+    /// <returns>The formatted localized string, or the raw template if formatting fails or <paramref name="args"/> is empty.</returns>
     public string Format(string key, params object[] args)
     {
         string template = Get(key);
@@ -309,11 +355,16 @@ public sealed class MacLocalization
     /// Convenience inline bilingual selector returning <paramref name="zh"/> when Chinese is active,
     /// otherwise <paramref name="en"/>.
     /// </summary>
+    /// <param name="zh">Text returned when <see cref="IsChinese"/> is <see langword="true"/>.</param>
+    /// <param name="en">Text returned when <see cref="IsChinese"/> is <see langword="false"/>.</param>
+    /// <returns><paramref name="zh"/> when Chinese is active; otherwise, <paramref name="en"/>.</returns>
     public string Pick(string zh, string en) => IsChinese ? zh : en;
 
     /// <summary>
     /// Returns the localized full month name for a 1-based month (<c>1..12</c>).
     /// </summary>
+    /// <param name="month">1-based month number (clamped to <c>1..12</c>).</param>
+    /// <returns>The localized full month name.</returns>
     public string GetMonthName(int month)
     {
         int clamped = month < 1 ? 1 : (month > 12 ? 12 : month);
@@ -323,6 +374,8 @@ public sealed class MacLocalization
     /// <summary>
     /// Returns the localized abbreviated month name for a 1-based month (<c>1..12</c>).
     /// </summary>
+    /// <param name="month">1-based month number (clamped to <c>1..12</c>).</param>
+    /// <returns>The localized abbreviated month name.</returns>
     public string GetShortMonthName(int month)
     {
         int clamped = month < 1 ? 1 : (month > 12 ? 12 : month);
@@ -332,6 +385,8 @@ public sealed class MacLocalization
     /// <summary>
     /// Returns the localized short weekday label for a 0-based day of week (<c>0 = Sunday .. 6 = Saturday</c>).
     /// </summary>
+    /// <param name="dayOfWeek">0-based day-of-week index (normalized modulo <c>7</c>).</param>
+    /// <returns>The localized abbreviated weekday label.</returns>
     public string GetShortWeekdayName(int dayOfWeek)
     {
         int normalized = ((dayOfWeek % 7) + 7) % 7;
@@ -342,6 +397,9 @@ public sealed class MacLocalization
     /// Formats a localized month-and-year header (e.g. <c>"June 2026"</c> in <c>en-US</c>,
     /// <c>"2026年6月"</c> in <c>zh-CN</c>).
     /// </summary>
+    /// <param name="year">Calendar year.</param>
+    /// <param name="month">1-based calendar month (clamped to <c>1..12</c>).</param>
+    /// <returns>The formatted localized month-and-year header string.</returns>
     public string FormatMonthYear(int year, int month)
     {
         string monthName = GetMonthName(month);
@@ -351,8 +409,16 @@ public sealed class MacLocalization
     /// <summary>
     /// Formats a localized year header (e.g. <c>"2026"</c> in <c>en-US</c>, <c>"2026年"</c> in <c>zh-CN</c>).
     /// </summary>
+    /// <param name="year">Calendar year.</param>
+    /// <returns>The formatted localized year header string.</returns>
     public string FormatYear(int year) => Format("calendar.yearFormat", year);
 
+    /// <summary>
+    /// Normalizes a raw language tag or common alias (for example <c>"zh"</c>, <c>"zh_CN"</c>,
+    /// <c>"en"</c>, or <c>"zh_hant_tw"</c>) into canonical BCP-47 casing.
+    /// </summary>
+    /// <param name="raw">Raw language code or alias; <see langword="null"/> or whitespace defaults to <see cref="English"/>.</param>
+    /// <returns>The normalized canonical BCP-47 language code.</returns>
     public static string NormalizeLanguageCode(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))

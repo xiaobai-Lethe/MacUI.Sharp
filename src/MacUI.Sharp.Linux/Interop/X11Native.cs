@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -9,9 +10,12 @@ using MacUI.Sharp.Primitives;
 namespace MacUI.Sharp.Linux;
 
 /// <summary>
-/// Linux X11, XInput2, Xcursor, XShape, XRandR, XIM, GLX, EGL, and dynamic loader (libdl) P/Invoke declarations.
-/// Compatible with .NET Framework 4.8 and .NET 8-11 (including NativeAOT).
+/// Low-level Linux X11, XInput2, Xcursor, XShape, XRandR, XIM, GLX, EGL, and dynamic loader (<c>libdl</c>)
+/// P/Invoke declarations and C-ABI interop structures.
+/// Intended for internal Linux platform backend and advanced interop use; compatible with .NET Framework 4.8
+/// and .NET 8-11 (including NativeAOT).
 /// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class X11Native
 {
     public const string LibX11 = "libX11.so.6";
@@ -411,6 +415,7 @@ public static class X11Native
     private static readonly object s_dlLock = new();
     private static readonly Dictionary<IntPtr, LoadedLibraryEntry> s_loadedLibraries = new();
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct PollFd
     {
@@ -419,6 +424,7 @@ public static class X11Native
         public short revents;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XVisualInfo
     {
@@ -434,6 +440,7 @@ public static class X11Native
         public int bits_per_rgb;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XRectangle
     {
@@ -443,6 +450,7 @@ public static class X11Native
         public ushort height;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XErrorEvent
     {
@@ -455,9 +463,11 @@ public static class X11Native
         public byte minor_code;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate int XErrorHandlerDelegate(IntPtr display, ref XErrorEvent errorEvent);
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate IntPtr GlXCreateContextAttribsArbDelegate(
         IntPtr display,
@@ -466,6 +476,7 @@ public static class X11Native
         int direct,
         IntPtr attribList);
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XRRMonitorInfo
     {
@@ -482,6 +493,7 @@ public static class X11Native
         public IntPtr outputs;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XRRModeInfo
     {
@@ -501,6 +513,7 @@ public static class X11Native
         public UIntPtr modeFlags;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XRRScreenResources
     {
@@ -514,6 +527,7 @@ public static class X11Native
         public IntPtr modes;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XRROutputInfo
     {
@@ -534,6 +548,7 @@ public static class X11Native
         public IntPtr modes;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XRRCrtcInfo
     {
@@ -551,6 +566,7 @@ public static class X11Native
         public IntPtr possible;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIEventMask
     {
@@ -559,6 +575,7 @@ public static class X11Native
         public IntPtr mask;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIAnyClassInfo
     {
@@ -566,6 +583,7 @@ public static class X11Native
         public int sourceid;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIValuatorClassInfo
     {
@@ -580,6 +598,7 @@ public static class X11Native
         public int mode;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIScrollClassInfo
     {
@@ -591,6 +610,7 @@ public static class X11Native
         public int flags;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIDeviceInfo
     {
@@ -603,6 +623,7 @@ public static class X11Native
         public IntPtr classes;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIButtonState
     {
@@ -610,6 +631,7 @@ public static class X11Native
         public IntPtr mask;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIValuatorState
     {
@@ -618,6 +640,7 @@ public static class X11Native
         public IntPtr values;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIModifierState
     {
@@ -628,6 +651,7 @@ public static class X11Native
         public int effective;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIDeviceEvent
     {
@@ -656,6 +680,7 @@ public static class X11Native
         public XIModifierState group;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIDeviceChangedEvent
     {
@@ -673,6 +698,7 @@ public static class X11Native
         public IntPtr classes;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XIEnterEvent
     {
@@ -702,6 +728,7 @@ public static class X11Native
         public XIModifierState group;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XGenericEventCookie
     {
@@ -715,6 +742,7 @@ public static class X11Native
         public IntPtr data;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XSetWindowAttributes
     {
@@ -735,6 +763,7 @@ public static class X11Native
         public IntPtr cursor;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XWindowAttributes
     {
@@ -763,6 +792,7 @@ public static class X11Native
         public IntPtr screen;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct MotifWmHints
     {
@@ -773,6 +803,7 @@ public static class X11Native
         public IntPtr status;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XPoint
     {
@@ -780,6 +811,7 @@ public static class X11Native
         public short y;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XSizeHints
     {
@@ -803,6 +835,7 @@ public static class X11Native
         public int win_gravity;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XAnyEvent
     {
@@ -813,6 +846,7 @@ public static class X11Native
         public IntPtr window;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XKeyEvent
     {
@@ -833,6 +867,7 @@ public static class X11Native
         public int same_screen;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XButtonEvent
     {
@@ -853,6 +888,7 @@ public static class X11Native
         public int same_screen;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XMotionEvent
     {
@@ -873,6 +909,7 @@ public static class X11Native
         public int same_screen;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XCrossingEvent
     {
@@ -895,6 +932,7 @@ public static class X11Native
         public uint state;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XFocusChangeEvent
     {
@@ -907,6 +945,7 @@ public static class X11Native
         public int detail;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XExposeEvent
     {
@@ -922,6 +961,7 @@ public static class X11Native
         public int count;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XConfigureEvent
     {
@@ -940,6 +980,7 @@ public static class X11Native
         public int override_redirect;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XClientMessageEvent
     {
@@ -957,6 +998,7 @@ public static class X11Native
         public IntPtr ptr5;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XPropertyEvent
     {
@@ -970,6 +1012,7 @@ public static class X11Native
         public int state;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XSelectionClearEvent
     {
@@ -982,6 +1025,7 @@ public static class X11Native
         public IntPtr time;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XSelectionRequestEvent
     {
@@ -997,6 +1041,7 @@ public static class X11Native
         public IntPtr time;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XSelectionEvent
     {
@@ -1011,6 +1056,7 @@ public static class X11Native
         public IntPtr time;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct XEventPad
     {
@@ -1020,6 +1066,7 @@ public static class X11Native
         public IntPtr p24, p25, p26, p27, p28, p29, p30, p31;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Explicit)]
     public struct XEvent
     {

@@ -5,28 +5,68 @@ using MacUI.Sharp.Primitives;
 
 namespace MacUI.Sharp.Layout;
 
+/// <summary>
+/// Specifies how a <see cref="MacGridLength"/> value is interpreted for a <see cref="MacGrid"/> row or column track.
+/// </summary>
 public enum MacGridUnitType
 {
+    /// <summary>
+    /// Sizes the track automatically to fit the desired size of its child elements.
+    /// </summary>
     Auto = 0,
+
+    /// <summary>
+    /// Sizes the track to a fixed length measured in device-independent pixels (DIPs).
+    /// </summary>
     Pixel = 1,
+
+    /// <summary>
+    /// Sizes the track as a weighted proportion of the remaining available space.
+    /// </summary>
     Star = 2
 }
 
 /// <summary>
 /// Represents a column width or row height definition for <see cref="MacGrid"/>.
 /// </summary>
+/// <param name="Value">The numeric track magnitude (DIPs for <see cref="MacGridUnitType.Pixel"/>, proportional weight for <see cref="MacGridUnitType.Star"/>, or <c>0</c> for <see cref="MacGridUnitType.Auto"/>).</param>
+/// <param name="UnitType">The track sizing unit controlling how <paramref name="Value"/> is interpreted.</param>
 public readonly record struct MacGridLength(float Value, MacGridUnitType UnitType)
 {
+    /// <summary>
+    /// Gets an automatic track length sized to fit its child content.
+    /// </summary>
     public static MacGridLength Auto => new(0f, MacGridUnitType.Auto);
 
+    /// <summary>
+    /// Creates a fixed pixel-sized track length in DIPs.
+    /// </summary>
+    /// <param name="pixels">The desired fixed track size in DIPs; negative, <see cref="float.NaN"/>, or infinite values are clamped to <c>0</c>.</param>
+    /// <returns>A <see cref="MacGridLength"/> with <see cref="MacGridUnitType.Pixel"/> units.</returns>
     public static MacGridLength Pixels(float pixels) =>
-        new(Math.Max(0f, pixels), MacGridUnitType.Pixel);
+        new((float.IsNaN(pixels) || float.IsInfinity(pixels)) ? 0f : Math.Max(0f, pixels), MacGridUnitType.Pixel);
 
+    /// <summary>
+    /// Creates a proportional star-weighted track length.
+    /// </summary>
+    /// <param name="weight">The relative star weight (default <c>1</c>); <see cref="float.NaN"/> or infinite values default to <c>1</c>, and smaller values are clamped to <c>0.0001</c>.</param>
+    /// <returns>A <see cref="MacGridLength"/> with <see cref="MacGridUnitType.Star"/> units.</returns>
     public static MacGridLength Star(float weight = 1f) =>
-        new(Math.Max(0.0001f, weight), MacGridUnitType.Star);
+        new((float.IsNaN(weight) || float.IsInfinity(weight)) ? 1f : Math.Max(0.0001f, weight), MacGridUnitType.Star);
 
+    /// <summary>
+    /// Gets a value indicating whether <see cref="UnitType"/> is <see cref="MacGridUnitType.Auto"/>.
+    /// </summary>
     public bool IsAuto => UnitType == MacGridUnitType.Auto;
+
+    /// <summary>
+    /// Gets a value indicating whether <see cref="UnitType"/> is <see cref="MacGridUnitType.Pixel"/>.
+    /// </summary>
     public bool IsPixel => UnitType == MacGridUnitType.Pixel;
+
+    /// <summary>
+    /// Gets a value indicating whether <see cref="UnitType"/> is <see cref="MacGridUnitType.Star"/>.
+    /// </summary>
     public bool IsStar => UnitType == MacGridUnitType.Star;
 }
 
@@ -46,11 +86,20 @@ public abstract class MacGridTrackDefinition
     /// </summary>
     public event Action? Changed;
 
+    /// <summary>
+    /// Initializes a new track definition with a default proportional length of <c>1*</c>.
+    /// </summary>
     protected MacGridTrackDefinition()
         : this(MacGridLength.Star(1f))
     {
     }
 
+    /// <summary>
+    /// Initializes a new track definition with the specified sizing rule and optional minimum and maximum constraints.
+    /// </summary>
+    /// <param name="length">The desired track sizing rule.</param>
+    /// <param name="minLength">The minimum track length in DIPs (default <c>0</c>).</param>
+    /// <param name="maxLength">The maximum track length in DIPs (default <see cref="float.PositiveInfinity"/>).</param>
     protected MacGridTrackDefinition(
         MacGridLength length,
         float minLength = 0f,
@@ -117,6 +166,9 @@ public abstract class MacGridTrackDefinition
     /// </summary>
     public float ActualLength => _actualLength;
 
+    /// <summary>
+    /// Raises the <see cref="Changed"/> event to notify listeners that this track definition has been modified.
+    /// </summary>
     protected void NotifyChanged() => Changed?.Invoke();
 
     internal void SetActualLength(float value)
@@ -173,11 +225,20 @@ public abstract class MacGridTrackDefinition
 /// </summary>
 public class MacRowDefinition : MacGridTrackDefinition
 {
+    /// <summary>
+    /// Initializes a new <see cref="MacRowDefinition"/> with a default height of <c>1*</c>.
+    /// </summary>
     public MacRowDefinition()
         : base(MacGridLength.Star(1f))
     {
     }
 
+    /// <summary>
+    /// Initializes a new <see cref="MacRowDefinition"/> with the specified height sizing rule and optional min/max bounds.
+    /// </summary>
+    /// <param name="height">The row height sizing rule.</param>
+    /// <param name="minHeight">The minimum row height in DIPs (default <c>0</c>).</param>
+    /// <param name="maxHeight">The maximum row height in DIPs (default <see cref="float.PositiveInfinity"/>).</param>
     public MacRowDefinition(
         MacGridLength height,
         float minHeight = 0f,
@@ -186,6 +247,12 @@ public class MacRowDefinition : MacGridTrackDefinition
     {
     }
 
+    /// <summary>
+    /// Initializes a new fixed-height <see cref="MacRowDefinition"/> in DIPs with optional min/max bounds.
+    /// </summary>
+    /// <param name="pixels">The fixed row height in DIPs.</param>
+    /// <param name="minHeight">The minimum row height in DIPs (default <c>0</c>).</param>
+    /// <param name="maxHeight">The maximum row height in DIPs (default <see cref="float.PositiveInfinity"/>).</param>
     public MacRowDefinition(
         float pixels,
         float minHeight = 0f,
@@ -232,11 +299,20 @@ public class MacRowDefinition : MacGridTrackDefinition
 /// </summary>
 public class MacColumnDefinition : MacGridTrackDefinition
 {
+    /// <summary>
+    /// Initializes a new <see cref="MacColumnDefinition"/> with a default width of <c>1*</c>.
+    /// </summary>
     public MacColumnDefinition()
         : base(MacGridLength.Star(1f))
     {
     }
 
+    /// <summary>
+    /// Initializes a new <see cref="MacColumnDefinition"/> with the specified width sizing rule and optional min/max bounds.
+    /// </summary>
+    /// <param name="width">The column width sizing rule.</param>
+    /// <param name="minWidth">The minimum column width in DIPs (default <c>0</c>).</param>
+    /// <param name="maxWidth">The maximum column width in DIPs (default <see cref="float.PositiveInfinity"/>).</param>
     public MacColumnDefinition(
         MacGridLength width,
         float minWidth = 0f,
@@ -245,6 +321,12 @@ public class MacColumnDefinition : MacGridTrackDefinition
     {
     }
 
+    /// <summary>
+    /// Initializes a new fixed-width <see cref="MacColumnDefinition"/> in DIPs with optional min/max bounds.
+    /// </summary>
+    /// <param name="pixels">The fixed column width in DIPs.</param>
+    /// <param name="minWidth">The minimum column width in DIPs (default <c>0</c>).</param>
+    /// <param name="maxWidth">The maximum column width in DIPs (default <see cref="float.PositiveInfinity"/>).</param>
     public MacColumnDefinition(
         float pixels,
         float minWidth = 0f,
@@ -317,6 +399,9 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
     /// </summary>
     public event Action? Changed;
 
+    /// <summary>
+    /// Initializes a new standalone empty <see cref="MacGridDefinitionCollection{T}"/>.
+    /// </summary>
     public MacGridDefinitionCollection()
     {
     }
@@ -327,13 +412,21 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
         _lengthFactory = lengthFactory;
     }
 
-    /// <inheritdoc cref="ICollection{T}.Count" />
+    /// <summary>
+    /// Gets the number of track definitions currently in this collection.
+    /// </summary>
     public int Count => _items.Count;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets a value indicating whether this collection is read-only (always <see langword="false"/>).
+    /// </summary>
     public bool IsReadOnly => false;
 
-    /// <inheritdoc cref="IList{T}.this[int]" />
+    /// <summary>
+    /// Gets or sets the track definition at the specified zero-based <paramref name="index"/>.
+    /// </summary>
+    /// <param name="index">The zero-based index of the track definition to get or replace.</param>
+    /// <value>The track definition at <paramref name="index"/>.</value>
     public T this[int index]
     {
         get => _items[index];
@@ -362,7 +455,10 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Appends a track definition to the end of this collection and notifies layout listeners.
+    /// </summary>
+    /// <param name="item">The track definition to append.</param>
     public void Add(T item)
     {
         if (item == null)
@@ -379,6 +475,7 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
     /// <summary>
     /// Appends all track definitions in <paramref name="items"/> and raises a single layout invalidation.
     /// </summary>
+    /// <param name="items">The sequence of non-null track definitions to append.</param>
     public void AddRange(IEnumerable<T> items)
     {
         if (items == null)
@@ -410,6 +507,7 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
     /// <summary>
     /// Appends all specified track definitions and raises a single layout invalidation.
     /// </summary>
+    /// <param name="items">The non-null track definitions to append.</param>
     public void AddRange(params T[] items)
     {
         if (items == null)
@@ -418,7 +516,11 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
         AddRange((IEnumerable<T>)items);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Inserts a track definition at the specified zero-based <paramref name="index"/> and notifies layout listeners.
+    /// </summary>
+    /// <param name="index">The zero-based index at which <paramref name="item"/> should be inserted.</param>
+    /// <param name="item">The track definition to insert.</param>
     public void Insert(int index, T item)
     {
         if (item == null)
@@ -432,7 +534,11 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
         NotifyChanged();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Removes the first occurrence of <paramref name="item"/> from this collection and notifies layout listeners.
+    /// </summary>
+    /// <param name="item">The track definition to remove.</param>
+    /// <returns><see langword="true"/> if <paramref name="item"/> was found and removed; otherwise, <see langword="false"/>.</returns>
     public bool Remove(T item)
     {
         if (item == null)
@@ -446,7 +552,10 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
         return true;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Removes the track definition at the specified zero-based <paramref name="index"/> and notifies layout listeners.
+    /// </summary>
+    /// <param name="index">The zero-based index of the track definition to remove.</param>
     public void RemoveAt(int index)
     {
         T removed = _items[index];
@@ -460,7 +569,9 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
         NotifyChanged();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Removes all track definitions from this collection, detaching their change handlers and notifying layout listeners.
+    /// </summary>
     public void Clear()
     {
         if (_items.Count == 0)
@@ -476,16 +587,31 @@ public sealed class MacGridDefinitionCollection<T> : IList<T>, IReadOnlyList<T>,
         NotifyChanged();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Determines whether this collection contains the specified track definition.
+    /// </summary>
+    /// <param name="item">The track definition to locate.</param>
+    /// <returns><see langword="true"/> if <paramref name="item"/> is found; otherwise, <see langword="false"/>.</returns>
     public bool Contains(T item) => _items.Contains(item);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the zero-based index of the first occurrence of <paramref name="item"/>, or <c>-1</c> if not found.
+    /// </summary>
+    /// <param name="item">The track definition to locate.</param>
+    /// <returns>The zero-based index of <paramref name="item"/> if found; otherwise, <c>-1</c>.</returns>
     public int IndexOf(T item) => _items.IndexOf(item);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Copies the elements of this collection to <paramref name="array"/> starting at <paramref name="arrayIndex"/>.
+    /// </summary>
+    /// <param name="array">The destination array.</param>
+    /// <param name="arrayIndex">The zero-based index in <paramref name="array"/> at which copying begins.</param>
     public void CopyTo(T[] array, int arrayIndex) => _items.CopyTo(array, arrayIndex);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns an enumerator that iterates through the track definitions in this collection.
+    /// </summary>
+    /// <returns>An enumerator for this collection.</returns>
     public IEnumerator<T> GetEnumerator() => _items.GetEnumerator();
 
     /// <inheritdoc />
@@ -565,25 +691,37 @@ public sealed class MacGridLengthCollection : IList<MacGridLength>, IReadOnlyLis
         remove => _backing.Changed -= value;
     }
 
-    /// <inheritdoc cref="ICollection{MacGridLength}.Count" />
+    /// <summary>
+    /// Gets the number of track lengths in this synchronized collection.
+    /// </summary>
     public int Count => _backing.Count;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets a value indicating whether this collection is read-only (always <see langword="false"/>).
+    /// </summary>
     public bool IsReadOnly => false;
 
-    /// <inheritdoc cref="IList{MacGridLength}.this[int]" />
+    /// <summary>
+    /// Gets or sets the <see cref="MacGridLength"/> of the backing track definition at <paramref name="index"/>.
+    /// </summary>
+    /// <param name="index">The zero-based index of the track length to get or update.</param>
+    /// <value>The <see cref="MacGridLength"/> at <paramref name="index"/>.</value>
     public MacGridLength this[int index]
     {
         get => _backing.GetLength(index);
         set => _backing.SetLength(index, value);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Appends a new track definition with the specified <paramref name="item"/> length.
+    /// </summary>
+    /// <param name="item">The track length to append.</param>
     public void Add(MacGridLength item) => _backing.AddLength(item);
 
     /// <summary>
     /// Appends all specified track lengths in a single layout invalidation.
     /// </summary>
+    /// <param name="items">The sequence of track lengths to append.</param>
     public void AddRange(IEnumerable<MacGridLength> items)
     {
         if (items == null)
@@ -595,6 +733,7 @@ public sealed class MacGridLengthCollection : IList<MacGridLength>, IReadOnlyLis
     /// <summary>
     /// Appends all specified track lengths in a single layout invalidation.
     /// </summary>
+    /// <param name="items">The track lengths to append.</param>
     public void AddRange(params MacGridLength[] items)
     {
         if (items == null)
@@ -603,10 +742,18 @@ public sealed class MacGridLengthCollection : IList<MacGridLength>, IReadOnlyLis
         _backing.AddLengths(items);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Inserts a new track definition with length <paramref name="item"/> at the specified zero-based <paramref name="index"/>.
+    /// </summary>
+    /// <param name="index">The zero-based index at which to insert the track.</param>
+    /// <param name="item">The track length to insert.</param>
     public void Insert(int index, MacGridLength item) => _backing.InsertLength(index, item);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Removes the first track whose length matches <paramref name="item"/>.
+    /// </summary>
+    /// <param name="item">The track length to remove.</param>
+    /// <returns><see langword="true"/> if a matching track was removed; otherwise, <see langword="false"/>.</returns>
     public bool Remove(MacGridLength item)
     {
         int index = IndexOf(item);
@@ -617,16 +764,29 @@ public sealed class MacGridLengthCollection : IList<MacGridLength>, IReadOnlyLis
         return true;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Removes the track definition at the specified zero-based <paramref name="index"/>.
+    /// </summary>
+    /// <param name="index">The zero-based index of the track to remove.</param>
     public void RemoveAt(int index) => _backing.RemoveAt(index);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Removes all backing track definitions from this collection.
+    /// </summary>
     public void Clear() => _backing.Clear();
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Determines whether any backing track definition has a length equal to <paramref name="item"/>.
+    /// </summary>
+    /// <param name="item">The track length to search for.</param>
+    /// <returns><see langword="true"/> if a matching track length exists; otherwise, <see langword="false"/>.</returns>
     public bool Contains(MacGridLength item) => IndexOf(item) >= 0;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the zero-based index of the first track whose length matches <paramref name="item"/>, or <c>-1</c> if not found.
+    /// </summary>
+    /// <param name="item">The track length to locate.</param>
+    /// <returns>The zero-based index of the matching track, or <c>-1</c> if none matches.</returns>
     public int IndexOf(MacGridLength item)
     {
         MacGridLength sanitized = MacGridTrackDefinition.SanitizeLength(item);
@@ -640,7 +800,11 @@ public sealed class MacGridLengthCollection : IList<MacGridLength>, IReadOnlyLis
         return -1;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Copies all track lengths to <paramref name="array"/> starting at <paramref name="arrayIndex"/>.
+    /// </summary>
+    /// <param name="array">The destination array.</param>
+    /// <param name="arrayIndex">The zero-based index in <paramref name="array"/> at which copying begins.</param>
     public void CopyTo(MacGridLength[] array, int arrayIndex)
     {
         if (array == null)
@@ -656,7 +820,10 @@ public sealed class MacGridLengthCollection : IList<MacGridLength>, IReadOnlyLis
             array[arrayIndex + i] = _backing.GetLength(i);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns an enumerator that iterates through the track lengths in this collection.
+    /// </summary>
+    /// <returns>An enumerator for the track lengths.</returns>
     public IEnumerator<MacGridLength> GetEnumerator()
     {
         int count = _backing.Count;
@@ -705,6 +872,9 @@ public class MacGrid : MacElement
     private float _columnSpacing;
     private float _rowSpacing;
 
+    /// <summary>
+    /// Initializes a new empty <see cref="MacGrid"/> container with observable row and column definition collections.
+    /// </summary>
     public MacGrid()
     {
         _columnDefinitions = new MacGridDefinitionCollection<MacColumnDefinition>(
@@ -741,12 +911,15 @@ public class MacGrid : MacElement
     /// </summary>
     public MacGridLengthCollection Rows => _rows;
 
+    /// <summary>
+    /// Horizontal spacing in DIPs inserted between adjacent columns (clamped to <c>&gt;= 0</c>; non-finite values clamp to <c>0</c>).
+    /// </summary>
     public float ColumnSpacing
     {
         get => _columnSpacing;
         set
         {
-            float clamped = Math.Max(0f, value);
+            float clamped = (float.IsNaN(value) || float.IsInfinity(value)) ? 0f : Math.Max(0f, value);
             if (Math.Abs(_columnSpacing - clamped) < 0.001f) return;
             _columnSpacing = clamped;
             InvalidateMeasure();
@@ -754,12 +927,15 @@ public class MacGrid : MacElement
         }
     }
 
+    /// <summary>
+    /// Vertical spacing in DIPs inserted between adjacent rows (clamped to <c>&gt;= 0</c>; non-finite values clamp to <c>0</c>).
+    /// </summary>
     public float RowSpacing
     {
         get => _rowSpacing;
         set
         {
-            float clamped = Math.Max(0f, value);
+            float clamped = (float.IsNaN(value) || float.IsInfinity(value)) ? 0f : Math.Max(0f, value);
             if (Math.Abs(_rowSpacing - clamped) < 0.001f) return;
             _rowSpacing = clamped;
             InvalidateMeasure();
@@ -770,6 +946,10 @@ public class MacGrid : MacElement
     /// <summary>
     /// Appends a column definition to <see cref="ColumnDefinitions"/>.
     /// </summary>
+    /// <param name="width">The column width sizing rule.</param>
+    /// <param name="minWidth">The minimum column width in DIPs (default <c>0</c>).</param>
+    /// <param name="maxWidth">The maximum column width in DIPs (default <see cref="float.PositiveInfinity"/>).</param>
+    /// <returns>This <see cref="MacGrid"/> instance for fluent chaining.</returns>
     public MacGrid AddColumn(MacGridLength width, float minWidth = 0f, float maxWidth = float.PositiveInfinity)
     {
         _columnDefinitions.Add(new MacColumnDefinition(width, minWidth, maxWidth));
@@ -779,8 +959,13 @@ public class MacGrid : MacElement
     /// <summary>
     /// Appends an existing <see cref="MacColumnDefinition"/> to <see cref="ColumnDefinitions"/>.
     /// </summary>
+    /// <param name="definition">The column definition to append.</param>
+    /// <returns>This <see cref="MacGrid"/> instance for fluent chaining.</returns>
     public MacGrid AddColumn(MacColumnDefinition definition)
     {
+        if (definition == null)
+            throw new ArgumentNullException(nameof(definition));
+
         _columnDefinitions.Add(definition);
         return this;
     }
@@ -788,6 +973,10 @@ public class MacGrid : MacElement
     /// <summary>
     /// Appends a row definition to <see cref="RowDefinitions"/>.
     /// </summary>
+    /// <param name="height">The row height sizing rule.</param>
+    /// <param name="minHeight">The minimum row height in DIPs (default <c>0</c>).</param>
+    /// <param name="maxHeight">The maximum row height in DIPs (default <see cref="float.PositiveInfinity"/>).</param>
+    /// <returns>This <see cref="MacGrid"/> instance for fluent chaining.</returns>
     public MacGrid AddRow(MacGridLength height, float minHeight = 0f, float maxHeight = float.PositiveInfinity)
     {
         _rowDefinitions.Add(new MacRowDefinition(height, minHeight, maxHeight));
@@ -797,8 +986,13 @@ public class MacGrid : MacElement
     /// <summary>
     /// Appends an existing <see cref="MacRowDefinition"/> to <see cref="RowDefinitions"/>.
     /// </summary>
+    /// <param name="definition">The row definition to append.</param>
+    /// <returns>This <see cref="MacGrid"/> instance for fluent chaining.</returns>
     public MacGrid AddRow(MacRowDefinition definition)
     {
+        if (definition == null)
+            throw new ArgumentNullException(nameof(definition));
+
         _rowDefinitions.Add(definition);
         return this;
     }
@@ -807,6 +1001,8 @@ public class MacGrid : MacElement
     /// Removes the row definition at <paramref name="index"/> if within bounds, detaching its change subscription
     /// and invalidating layout.
     /// </summary>
+    /// <param name="index">The zero-based row index to remove.</param>
+    /// <returns><see langword="true"/> if the row was within bounds and removed; otherwise, <see langword="false"/>.</returns>
     public bool RemoveRow(int index)
     {
         if (index < 0 || index >= _rowDefinitions.Count)
@@ -820,6 +1016,8 @@ public class MacGrid : MacElement
     /// Removes the column definition at <paramref name="index"/> if within bounds, detaching its change subscription
     /// and invalidating layout.
     /// </summary>
+    /// <param name="index">The zero-based column index to remove.</param>
+    /// <returns><see langword="true"/> if the column was within bounds and removed; otherwise, <see langword="false"/>.</returns>
     public bool RemoveColumn(int index)
     {
         if (index < 0 || index >= _columnDefinitions.Count)
@@ -843,6 +1041,8 @@ public class MacGrid : MacElement
     /// Returns the actual arranged pixel width in DIPs of the column at <paramref name="columnIndex"/>
     /// from the most recent <see cref="ArrangeOverride"/> pass, or <c>0</c> if not yet arranged or out of range.
     /// </summary>
+    /// <param name="columnIndex">The zero-based column index to query.</param>
+    /// <returns>The arranged column width in DIPs, or <c>0</c> if out of range or not yet arranged.</returns>
     public float GetActualColumnWidth(int columnIndex)
     {
         if (columnIndex < 0 || columnIndex >= _actualColumnWidths.Length)
@@ -855,6 +1055,8 @@ public class MacGrid : MacElement
     /// Returns the actual arranged pixel height in DIPs of the row at <paramref name="rowIndex"/>
     /// from the most recent <see cref="ArrangeOverride"/> pass, or <c>0</c> if not yet arranged or out of range.
     /// </summary>
+    /// <param name="rowIndex">The zero-based row index to query.</param>
+    /// <returns>The arranged row height in DIPs, or <c>0</c> if out of range or not yet arranged.</returns>
     public float GetActualRowHeight(int rowIndex)
     {
         if (rowIndex < 0 || rowIndex >= _actualRowHeights.Length)
@@ -866,6 +1068,12 @@ public class MacGrid : MacElement
     /// <summary>
     /// Adds a child element positioned at the specified row, column, and span.
     /// </summary>
+    /// <param name="child">The child element to add.</param>
+    /// <param name="row">The zero-based starting row index (clamped to <c>&gt;= 0</c>).</param>
+    /// <param name="col">The zero-based starting column index (clamped to <c>&gt;= 0</c>).</param>
+    /// <param name="rowSpan">The number of rows spanned (clamped to <c>&gt;= 1</c>).</param>
+    /// <param name="colSpan">The number of columns spanned (clamped to <c>&gt;= 1</c>).</param>
+    /// <returns>This <see cref="MacGrid"/> instance for fluent chaining.</returns>
     public MacGrid Add(MacElement child, int row = 0, int col = 0, int rowSpan = 1, int colSpan = 1)
     {
         if (child == null)
@@ -883,6 +1091,11 @@ public class MacGrid : MacElement
     /// <summary>
     /// Updates the row, column, and span placement of a child element and invalidates layout if changed.
     /// </summary>
+    /// <param name="child">The child element whose grid placement to update.</param>
+    /// <param name="row">The zero-based starting row index (clamped to <c>&gt;= 0</c>).</param>
+    /// <param name="col">The zero-based starting column index (clamped to <c>&gt;= 0</c>).</param>
+    /// <param name="rowSpan">The number of rows spanned (clamped to <c>&gt;= 1</c>).</param>
+    /// <param name="colSpan">The number of columns spanned (clamped to <c>&gt;= 1</c>).</param>
     public void SetPosition(MacElement child, int row, int col, int rowSpan = 1, int colSpan = 1)
     {
         if (child == null)
@@ -905,6 +1118,8 @@ public class MacGrid : MacElement
     /// <summary>
     /// Returns the assigned row index of <paramref name="child"/> (default <c>0</c>).
     /// </summary>
+    /// <param name="child">The child element to query.</param>
+    /// <returns>The zero-based assigned row index, or <c>0</c> if no explicit placement was recorded.</returns>
     public int GetRow(MacElement child)
     {
         if (child == null)
@@ -916,6 +1131,8 @@ public class MacGrid : MacElement
     /// <summary>
     /// Returns the assigned column index of <paramref name="child"/> (default <c>0</c>).
     /// </summary>
+    /// <param name="child">The child element to query.</param>
+    /// <returns>The zero-based assigned column index, or <c>0</c> if no explicit placement was recorded.</returns>
     public int GetColumn(MacElement child)
     {
         if (child == null)
@@ -927,6 +1144,8 @@ public class MacGrid : MacElement
     /// <summary>
     /// Returns the assigned row span of <paramref name="child"/> (default <c>1</c>).
     /// </summary>
+    /// <param name="child">The child element to query.</param>
+    /// <returns>The assigned row span, or <c>1</c> if no explicit placement was recorded.</returns>
     public int GetRowSpan(MacElement child)
     {
         if (child == null)
@@ -938,6 +1157,8 @@ public class MacGrid : MacElement
     /// <summary>
     /// Returns the assigned column span of <paramref name="child"/> (default <c>1</c>).
     /// </summary>
+    /// <param name="child">The child element to query.</param>
+    /// <returns>The assigned column span, or <c>1</c> if no explicit placement was recorded.</returns>
     public int GetColumnSpan(MacElement child)
     {
         if (child == null)
@@ -949,6 +1170,12 @@ public class MacGrid : MacElement
     /// <summary>
     /// Retrieves the assigned row, column, row span, and column span of <paramref name="child"/>.
     /// </summary>
+    /// <param name="child">The child element to query.</param>
+    /// <param name="row">When this method returns, contains the zero-based assigned row index (or <c>0</c> if unassigned).</param>
+    /// <param name="column">When this method returns, contains the zero-based assigned column index (or <c>0</c> if unassigned).</param>
+    /// <param name="rowSpan">When this method returns, contains the assigned row span (or <c>1</c> if unassigned).</param>
+    /// <param name="columnSpan">When this method returns, contains the assigned column span (or <c>1</c> if unassigned).</param>
+    /// <returns><see langword="true"/> if an explicit placement entry exists for <paramref name="child"/>; otherwise, <see langword="false"/>.</returns>
     public bool TryGetCellPlacement(
         MacElement child,
         out int row,
@@ -975,11 +1202,14 @@ public class MacGrid : MacElement
         return false;
     }
 
+    /// <inheritdoc />
     protected override void OnChildRemoved(MacElement child)
     {
-        _placements.Remove(child);
+        if (child != null)
+            _placements.Remove(child);
     }
 
+    /// <inheritdoc />
     protected override void OnChildrenCleared()
     {
         _placements.Clear();
@@ -991,6 +1221,11 @@ public class MacGrid : MacElement
         InvalidateVisual();
     }
 
+    /// <summary>
+    /// Resolves Pixel, Auto, and proportional Star row and column tracks and measures all visible child elements.
+    /// </summary>
+    /// <param name="availableSize">The available size allocated by the parent layout container.</param>
+    /// <returns>The total desired size of this grid including padding and inter-track spacing.</returns>
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         MacSize inner = availableSize.Deflate(Padding);
@@ -1075,6 +1310,10 @@ public class MacGrid : MacElement
         return new MacSize(totalW, totalH);
     }
 
+    /// <summary>
+    /// Computes final track sizes, updates actual lengths on track definitions, and arranges each visible child into its spanned cell bounds.
+    /// </summary>
+    /// <param name="bounds">The final bounds allocated to this grid in DIPs.</param>
     protected override void ArrangeOverride(MacRect bounds)
     {
         MacRect inner = bounds.Deflate(Padding);

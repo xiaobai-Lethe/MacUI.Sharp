@@ -159,14 +159,15 @@ public static class SkiaLiquidGlassShader
     /// refraction rim inside the rounded rectangle defined by <paramref name="bounds"/> and
     /// <paramref name="cornerRadius"/>.
     /// </summary>
-    /// <param name="bounds">Logical bounding rectangle of the glass surface in local canvas coordinates.</param>
-    /// <param name="cornerRadius">Uniform logical corner radius of the glass surface.</param>
-    /// <param name="strength">Optical rim intensity multiplier; values &lt;= <c>0.001</c> return <see langword="null"/>.</param>
+    /// <param name="bounds">Logical bounding rectangle of the glass surface in local canvas coordinates; all coordinates must be finite and width and height must exceed <c>4</c> DIPs.</param>
+    /// <param name="cornerRadius">Uniform logical corner radius of the glass surface (<see cref="float.NaN"/> is treated as <c>0</c>; finite values are clamped to <c>[0, min(width, height) / 2]</c>).</param>
+    /// <param name="strength">Optical rim intensity multiplier; non-finite values or values &lt;= <c>0.001</c> return <see langword="null"/>, and positive values are clamped to <c>2.5</c>.</param>
     /// <param name="isDark"><see langword="true"/> for dark-mode glass calibration; <see langword="false"/> for light mode.</param>
     /// <param name="accentHint">Optional accent tint color blended subtly into the bottom-right internal refraction bounce.</param>
     /// <returns>
     /// A newly allocated, caller-owned <see cref="SKShader"/>, or <see langword="null"/> if SkSL is unavailable,
-    /// <paramref name="strength"/> is &lt;= <c>0.001</c>, or <paramref name="bounds"/> has width or height &lt;= <c>4</c>.
+    /// <paramref name="strength"/> is non-finite or &lt;= <c>0.001</c>, or <paramref name="bounds"/> is non-finite
+    /// or has width or height &lt;= <c>4</c>.
     /// </returns>
     public static SKShader? TryCreateRefractionRimShader(
         SKRect bounds,

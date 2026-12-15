@@ -16,7 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.9.0-rc.1" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.9.0-rc.2" />
   </ItemGroup>
 
   <!-- Allow building net48 cleanly on both Windows and Linux without requiring the local .NET Framework 4.8 Targeting Pack -->

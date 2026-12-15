@@ -2,11 +2,13 @@
 
 写日常桌面应用时，大量代码其实是重复样板：初始化平台宿主、配置窗口参数、多窗口同步主题、挂载 Toast / 通知中心 / 抽屉层、后台线程回切 UI、输入框防抖、跨页面通信、管理拖拽与富格式剪贴板、查询多显示器拓扑、回收 MVVM 绑定订阅、组织表单校验或检索内置图标。
 
-在 **MacUI.Sharp `V0.7-RC4`（`0.7.0-rc.4`）** 中，框架借鉴 **AntdUI** 与 **Avalonia** 的开发体验，把这些高频能力收拢成一组直观、一致且兼容 **`.NET Framework 4.8` 与 `.NET 8–11`（含 NativeAOT / 裁剪）** 的快捷入口：
+在 **MacUI.Sharp `V0.9-RC2`（`0.9.0-rc.2`）** 中，框架借鉴 **AntdUI** 与 **Avalonia** 的开发体验，把这些高频能力收拢成一组直观、一致且兼容 **`.NET Framework 4.8` 与 `.NET 8–11`（含 NativeAOT / 裁剪）** 的快捷入口：
 
 | 入口类型 | 所属命名空间 | 解决什么问题 | 典型写法 |
 | :--- | :--- | :--- | :--- |
-| `MacDesktopApp` / `MacApp` / `MacAppBuilder` | `MacUI.Sharp.Desktop` / `Facades` | 零反射链式启动 Windows / Linux 桌面窗口，内置 Series 0.6 / 0.7 流式桌面选项，NativeAOT 就绪 | `MacDesktopApp.Create().WithMaxWindowSize(1600, 1000).Run()` |
+| `MacDesktopApp` / `MacApp` / `MacAppBuilder` | `MacUI.Sharp.Desktop` / `Facades` | 零反射链式启动 Windows / Linux 桌面窗口，内置流式桌面选项，NativeAOT 就绪 | `MacDesktopApp.Create().WithMaxWindowSize(1600, 1000).Run()` |
+| `MacFluentExtensions` | `MacUI.Sharp.Core` | 全系列控件链式声明式配置（提示、无障碍 ID、样式表、路由事件、和弦快捷键、布局定位与控件快捷属性） | `btn.WithTooltip("保存", "Ctrl+S").WithClass("primary")` |
+| `MacFrameworkInfo` | `MacUI.Sharp.Diagnostics` | NativeAOT 安全的框架版本、官方包清单、支持平台与一键单行诊断横幅 | `MacFrameworkInfo.FormatDiagnosticBanner()` |
 | `MacConfig` | `MacUI.Sharp.Facades` | 线程安全全局管理主题、液态玻璃光学折射、次像素几何、动态 DPI 广播、强调色、语言、性能模式与帧率 | `MacConfig.SetDarkMode(true)` |
 | `MacWindowManager` | `MacUI.Sharp.Facades` | 多窗口与模态窗口协调，以及跨平台任务栏提醒闪烁、状态角标与动态最大窗口尺寸约束 | `MacWindowManager.FlashWindow(root)` |
 | `MacMessage` | `MacUI.Sharp.Facades` | 一行弹出顶部居中轻提示胶囊（Toast） | `MacMessage.Success("保存成功")` |
@@ -916,8 +918,158 @@ foreach (MacIconMetadata item in searchResults)
 
 ---
 
-## 12. 更多桌面原生能力与排错延伸
+## 12. 全系列控件流式构建扩展：`MacFluentExtensions`
 
+在 `V0.9-RC2` 中，**`MacFluentExtensions`**（命名空间 `MacUI.Sharp.Core`）全面扩展，覆盖通用元素元数据与交互、布局坐标与网格定位，以及 Series 0.6–0.9 全部常用控件与 `MacWindowRoot`。所有扩展方法均返回调用方自身类型，全程**零反射、NativeAOT 与 IL 裁剪友好**。
+
+### 12.1 通用元数据、提示、样式表、路由事件与和弦快捷键
+
+使用 `WithAutomationId`、`WithTooltip`、`WithClass`、`WithStyleSheet`、`WithEventHandler`、`WithKeyBinding` 与 `WithKeyChord`，可在构造控件树时以一条流畅表达式完成无障碍标识、悬停提示、样式类与键鼠交互装配：
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Facades;
+using MacUI.Sharp.Input;
+using MacUI.Sharp.Layout;
+using MacUI.Sharp.Overlay;
+using MacUI.Sharp.Theme;
+
+// 定义作用域样式表（零反射、自动作用于子树）
+var toolbarSheet = new MacStyleSheet()
+    .Add(MacStyle.ForClass("toolbar-cta").Set<MacPushButton>(b => b.Variant = MacButtonVariant.Primary));
+
+var saveBtn = new MacPushButton("保存")
+    .WithAutomationId("toolbar.save")
+    .WithTooltip("保存当前文档", shortcut: "Ctrl+S", placement: MacTooltipPlacement.Bottom)
+    .WithClass("toolbar-cta", "compact");
+
+var workspacePanel = new MacStackPanel(MacOrientation.Vertical, 12f)
+    .WithStyleSheet(toolbarSheet)
+    .WithEventHandler(MacRoutedEvents.KeyDown, (sender, e) =>
+    {
+        if (e.Key == MacKey.Escape)
+        {
+            MacMessage.Info("已退出当前编辑状态");
+            e.Handled = true;
+        }
+    })
+    .WithKeyBinding(
+        new MacKeyGesture(MacKey.S, MacKeyModifiers.Control),
+        () => MacMessage.Success("已保存（Ctrl+S）"))
+    .WithKeyChord(
+        MacKeyChord.Parse("Ctrl+K, Ctrl+C"),
+        () => MacMessage.Info("已触发两步和弦：注释选中行（Ctrl+K, Ctrl+C）"))
+    .AddRange(saveBtn);
+```
+
+### 12.2 布局坐标、层级与网格单元格定位
+
+对于 `MacCanvas` 绝对定位与 `MacGrid` 网格排布，可以直接使用 `AtPosition` / `WithZIndex`（以及 `AtLeft` / `AtTop` / `AtRight` / `AtBottom`）与 `InGridCell`：
+
+```csharp
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Layout;
+
+// 1. MacCanvas：用 AtPosition 与 WithZIndex 链式声明坐标和叠放层级
+var overlayCanvas = new MacCanvas()
+    .WithSize(420f, 180f)
+    .Add(new MacCard("底图卡片")
+        .WithSize(280f, 120f)
+        .AtPosition(16f, 20f)
+        .WithZIndex(1))
+    .Add(new MacBadge("LIVE")
+        .AtPosition(256f, 12f)
+        .WithZIndex(10));
+
+// 2. MacGrid：用 InGridCell 声明行列与跨度（在挂入视觉树前调用也会自动延迟生效）
+var layoutGrid = new MacGrid { ColumnSpacing = 12f, RowSpacing = 10f }
+    .AddColumn(MacGridLength.Pixels(160f))
+    .AddColumn(MacGridLength.Star(1f))
+    .AddRow(MacGridLength.Auto)
+    .AddRow(MacGridLength.Star(1f));
+
+var headerLabel = new MacLabel("仪表盘概览").InGridCell(row: 0, column: 0, columnSpan: 2);
+var navCard = new MacCard("导航").InGridCell(row: 1, column: 0);
+var bodyCard = new MacCard("主工作区").InGridCell(row: 1, column: 1);
+
+layoutGrid.Add(headerLabel);
+layoutGrid.Add(navCard);
+layoutGrid.Add(bodyCard);
+```
+
+### 12.3 控件专属流式配置与 `MacWindowRoot` 扩展
+
+涵盖日期时间格式、密码显隐与清除按钮、图表缩放平移，以及窗口根的自定义 OKLCH 主题与内置 `F12` 开发者工具：
+
+```csharp
+using MacUI.Sharp.Abstractions;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Primitives;
+using MacUI.Sharp.Theme;
+
+// 1. MacDateTimePicker：自定义日期时间格式、24 小时制与秒级步进
+var schedulePicker = new MacDateTimePicker(DateTime.Now)
+    .WithDateTimeFormat("yyyy-MM-dd HH:mm:ss", use24Hour: true, showSeconds: true)
+    .WithClearable(true);
+
+// 2. MacTextField：密码可见性切换（失焦自动重新掩码）+ 尾部一键清除按钮
+var tokenInput = new MacTextField("请输入 API Token") { IsPassword = true }
+    .WithPasswordReveal(show: true, hideOnBlur: true)
+    .WithClearButton(true)
+    .WithMaxLength(128);
+
+// 3. MacChart：开启滚轮缩放与水平拖拽平移
+var telemetryChart = new MacChart("请求吞吐量", "支持滚轮缩放与拖拽平移", MacChartType.Line)
+    .WithZoomAndPan(true)
+    .WithSecondaryYAxis(show: true, title: "P95 (ms)");
+
+// 4. MacWindowRoot：流式应用 OKLCH 品牌自定义主题并挂载 F12 DevTools
+var root = new MacWindowRoot()
+    .WithCustomTheme(MacColor.FromHex("#14B8A6"), MacThemeMode.Dark, MacVisualStyle.LiquidGlass)
+    .WithDevTools(MacKey.F12, opt => opt.ShowPerformanceHud = true);
+```
+
+> 除上述高频方法外，`MacFluentExtensions` 还为 `MacGridSplitter`、`MacRichTextBlock`、`MacDrawingSurface`、`MacWebView`、`MacTabStrip`、`MacCollectionView`、`MacDataGrid`、`MacCodeEditor`、`MacTextArea` 与 `MacForm` 提供了完整的强类型链式扩展。
+
+---
+
+## 13. 运行时诊断横幅与元数据：`MacFrameworkInfo`
+
+**`MacFrameworkInfo`**（命名空间 `MacUI.Sharp.Diagnostics`）为日志初始化、崩溃报告、“关于”对话框与内置诊断面板提供 NativeAOT / 裁剪安全的只读框架元数据，并通过 **`MacFrameworkInfo.FormatDiagnosticBanner()`** 一键输出标准单行环境横幅：
+
+```csharp
+using System;
+using MacUI.Sharp.Controls;
+using MacUI.Sharp.Core;
+using MacUI.Sharp.Diagnostics;
+using MacUI.Sharp.Layout;
+
+// 1. 启动阶段写入控制台或日志文件
+// 输出示例：MacUI.Sharp 0.9.0-rc.2 | Windows (Win32) | .NET 10.0.0 | Liquid Glass / Classic Sequoia | SkiaSharp (ANGLE D3D11 / WGL / EGL / GLX / Software)
+string banner = MacFrameworkInfo.FormatDiagnosticBanner();
+Console.WriteLine(banner);
+
+// 2. 在“关于”卡片中直接展示规范版本、目标框架矩阵与完整诊断横幅
+var aboutCard = new MacCard($"{MacFrameworkInfo.Name} {MacFrameworkInfo.Version}", "运行时诊断信息")
+{
+    Content = new MacStackPanel(MacOrientation.Vertical, 6f)
+        .AddRange(
+            new MacLabel(banner),
+            new MacLabel($"支持 TFM：{string.Join(", ", MacFrameworkInfo.SupportedTargetFrameworks)}"),
+            new MacLabel($"官方包数：{MacFrameworkInfo.OfficialPackages.Count} 个（{string.Join(" / ", MacFrameworkInfo.SupportedPlatforms)}）"))
+}.WithMargin(16f);
+```
+
+---
+
+## 14. 更多桌面原生能力与排错延伸
+
+- **API 稳定性承诺、7 包矩阵与打包规范**：参见 [API 稳定性与打包规范](../development/api-stability-and-packaging.md)（覆盖 SemVer 2.0 承诺、`EnablePackageValidation`、XML 文档与 5-TFM 支持矩阵）。
+- **无头自动化测试与内置 F12 DevTools**：参见 [无头自动化测试与内置 F12 开发者工具](./headless-and-devtools.md)。
 - **原生文件框、多窗口、快捷键、原生子控件与脚手架模板**：参见 [桌面平台能力、NativeAOT 与项目脚手架](./v02-platform-and-dx.md)（覆盖 `MacFileDialog`、`MacWindowManager`、`MacHotkeyManager`、`MacNativeControlHost` 与 `dotnet new macui-app / macui-mvvm`）。
 - **光学液态玻璃折射、次像素几何与富文本排版**：参见 [主题系统、Liquid Glass 材质与排版指南](./theming-and-liquid-glass.md)。
 - **性能模式与帧率解锁**：参见 [性能模式、帧率解锁与渲染优化](./performance-and-frame-rate.md)。

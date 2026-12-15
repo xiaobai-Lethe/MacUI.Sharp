@@ -24,6 +24,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="name">The element name to match.</param>
     /// <returns>The first matching <see cref="MacElement"/>, or <see langword="null"/> if not found.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static MacElement? FindByName(this MacElement root, string name)
     {
         if (root == null)
@@ -49,6 +50,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="name">The element name to match.</param>
     /// <returns>The first matching element of type <typeparamref name="T"/>, or <see langword="null"/> if not found.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static T? FindByName<T>(this MacElement root, string name) where T : MacElement
     {
         if (root == null)
@@ -72,6 +74,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="automationId">The automation identifier to match.</param>
     /// <returns>The first matching <see cref="MacElement"/>, or <see langword="null"/> if not found.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static MacElement? FindByAutomationId(this MacElement root, string automationId)
     {
         if (root == null)
@@ -97,6 +100,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="automationId">The automation identifier to match.</param>
     /// <returns>The first matching element of type <typeparamref name="T"/>, or <see langword="null"/> if not found.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static T? FindByAutomationId<T>(this MacElement root, string automationId) where T : MacElement
     {
         if (root == null)
@@ -121,6 +125,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="predicate">Optional filter predicate evaluated for each matching element.</param>
     /// <returns>An ordered read-only list of all matching elements.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<T> FindAll<T>(this MacElement root, Func<T, bool>? predicate = null)
         where T : MacElement
     {
@@ -148,6 +153,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="predicate">Optional filter predicate evaluated for each matching element.</param>
     /// <returns>The first matching element of type <typeparamref name="T"/>, or <see langword="null"/> if none match.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static T? FindFirst<T>(this MacElement root, Func<T, bool>? predicate = null)
         where T : MacElement
     {
@@ -170,6 +176,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="className">The style class name to match.</param>
     /// <returns>An ordered read-only list of matching elements.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<MacElement> FindByClass(this MacElement root, string className)
     {
         if (root == null)
@@ -200,6 +207,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="className">The style class name to match.</param>
     /// <returns>An ordered read-only list of matching elements of type <typeparamref name="T"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<T> FindByClass<T>(this MacElement root, string className)
         where T : MacElement
     {
@@ -229,6 +237,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element from which to start depth-first traversal.</param>
     /// <param name="role">The semantic accessibility role to match.</param>
     /// <returns>An ordered read-only list of elements reporting <paramref name="role"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<MacElement> FindByAccessibilityRole(
         this MacElement root,
         MacAccessibilityRole role)
@@ -257,6 +266,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The window root to hit-test.</param>
     /// <param name="windowPoint">The point in window logical DIP coordinates.</param>
     /// <returns>The topmost hit-testable <see cref="MacElement"/> at <paramref name="windowPoint"/>, or <see langword="null"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static MacElement? FindAtPoint(this MacWindowRoot root, MacPoint windowPoint)
     {
         if (root == null)
@@ -293,6 +303,7 @@ public static class MacVisualTreeQuery
     /// <param name="root">The root element to dump.</param>
     /// <param name="maxDepth">Maximum traversal depth below <paramref name="root"/> (defaults to <c>32</c>).</param>
     /// <returns>An indented multi-line textual representation of the visual tree.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is <see langword="null"/>.</exception>
     public static string DumpVisualTree(this MacElement root, int maxDepth = 32)
     {
         if (root == null)
@@ -346,6 +357,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="name">The element name to match.</param>
     /// <returns>The first matching <see cref="MacElement"/>, or <see langword="null"/> if not found.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static MacElement? FindByName(this MacTestSession session, string name)
     {
         if (session == null)
@@ -362,6 +374,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="name">The element name to match.</param>
     /// <returns>The first matching element of type <typeparamref name="T"/>, or <see langword="null"/> if not found.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static T? FindByName<T>(this MacTestSession session, string name) where T : MacElement
     {
         if (session == null)
@@ -377,6 +390,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="automationId">The automation identifier to match.</param>
     /// <returns>The first matching <see cref="MacElement"/>, or <see langword="null"/> if not found.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static MacElement? FindByAutomationId(this MacTestSession session, string automationId)
     {
         if (session == null)
@@ -393,6 +407,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="automationId">The automation identifier to match.</param>
     /// <returns>The first matching element of type <typeparamref name="T"/>, or <see langword="null"/> if not found.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static T? FindByAutomationId<T>(this MacTestSession session, string automationId)
         where T : MacElement
     {
@@ -410,6 +425,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="predicate">Optional filter predicate evaluated for each matching element.</param>
     /// <returns>An ordered read-only list of all matching elements.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<T> FindAll<T>(this MacTestSession session, Func<T, bool>? predicate = null)
         where T : MacElement
     {
@@ -427,6 +443,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="predicate">Optional filter predicate evaluated for each matching element.</param>
     /// <returns>The first matching element of type <typeparamref name="T"/>, or <see langword="null"/> if none match.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static T? FindFirst<T>(this MacTestSession session, Func<T, bool>? predicate = null)
         where T : MacElement
     {
@@ -443,6 +460,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="className">The style class name to match.</param>
     /// <returns>An ordered read-only list of matching elements.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<MacElement> FindByClass(this MacTestSession session, string className)
     {
         if (session == null)
@@ -459,6 +477,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="className">The style class name to match.</param>
     /// <returns>An ordered read-only list of matching elements of type <typeparamref name="T"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<T> FindByClass<T>(this MacTestSession session, string className)
         where T : MacElement
     {
@@ -475,6 +494,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is queried.</param>
     /// <param name="role">The semantic accessibility role to match.</param>
     /// <returns>An ordered read-only list of elements reporting <paramref name="role"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<MacElement> FindByAccessibilityRole(
         this MacTestSession session,
         MacAccessibilityRole role)
@@ -492,6 +512,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose <see cref="MacTestSession.Root"/> is hit-tested.</param>
     /// <param name="windowPoint">The point in window logical DIP coordinates.</param>
     /// <returns>The topmost hit-testable <see cref="MacElement"/> at <paramref name="windowPoint"/>, or <see langword="null"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static MacElement? FindAtPoint(this MacTestSession session, MacPoint windowPoint)
     {
         if (session == null)
@@ -507,6 +528,7 @@ public static class MacVisualTreeQuery
     /// <param name="session">The headless test session whose visual tree is dumped.</param>
     /// <param name="maxDepth">Maximum traversal depth below <see cref="MacTestSession.Root"/> (defaults to <c>32</c>).</param>
     /// <returns>An indented multi-line textual representation of the visual tree.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> is <see langword="null"/>.</exception>
     public static string DumpVisualTree(this MacTestSession session, int maxDepth = 32)
     {
         if (session == null)

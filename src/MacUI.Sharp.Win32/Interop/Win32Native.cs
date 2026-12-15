@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
@@ -7,9 +8,17 @@ using MacUI.Sharp.Primitives;
 namespace MacUI.Sharp.Win32;
 
 /// <summary>
-/// Win32 P/Invoke declarations for user32, gdi32, dwmapi, opengl32, and kernel32.
-/// Compatible with .NET Framework 4.8 and .NET 8-11 on x86, x64, and ARM64.
+/// Low-level Win32 P/Invoke declarations, native constants, interop structures, and platform helpers for
+/// <c>user32.dll</c>, <c>gdi32.dll</c>, <c>dwmapi.dll</c>, <c>opengl32.dll</c>, <c>kernel32.dll</c>,
+/// <c>imm32.dll</c>, <c>shell32.dll</c>, <c>comdlg32.dll</c>, <c>ole32.dll</c>, <c>advapi32.dll</c>,
+/// <c>shcore.dll</c>, <c>uiautomationcore.dll</c>, and <c>winmm.dll</c>.
+/// Compatible with .NET Framework 4.8 and .NET 8–11 on x86, x64, and ARM64.
 /// </summary>
+/// <remarks>
+/// This static type is part of MacUI.Sharp's internal Win32 platform infrastructure and is hidden from
+/// standard IntelliSense completion via <see cref="EditorBrowsableState.Never"/>.
+/// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class Win32Native
 {
     public const string User32 = "user32.dll";
@@ -508,13 +517,17 @@ public static class Win32Native
     public const uint TYMED_NULL = 0;
     public const uint TYMED_HGLOBAL = 1;
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public delegate int BrowseCallbackProc(IntPtr hwnd, uint uMsg, IntPtr lParam, IntPtr lpData);
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct WNDCLASSEXW
     {
@@ -532,6 +545,7 @@ public static class Win32Native
         public IntPtr hIconSm;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
     {
@@ -539,6 +553,7 @@ public static class Win32Native
         public int Y;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct POINTL
     {
@@ -546,6 +561,7 @@ public static class Win32Native
         public int Y;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct FORMATETC
     {
@@ -556,6 +572,7 @@ public static class Win32Native
         public uint tymed;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct STGMEDIUM
     {
@@ -564,6 +581,7 @@ public static class Win32Native
         public IntPtr pUnkForRelease;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct DROPFILES
     {
@@ -573,6 +591,7 @@ public static class Win32Native
         public int fWide;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct SIZE
     {
@@ -580,6 +599,7 @@ public static class Win32Native
         public int cy;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct BLENDFUNCTION
     {
@@ -589,6 +609,7 @@ public static class Win32Native
         public byte AlphaFormat;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
     {
@@ -601,6 +622,7 @@ public static class Win32Native
         public int Height => Bottom - Top;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct APPBARDATA
     {
@@ -612,6 +634,7 @@ public static class Win32Native
         public IntPtr lParam;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct MSG
     {
@@ -623,6 +646,7 @@ public static class Win32Native
         public POINT pt;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct PAINTSTRUCT
     {
@@ -635,6 +659,7 @@ public static class Win32Native
         public byte[] rgbReserved;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct MINMAXINFO
     {
@@ -645,6 +670,7 @@ public static class Win32Native
         public POINT ptMaxTrackSize;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct WINDOWPOS
     {
@@ -657,6 +683,7 @@ public static class Win32Native
         public uint flags;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct NCCALCSIZE_PARAMS
     {
@@ -666,6 +693,7 @@ public static class Win32Native
         public IntPtr lppos;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct MONITORINFO
     {
@@ -675,6 +703,7 @@ public static class Win32Native
         public uint dwFlags;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct MONITORINFOEXW
     {
@@ -686,6 +715,7 @@ public static class Win32Native
         public string? szDevice;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct TRACKMOUSEEVENT
     {
@@ -695,6 +725,7 @@ public static class Win32Native
         public uint dwHoverTime;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct MARGINS
     {
@@ -704,6 +735,7 @@ public static class Win32Native
         public int cyBottomHeight;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct BITMAPINFOHEADER
     {
@@ -720,6 +752,7 @@ public static class Win32Native
         public uint biClrImportant;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct BITMAPINFO
     {
@@ -727,6 +760,7 @@ public static class Win32Native
         public uint bmiColors;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct PIXELFORMATDESCRIPTOR
     {
@@ -758,6 +792,7 @@ public static class Win32Native
         public uint dwDamageMask;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct DEVMODEW
     {
@@ -795,6 +830,7 @@ public static class Win32Native
         public uint dmPanningHeight;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct COMPOSITIONFORM
     {
@@ -803,6 +839,7 @@ public static class Win32Native
         public RECT rcArea;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct CANDIDATEFORM
     {
@@ -812,6 +849,7 @@ public static class Win32Native
         public RECT rcArea;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct IMECHARPOSITION
     {
@@ -822,6 +860,7 @@ public static class Win32Native
         public RECT rcDocument;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct LOGFONTW
     {
@@ -842,6 +881,7 @@ public static class Win32Native
         public string? lfFaceName;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct FLASHWINFO
     {
@@ -852,6 +892,7 @@ public static class Win32Native
         public uint dwTimeout;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct HIGHCONTRASTW
     {
@@ -860,6 +901,7 @@ public static class Win32Native
         public IntPtr lpszDefaultScheme;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct NOTIFYICONDATAW
     {
@@ -883,6 +925,7 @@ public static class Win32Native
         public IntPtr hBalloonIcon;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct ICONINFO
     {
@@ -894,6 +937,7 @@ public static class Win32Native
         public IntPtr hbmColor;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct OPENFILENAMEW
     {
@@ -922,6 +966,7 @@ public static class Win32Native
         public uint FlagsEx;
     }
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public struct BROWSEINFOW
     {

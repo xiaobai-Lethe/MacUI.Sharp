@@ -34,6 +34,10 @@ public static class MacHeadlessExtensions
     /// <param name="dpiScale">Default display DPI scale factor (must be finite and positive; defaults to <c>1.0</c>).</param>
     /// <param name="defaultScreenSize">Optional logical DIP dimensions of the virtual primary monitor (defaults to <c>1920 x 1080</c>).</param>
     /// <returns>The same <paramref name="builder"/> instance for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="builder"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="dpiScale"/> is not finite and positive, or <paramref name="defaultScreenSize"/> does not have finite positive dimensions.
+    /// </exception>
     public static MacAppBuilder UseHeadless(
         this MacAppBuilder builder,
         float dpiScale = 1f,
@@ -60,6 +64,7 @@ public static class MacHeadlessExtensions
     /// <param name="builder">The <see cref="MacAppBuilder"/> instance to configure.</param>
     /// <param name="host">The headless platform host instance to bind.</param>
     /// <returns>The same <paramref name="builder"/> instance for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="builder"/> or <paramref name="host"/> is <see langword="null"/>.</exception>
     public static MacAppBuilder UseHeadless(
         this MacAppBuilder builder,
         MacHeadlessPlatformHost host)
@@ -84,6 +89,9 @@ public static class MacHeadlessExtensions
     /// <param name="dpiScale">Default display DPI scale factor (must be finite and positive; defaults to <c>1.0</c>).</param>
     /// <param name="defaultScreenSize">Optional logical DIP dimensions of the virtual primary monitor (defaults to <c>1920 x 1080</c>).</param>
     /// <returns>A newly initialized <see cref="MacHeadlessPlatformHost"/>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="dpiScale"/> is not finite and positive, or <paramref name="defaultScreenSize"/> does not have finite positive dimensions.
+    /// </exception>
     public static MacHeadlessPlatformHost CreateHeadlessHost(
         float dpiScale = 1f,
         MacSize? defaultScreenSize = null)

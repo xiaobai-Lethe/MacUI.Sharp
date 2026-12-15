@@ -148,10 +148,15 @@ public class MacGridSplitter : MacElement
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets a value indicating whether the hover/drag highlight spring or base element has an active animation.
+    /// </summary>
     public override bool HasActiveAnimation => !_highlightSpring.IsSettled || base.HasActiveAnimation;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Advances the hover/focus/drag highlight spring animation by <paramref name="deltaTime"/> seconds.
+    /// </summary>
+    /// <param name="deltaTime">Elapsed frame time in seconds.</param>
     public override void OnAnimationTick(double deltaTime)
     {
         if (MacConfig.ReduceMotion || !MacConfig.AnimationEnabled)
@@ -172,10 +177,16 @@ public class MacGridSplitter : MacElement
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the accessibility role exposed for this grid splitter.
+    /// </summary>
+    /// <returns><see cref="MacAccessibilityRole.Custom"/>.</returns>
     public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Custom;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the accessibility name for this grid splitter, falling back to <see cref="MacElement.Name"/> or <c>"Grid Splitter"</c>.
+    /// </summary>
+    /// <returns>A non-empty accessibility display name.</returns>
     public override string GetAccessibilityName()
     {
         if (!string.IsNullOrEmpty(AccessibilityName))
@@ -250,7 +261,10 @@ public class MacGridSplitter : MacElement
         UpdateCursor();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Updates hover state, resize cursor, and highlight animation when the pointer enters this splitter.
+    /// </summary>
+    /// <param name="e">The pointer event arguments.</param>
     public override void OnPointerEntered(MacPointerEventArgs e)
     {
         _isPointerOver = true;
@@ -259,7 +273,10 @@ public class MacGridSplitter : MacElement
         InvalidateVisual();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Clears hover state and updates the highlight animation when the pointer leaves this splitter.
+    /// </summary>
+    /// <param name="e">The pointer event arguments.</param>
     public override void OnPointerExited(MacPointerEventArgs e)
     {
         _isPointerOver = false;
@@ -267,16 +284,23 @@ public class MacGridSplitter : MacElement
         InvalidateVisual();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Begins an interactive resize drag session on left-button press and snapshots adjacent <see cref="MacGrid"/> tracks.
+    /// </summary>
+    /// <param name="e">The pointer press event arguments.</param>
     public override void OnPointerPressed(MacPointerEventArgs e)
     {
         if (e == null || e.Button != MacPointerButton.Left || !IsEffectivelyEnabled)
             return;
 
         MacGridResizeDirection direction = ResolveResizeDirection();
+        float startCoord = direction == MacGridResizeDirection.Columns ? e.Position.X : e.Position.Y;
+        if (float.IsNaN(startCoord) || float.IsInfinity(startCoord))
+            return;
+
         IsDragging = true;
         _dragDirection = direction;
-        _dragStartCoord = direction == MacGridResizeDirection.Columns ? e.Position.X : e.Position.Y;
+        _dragStartCoord = startCoord;
         _lastAppliedDragDelta = 0f;
         _dragGrid = null;
         _dragPrevTrack = null;
@@ -317,7 +341,10 @@ public class MacGridSplitter : MacElement
         InvalidateVisual();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Applies quantized, min/max-clamped resize deltas to adjacent <see cref="MacGrid"/> tracks while dragging.
+    /// </summary>
+    /// <param name="e">The pointer move event arguments.</param>
     public override void OnPointerMoved(MacPointerEventArgs e)
     {
         if (e == null)
@@ -343,35 +370,38 @@ public class MacGridSplitter : MacElement
             _dragNextTrack != null)
         {
             float coord = _dragDirection == MacGridResizeDirection.Columns ? e.Position.X : e.Position.Y;
-            float rawDelta = coord - _dragStartCoord;
-            float quantizedDelta = _dragIncrement > DeltaEpsilon
-                ? (float)(Math.Round((double)rawDelta / _dragIncrement, MidpointRounding.AwayFromZero) * _dragIncrement)
-                : rawDelta;
-
-            float clampedDelta = ClampResizeDelta(
-                quantizedDelta,
-                _dragStartPrevSize,
-                _dragStartNextSize,
-                _dragPrevTrack,
-                _dragNextTrack);
-
-            float stepDelta = clampedDelta - _lastAppliedDragDelta;
-            if (Math.Abs(stepDelta) > DeltaEpsilon)
+            if (!float.IsNaN(coord) && !float.IsInfinity(coord))
             {
-                ApplyTrackLengths(
-                    _dragGrid,
-                    _dragPrevTrack,
-                    _dragNextTrack,
-                    _dragStartPrevLength,
-                    _dragStartNextLength,
+                float rawDelta = coord - _dragStartCoord;
+                float quantizedDelta = _dragIncrement > DeltaEpsilon
+                    ? (float)(Math.Round((double)rawDelta / _dragIncrement, MidpointRounding.AwayFromZero) * _dragIncrement)
+                    : rawDelta;
+
+                float clampedDelta = ClampResizeDelta(
+                    quantizedDelta,
                     _dragStartPrevSize,
                     _dragStartNextSize,
-                    clampedDelta,
-                    _dragOtherUnlockedStarWeight,
-                    _dragOtherUnlockedStarPixels);
+                    _dragPrevTrack,
+                    _dragNextTrack);
 
-                _lastAppliedDragDelta = clampedDelta;
-                DragDeltaApplied?.Invoke(stepDelta);
+                float stepDelta = clampedDelta - _lastAppliedDragDelta;
+                if (Math.Abs(stepDelta) > DeltaEpsilon)
+                {
+                    ApplyTrackLengths(
+                        _dragGrid,
+                        _dragPrevTrack,
+                        _dragNextTrack,
+                        _dragStartPrevLength,
+                        _dragStartNextLength,
+                        _dragStartPrevSize,
+                        _dragStartNextSize,
+                        clampedDelta,
+                        _dragOtherUnlockedStarWeight,
+                        _dragOtherUnlockedStarPixels);
+
+                    _lastAppliedDragDelta = clampedDelta;
+                    DragDeltaApplied?.Invoke(stepDelta);
+                }
             }
         }
 
@@ -379,7 +409,10 @@ public class MacGridSplitter : MacElement
         e.Handled = true;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Completes the active pointer drag session and updates cursor and highlight state.
+    /// </summary>
+    /// <param name="e">The pointer release event arguments.</param>
     public override void OnPointerReleased(MacPointerEventArgs e)
     {
         if (!IsDragging)
@@ -393,7 +426,9 @@ public class MacGridSplitter : MacElement
         InvalidateVisual();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Resets drag and hover state cleanly when pointer capture is revoked.
+    /// </summary>
     public override void OnPointerCaptureLost()
     {
         base.OnPointerCaptureLost();
@@ -406,7 +441,10 @@ public class MacGridSplitter : MacElement
             InvalidateVisual();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Updates highlight appearance when keyboard focus enters or leaves this splitter.
+    /// </summary>
+    /// <param name="isFocused"><see langword="true"/> if this splitter gained focus; <see langword="false"/> if it lost focus.</param>
     public override void OnFocusChanged(bool isFocused)
     {
         base.OnFocusChanged(isFocused);
@@ -414,7 +452,11 @@ public class MacGridSplitter : MacElement
         InvalidateVisual();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Handles directional arrow keys to resize adjacent tracks by <see cref="KeyboardIncrement"/>,
+    /// and <see cref="MacKey.Escape"/> to cancel an active drag and restore original track lengths.
+    /// </summary>
+    /// <param name="e">The key down event arguments.</param>
     public override void OnKeyDown(MacKeyEventArgs e)
     {
         if (e == null || !IsEffectivelyEnabled)
@@ -456,6 +498,9 @@ public class MacGridSplitter : MacElement
     /// <inheritdoc />
     protected override void OnRender(IMacCanvas canvas)
     {
+        if (canvas == null)
+            return;
+
         MacRect inner = Bounds.Deflate(Padding);
         if (inner.IsEmpty)
             return;

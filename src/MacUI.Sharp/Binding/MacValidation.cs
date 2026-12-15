@@ -21,6 +21,7 @@ public interface IMacValidatable
     /// <summary>
     /// Runs validation rules, updates <see cref="ValidationState"/>, and returns the resulting outcome.
     /// </summary>
+    /// <returns>The updated <see cref="MacValidationResult"/> for this element or field.</returns>
     MacValidationResult Validate();
 
     /// <summary>
@@ -47,6 +48,11 @@ public sealed class MacValidator<T>
     /// Adds a predicate-based validation rule. When <paramref name="predicate"/> returns <see langword="false"/>,
     /// the rule emits a validation result with <paramref name="errorMessage"/> and <paramref name="severity"/>.
     /// </summary>
+    /// <param name="predicate">Predicate returning <see langword="true"/> when the value satisfies the rule.</param>
+    /// <param name="errorMessage">Diagnostic message emitted when <paramref name="predicate"/> returns <see langword="false"/>.</param>
+    /// <param name="severity">Severity level of the emitted validation result. Defaults to <see cref="MacValidationSeverity.Error"/>.</param>
+    /// <returns>This <see cref="MacValidator{T}"/> instance for fluent rule chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="predicate"/> or <paramref name="errorMessage"/> is <see langword="null"/>.</exception>
     public MacValidator<T> AddRule(
         Func<T, bool> predicate,
         string errorMessage,
@@ -70,6 +76,8 @@ public sealed class MacValidator<T>
     /// Evaluates all rules against <paramref name="value"/> and returns the highest-severity failure,
     /// or <see cref="MacValidationResult.Success"/> if every rule passes.
     /// </summary>
+    /// <param name="value">The value to validate against registered rules.</param>
+    /// <returns>The highest-severity failed <see cref="MacValidationResult"/>, or <see cref="MacValidationResult.Success"/> when all rules pass.</returns>
     public MacValidationResult Validate(T value)
     {
         MacValidationResult? worst = null;
@@ -96,6 +104,8 @@ public sealed class MacValidator<T>
     /// Evaluates all rules against <paramref name="value"/> and returns every failed rule's result
     /// in registration order. Returns an empty list if all rules pass.
     /// </summary>
+    /// <param name="value">The value to validate against registered rules.</param>
+    /// <returns>A read-only list of failed <see cref="MacValidationResult"/> outcomes in registration order, or an empty list if all rules pass.</returns>
     public IReadOnlyList<MacValidationResult> ValidateAll(T value)
     {
         if (_rules.Count == 0)
@@ -149,16 +159,23 @@ public static class MacValidationRules
     /// <summary>
     /// Validates that a string is neither null, empty, nor whitespace-only.
     /// </summary>
+    /// <param name="value">The string value to validate.</param>
+    /// <returns><see langword="true"/> if <paramref name="value"/> contains non-whitespace characters; otherwise, <see langword="false"/>.</returns>
     public static bool Required(string? value) => !string.IsNullOrWhiteSpace(value);
 
     /// <summary>
     /// Returns a predicate validating that a string is neither null, empty, nor whitespace-only.
     /// </summary>
+    /// <returns>A reusable predicate returning <see langword="true"/> for non-empty, non-whitespace strings.</returns>
     public static Func<string?, bool> Required() => Required;
 
     /// <summary>
     /// Validates that a string's length is at least <paramref name="minLength"/>.
     /// </summary>
+    /// <param name="value">The string value to validate; <see langword="null"/> is treated as length <c>0</c>.</param>
+    /// <param name="minLength">The minimum inclusive character length required (must be non-negative).</param>
+    /// <returns><see langword="true"/> if the string length is at least <paramref name="minLength"/>; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="minLength"/> is negative.</exception>
     public static bool MinLength(string? value, int minLength)
     {
         if (minLength < 0)
@@ -170,6 +187,9 @@ public static class MacValidationRules
     /// <summary>
     /// Returns a predicate validating that a string's length is at least <paramref name="minLength"/>.
     /// </summary>
+    /// <param name="minLength">The minimum inclusive character length required (must be non-negative).</param>
+    /// <returns>A reusable predicate enforcing the minimum string length.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="minLength"/> is negative.</exception>
     public static Func<string?, bool> MinLength(int minLength)
     {
         if (minLength < 0)
@@ -181,6 +201,10 @@ public static class MacValidationRules
     /// <summary>
     /// Validates that a string's length does not exceed <paramref name="maxLength"/>.
     /// </summary>
+    /// <param name="value">The string value to validate; <see langword="null"/> is treated as length <c>0</c>.</param>
+    /// <param name="maxLength">The maximum inclusive character length permitted (must be non-negative).</param>
+    /// <returns><see langword="true"/> if the string length does not exceed <paramref name="maxLength"/>; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxLength"/> is negative.</exception>
     public static bool MaxLength(string? value, int maxLength)
     {
         if (maxLength < 0)
@@ -192,6 +216,9 @@ public static class MacValidationRules
     /// <summary>
     /// Returns a predicate validating that a string's length does not exceed <paramref name="maxLength"/>.
     /// </summary>
+    /// <param name="maxLength">The maximum inclusive character length permitted (must be non-negative).</param>
+    /// <returns>A reusable predicate enforcing the maximum string length.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxLength"/> is negative.</exception>
     public static Func<string?, bool> MaxLength(int maxLength)
     {
         if (maxLength < 0)
@@ -203,6 +230,13 @@ public static class MacValidationRules
     /// <summary>
     /// Validates that <paramref name="value"/> falls inclusively within [<paramref name="min"/>, <paramref name="max"/>].
     /// </summary>
+    /// <typeparam name="T">Comparable type of the value and bounds.</typeparam>
+    /// <param name="value">The value to test against the inclusive range.</param>
+    /// <param name="min">The inclusive lower bound.</param>
+    /// <param name="max">The inclusive upper bound.</param>
+    /// <returns><see langword="true"/> if <paramref name="value"/> is non-null and within [<paramref name="min"/>, <paramref name="max"/>]; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="min"/> or <paramref name="max"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="min"/> is greater than <paramref name="max"/>.</exception>
     public static bool Range<T>(T value, T min, T max) where T : IComparable<T>
     {
         if (min == null) throw new ArgumentNullException(nameof(min));
@@ -219,6 +253,12 @@ public static class MacValidationRules
     /// <summary>
     /// Returns a predicate validating that values fall inclusively within [<paramref name="min"/>, <paramref name="max"/>].
     /// </summary>
+    /// <typeparam name="T">Comparable type of the value and bounds.</typeparam>
+    /// <param name="min">The inclusive lower bound.</param>
+    /// <param name="max">The inclusive upper bound.</param>
+    /// <returns>A reusable predicate enforcing the inclusive range [<paramref name="min"/>, <paramref name="max"/>].</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="min"/> or <paramref name="max"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="min"/> is greater than <paramref name="max"/>.</exception>
     public static Func<T, bool> Range<T>(T min, T max) where T : IComparable<T>
     {
         if (min == null) throw new ArgumentNullException(nameof(min));
@@ -232,6 +272,8 @@ public static class MacValidationRules
     /// <summary>
     /// Validates that <paramref name="value"/> is a syntactically well-formed email address.
     /// </summary>
+    /// <param name="value">The email address string to validate.</param>
+    /// <returns><see langword="true"/> if <paramref name="value"/> conforms to standard email address syntax; otherwise, <see langword="false"/>.</returns>
     public static bool Email(string? value)
     {
         if (string.IsNullOrEmpty(value))
@@ -324,11 +366,17 @@ public static class MacValidationRules
     /// <summary>
     /// Returns a predicate validating that a string is a syntactically well-formed email address.
     /// </summary>
+    /// <returns>A reusable predicate returning <see langword="true"/> for syntactically valid email addresses.</returns>
     public static Func<string?, bool> Email() => Email;
 
     /// <summary>
     /// Validates that <paramref name="value"/> matches the regular expression <paramref name="regexPattern"/>.
     /// </summary>
+    /// <param name="value">The input string to match against <paramref name="regexPattern"/>.</param>
+    /// <param name="regexPattern">The regular expression pattern to evaluate.</param>
+    /// <param name="options">Optional <see cref="RegexOptions"/> controlling pattern matching behavior.</param>
+    /// <returns><see langword="true"/> if <paramref name="value"/> is non-null and matches <paramref name="regexPattern"/>; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="regexPattern"/> is <see langword="null"/>.</exception>
     public static bool Pattern(string? value, string regexPattern, RegexOptions options = RegexOptions.None)
     {
         if (regexPattern == null)
@@ -342,6 +390,10 @@ public static class MacValidationRules
     /// <summary>
     /// Returns a compiled predicate validating that strings match <paramref name="regexPattern"/>.
     /// </summary>
+    /// <param name="regexPattern">The regular expression pattern to compile.</param>
+    /// <param name="options">Optional <see cref="RegexOptions"/> combined with <see cref="RegexOptions.Compiled"/>.</param>
+    /// <returns>A reusable compiled predicate testing non-null strings against <paramref name="regexPattern"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="regexPattern"/> is <see langword="null"/>.</exception>
     public static Func<string?, bool> Pattern(string regexPattern, RegexOptions options = RegexOptions.None)
     {
         if (regexPattern == null)
@@ -397,6 +449,9 @@ public sealed class MacAsyncValidator<T> : IDisposable
     /// Adds an asynchronous validation rule receiving a <see cref="CancellationToken"/> that is
     /// automatically canceled if a newer validation run supersedes this run.
     /// </summary>
+    /// <param name="rule">Asynchronous validation delegate returning a <see cref="MacValidationResult"/>.</param>
+    /// <returns>This <see cref="MacAsyncValidator{T}"/> instance for fluent rule chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="rule"/> is <see langword="null"/>.</exception>
     public MacAsyncValidator<T> AddRule(Func<T, CancellationToken, Task<MacValidationResult>> rule)
     {
         if (rule == null)
@@ -412,6 +467,9 @@ public sealed class MacAsyncValidator<T> : IDisposable
     /// Adds an asynchronous validation rule that does not accept a <see cref="CancellationToken"/>.
     /// Superseded runs are still canceled before and after awaiting the rule.
     /// </summary>
+    /// <param name="rule">Asynchronous validation delegate returning a <see cref="MacValidationResult"/>.</param>
+    /// <returns>This <see cref="MacAsyncValidator{T}"/> instance for fluent rule chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="rule"/> is <see langword="null"/>.</exception>
     public MacAsyncValidator<T> AddRule(Func<T, Task<MacValidationResult>> rule)
     {
         if (rule == null)
@@ -423,6 +481,11 @@ public sealed class MacAsyncValidator<T> : IDisposable
     /// <summary>
     /// Adds a synchronous predicate rule to run alongside asynchronous rules in registration order.
     /// </summary>
+    /// <param name="predicate">Synchronous predicate returning <see langword="true"/> when the value satisfies the rule.</param>
+    /// <param name="errorMessage">Diagnostic message emitted when <paramref name="predicate"/> returns <see langword="false"/>.</param>
+    /// <param name="severity">Severity level of the emitted validation result. Defaults to <see cref="MacValidationSeverity.Error"/>.</param>
+    /// <returns>This <see cref="MacAsyncValidator{T}"/> instance for fluent rule chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="predicate"/> or <paramref name="errorMessage"/> is <see langword="null"/>.</exception>
     public MacAsyncValidator<T> AddRule(
         Func<T, bool> predicate,
         string errorMessage,
@@ -479,6 +542,9 @@ public sealed class MacAsyncValidator<T> : IDisposable
     /// Evaluates registered rules asynchronously against <paramref name="value"/>, canceling any prior
     /// in-flight run, and returns the highest-severity failure or <see cref="MacValidationResult.Success"/>.
     /// </summary>
+    /// <param name="value">The value to validate asynchronously.</param>
+    /// <param name="cancellationToken">Optional external token that cancels this validation pass.</param>
+    /// <returns>A task resolving to the highest-severity non-success <see cref="MacValidationResult"/>, or <see cref="MacValidationResult.Success"/> if all rules pass.</returns>
     public async Task<MacValidationResult> ValidateAsync(T value, CancellationToken cancellationToken = default)
     {
         CancellationTokenSource runCts = cancellationToken.CanBeCanceled
@@ -566,6 +632,9 @@ public sealed class MacAsyncValidator<T> : IDisposable
     /// Evaluates every registered rule asynchronously against <paramref name="value"/>, canceling any
     /// prior in-flight run, and returns all non-success validation outcomes in registration order.
     /// </summary>
+    /// <param name="value">The value to validate asynchronously.</param>
+    /// <param name="cancellationToken">Optional external token that cancels this validation pass.</param>
+    /// <returns>A task resolving to a read-only list of all non-success <see cref="MacValidationResult"/> outcomes, or an empty list if all rules pass.</returns>
     public async Task<IReadOnlyList<MacValidationResult>> ValidateAllAsync(
         T value,
         CancellationToken cancellationToken = default)
@@ -647,7 +716,9 @@ public sealed class MacAsyncValidator<T> : IDisposable
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Cancels any currently running asynchronous validation pass and releases validator resources.
+    /// </summary>
     public void Dispose()
     {
         CancelPending();
@@ -673,6 +744,10 @@ public static class MacDataErrorInfoBinder
     /// Evaluates the current errors reported by <paramref name="source"/> for <paramref name="propertyName"/>
     /// and converts them to a <see cref="MacValidationResult"/>.
     /// </summary>
+    /// <param name="source">The <see cref="INotifyDataErrorInfo"/> view model or entity to query.</param>
+    /// <param name="propertyName">The property name to query, or <see langword="null"/>/empty for entity-level errors.</param>
+    /// <returns>The highest-severity <see cref="MacValidationResult"/> reported for <paramref name="propertyName"/>, or <see cref="MacValidationResult.Success"/> when no errors exist.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> is <see langword="null"/>.</exception>
     public static MacValidationResult Evaluate(INotifyDataErrorInfo source, string? propertyName)
     {
         if (source == null)
@@ -718,6 +793,11 @@ public static class MacDataErrorInfoBinder
     /// <paramref name="propertyName"/>, immediately invokes <paramref name="applyResult"/> with the current
     /// validation state, and updates automatically whenever errors change.
     /// </summary>
+    /// <param name="source">The <see cref="INotifyDataErrorInfo"/> source to observe.</param>
+    /// <param name="propertyName">The property name to observe, or an empty string to observe all property and entity-level errors.</param>
+    /// <param name="applyResult">Callback invoked immediately and whenever matching errors change.</param>
+    /// <returns>An <see cref="IDisposable"/> handle that unsubscribes from <see cref="INotifyDataErrorInfo.ErrorsChanged"/> when disposed.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> or <paramref name="applyResult"/> is <see langword="null"/>.</exception>
     public static IDisposable Bind(
         INotifyDataErrorInfo source,
         string propertyName,
@@ -753,6 +833,11 @@ public static class MacDataErrorInfoBinder
     /// <paramref name="propertyName"/> and synchronizes <see cref="IMacValidatable.ValidationState"/> on
     /// <paramref name="target"/>.
     /// </summary>
+    /// <param name="source">The <see cref="INotifyDataErrorInfo"/> source to observe.</param>
+    /// <param name="propertyName">The property name to observe, or an empty string to observe all property and entity-level errors.</param>
+    /// <param name="target">The <see cref="IMacValidatable"/> control or field whose <see cref="IMacValidatable.ValidationState"/> is updated.</param>
+    /// <returns>An <see cref="IDisposable"/> handle that unsubscribes from <see cref="INotifyDataErrorInfo.ErrorsChanged"/> when disposed.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> or <paramref name="target"/> is <see langword="null"/>.</exception>
     public static IDisposable Bind(
         INotifyDataErrorInfo source,
         string propertyName,

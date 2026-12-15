@@ -50,24 +50,47 @@ public sealed class MacManagedWindow : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the visual tree root hosted by this managed window.
+    /// </summary>
     public MacWindowRoot Root { get; }
 
+    /// <summary>
+    /// Gets the underlying native platform window instance.
+    /// </summary>
     public IPlatformWindow Window { get; }
 
+    /// <summary>
+    /// Gets the embedded <see cref="MacFeedbackHost"/> mounted on <see cref="Root"/>, if present.
+    /// </summary>
     public MacFeedbackHost? FeedbackHost { get; }
 
+    /// <summary>
+    /// Gets a value indicating whether this window was opened as a modal dialog.
+    /// </summary>
     public bool IsModal { get; }
 
+    /// <summary>
+    /// Gets the logical owner <see cref="MacWindowRoot"/> associated with this window, if any.
+    /// </summary>
     public MacWindowRoot? Owner { get; }
 
+    /// <summary>
+    /// Gets a value indicating whether this managed window has already closed or been disposed.
+    /// </summary>
     public bool IsClosed => Volatile.Read(ref _closedFlag) != 0;
 
+    /// <summary>
+    /// Gets a value indicating whether this window is currently open and active in the host OS.
+    /// </summary>
     public bool IsActive => !IsClosed && Window.IsActive;
 
     /// <summary>
     /// Attaches an additional <see cref="IDisposable"/> resource or subscription to be disposed
     /// automatically when this managed window closes.
     /// </summary>
+    /// <param name="binding">The disposable resource or subscription to bind to this window's lifetime.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="binding"/> is <see langword="null"/>.</exception>
     public void AddBinding(IDisposable binding)
     {
         if (binding == null)
@@ -108,6 +131,10 @@ public sealed class MacManagedWindow : IDisposable
         return firstClose;
     }
 
+    /// <summary>
+    /// Releases all attached bindings, detaches window event handlers, disposes owned native window resources,
+    /// and notifies <see cref="MacWindowManager"/> to unregister this window.
+    /// </summary>
     public void Dispose()
     {
         DisposeInternal(notifyManager: true);
@@ -295,8 +322,10 @@ public static class MacWindowManager
     }
 
     /// <summary>
-    /// Binds the active <see cref="IPlatformHost"/> used by <see cref="Open"/> and <see cref="OpenDialog(MacWindowOptions, Func{MacWindowRoot, MacElement}, MacWindowRoot?, Action{MacWindowRoot, IPlatformWindow}?)"/>.
+    /// Binds the active <see cref="IPlatformHost"/> used by <see cref="Open"/> and <see cref="OpenDialog(MacWindowOptions, Func{MacWindowRoot, MacElement}, MacWindowRoot, Action{MacWindowRoot, IPlatformWindow})"/>.
     /// </summary>
+    /// <param name="host">The platform host responsible for creating and managing native windows.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="host"/> is <see langword="null"/>.</exception>
     public static void BindHost(IPlatformHost host)
     {
         if (host == null)
@@ -324,6 +353,9 @@ public static class MacWindowManager
     /// <paramref name="remainingOpenWindowCount"/> remaining open windows should trigger
     /// application shutdown under the current <see cref="ShutdownMode"/>.
     /// </summary>
+    /// <param name="closedWindow">The platform window that was just closed.</param>
+    /// <param name="remainingOpenWindowCount">Number of other managed windows that remain open.</param>
+    /// <returns><see langword="true"/> if application shutdown should be triggered; otherwise <see langword="false"/>.</returns>
     public static bool ShouldShutdownOnWindowClosed(IPlatformWindow closedWindow, int remainingOpenWindowCount)
     {
         MacShutdownMode mode;
@@ -354,9 +386,10 @@ public static class MacWindowManager
     /// <summary>
     /// Configures the default <see cref="MacPlatformOptions"/> template (preferred rendering backends,
     /// Vulkan, driver blacklist, HiDPI, and Wayland preference) inherited by windows created via
-    /// <see cref="Open"/> and <see cref="OpenDialog(MacWindowOptions, Func{MacWindowRoot, MacElement}, MacWindowRoot?, Action{MacWindowRoot, IPlatformWindow}?)"/>.
+    /// <see cref="Open"/> and <see cref="OpenDialog(MacWindowOptions, Func{MacWindowRoot, MacElement}, MacWindowRoot, Action{MacWindowRoot, IPlatformWindow})"/>.
     /// Automatically populated by <see cref="MacAppBuilder.Run"/>.
     /// </summary>
+    /// <param name="options">Template options to clone and store, or <see langword="null"/> to clear stored defaults.</param>
     public static void SetDefaultPlatformOptions(MacPlatformOptions? options)
     {
         lock (Sync)
@@ -368,6 +401,7 @@ public static class MacWindowManager
     /// <summary>
     /// Returns a cloned snapshot of the currently configured default <see cref="MacPlatformOptions"/>, if any.
     /// </summary>
+    /// <returns>A cloned <see cref="MacPlatformOptions"/> instance, or <see langword="null"/> when no defaults are configured.</returns>
     public static MacPlatformOptions? GetDefaultPlatformOptions()
     {
         lock (Sync)
@@ -380,6 +414,15 @@ public static class MacWindowManager
     /// Registers an already-created <see cref="MacWindowRoot"/> and <see cref="IPlatformWindow"/>
     /// with <see cref="MacWindowManager"/> so activation changes automatically switch <see cref="MacUIContext"/>.
     /// </summary>
+    /// <param name="root">The visual tree root hosted by <paramref name="window"/>.</param>
+    /// <param name="window">The native platform window to track.</param>
+    /// <param name="feedbackHost">Optional embedded <see cref="MacFeedbackHost"/> associated with <paramref name="root"/>.</param>
+    /// <param name="binding">Optional initial <see cref="IDisposable"/> resource to dispose when the window closes.</param>
+    /// <param name="isModal"><see langword="true"/> if this window represents a modal dialog; otherwise <see langword="false"/>.</param>
+    /// <param name="owner">Optional logical owner <see cref="MacWindowRoot"/>.</param>
+    /// <param name="ownsWindow"><see langword="true"/> to transfer native window disposal ownership to the returned <see cref="MacManagedWindow"/>.</param>
+    /// <returns>The tracked <see cref="MacManagedWindow"/> handle.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> or <paramref name="window"/> is <see langword="null"/>.</exception>
     public static MacManagedWindow RegisterExistingWindow(
         MacWindowRoot root,
         IPlatformWindow window,
@@ -467,6 +510,14 @@ public static class MacWindowManager
     /// wires <see cref="MacConfig"/>, <see cref="MacFeedbackHost"/>, and <see cref="MacUIContext"/> activation tracking,
     /// and shows the native window immediately.
     /// </summary>
+    /// <param name="options">Window creation options (title, dimensions, chrome, backdrop, and transition settings).</param>
+    /// <param name="contentFactory">Factory invoked with the created <see cref="MacWindowRoot"/> to construct the window content.</param>
+    /// <param name="owner">Optional logical owner <see cref="MacWindowRoot"/> whose native handle is propagated when <see cref="MacWindowOptions.OwnerHandle"/> is unset.</param>
+    /// <param name="modal"><see langword="true"/> to present the window modally; otherwise <see langword="false"/>.</param>
+    /// <param name="configure">Optional post-registration callback allowing additional customization before the window is shown.</param>
+    /// <returns>The live <see cref="MacManagedWindow"/> handle tracking the newly opened window.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> or <paramref name="contentFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when no <see cref="IPlatformHost"/> is bound via <see cref="BindHost(IPlatformHost)"/> or <see cref="MacUIContext"/>.</exception>
     public static MacManagedWindow Open(
         MacWindowOptions options,
         Func<MacWindowRoot, MacElement> contentFactory,
@@ -667,6 +718,13 @@ public static class MacWindowManager
     /// <summary>
     /// Opens a new modal dialog window using the provided <see cref="MacWindowOptions"/>.
     /// </summary>
+    /// <param name="options">Dialog window options (modal flag is automatically enabled).</param>
+    /// <param name="contentFactory">Factory invoked with the created <see cref="MacWindowRoot"/> to build dialog content.</param>
+    /// <param name="owner">Optional owner <see cref="MacWindowRoot"/>; defaults to the currently active window root when <see langword="null"/>.</param>
+    /// <param name="configure">Optional post-registration callback allowing additional customization before the dialog is shown.</param>
+    /// <returns>The live <see cref="MacManagedWindow"/> handle tracking the opened modal dialog.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> or <paramref name="contentFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when no <see cref="IPlatformHost"/> is bound.</exception>
     public static MacManagedWindow OpenDialog(
         MacWindowOptions options,
         Func<MacWindowRoot, MacElement> contentFactory,
@@ -687,6 +745,15 @@ public static class MacWindowManager
     /// <summary>
     /// Opens a centered non-resizable modal dialog window with the specified title and dimensions.
     /// </summary>
+    /// <param name="title">Dialog title bar text.</param>
+    /// <param name="contentFactory">Factory invoked with the created <see cref="MacWindowRoot"/> to build dialog content.</param>
+    /// <param name="width">Logical dialog width in DIPs (clamped to a minimum of <c>220</c>).</param>
+    /// <param name="height">Logical dialog height in DIPs (clamped to a minimum of <c>140</c>).</param>
+    /// <param name="owner">Optional owner <see cref="MacWindowRoot"/>; defaults to the currently active window root when <see langword="null"/>.</param>
+    /// <param name="configure">Optional post-registration callback allowing additional customization before the dialog is shown.</param>
+    /// <returns>The live <see cref="MacManagedWindow"/> handle tracking the opened modal dialog.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="contentFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when no <see cref="IPlatformHost"/> is bound.</exception>
     public static MacManagedWindow OpenDialog(
         string title,
         Func<MacWindowRoot, MacElement> contentFactory,
@@ -695,6 +762,9 @@ public static class MacWindowManager
         MacWindowRoot? owner = null,
         Action<MacWindowRoot, IPlatformWindow>? configure = null)
     {
+        if (contentFactory == null)
+            throw new ArgumentNullException(nameof(contentFactory));
+
         int safeW = Math.Max(220, width);
         int safeH = Math.Max(140, height);
         var options = new MacWindowOptions
@@ -721,6 +791,13 @@ public static class MacWindowManager
     /// resolves with <see langword="default"/>; cancelling <paramref name="cancellationToken"/> closes
     /// the dialog and cancels the returned task.
     /// </summary>
+    /// <typeparam name="TResult">Type of the result produced when the dialog completes.</typeparam>
+    /// <param name="options">Dialog window creation options.</param>
+    /// <param name="contentFactory">Factory receiving the dialog <see cref="MacWindowRoot"/> and a thread-safe completion callback that closes the dialog with a result.</param>
+    /// <param name="cancellationToken">Optional cancellation token that dismisses the dialog and cancels the returned task.</param>
+    /// <returns>A task resolving to the supplied <typeparamref name="TResult"/>, or <see langword="default"/> if dismissed without completing.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> or <paramref name="contentFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when no <see cref="IPlatformHost"/> is bound.</exception>
     public static Task<TResult?> ShowDialogAsync<TResult>(
         MacWindowOptions options,
         Func<MacWindowRoot, Action<TResult?>, MacElement> contentFactory,
@@ -740,6 +817,13 @@ public static class MacWindowManager
     /// the globally bound <see cref="Host"/>) and asynchronously awaits a typed result.
     /// Ideal for deterministic headless unit testing and isolated multi-host scenarios.
     /// </summary>
+    /// <typeparam name="TResult">Type of the result produced when the dialog completes.</typeparam>
+    /// <param name="host">Explicit platform host used to create and dispatch the dialog window.</param>
+    /// <param name="options">Dialog window creation options.</param>
+    /// <param name="contentFactory">Factory receiving the dialog <see cref="MacWindowRoot"/> and a thread-safe completion callback that closes the dialog with a result.</param>
+    /// <param name="cancellationToken">Optional cancellation token that dismisses the dialog and cancels the returned task.</param>
+    /// <returns>A task resolving to the supplied <typeparamref name="TResult"/>, or <see langword="default"/> if dismissed without completing.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="host"/>, <paramref name="options"/>, or <paramref name="contentFactory"/> is <see langword="null"/>.</exception>
     public static Task<TResult?> ShowDialogAsync<TResult>(
         IPlatformHost host,
         MacWindowOptions options,
@@ -763,6 +847,16 @@ public static class MacWindowManager
     /// <paramref name="host"/>, and optional <paramref name="configure"/> callback, asynchronously
     /// awaiting a typed result.
     /// </summary>
+    /// <typeparam name="TResult">Type of the result produced when the dialog completes.</typeparam>
+    /// <param name="options">Dialog window creation options.</param>
+    /// <param name="contentFactory">Factory receiving the dialog <see cref="MacWindowRoot"/> and a thread-safe completion callback that closes the dialog with a result.</param>
+    /// <param name="owner">Optional owner <see cref="MacWindowRoot"/>; falls back to the active window root when <see langword="null"/>.</param>
+    /// <param name="host">Optional explicit <see cref="IPlatformHost"/>; falls back to <see cref="Host"/> or <see cref="MacUIContext.Host"/> when <see langword="null"/>.</param>
+    /// <param name="configure">Optional post-registration callback invoked before the dialog window is shown.</param>
+    /// <param name="cancellationToken">Optional cancellation token that dismisses the dialog and cancels the returned task.</param>
+    /// <returns>A task resolving to the supplied <typeparamref name="TResult"/>, or <see langword="default"/> if dismissed without completing.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> or <paramref name="contentFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when neither <paramref name="host"/> nor a globally bound <see cref="IPlatformHost"/> is available.</exception>
     public static Task<TResult?> ShowDialogAsync<TResult>(
         MacWindowOptions options,
         Func<MacWindowRoot, Action<TResult?>, MacElement> contentFactory,

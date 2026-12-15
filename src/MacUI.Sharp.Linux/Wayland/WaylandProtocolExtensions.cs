@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using MacUI.Sharp.Compatibility;
@@ -6,14 +7,16 @@ using MacUI.Sharp.Primitives;
 namespace MacUI.Sharp.Linux;
 
 /// <summary>
-/// Pure-C# Wayland protocol utilities covering fractional scaling (<c>wp_fractional_scale_v1</c>),
+/// Low-level pure-C# Wayland wire-protocol utilities covering fractional scaling (<c>wp_fractional_scale_v1</c>),
 /// <c>wl_fixed_t</c> 24.8 fixed-point conversion, high-resolution pointer wheel normalization
 /// (<c>wl_pointer</c> v8 <c>axis_value120</c>), cursor shape mapping (<c>wp_cursor_shape_device_v1</c>
 /// and Xcursor fallback chains), RFC 2483/8089 <c>text/uri-list</c> drag-and-drop/clipboard codecs,
 /// UTF-16/UTF-8 byte-offset translation for <c>zwp_text_input_v3</c> IME events,
 /// <c>xdg_positioner</c> constants and popup clamping, and XDG Desktop Portal <c>parent_window</c>
-/// handle formatting. Compatible with .NET Framework 4.8 and .NET 8-11 (including NativeAOT).
+/// handle formatting. Intended for internal Linux platform backend and advanced interop use;
+/// compatible with .NET Framework 4.8 and .NET 8-11 (including NativeAOT).
 /// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class WaylandProtocolExtensions
 {
     private const uint FractionalScaleDenominator = 120u;

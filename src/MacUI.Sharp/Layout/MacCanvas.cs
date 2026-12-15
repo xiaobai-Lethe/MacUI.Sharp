@@ -41,9 +41,18 @@ public class MacCanvas : MacElement
     }
 
     /// <summary>
+    /// Initializes a new empty <see cref="MacCanvas"/> layout container.
+    /// </summary>
+    public MacCanvas()
+    {
+    }
+
+    /// <summary>
     /// Sets the distance (in DIPs) between the left edge of <paramref name="element"/> and the left edge of its parent <see cref="MacCanvas"/>.
     /// Pass <see cref="float.NaN"/> to clear the attached left offset.
     /// </summary>
+    /// <param name="element">The child element whose attached left offset to update.</param>
+    /// <param name="value">The distance in DIPs from the canvas left edge, or <see cref="float.NaN"/> to clear it.</param>
     public static void SetLeft(MacElement element, float value)
     {
         if (element == null)
@@ -67,6 +76,8 @@ public class MacCanvas : MacElement
     /// <summary>
     /// Gets the attached left offset (in DIPs) for <paramref name="element"/>, or <see cref="float.NaN"/> if unset.
     /// </summary>
+    /// <param name="element">The child element whose attached left offset to query.</param>
+    /// <returns>The attached left offset in DIPs, or <see cref="float.NaN"/> if unset.</returns>
     public static float GetLeft(MacElement element)
     {
         if (element == null)
@@ -81,6 +92,8 @@ public class MacCanvas : MacElement
     /// Sets the distance (in DIPs) between the top edge of <paramref name="element"/> and the top edge of its parent <see cref="MacCanvas"/>.
     /// Pass <see cref="float.NaN"/> to clear the attached top offset.
     /// </summary>
+    /// <param name="element">The child element whose attached top offset to update.</param>
+    /// <param name="value">The distance in DIPs from the canvas top edge, or <see cref="float.NaN"/> to clear it.</param>
     public static void SetTop(MacElement element, float value)
     {
         if (element == null)
@@ -104,6 +117,8 @@ public class MacCanvas : MacElement
     /// <summary>
     /// Gets the attached top offset (in DIPs) for <paramref name="element"/>, or <see cref="float.NaN"/> if unset.
     /// </summary>
+    /// <param name="element">The child element whose attached top offset to query.</param>
+    /// <returns>The attached top offset in DIPs, or <see cref="float.NaN"/> if unset.</returns>
     public static float GetTop(MacElement element)
     {
         if (element == null)
@@ -119,6 +134,8 @@ public class MacCanvas : MacElement
     /// When both <c>Left</c> and <c>Right</c> are set, the child stretches horizontally between both insets.
     /// Pass <see cref="float.NaN"/> to clear the attached right offset.
     /// </summary>
+    /// <param name="element">The child element whose attached right offset to update.</param>
+    /// <param name="value">The distance in DIPs from the canvas right edge, or <see cref="float.NaN"/> to clear it.</param>
     public static void SetRight(MacElement element, float value)
     {
         if (element == null)
@@ -142,6 +159,8 @@ public class MacCanvas : MacElement
     /// <summary>
     /// Gets the attached right offset (in DIPs) for <paramref name="element"/>, or <see cref="float.NaN"/> if unset.
     /// </summary>
+    /// <param name="element">The child element whose attached right offset to query.</param>
+    /// <returns>The attached right offset in DIPs, or <see cref="float.NaN"/> if unset.</returns>
     public static float GetRight(MacElement element)
     {
         if (element == null)
@@ -157,6 +176,8 @@ public class MacCanvas : MacElement
     /// When both <c>Top</c> and <c>Bottom</c> are set, the child stretches vertically between both insets.
     /// Pass <see cref="float.NaN"/> to clear the attached bottom offset.
     /// </summary>
+    /// <param name="element">The child element whose attached bottom offset to update.</param>
+    /// <param name="value">The distance in DIPs from the canvas bottom edge, or <see cref="float.NaN"/> to clear it.</param>
     public static void SetBottom(MacElement element, float value)
     {
         if (element == null)
@@ -180,6 +201,8 @@ public class MacCanvas : MacElement
     /// <summary>
     /// Gets the attached bottom offset (in DIPs) for <paramref name="element"/>, or <see cref="float.NaN"/> if unset.
     /// </summary>
+    /// <param name="element">The child element whose attached bottom offset to query.</param>
+    /// <returns>The attached bottom offset in DIPs, or <see cref="float.NaN"/> if unset.</returns>
     public static float GetBottom(MacElement element)
     {
         if (element == null)
@@ -194,6 +217,8 @@ public class MacCanvas : MacElement
     /// Sets the attached Z-order stacking index for <paramref name="element"/> within a <see cref="MacCanvas"/>.
     /// Higher values render on top and receive hit tests first; ties preserve visual tree insertion order.
     /// </summary>
+    /// <param name="element">The child element whose attached Z-index to update.</param>
+    /// <param name="value">The Z-order stacking index; higher values render in front of lower values.</param>
     public static void SetZIndex(MacElement element, int value)
     {
         if (element == null)
@@ -223,6 +248,8 @@ public class MacCanvas : MacElement
     /// <summary>
     /// Gets the attached Z-order stacking index for <paramref name="element"/> (default <c>0</c>, falling back to <see cref="MacElement.ZIndex"/> when unset).
     /// </summary>
+    /// <param name="element">The child element whose attached Z-index to query.</param>
+    /// <returns>The attached Z-order index, or <see cref="MacElement.ZIndex"/> when no canvas-specific Z-index is set.</returns>
     public static int GetZIndex(MacElement element)
     {
         if (element == null)
@@ -237,6 +264,11 @@ public class MacCanvas : MacElement
     /// <summary>
     /// Adds a child element to this canvas positioned at (<paramref name="left"/>, <paramref name="top"/>) with optional <paramref name="zIndex"/>.
     /// </summary>
+    /// <param name="child">The child element to add to this canvas.</param>
+    /// <param name="left">The attached left offset in DIPs, or <see cref="float.NaN"/> to leave unset.</param>
+    /// <param name="top">The attached top offset in DIPs, or <see cref="float.NaN"/> to leave unset.</param>
+    /// <param name="zIndex">Optional Z-order stacking index (default <c>0</c>).</param>
+    /// <returns>This <see cref="MacCanvas"/> instance for fluent chaining.</returns>
     public MacCanvas AddChild(MacElement child, float left, float top, int zIndex = 0)
     {
         if (child == null)
@@ -261,8 +293,13 @@ public class MacCanvas : MacElement
     /// <summary>
     /// Adds a child element fluently using its existing attached coordinates.
     /// </summary>
+    /// <param name="child">The child element to add to this canvas.</param>
+    /// <returns>This <see cref="MacCanvas"/> instance for fluent chaining.</returns>
     public MacCanvas Add(MacElement child)
     {
+        if (child == null)
+            throw new ArgumentNullException(nameof(child));
+
         base.AddChild(child);
         return this;
     }
@@ -270,6 +307,11 @@ public class MacCanvas : MacElement
     /// <summary>
     /// Adds a child element fluently at (<paramref name="left"/>, <paramref name="top"/>) with optional <paramref name="zIndex"/>.
     /// </summary>
+    /// <param name="child">The child element to add to this canvas.</param>
+    /// <param name="left">The attached left offset in DIPs, or <see cref="float.NaN"/> to leave unset.</param>
+    /// <param name="top">The attached top offset in DIPs, or <see cref="float.NaN"/> to leave unset.</param>
+    /// <param name="zIndex">Optional Z-order stacking index (default <c>0</c>).</param>
+    /// <returns>This <see cref="MacCanvas"/> instance for fluent chaining.</returns>
     public MacCanvas Add(MacElement child, float left, float top, int zIndex = 0) =>
         AddChild(child, left, top, zIndex);
 
@@ -280,6 +322,8 @@ public class MacCanvas : MacElement
     /// Measures every visible child with <see cref="MacSize.Infinity"/> and returns the finite
     /// available size, or the bounding extent of positioned children along any unconstrained axis.
     /// </summary>
+    /// <param name="availableSize">The available size allocated by the parent layout container.</param>
+    /// <returns>The desired size of this canvas in DIPs.</returns>
     protected override MacSize MeasureOverride(MacSize availableSize)
     {
         float maxExtentW = 0f;
@@ -300,7 +344,7 @@ public class MacCanvas : MacElement
             float right = slot != null ? slot.Right : float.NaN;
             float bottom = slot != null ? slot.Bottom : float.NaN;
 
-            float childExtentW = Math.Max(0f, desired.Width);
+            float childExtentW = IsCoordinateSet(desired.Width) ? Math.Max(0f, desired.Width) : 0f;
             if (IsCoordinateSet(left))
                 childExtentW += left;
             if (IsCoordinateSet(right))
@@ -308,7 +352,7 @@ public class MacCanvas : MacElement
             if (childExtentW > maxExtentW)
                 maxExtentW = childExtentW;
 
-            float childExtentH = Math.Max(0f, desired.Height);
+            float childExtentH = IsCoordinateSet(desired.Height) ? Math.Max(0f, desired.Height) : 0f;
             if (IsCoordinateSet(top))
                 childExtentH += top;
             if (IsCoordinateSet(bottom))
@@ -334,6 +378,7 @@ public class MacCanvas : MacElement
     /// Arranges each visible child inside <paramref name="finalRect"/> using its attached
     /// <c>Left</c>/<c>Right</c> and <c>Top</c>/<c>Bottom</c> offsets.
     /// </summary>
+    /// <param name="finalRect">The final bounds allocated to this canvas in DIPs.</param>
     protected override void ArrangeOverride(MacRect finalRect)
     {
         MacRect inner = finalRect.Deflate(Padding);
@@ -362,8 +407,8 @@ public class MacCanvas : MacElement
             bool hasRight = IsCoordinateSet(right);
             bool hasBottom = IsCoordinateSet(bottom);
 
-            float desiredW = Math.Max(0f, child.DesiredSize.Width);
-            float desiredH = Math.Max(0f, child.DesiredSize.Height);
+            float desiredW = IsCoordinateSet(child.DesiredSize.Width) ? Math.Max(0f, child.DesiredSize.Width) : 0f;
+            float desiredH = IsCoordinateSet(child.DesiredSize.Height) ? Math.Max(0f, child.DesiredSize.Height) : 0f;
 
             float x;
             float w;
@@ -419,8 +464,12 @@ public class MacCanvas : MacElement
     /// Renders visible children stably sorted by <see cref="GetZIndex(MacElement)"/> ascending,
     /// using a zero-allocation fast path when all visible children have Z-index <c>0</c>.
     /// </summary>
+    /// <param name="canvas">The drawing surface to render child elements onto.</param>
     protected override void RenderChildren(IMacCanvas canvas)
     {
+        if (canvas == null)
+            return;
+
         int count = Children.Count;
         if (count == 0)
             return;
@@ -447,6 +496,8 @@ public class MacCanvas : MacElement
     /// Hit-tests visible children in reverse <see cref="GetZIndex(MacElement)"/> order
     /// (highest Z-index on top wins first) before falling back to this canvas itself.
     /// </summary>
+    /// <param name="localPoint">The test point in this canvas's local coordinate space.</param>
+    /// <returns>The topmost hit descendant element, this canvas if hit directly, or <see langword="null"/> if outside.</returns>
     protected override MacElement? HitTestCore(MacPoint localPoint)
     {
         if (ClipToBounds && (Bounds.IsEmpty || !Bounds.Contains(localPoint)))

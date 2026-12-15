@@ -6,11 +6,16 @@
     <AssemblyName>MacUI.Sharp.Desktop</AssemblyName>
     <PackageId>MacUI.Sharp.Desktop</PackageId>
     <Title>MacUI.Sharp.Desktop</Title>
-    <Description>MacUI.Sharp 一键安装桌面聚合包（.NET 4.8 及 .NET 8-11），一次引入即可集成 Core 核心框架、SkiaSharp 渲染后端、Windows (Win32) 与 Linux (X11/Wayland) 原生平台宿主，支持 UseDesktopPlatform() 零反射引导与 NativeAOT/裁剪就绪部署。 | Single-install desktop metapackage for MacUI.Sharp (.NET 4.8 &amp; .NET 8-11) bundling Core, SkiaSharp renderer, Windows (Win32), and Linux (X11/Wayland) platform hosts with reflection-free UseDesktopPlatform() bootstrapping and NativeAOT/trimming readiness.</Description>
+    <Description>MacUI.Sharp 一键安装桌面聚合包（.NET 4.8 及 .NET 8-11），一次引入即可集成 Core 核心框架、SkiaSharp 渲染API 后端、Windows (Win32) 与 Linux (X11/Wayland) 原生平台宿主，支持 UseDesktopPlatform() 零反射引导与 NativeAOT/裁剪就绪部署。 | Single-install desktop metapackage for MacUI.Sharp (.NET 4.8 &amp; .NET 8-11) bundling Core, SkiaSharp rendering API backend, Windows (Win32), and Linux (X11/Wayland) platform hosts with reflection-free UseDesktopPlatform() bootstrapping and NativeAOT/trimming readiness.</Description>
     <PackageTags>$(PackageTags);desktop;metapackage;all-in-one;aot;nativeaot;win32;linux;skia</PackageTags>
+    <EnablePackageValidation>true</EnablePackageValidation>
     <IsTrimmable Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsTrimmable>
     <IsAotCompatible Condition="'$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MacUI.Sharp.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MacUI.Sharp\MacUI.Sharp.csproj" PrivateAssets="none" />
