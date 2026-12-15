@@ -17,27 +17,28 @@
 - **国际化排版与高清文字**：支持 Per-Monitor V2 高分屏、动态 DPI 缓存联动、Unicode 双向文本（BiDi）、原子化 ZWJ 彩色 Emoji、CJK 字体回退、自定义字体 `MacFontRegistry` 及 GFM Markdown。
 - **高性能跨平台渲染API与媒体导出**：SkiaSharp 渲染API 内置 GPU 设备丢失自愈与安全回退（Windows：`ANGLE D3D11 → WGL → 软件渲染`；Linux：原生 Wayland / X11 `EGL → GLX → 软件渲染`），支持 `IMacVectorCanvas`、SVG、流式 APNG / GIF 及 PNG / WebP / JPEG / SVG / 多页 PDF 导出。
 - **原生桌面集成**：内置 `MacDragDropManager`、`IRichClipboard`、Win32 OLE 与 Linux Xdnd / Wayland 拖拽、Win11 贴靠布局、Vista+ COM 文件对话框、Linux XDG Portal 与 D-Bus SNI 系统托盘、无边框窗口扩展能力及 `MacScreen` 多屏枚举。
-- **无头自动化测试与内置 F12 开发者工具**：全新 `MacUI.Sharp.Headless` 提供零窗口 `UseHeadless()`、`MacTestSession` 交互回放、视觉树查询与基于离屏 Skia 渲染API 的 `MacSnapshotAssert` 像素差分；应用内 `UseDevTools(MacKey.F12)` 提供实时性能 HUD、布局边界、脏矩形热力图、元素拾取器、视觉树、零反射属性面板、事件日志与无障碍树检查。
+- **无头自动化测试与内置 F12 开发者工具**：`MacUI.Sharp.Headless` 提供零窗口 `UseHeadless()`、`MacTestSession` 交互回放、视觉树查询与基于离屏 Skia 渲染API 的 `MacSnapshotAssert` 像素差分；应用内 `UseDevTools(MacKey.F12)` 提供实时性能 HUD、布局边界、脏矩形热力图、元素拾取器、视觉树、零反射属性面板、事件日志与无障碍树检查。
+- **实战参考桌面应用（`samples/MacNotes`）**：提供基于 `MacDesktopApp`、MVVM、`MacUndoHistory`、带代码语法高亮的实时 `MacMarkdownView` 预览、自定义 OKLCH 主题、零反射 JSON 自动保存与多窗口弹出编辑的三栏仿 Apple Notes Markdown 笔记应用，并配套 5-TFM 无头 E2E 测试。
 
-### 安装 NuGet 包（`0.9.0-rc.2`）
+### 安装 NuGet 包（`0.9.0-rc.4`）
 
 **推荐一键安装**（自动包含核心框架、Skia 渲染API 以及 Windows / Linux 原生桌面后端）：
 
 ```bash
-dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.2
+dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4
 ```
 
 也可按需引用各模块包、无头测试 SDK 或项目模板：
 
 | 包名 | 用途 | 安装命令 |
 | :--- | :--- | :--- |
-| **`MacUI.Sharp.Desktop`** | **一键桌面聚合包（推荐）**：Core + Skia + Win32 + Linux | `dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.2` |
-| **`MacUI.Sharp`** | 核心框架、主题、布局、125+ 控件、342 矢量图标、统一封装与内置 F12 开发者工具 | `dotnet add package MacUI.Sharp --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Skia`** | SkiaSharp 渲染API、GPU 自愈、矢量绘图、国际化排版、光学液态玻璃与多格式导出 | `dotnet add package MacUI.Sharp.Skia --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Win32`** | Windows（Win32）原生窗口、Win11 贴靠布局、COM 对话框、高分屏、OLE 拖拽、IME 与托盘 | `dotnet add package MacUI.Sharp.Win32 --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Linux`** | Linux 原生 Wayland / X11 窗口、XDG Portal、D-Bus SNI 托盘、Xdnd 与输入法 | `dotnet add package MacUI.Sharp.Linux --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Headless`** | 无头 UI 测试 SDK：`UseHeadless()`、`MacTestSession`、视觉树查询与离屏 Skia 渲染API 黄金截图断言 | `dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Templates`** | 官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`） | `dotnet new install MacUI.Sharp.Templates::0.9.0-rc.2` |
+| **`MacUI.Sharp.Desktop`** | **一键桌面聚合包（推荐）**：Core + Skia + Win32 + Linux | `dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4` |
+| **`MacUI.Sharp`** | 核心框架、主题、布局、125+ 控件、342 矢量图标、统一封装与内置 F12 开发者工具 | `dotnet add package MacUI.Sharp --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Skia`** | SkiaSharp 渲染API、GPU 自愈、矢量绘图、国际化排版、光学液态玻璃与多格式导出 | `dotnet add package MacUI.Sharp.Skia --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Win32`** | Windows（Win32）原生窗口、Win11 贴靠布局、COM 对话框、高分屏、OLE 拖拽、IME 与托盘 | `dotnet add package MacUI.Sharp.Win32 --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Linux`** | Linux 原生 Wayland / X11 窗口、XDG Portal、D-Bus SNI 托盘、Xdnd 与输入法 | `dotnet add package MacUI.Sharp.Linux --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Headless`** | 无头 UI 测试 SDK：`UseHeadless()`、`MacTestSession`、视觉树查询与离屏 Skia 渲染API 黄金截图断言 | `dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Templates`** | 官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`） | `dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4` |
 
 ### 快速上手（桌面应用）
 
@@ -76,7 +77,7 @@ internal static class Program
                 var toastBtn = new MacPushButton("弹出提示", MacButtonVariant.Primary);
                 toastBtn.Clicked += () => MacMessage.Success("你好，MacUI.Sharp！");
 
-                return new MacCard("欢迎使用 MacUI.Sharp", "V0.9-RC2")
+                return new MacCard("欢迎使用 MacUI.Sharp", "V0.9-RC4")
                 {
                     Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                         .AddRange(darkSwitch, toastBtn)
@@ -119,7 +120,7 @@ byte[] png = session.RenderToPngBytes(); // 离屏 Skia 渲染API PNG 快照
 ### 文档与链接
 
 - 在线文档（Wiki）：<https://xiaobai-lethe.github.io/MacUI.Sharp/>
-- 源码与交互示例：<https://github.com/xiaobai-Lethe/MacUI.Sharp>
+- 源码、交互 Demo 与实战参考应用（`samples/MacNotes`）：<https://github.com/xiaobai-Lethe/MacUI.Sharp>
 
 ---
 
@@ -134,27 +135,28 @@ byte[] png = session.RenderToPngBytes(); // 离屏 Skia 渲染API PNG 快照
 - **International Typography & Crisp HiDPI**: Per-Monitor V2 DPI scaling, dynamic DPI cache invalidation, Unicode BiDi (UAX #9), atomic ZWJ Emoji, CJK fallback, custom fonts (`MacFontRegistry`), and GFM Markdown.
 - **Self-Healing Cross-Platform Rendering API & Export**: SkiaSharp rendering API with automatic GPU recovery and fallback (`ANGLE D3D11 → WGL → Software` on Windows; Native Wayland & X11 `EGL → GLX → Software` on Linux), full `IMacVectorCanvas`, SVG, streaming APNG / GIF, and PNG / WebP / JPEG / SVG / multi-page PDF export.
 - **Native Desktop Integration**: `MacDragDropManager`, `IRichClipboard`, Win32 OLE & Linux Xdnd / Wayland drag-and-drop, Win11 Snap Layouts, Vista+ COM file dialogs, Linux XDG Portal & D-Bus SNI tray, extended borderless window capabilities, and `MacScreen` multi-monitor enumeration.
-- **Headless UI Testing & Built-In F12 DevTools**: The new `MacUI.Sharp.Headless` SDK provides windowless `UseHeadless()`, `MacTestSession` input & virtual clock replay, visual tree queries, and offscreen Skia rendering API `MacSnapshotAssert` pixel diffing; in-app `UseDevTools(MacKey.F12)` adds a live Performance HUD, Layout Bounds, Dirty-Rect Heatmap, Element Picker, Visual Tree, reflection-free Property Inspector, Event Log, and Accessibility Tree.
+- **Headless UI Testing & Built-In F12 DevTools**: The `MacUI.Sharp.Headless` SDK provides windowless `UseHeadless()`, `MacTestSession` input & virtual clock replay, visual tree queries, and offscreen Skia rendering API `MacSnapshotAssert` pixel diffing; in-app `UseDevTools(MacKey.F12)` adds a live Performance HUD, Layout Bounds, Dirty-Rect Heatmap, Element Picker, Visual Tree, reflection-free Property Inspector, Event Log, and Accessibility Tree.
+- **Real-World Reference App (`samples/MacNotes`)**: Includes a 3-pane Apple Notes-style Markdown notes studio built with `MacDesktopApp`, MVVM, `MacUndoHistory`, live syntax-highlighted `MacMarkdownView` preview, custom OKLCH themes, reflection-free JSON auto-save, multi-window pop-out, and 5-TFM headless E2E tests.
 
-### Packages (`0.9.0-rc.2`)
+### Packages (`0.9.0-rc.4`)
 
 **Recommended single-package install** (bundles Core, Skia Rendering API, and both Windows & Linux backends):
 
 ```bash
-dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.2
+dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4
 ```
 
 Or install modular packages, the Headless Testing SDK, or official `dotnet new` templates individually:
 
 | Package | Description | Install |
 | :--- | :--- | :--- |
-| **`MacUI.Sharp.Desktop`** | **Single-install desktop bundle (Recommended)**: Core + Skia + Win32 + Linux | `dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.2` |
-| **`MacUI.Sharp`** | Core framework, themes, layouts, 125+ controls, 342 vector icons, facades & built-in F12 DevTools | `dotnet add package MacUI.Sharp --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Skia`** | SkiaSharp rendering API, GPU self-healing, vector drawing, BiDi/HarfBuzz typography, optical Liquid Glass & SVG/PDF export | `dotnet add package MacUI.Sharp.Skia --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Win32`** | Native Windows (Win32) windowing, Win11 Snap Layouts, Vista+ COM dialogs, HiDPI, OLE drag-drop, IME & tray | `dotnet add package MacUI.Sharp.Win32 --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Linux`** | Native Linux Wayland & X11 windowing, XDG Portal, D-Bus SNI tray, Xdnd & IME | `dotnet add package MacUI.Sharp.Linux --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Headless`** | Headless UI testing SDK: `UseHeadless()`, `MacTestSession`, visual tree queries & offscreen Skia rendering API golden PNG assertions | `dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Templates`** | Official `dotnet new` project templates (`macui-app` / `macui-mvvm`) | `dotnet new install MacUI.Sharp.Templates::0.9.0-rc.2` |
+| **`MacUI.Sharp.Desktop`** | **Single-install desktop bundle (Recommended)**: Core + Skia + Win32 + Linux | `dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4` |
+| **`MacUI.Sharp`** | Core framework, themes, layouts, 125+ controls, 342 vector icons, facades & built-in F12 DevTools | `dotnet add package MacUI.Sharp --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Skia`** | SkiaSharp rendering API, GPU self-healing, vector drawing, BiDi/HarfBuzz typography, optical Liquid Glass & SVG/PDF export | `dotnet add package MacUI.Sharp.Skia --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Win32`** | Native Windows (Win32) windowing, Win11 Snap Layouts, Vista+ COM dialogs, HiDPI, OLE drag-drop, IME & tray | `dotnet add package MacUI.Sharp.Win32 --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Linux`** | Native Linux Wayland & X11 windowing, XDG Portal, D-Bus SNI tray, Xdnd & IME | `dotnet add package MacUI.Sharp.Linux --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Headless`** | Headless UI testing SDK: `UseHeadless()`, `MacTestSession`, visual tree queries & offscreen Skia rendering API golden PNG assertions | `dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Templates`** | Official `dotnet new` project templates (`macui-app` / `macui-mvvm`) | `dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4` |
 
 ### Quick Start (Desktop App)
 
@@ -193,7 +195,7 @@ internal static class Program
                 var toastBtn = new MacPushButton("Show Toast", MacButtonVariant.Primary);
                 toastBtn.Clicked += () => MacMessage.Success("Hello from MacUI.Sharp!");
 
-                return new MacCard("Welcome to MacUI.Sharp", "V0.9-RC2")
+                return new MacCard("Welcome to MacUI.Sharp", "V0.9-RC4")
                 {
                     Content = new MacStackPanel(MacOrientation.Vertical, 12f)
                         .AddRange(darkSwitch, toastBtn)
@@ -236,5 +238,5 @@ byte[] png = session.RenderToPngBytes(); // Offscreen Skia rendering API PNG sna
 ### Links
 
 - Documentation Wiki: <https://xiaobai-lethe.github.io/MacUI.Sharp/>
-- Source & Interactive Demo: <https://github.com/xiaobai-Lethe/MacUI.Sharp>
+- Source, Interactive Demo & Reference App (`samples/MacNotes`): <https://github.com/xiaobai-Lethe/MacUI.Sharp>
 - License: MIT

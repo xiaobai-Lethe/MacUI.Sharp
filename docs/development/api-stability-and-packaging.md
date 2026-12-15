@@ -1,12 +1,12 @@
 # API 稳定性、打包规范与多目标支持矩阵
 
-本文系统介绍 **MacUI.Sharp（`V0.9-RC2` / `0.9.0-rc.2`）** 的 7 个官方 NuGet 包矩阵与依赖拓扑、面向 `V0.9` → `V1.0-BETA` → `V1.0` 的 **SemVer 2.0 公共 API 稳定性承诺**、`EnablePackageValidation` 二进制兼容闸门、XML 文档随包分发、`[EditorBrowsable(EditorBrowsableState.Never)]` 底层互操作隐藏约定、`MacFrameworkInfo` 运行时元数据、NativeAOT / IL 裁剪保证，以及严格的 **5 目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）** 与 **Windows（Win32）/ Linux（X11 & 原生 Wayland）** 平台支持边界。
+本文系统介绍 **MacUI.Sharp（`V0.9-RC4` / `0.9.0-rc.4`）** 的 7 个官方 NuGet 包矩阵与依赖拓扑、面向 `V0.9` → `V1.0-BETA` → `V1.0` 的 **SemVer 2.0 公共 API 稳定性承诺**、`EnablePackageValidation` 二进制兼容闸门、XML 文档随包分发、`[EditorBrowsable(EditorBrowsableState.Never)]` 底层互操作隐藏约定、`MacFrameworkInfo` 运行时元数据、NativeAOT / IL 裁剪保证，以及严格的 **5 目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）** 与 **Windows（Win32）/ Linux（X11 & 原生 Wayland）** 平台支持边界。
 
 ---
 
 ## 1. 7 个官方 NuGet 包与依赖关系
 
-MacUI.Sharp 将核心框架、Skia 渲染API、原生平台宿主、一键桌面聚合包、无头 UI 测试 SDK 与 `dotnet new` 脚手架拆分为 **7 个职责单一、单向无环的官方 NuGet 包**，全部遵循统一的发布版本号（当前为 `0.9.0-rc.2`）。
+MacUI.Sharp 将核心框架、Skia 渲染API、原生平台宿主、一键桌面聚合包、无头 UI 测试 SDK 与 `dotnet new` 脚手架拆分为 **7 个职责单一、单向无环的官方 NuGet 包**，全部遵循统一的发布版本号（当前为 `0.9.0-rc.4`）。
 
 ```mermaid
 flowchart LR
@@ -36,13 +36,13 @@ flowchart LR
 
 | 包名 | 包类型 | 支持 TFM | 直接项目依赖 | 外部运行依赖 | 适用场景与安装命令 |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| **`MacUI.Sharp.Desktop`** | 桌面聚合包（推荐） | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp`、`MacUI.Sharp.Skia`、`MacUI.Sharp.Win32`、`MacUI.Sharp.Linux` | 传递引入上述 4 个包 | **绝大多数跨平台桌面应用首选**：提供 `MacDesktopApp.Create()` 与 `.UseDesktopPlatform()` 零反射启动入口。<br/>`dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.2` |
-| **`MacUI.Sharp`** | 核心类库 | `net48`、`net8.0`–`net11.0` | 无 | `.NET 8–11` **零第三方依赖**；`net48` 仅编译期使用 `Microsoft.NETFramework.ReferenceAssemblies.net48`（`PrivateAssets=all`） | 编写与平台无关的自定义控件库、主题包、ViewModel 层或共享业务逻辑。<br/>`dotnet add package MacUI.Sharp --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Skia`** | 渲染API 后端 | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp` | `SkiaSharp`、`SkiaSharp.HarfBuzz` 及 Win32 / Linux NativeAssets（`net48` 附带 `buildTransitive/net48/MacUI.Sharp.Skia.props`） | 提供 `IMacCanvas` / `IMacVectorCanvas` / `IMacCanvasSnapshotProvider` 的 SkiaSharp 渲染API 实现、HarfBuzz 排版、Liquid Glass SkSL 折射及 PNG/WebP/JPEG/SVG/PDF 离屏导出。<br/>`dotnet add package MacUI.Sharp.Skia --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Win32`** | Windows 宿主 | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp`、`MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives`（`net48` 附带 `buildTransitive/net48/MacUI.Sharp.Win32.targets`） | 仅需面向 Windows 部署时单独引用，配合 `MacApp.Create().UseWin32()` 启动；内置无边框自绘、Win11 贴靠布局、Per-Monitor V2 DPI、Vista+ COM 文件框、OLE 拖放、UIA 无障碍与 ANGLE/WGL/Vulkan/DIBSection 呈现器。<br/>`dotnet add package MacUI.Sharp.Win32 --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Linux`** | Linux 宿主 | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp`、`MacUI.Sharp.Skia` | **零额外第三方托管包**（按需动态 P/Invoke 系统 `libX11`、`libwayland-client`、`libdbus-1`、`libEGL`、`libGL`） | 仅需面向 Linux 部署时单独引用，配合 `MacApp.Create().UseLinux()` 启动；内置 X11 与原生 Wayland 协议栈、XDG Portal、D-Bus SNI 托盘、AT-SPI2 无障碍桥接与 EGL/GLX/SHM/软件呈现器。<br/>`dotnet add package MacUI.Sharp.Linux --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Headless`** | 无头测试 SDK | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp`、`MacUI.Sharp.Skia` | **零窗口/显示服务器依赖**（不引用 Win32 或 Linux 宿主） | 在 Windows / Linux CI 容器中编写零窗口、零 `Xvfb`、确定性虚拟时钟驱动的 UI 自动化测试与 Golden PNG 快照回归。<br/>`dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.2` |
-| **`MacUI.Sharp.Templates`** | `Template` 模板包 | 纯内容模板包（支持生成 `net48` / `net8.0`–`net11.0` 项目） | 无（`SuppressDependenciesWhenPacking=true`） | 无编译产物（`IncludeBuildOutput=false`） | 通过 `dotnet new macui-app` 与 `dotnet new macui-mvvm` 快速初始化标准桌面工程或 MVVM 多窗口工程（支持 `--aot` 开关）。<br/>`dotnet new install MacUI.Sharp.Templates::0.9.0-rc.2` |
+| **`MacUI.Sharp.Desktop`** | 桌面聚合包（推荐） | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp`、`MacUI.Sharp.Skia`、`MacUI.Sharp.Win32`、`MacUI.Sharp.Linux` | 传递引入上述 4 个包 | **绝大多数跨平台桌面应用首选**：提供 `MacDesktopApp.Create()` 与 `.UseDesktopPlatform()` 零反射启动入口。<br/>`dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4` |
+| **`MacUI.Sharp`** | 核心类库 | `net48`、`net8.0`–`net11.0` | 无 | `.NET 8–11` **零第三方依赖**；`net48` 仅编译期使用 `Microsoft.NETFramework.ReferenceAssemblies.net48`（`PrivateAssets=all`） | 编写与平台无关的自定义控件库、主题包、ViewModel 层或共享业务逻辑。<br/>`dotnet add package MacUI.Sharp --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Skia`** | 渲染API 后端 | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp` | `SkiaSharp`、`SkiaSharp.HarfBuzz` 及 Win32 / Linux NativeAssets（`net48` 附带 `buildTransitive/net48/MacUI.Sharp.Skia.props`） | 提供 `IMacCanvas` / `IMacVectorCanvas` / `IMacCanvasSnapshotProvider` 的 SkiaSharp 渲染API 实现、HarfBuzz 排版、Liquid Glass SkSL 折射及 PNG/WebP/JPEG/SVG/PDF 离屏导出。<br/>`dotnet add package MacUI.Sharp.Skia --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Win32`** | Windows 宿主 | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp`、`MacUI.Sharp.Skia` | `Avalonia.Angle.Windows.Natives`（`net48` 附带 `buildTransitive/net48/MacUI.Sharp.Win32.targets`） | 仅需面向 Windows 部署时单独引用，配合 `MacApp.Create().UseWin32()` 启动；内置无边框自绘、Win11 贴靠布局、Per-Monitor V2 DPI、Vista+ COM 文件框、OLE 拖放、UIA 无障碍与 ANGLE/WGL/Vulkan/DIBSection 呈现器。<br/>`dotnet add package MacUI.Sharp.Win32 --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Linux`** | Linux 宿主 | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp`、`MacUI.Sharp.Skia` | **零额外第三方托管包**（按需动态 P/Invoke 系统 `libX11`、`libwayland-client`、`libdbus-1`、`libEGL`、`libGL`） | 仅需面向 Linux 部署时单独引用，配合 `MacApp.Create().UseLinux()` 启动；内置 X11 与原生 Wayland 协议栈、XDG Portal、D-Bus SNI 托盘、AT-SPI2 无障碍桥接与 EGL/GLX/SHM/软件呈现器。<br/>`dotnet add package MacUI.Sharp.Linux --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Headless`** | 无头测试 SDK | `net48`、`net8.0`–`net11.0` | `MacUI.Sharp`、`MacUI.Sharp.Skia` | **零窗口/显示服务器依赖**（不引用 Win32 或 Linux 宿主） | 在 Windows / Linux CI 容器中编写零窗口、零 `Xvfb`、确定性虚拟时钟驱动的 UI 自动化测试与 Golden PNG 快照回归。<br/>`dotnet add package MacUI.Sharp.Headless --version 0.9.0-rc.4` |
+| **`MacUI.Sharp.Templates`** | `Template` 模板包 | 纯内容模板包（支持生成 `net48` / `net8.0`–`net11.0` 项目） | 无（`SuppressDependenciesWhenPacking=true`） | 无编译产物（`IncludeBuildOutput=false`） | 通过 `dotnet new macui-app` 与 `dotnet new macui-mvvm` 快速初始化标准桌面工程或 MVVM 多窗口工程（支持 `--aot` 开关）。<br/>`dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4` |
 
 ### 1.2 打包卫生、符号与可溯源构建
 
@@ -61,7 +61,7 @@ MacUI.Sharp 遵循 **[Semantic Versioning 2.0.0（SemVer 2.0）](https://semver.
 
 | 发布阶段 | 版本示例 | 公共 API 策略 | 允许的变更范围 |
 | :--- | :---: | :--- | :--- |
-| **`V0.9`（当前阶段）** | `0.9.0-rc.2` | **1.0 前 API 清理与收口** | 完成 6 个核心类库程序集的公共 API 卫生清理、启用 `EnablePackageValidation`、补全 XML 文档、收拢底层互操作可见性、补齐 `MacFluentExtensions` 与 `MacFrameworkInfo`；此阶段收尾后原则上不再引入非必要破坏性改动 |
+| **`V0.9`（当前阶段）** | `0.9.0-rc.4` | **1.0 前 API 清理、实战验证与收口** | 完成 6 个核心类库程序集的公共 API 卫生清理、启用 `EnablePackageValidation`、补全 XML 文档、收拢底层互操作可见性、补齐 `MacFluentExtensions` 与 `MacFrameworkInfo`，并通过 `samples/MacNotes` 实战参考应用与 500 轮泄漏/压力验证门禁；此阶段收尾后原则上不再引入非必要破坏性改动 |
 | **`V1.0-BETA`** | `1.0.0-beta.1` | **公共 API 正式冻结验证期** | 冻结 6 个类库包的全部公共类型、方法与事件签名；仅接受缺陷修复、平台回归补丁、性能调优、文档完善与向后兼容的增量 API，并在真实业务项目中执行二进制/源码兼容验证 |
 | **`V1.0` 及 `1.x` 正式系列** | `1.0.0`、`1.1.0`、`1.1.1` | **严格 SemVer 2.0.0 稳定保障** | 严格区分 `PATCH` / `MINOR` / `MAJOR` 语义（见下方细则），所有 `1.x` 更新均保持向后二进制与源码兼容 |
 
@@ -101,10 +101,12 @@ MacUI.Sharp 遵循 **[Semantic Versioning 2.0.0（SemVer 2.0）](https://semver.
 2. **编译期与运行期资产契约检查**：校验打包产出的 `lib/<tfm>/` 引用契约与运行时程序集完全匹配，杜绝缺失依赖或错误的目标框架目录映射。
 3. **版本基线二进制兼容闸门**：在 `V1.0` 发布后启用 `PackageValidationBaselineVersion`，自动针对上一正式版 `.nupkg` 运行 `Microsoft.DotNet.ApiCompat`（拦截 `CP0001`–`CP0020` 等破坏性二进制变更），从编译构建层把关 SemVer 2.0 承诺。
 
-### 3.2 `[InternalsVisibleTo]` 最小暴露与自动化 API 卫生测试
+### 3.2 `[InternalsVisibleTo]` 最小暴露、自动化 API 卫生与 500 轮压力验证门禁
 
 - **精准控制程序集边界**：`MacUI.Sharp` 仅向同仓官方程序集（`MacUI.Sharp.Skia`、`MacUI.Sharp.Win32`、`MacUI.Sharp.Linux`、`MacUI.Sharp.Desktop`、`MacUI.Sharp.Headless` 与 `MacUI.Sharp.Tests`）开放 `[InternalsVisibleTo]`，其余 5 个类库仅向 `MacUI.Sharp.Tests` 开放测试访问权限。框架内部的协作细节无需为了跨项目调用而被迫公开为 `public`。
 - **6 程序集自动化公共 API 卫生测试**：`MacUI.Sharp.Tests` 内置面向全部 6 个核心程序集的自动化公共 API 卫生断言，持续核验公共类型命名规范、XML 文档产出完整性以及底层互操作类型的 `[EditorBrowsable(Never)]` 标注状态。
+- **`V0.9-RC4` 500 轮内存泄漏与压力验证套件**：在全 5 个目标框架上连续执行 **500 轮**窗口根/复杂控件树创建与销毁、主题与语言热切、浮层开关、事件退订以及渲染API 缓存回收压测，验证长周期运行下的托管堆增长受控、渲染栈严格平衡（`SaveDepth == 0`）与零资源泄漏。
+- **真实三栏参考应用 `MacNotes` 端到端验收**：仓库内置三栏仿 Apple Notes Markdown 笔记应用 **`samples/MacNotes`**（可通过 `dotnet run --project samples/MacNotes/MacNotes.csproj -f net10.0` 直接运行体验），在打包与发版前持续校验 `MacUI.Sharp.Desktop`、MVVM、零反射持久化、多窗口弹出、`F12` DevTools 与无头快照回归的协同稳定性。
 
 ---
 
@@ -113,7 +115,7 @@ MacUI.Sharp 遵循 **[Semantic Versioning 2.0.0（SemVer 2.0）](https://semver.
 `Directory.Build.props` 默认开启 `<GenerateDocumentationFile>true</GenerateDocumentationFile>`，因此全部 6 个类库 NuGet 包都会在每个目标框架目录（`lib/net48/`、`lib/net8.0/`、`lib/net9.0/`、`lib/net10.0/`、`lib/net11.0/`）下同步打包对应的 `MacUI.Sharp*.xml` 文档文件（`MacUI.Sharp.Templates` 为纯项目内容模板包，不含编译产物与 `.xml`）：
 
 - **开箱即用的 IDE 悬浮文档**：在 Visual Studio、JetBrains Rider 与 VS Code（C# Dev Kit）中引用任意 MacUI.Sharp NuGet 包时，无需额外配置即可查看类型、属性、方法参数、异常与返回值说明。
-- **`V0.9-RC2` 全量注释审计**：本版本完成了全部 7 个官方包及相关公共类型的 XML 文档审计与清理，修正失效的 `<see cref="..."/>` 引用并确保在高严格构建配置（`TreatWarningsAsErrors=true`）下零文档警告通过。
+- **`V0.9` 系列全量注释审计与持续门禁**：自 `V0.9-RC2` 完成全部 7 个官方包及相关公共类型的 XML 文档审计与清理后，在 `V0.9-RC4` 中继续以高严格构建配置（`TreatWarningsAsErrors=true`）守卫零失效 `<see cref="..."/>` 引用与零文档警告。
 
 ---
 
@@ -139,7 +141,7 @@ MacUI.Sharp 遵循 **[Semantic Versioning 2.0.0（SemVer 2.0）](https://semver.
 | 静态成员 | 类型 | 说明与示例值 |
 | :--- | :--- | :--- |
 | `Name` | `const string` | 框架规范名称（`"MacUI.Sharp"`） |
-| `Version` | `string` | 规范化的核心程序集语义版本号（自动剥离 `+commitSha` 构建后缀，例如 `"0.9.0-rc.2"`） |
+| `Version` | `string` | 规范化的核心程序集语义版本号（自动剥离 `+commitSha` 构建后缀，例如 `"0.9.0-rc.4"`） |
 | `ProjectUrl` / `RepositoryUrl` | `const string` | 官方文档站与 GitHub 仓库地址 |
 | `SupportedTargetFrameworks` | `IReadOnlyList<string>` | 官方支持的 5 个目标框架：`["net48", "net8.0", "net9.0", "net10.0", "net11.0"]` |
 | `SupportedPlatforms` | `IReadOnlyList<string>` | 官方支持的桌面平台：`["Windows (Win32)", "Linux (X11 / Wayland)"]` |
@@ -153,7 +155,7 @@ using System;
 using MacUI.Sharp.Diagnostics;
 
 // 1. 启动时向日志或控制台输出标准单行诊断横幅
-// 示例输出：MacUI.Sharp 0.9.0-rc.2 | Windows (Win32) | .NET 10.0.0 | Liquid Glass / Classic Sequoia | SkiaSharp (ANGLE D3D11 / WGL / EGL / GLX / Software)
+// 示例输出：MacUI.Sharp 0.9.0-rc.4 | Windows (Win32) | .NET 10.0.0 | Liquid Glass / Classic Sequoia | SkiaSharp (ANGLE D3D11 / WGL / EGL / GLX / Software)
 Console.WriteLine(MacFrameworkInfo.FormatDiagnosticBanner());
 
 // 2. 在“关于”对话框或诊断面板中读取版本与官方包清单
@@ -219,6 +221,7 @@ MacUI.Sharp **专注且仅面向 Windows 与 Linux 桌面平台**，不维护 ma
 
 ## 延伸阅读
 
+- [快速上手指南（Getting Started）](../usage/getting-started.md)
 - [核心架构与渲染API](./architecture.md)
 - [Win32 & Linux (X11/Wayland) 平台后端](./platform-backends.md)
 - [统一工具类与快捷入口](../usage/unified-helpers.md)

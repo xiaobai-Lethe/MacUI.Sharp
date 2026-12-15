@@ -1079,7 +1079,16 @@ public sealed class MacMarkdownView : MacElement
     private const float ListItemGap = 6f;
     private const float BulletGutterWidth = 20f;
     private const float NumberGutterWidth = 26f;
-    private const float TaskGutterWidth = 24f;
+    private const float TaskCheckboxLeftInset = 1f;
+    private const float TaskCheckboxSize = 14.5f;
+    private const float TaskCheckboxGap = 8.5f;
+    private const float TaskGutterWidth = TaskCheckboxLeftInset + TaskCheckboxSize + TaskCheckboxGap;
+    private const float ScrollbarTrackWidth = 10f;
+    private const float ScrollbarRightEdgeInset = 11f;
+    private const float ScrollbarContentGap = 5f;
+    private const float ScrollbarMinRightReserve = ScrollbarRightEdgeInset + ScrollbarContentGap;
+    private const float WrapRightSafetyMargin = 4f;
+    private const float MinWrapTextWidth = 16f;
     private const float TableCellPadX = 12f;
     private const float TableCellPadY = 8f;
     private const float InlineCodePadX = 5f;
@@ -1878,7 +1887,7 @@ public sealed class MacMarkdownView : MacElement
             _scrollOffsetY = MathHelper.Clamp(_scrollOffsetY, 0f, _maxScrollOffsetY);
         }
 
-        _scrollBar.Measure(new MacSize(10f, desiredH));
+        _scrollBar.Measure(new MacSize(ScrollbarTrackWidth, desiredH));
         return new MacSize(desiredW + Padding.Horizontal, desiredH + Padding.Vertical);
     }
 
@@ -1924,9 +1933,9 @@ public sealed class MacMarkdownView : MacElement
             _scrollBar.Offset = _scrollOffsetY;
             _scrollBar.IsVisible = _scrollBar.CanScroll;
             MacRect barRect = new(
-                bounds.Right - 11f,
+                bounds.Right - ScrollbarRightEdgeInset,
                 bounds.Top + 4f,
-                10f,
+                ScrollbarTrackWidth,
                 Math.Max(0f, bounds.Height - 8f));
             if (_scrollBar.IsVisible && _scrollBar.IsMeasureDirty)
                 _scrollBar.Measure(barRect.Size);
@@ -2004,12 +2013,22 @@ public sealed class MacMarkdownView : MacElement
         return activeClip.HasValue ? Bounds.Intersect(activeClip.Value) : Bounds;
     }
 
+    private float ResolveContentWidth(float availableInnerWidth)
+    {
+        if (float.IsNaN(availableInnerWidth) || availableInnerWidth <= 1f)
+            return 0f;
+
+        float rawWidth = float.IsInfinity(availableInnerWidth) ? 560f : availableInnerWidth;
+        float scrollbarExtraInset = Math.Max(0f, ScrollbarMinRightReserve - Padding.Right);
+        return Math.Max(1f, rawWidth - scrollbarExtraInset);
+    }
+
     private DocumentLayoutCache EnsureLayoutCache(MacTheme theme, float availableWidth)
     {
         if (_blocks.Count == 0 || float.IsNaN(availableWidth) || availableWidth <= 1f)
             return DocumentLayoutCache.Empty;
 
-        float safeWidth = float.IsInfinity(availableWidth) ? 560f : availableWidth;
+        float safeWidth = ResolveContentWidth(availableWidth);
         int quantizedWidthHalfDips = QuantizeHalfDip(safeWidth);
         if (quantizedWidthHalfDips <= 2)
             return DocumentLayoutCache.Empty;
@@ -2106,6 +2125,7 @@ public sealed class MacMarkdownView : MacElement
             key,
             theme,
             _strikethroughCompletedTasks,
+            contentWidth,
             cachedBlocks,
             (float)Math.Ceiling(y),
             hasLinks,
@@ -2286,7 +2306,7 @@ public sealed class MacMarkdownView : MacElement
         ref LayoutMeasureContext measureContext)
     {
         float innerOffsetX = BlockQuoteBarWidth + BlockQuotePadX;
-        float textW = Math.Max(40f, width - BlockQuoteBarWidth - BlockQuotePadX * 2f);
+        float textW = Math.Max(MinWrapTextWidth, width - innerOffsetX - BlockQuotePadX);
         RichTextLayout layout = LayoutRichText(theme, block.Text, quoteStyle, textW, ref measureContext);
         float totalH = layout.Height + BlockQuotePadY * 2f;
 
@@ -2309,7 +2329,7 @@ public sealed class MacMarkdownView : MacElement
             return new CachedBlockLayout(block, blockY, height: 0f);
 
         float gutterW = ordered ? NumberGutterWidth : BulletGutterWidth;
-        float textW = Math.Max(40f, width - gutterW);
+        float textW = Math.Max(MinWrapTextWidth, width - gutterW);
 
         var cachedItems = new CachedListItemLayout[items.Count];
         List<LinkHitRegion>? links = null;
@@ -2345,7 +2365,7 @@ public sealed class MacMarkdownView : MacElement
         if (itemCount == 0)
             return new CachedBlockLayout(block, blockY, height: 0f);
 
-        float textW = Math.Max(40f, width - TaskGutterWidth);
+        float textW = Math.Max(MinWrapTextWidth, width - TaskGutterWidth);
         var cachedItems = new CachedListItemLayout[itemCount];
         List<LinkHitRegion>? links = null;
         float cursorY = 0f;
@@ -2403,7 +2423,7 @@ public sealed class MacMarkdownView : MacElement
             return new CachedBlockLayout(block, blockY, height: 0f);
 
         float colW = width / colCount;
-        float cellTextW = Math.Max(28f, colW - TableCellPadX * 2f);
+        float cellTextW = Math.Max(MinWrapTextWidth, colW - TableCellPadX * 2f);
 
         var rowOffsets = new float[rows.Count];
         var rowHeights = new float[rows.Count];
@@ -2465,6 +2485,7 @@ public sealed class MacMarkdownView : MacElement
             return;
 
         bool needsStyleOverride = EffectiveOpacity < 0.999f || !ReferenceEquals(cache.Theme, theme);
+        float drawWidth = cache.ContentWidth > 1f ? Math.Min(inner.Width, cache.ContentWidth) : inner.Width;
 
         for (int i = startIndex; i < blocks.Length; i++)
         {
@@ -2480,7 +2501,7 @@ public sealed class MacMarkdownView : MacElement
                 cachedBlock,
                 inner.X,
                 drawY,
-                inner.Width,
+                drawWidth,
                 cullTop,
                 cullBottom,
                 needsStyleOverride);
@@ -2733,8 +2754,16 @@ public sealed class MacMarkdownView : MacElement
                 ? Math.Min(codeLines.Length - 1, (int)Math.Floor((cullBottom - codeStartY) / lineH))
                 : codeLines.Length - 1;
 
-            if (firstLine <= lastLine)
+            float codeClipW = width - CodePadX * 2f;
+            float codeClipH = totalH - headerH - CodePadY;
+            if (firstLine <= lastLine && codeClipW > 1f && codeClipH > 1f)
             {
+                MacRect codeBodyClipRect = new(
+                    x + CodePadX,
+                    drawY + headerH + CodePadY * 0.5f,
+                    codeClipW,
+                    codeClipH);
+
                 MacTextStyle drawCodeStyle = needsStyleOverride
                     ? CreateCodeStyle(theme, applyOpacity: true)
                     : code.CodeStyle;
@@ -2743,39 +2772,49 @@ public sealed class MacMarkdownView : MacElement
                     ? ApplyElementOpacity(MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused))
                     : MacColor.Transparent;
 
-                for (int l = firstLine; l <= lastLine; l++)
+                canvas.Save();
+                try
                 {
-                    float lineY = codeStartY + l * lineH;
-                    if (lineY + lineH >= cullTop && lineY <= cullBottom)
-                    {
-                        string lineText = codeLines[l];
-                        if (drawSelection)
-                        {
-                            DrawCodeLineSelection(
-                                canvas,
-                                code,
-                                l,
-                                lineText,
-                                textX,
-                                lineY,
-                                lineH,
-                                drawCodeStyle,
-                                selectionFill);
-                        }
+                    canvas.ClipRect(codeBodyClipRect);
 
-                        if (lineText.Length > 0)
+                    for (int l = firstLine; l <= lastLine; l++)
+                    {
+                        float lineY = codeStartY + l * lineH;
+                        if (lineY + lineH >= cullTop && lineY <= cullBottom)
                         {
-                            DrawSyntaxHighlightedCodeLine(
-                                canvas,
-                                lineText,
-                                code.LineTokens[l],
-                                textX,
-                                lineY,
-                                lineH,
-                                drawCodeStyle,
-                                theme);
+                            string lineText = codeLines[l];
+                            if (drawSelection)
+                            {
+                                DrawCodeLineSelection(
+                                    canvas,
+                                    code,
+                                    l,
+                                    lineText,
+                                    textX,
+                                    lineY,
+                                    lineH,
+                                    drawCodeStyle,
+                                    selectionFill);
+                            }
+
+                            if (lineText.Length > 0)
+                            {
+                                DrawSyntaxHighlightedCodeLine(
+                                    canvas,
+                                    lineText,
+                                    code.LineTokens[l],
+                                    textX,
+                                    lineY,
+                                    lineH,
+                                    drawCodeStyle,
+                                    theme);
+                            }
                         }
                     }
+                }
+                finally
+                {
+                    canvas.Restore();
                 }
             }
         }
@@ -2959,11 +2998,10 @@ public sealed class MacMarkdownView : MacElement
                 break;
 
             float itemDrawY = drawY + item.LocalY;
-            const float boxSize = 14.5f;
             float firstLineH = item.Layout.Lines.Count > 0 ? item.Layout.Lines[0].Height : 20f;
-            float boxX = x + 1f;
-            float boxY = itemDrawY + (firstLineH - boxSize) * 0.5f;
-            DrawTaskCheckbox(canvas, theme, new MacRect(boxX, boxY, boxSize, boxSize), item.IsChecked);
+            float boxX = x + TaskCheckboxLeftInset;
+            float boxY = itemDrawY + (firstLineH - TaskCheckboxSize) * 0.5f;
+            DrawTaskCheckbox(canvas, theme, new MacRect(boxX, boxY, TaskCheckboxSize, TaskCheckboxSize), item.IsChecked);
 
             if (item.Layout.Lines.Count > 0)
             {
@@ -3167,13 +3205,15 @@ public sealed class MacMarkdownView : MacElement
         ref LayoutMeasureContext measureContext)
     {
         float lineHeight = baseStyle.LineHeight > 0f ? baseStyle.LineHeight : baseStyle.FontSize * 1.45f;
+        float clampedMaxW = Math.Max(MinWrapTextWidth, maxWidth);
         var lines = new List<RichLine>();
         if (string.IsNullOrEmpty(text))
         {
-            return new RichTextLayout(lines, lineHeight);
+            return new RichTextLayout(lines, lineHeight, clampedMaxW);
         }
 
-        float safeMaxW = Math.Max(32f, maxWidth);
+        float safetyMargin = Math.Min(WrapRightSafetyMargin, Math.Max(0f, (clampedMaxW - MinWrapTextWidth) * 0.25f));
+        float safeMaxW = Math.Max(MinWrapTextWidth, clampedMaxW - safetyMargin);
         string[] hardLines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
 
         for (int hl = 0; hl < hardLines.Length; hl++)
@@ -3193,13 +3233,92 @@ public sealed class MacMarkdownView : MacElement
             void CommitLine(bool endedWithSoftBreakSpace)
             {
                 lines.Add(new RichLine(
-                    MergeAdjacentPlainSegments(currentLine),
+                    currentLine,
                     lineHeight,
                     startsHardLine: isFirstVisualOfHardLine,
                     endedWithSoftBreakSpace: endedWithSoftBreakSpace));
                 currentLine = new List<RichSegment>();
                 cursorX = 0f;
                 isFirstVisualOfHardLine = false;
+            }
+
+            void WrapCurrentLineBeforeNext()
+            {
+                bool trimmedSpace = TrimTrailingSpaceAndRemeasure(currentLine);
+                if (currentLine.Count > 0)
+                {
+                    CommitLine(endedWithSoftBreakSpace: trimmedSpace);
+                }
+                else
+                {
+                    cursorX = 0f;
+                    if (trimmedSpace && !isFirstVisualOfHardLine && lines.Count > 0)
+                        lines[lines.Count - 1].MarkEndedWithSoftBreakSpace();
+                }
+            }
+
+            void AppendOverlongToken(
+                string token,
+                MacMarkdownInlineKind kind,
+                string? url,
+                MacTextStyle style)
+            {
+                var clusterBounds = new List<int>(Math.Min(token.Length + 1, 64)) { 0 };
+                int scan = 0;
+                while (scan < token.Length)
+                {
+                    int next = MacGraphemeCluster.GetNextClusterEnd(token, scan);
+                    scan = next > scan ? next : scan + 1;
+                    clusterBounds.Add(scan);
+                }
+
+                int startCluster = 0;
+                int lastCluster = clusterBounds.Count - 1;
+                while (startCluster < lastCluster)
+                {
+                    int startChar = clusterBounds[startCluster];
+                    int lo = startCluster + 1;
+                    int hi = lastCluster;
+                    int bestCluster = startCluster + 1;
+                    float bestWidth = -1f;
+
+                    while (lo <= hi)
+                    {
+                        int mid = lo + ((hi - lo) >> 1);
+                        string candidate = token.Substring(startChar, clusterBounds[mid] - startChar);
+                        float measured = MeasureSpanWidth(candidate, style);
+                        float fitW = ComputeWrapFitWidth(measured, candidate, style);
+                        if (fitW <= safeMaxW)
+                        {
+                            bestCluster = mid;
+                            bestWidth = measured;
+                            lo = mid + 1;
+                        }
+                        else
+                        {
+                            hi = mid - 1;
+                        }
+                    }
+
+                    string piece = token.Substring(startChar, clusterBounds[bestCluster] - startChar);
+                    if (bestWidth < 0f)
+                        bestWidth = MeasureSpanWidth(piece, style);
+
+                    currentLine.Add(new RichSegment(
+                        piece,
+                        kind,
+                        url,
+                        cursorX,
+                        bestWidth,
+                        style));
+                    cursorX += bestWidth;
+                    startCluster = bestCluster;
+
+                    if (startCluster < lastCluster)
+                    {
+                        CommitLine(endedWithSoftBreakSpace: false);
+                    }
+                }
             }
 
             for (int s = 0; s < spans.Count; s++)
@@ -3211,11 +3330,11 @@ public sealed class MacMarkdownView : MacElement
                 {
                     float innerW = MeasureSpanWidth(span.Text, spanStyle);
                     float pillW = innerW + InlineCodePadX * 2f;
+                    float pillFitW = ComputeWrapFitWidth(innerW, span.Text, spanStyle) + InlineCodePadX * 2f;
 
-                    if (cursorX > 0f && cursorX + pillW > safeMaxW)
+                    if (cursorX > 0f && cursorX + pillFitW > safeMaxW)
                     {
-                        bool trimmedSpace = TrimTrailingSpace(currentLine);
-                        CommitLine(endedWithSoftBreakSpace: trimmedSpace);
+                        WrapCurrentLineBeforeNext();
                     }
 
                     currentLine.Add(new RichSegment(
@@ -3229,7 +3348,7 @@ public sealed class MacMarkdownView : MacElement
                     continue;
                 }
 
-                // Split non-code runs into word and whitespace tokens for natural line wrapping
+                // Split non-code runs into word, CJK/wide-cluster, and whitespace tokens for natural line wrapping
                 List<string> tokens = TokenizeWordsAndSpaces(span.Text);
                 float spaceAdvance = measureContext.MeasureSpaceAdvance(spanStyle);
 
@@ -3247,23 +3366,75 @@ public sealed class MacMarkdownView : MacElement
                             continue; // omit leading whitespace at start of wrapped line
                         }
 
-                        float w = spaceAdvance * token.Length;
-                        currentLine.Add(new RichSegment(
-                            token,
-                            span.Kind,
-                            span.Url,
-                            cursorX,
-                            w,
-                            spanStyle));
-                        cursorX += w;
+                        if (CanMergeIntoLastSegment(currentLine, span.Kind, span.Url))
+                        {
+                            int lastIdx = currentLine.Count - 1;
+                            RichSegment last = currentLine[lastIdx];
+                            string mergedWithSpace = last.Text + token;
+                            float mergedWidth = MeasureSpanWidth(mergedWithSpace, last.Style);
+                            currentLine[lastIdx] = new RichSegment(
+                                mergedWithSpace,
+                                last.Kind,
+                                last.Url,
+                                last.X,
+                                mergedWidth,
+                                last.Style);
+                            cursorX = last.X + mergedWidth;
+                        }
+                        else
+                        {
+                            float w = spaceAdvance * token.Length;
+                            currentLine.Add(new RichSegment(
+                                token,
+                                span.Kind,
+                                span.Url,
+                                cursorX,
+                                w,
+                                spanStyle));
+                            cursorX += w;
+                        }
+
                         continue;
                     }
 
-                    float tokenW = MeasureSpanWidth(token, spanStyle);
-                    if (cursorX > 0f && cursorX + tokenW > safeMaxW)
+                    // Measure the exact candidate merged run before accepting a token onto the current line
+                    // so script/typeface promotion (e.g. Latin -> mixed CJK+ASCII fallback font), kerning,
+                    // and inter-token letter-spacing match the rendered DrawText call accurately.
+                    if (CanMergeIntoLastSegment(currentLine, span.Kind, span.Url))
                     {
-                        bool trimmedSpace = TrimTrailingSpace(currentLine);
-                        CommitLine(endedWithSoftBreakSpace: trimmedSpace);
+                        int lastIdx = currentLine.Count - 1;
+                        RichSegment last = currentLine[lastIdx];
+                        string candidateMerged = last.Text + token;
+                        float candidateWidth = MeasureSpanWidth(candidateMerged, last.Style);
+                        float candidateFitRight = last.X + ComputeWrapFitWidth(candidateWidth, candidateMerged, last.Style);
+
+                        if (candidateFitRight <= safeMaxW)
+                        {
+                            currentLine[lastIdx] = new RichSegment(
+                                candidateMerged,
+                                last.Kind,
+                                last.Url,
+                                last.X,
+                                candidateWidth,
+                                last.Style);
+                            cursorX = last.X + candidateWidth;
+                            continue;
+                        }
+
+                        WrapCurrentLineBeforeNext();
+                    }
+
+                    float tokenW = MeasureSpanWidth(token, spanStyle);
+                    float tokenFitW = ComputeWrapFitWidth(tokenW, token, spanStyle);
+                    if (cursorX > 0f && cursorX + tokenFitW > safeMaxW)
+                    {
+                        WrapCurrentLineBeforeNext();
+                    }
+
+                    if (cursorX <= 0f && tokenFitW > safeMaxW && token.Length > 1)
+                    {
+                        AppendOverlongToken(token, span.Kind, span.Url, spanStyle);
+                        continue;
                     }
 
                     currentLine.Add(new RichSegment(
@@ -3279,9 +3450,9 @@ public sealed class MacMarkdownView : MacElement
 
             if (currentLine.Count > 0 || isFirstVisualOfHardLine)
             {
-                TrimTrailingSpace(currentLine);
+                TrimTrailingSpaceAndRemeasure(currentLine);
                 lines.Add(new RichLine(
-                    MergeAdjacentPlainSegments(currentLine),
+                    currentLine,
                     lineHeight,
                     startsHardLine: isFirstVisualOfHardLine,
                     endedWithSoftBreakSpace: false));
@@ -3289,7 +3460,7 @@ public sealed class MacMarkdownView : MacElement
         }
 
         float totalH = Math.Max(lineHeight, lines.Count * lineHeight);
-        return new RichTextLayout(lines, totalH);
+        return new RichTextLayout(lines, totalH, clampedMaxW);
     }
 
     private void DrawRichText(
@@ -3302,107 +3473,155 @@ public sealed class MacMarkdownView : MacElement
         float cullBottom,
         MacTextStyle? overrideBaseStyle)
     {
-        float y = originY;
         List<RichLine> lines = layout.Lines;
+        if (lines.Count == 0 || originY + layout.Height < cullTop || originY > cullBottom)
+            return;
+
+        float y = originY;
+        float maxRightX = layout.MaxWidth > 0f ? originX + layout.MaxWidth : float.PositiveInfinity;
+        bool clipRichText = layout.MaxWidth > 0f;
         bool drawSelection = _allowSelection && !_selection.IsEmpty;
         MacColor selectionFill = drawSelection
             ? ApplyElementOpacity(MacInputHelpers.ResolveSelectionHighlightColor(theme, IsFocused))
             : MacColor.Transparent;
 
-        for (int l = 0; l < lines.Count; l++)
+        if (clipRichText)
+            canvas.Save();
+
+        try
         {
-            RichLine line = lines[l];
-            float lineH = line.Height;
-            if (y + lineH < cullTop)
+            if (clipRichText)
             {
-                y += lineH;
-                continue;
+                canvas.ClipRect(new MacRect(originX - 1f, originY - 2f, layout.MaxWidth + 1f, layout.Height + 4f));
             }
 
-            if (y > cullBottom)
-                break;
-
-            if (drawSelection && line.PlainLength > 0)
+            for (int l = 0; l < lines.Count; l++)
             {
-                DrawRichLineSelection(canvas, line, originX, y, lineH, selectionFill);
-            }
-
-            List<RichSegment> segments = line.Segments;
-            for (int s = 0; s < segments.Count; s++)
-            {
-                RichSegment seg = segments[s];
-                float sx = originX + seg.X;
-                float overhang = seg.Style.Slant != MacFontSlant.Upright ? 3f : 2f;
-                MacRect segRect = new(sx, y, Math.Max(1f, seg.Width + overhang), lineH);
-
-                if (seg.Kind == MacMarkdownInlineKind.Code)
+                RichLine line = lines[l];
+                float lineH = line.Height;
+                if (y + lineH < cullTop)
                 {
-                    float pillH = Math.Min(lineH - 2f, seg.Style.FontSize + 6f);
-                    float pillY = y + (lineH - pillH) * 0.5f;
-                    MacRect pillRect = new(sx, pillY, seg.Width, pillH);
-
-                    MacColor pillBg = theme.IsDark
-                        ? MacColor.FromRgba(255, 255, 255, 0.10)
-                        : MacColor.FromRgba(0, 0, 0, 0.055);
-                    MacColor pillStroke = theme.IsDark
-                        ? MacColor.FromRgba(255, 255, 255, 0.13)
-                        : MacColor.FromRgba(0, 0, 0, 0.08);
-
-                    canvas.DrawRoundRect(
-                        pillRect,
-                        new MacCornerRadius(4.5f),
-                        new MacSolidBrush(ApplyElementOpacity(pillBg)),
-                        stroke: ApplyElementOpacity(pillStroke),
-                        strokeWidth: 0.7f,
-                        squircle: true);
-
-                    MacTextStyle codeStyle = overrideBaseStyle != null
-                        ? ResolveInlineStyle(theme, overrideBaseStyle, MacMarkdownInlineKind.Code, applyOpacity: true)
-                        : seg.Style;
-                    MacRect codeTextRect = new(sx + InlineCodePadX, y, Math.Max(1f, seg.Width - InlineCodePadX * 2f + 2f), lineH);
-                    canvas.DrawText(seg.Text, codeTextRect, codeStyle);
+                    y += lineH;
                     continue;
                 }
 
-                if (seg.Kind == MacMarkdownInlineKind.Link && seg.Url != null)
+                if (y > cullBottom)
+                    break;
+
+                if (drawSelection && line.PlainLength > 0)
                 {
-                    bool isHovered = string.Equals(_hoveredLinkUrl, seg.Url, StringComparison.Ordinal);
-                    bool isPressed = string.Equals(_pressedLinkUrl, seg.Url, StringComparison.Ordinal);
-                    MacTextStyle linkStyle;
-                    if (overrideBaseStyle == null && !isHovered && !isPressed)
+                    DrawRichLineSelection(canvas, line, originX, y, lineH, selectionFill);
+                }
+
+                List<RichSegment> segments = line.Segments;
+                for (int s = 0; s < segments.Count; s++)
+                {
+                    RichSegment seg = segments[s];
+                    float sx = originX + seg.X;
+                    if (sx >= maxRightX)
+                        continue;
+
+                    float availableFromSx = Math.Max(1f, maxRightX - sx);
+                    float overhang = seg.Style.Slant != MacFontSlant.Upright ? 3f : 2f;
+                    float drawSegW = Math.Min(Math.Max(1f, seg.Width + overhang), availableFromSx);
+                    MacRect segRect = new(sx, y, drawSegW, lineH);
+
+                    if (seg.Kind == MacMarkdownInlineKind.Code)
                     {
-                        linkStyle = seg.Style;
-                    }
-                    else
-                    {
-                        MacTextStyle baseForLink = overrideBaseStyle != null
-                            ? ResolveInlineStyle(theme, overrideBaseStyle, MacMarkdownInlineKind.Link, applyOpacity: true)
+                        float pillH = Math.Min(lineH - 2f, seg.Style.FontSize + 6f);
+                        float pillY = y + (lineH - pillH) * 0.5f;
+                        float pillW = Math.Min(seg.Width, availableFromSx);
+                        MacRect pillRect = new(sx, pillY, pillW, pillH);
+
+                        MacColor pillBg = theme.IsDark
+                            ? MacColor.FromRgba(255, 255, 255, 0.10)
+                            : MacColor.FromRgba(0, 0, 0, 0.055);
+                        MacColor pillStroke = theme.IsDark
+                            ? MacColor.FromRgba(255, 255, 255, 0.13)
+                            : MacColor.FromRgba(0, 0, 0, 0.08);
+
+                        canvas.DrawRoundRect(
+                            pillRect,
+                            new MacCornerRadius(4.5f),
+                            new MacSolidBrush(ApplyElementOpacity(pillBg)),
+                            stroke: ApplyElementOpacity(pillStroke),
+                            strokeWidth: 0.7f,
+                            squircle: true);
+
+                        MacTextStyle codeStyle = overrideBaseStyle != null
+                            ? ResolveInlineStyle(theme, overrideBaseStyle, MacMarkdownInlineKind.Code, applyOpacity: true)
                             : seg.Style;
-                        MacColor linkColor = isPressed
-                            ? theme.LinkColor.Darken(18)
-                            : isHovered
-                                ? theme.LinkColor.Lighten(10)
-                                : theme.LinkColor;
-
-                        linkStyle = baseForLink with
+                        float innerCodeW = Math.Max(1f, pillW - InlineCodePadX * 2f);
+                        MacRect codeTextRect = new(
+                            sx + InlineCodePadX,
+                            y,
+                            Math.Min(Math.Max(1f, seg.Width - InlineCodePadX * 2f + 2f), innerCodeW + 2f),
+                            lineH);
+                        if (pillW < seg.Width - 0.5f && innerCodeW > 1f)
                         {
-                            Color = ApplyElementOpacity(linkColor),
-                            Decorations = baseForLink.Decorations | MacTextDecorations.Underline,
-                            DecorationColor = ApplyElementOpacity(linkColor.WithOpacity(isHovered || isPressed ? 0.94 : 0.52))
-                        };
+                            canvas.Save();
+                            try
+                            {
+                                canvas.ClipRect(new MacRect(sx + InlineCodePadX, y, innerCodeW, lineH));
+                                canvas.DrawText(seg.Text, codeTextRect, codeStyle);
+                            }
+                            finally
+                            {
+                                canvas.Restore();
+                            }
+                        }
+                        else
+                        {
+                            canvas.DrawText(seg.Text, codeTextRect, codeStyle);
+                        }
+                        continue;
                     }
 
-                    canvas.DrawText(seg.Text, segRect, linkStyle);
-                    continue;
+                    if (seg.Kind == MacMarkdownInlineKind.Link && seg.Url != null)
+                    {
+                        bool isHovered = string.Equals(_hoveredLinkUrl, seg.Url, StringComparison.Ordinal);
+                        bool isPressed = string.Equals(_pressedLinkUrl, seg.Url, StringComparison.Ordinal);
+                        MacTextStyle linkStyle;
+                        if (overrideBaseStyle == null && !isHovered && !isPressed)
+                        {
+                            linkStyle = seg.Style;
+                        }
+                        else
+                        {
+                            MacTextStyle baseForLink = overrideBaseStyle != null
+                                ? ResolveInlineStyle(theme, overrideBaseStyle, MacMarkdownInlineKind.Link, applyOpacity: true)
+                                : seg.Style;
+                            MacColor linkColor = isPressed
+                                ? theme.LinkColor.Darken(18)
+                                : isHovered
+                                    ? theme.LinkColor.Lighten(10)
+                                    : theme.LinkColor;
+
+                            linkStyle = baseForLink with
+                            {
+                                Color = ApplyElementOpacity(linkColor),
+                                Decorations = baseForLink.Decorations | MacTextDecorations.Underline,
+                                DecorationColor = ApplyElementOpacity(linkColor.WithOpacity(isHovered || isPressed ? 0.94 : 0.52))
+                            };
+                        }
+
+                        canvas.DrawText(seg.Text, segRect, linkStyle);
+                        continue;
+                    }
+
+                    MacTextStyle drawStyle = overrideBaseStyle != null
+                        ? ResolveInlineStyle(theme, overrideBaseStyle, seg.Kind, applyOpacity: true)
+                        : seg.Style;
+                    canvas.DrawText(seg.Text, segRect, drawStyle);
                 }
 
-                MacTextStyle drawStyle = overrideBaseStyle != null
-                    ? ResolveInlineStyle(theme, overrideBaseStyle, seg.Kind, applyOpacity: true)
-                    : seg.Style;
-                canvas.DrawText(seg.Text, segRect, drawStyle);
+                y += lineH;
             }
-
-            y += lineH;
+        }
+        finally
+        {
+            if (clipRichText)
+                canvas.Restore();
         }
     }
 
@@ -4870,6 +5089,59 @@ public sealed class MacMarkdownView : MacElement
         return MacTextMetrics.EstimateCharWidth(' ', style.FontSize, style.Weight) + style.LetterSpacing;
     }
 
+    private static float ComputeWrapFitWidth(float measuredWidth, string text, MacTextStyle style)
+    {
+        if (measuredWidth <= 0f || string.IsNullOrEmpty(text))
+            return 0f;
+
+        float fitWidth = measuredWidth;
+
+        // Account for italic / synthetic-oblique rightward ascender overhang (~14% of em size).
+        if (style.Slant != MacFontSlant.Upright)
+        {
+            fitWidth += Math.Max(1.5f, style.FontSize * 0.14f);
+        }
+
+        // In fallback heuristic mode (no Skia / platform measurer registered), widen mixed CJK+ASCII
+        // and wide punctuation estimates conservatively because CJK fallback fonts (Microsoft YaHei UI,
+        // Noto Sans CJK SC) carry noticeably wider Latin and space advances than pure Latin UI fonts.
+        if (MacTextMetrics.CustomMeasurer == null)
+        {
+            bool hasCjk = false;
+            bool hasAscii = false;
+            float wideSymbolExtra = 0f;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch >= 0x2E80)
+                {
+                    hasCjk = true;
+                }
+                else if (ch >= 0x20 && ch <= 0x7E)
+                {
+                    hasAscii = true;
+                }
+                else if (ch == '\u2014' || ch == '\u2013' || ch == '\u2026')
+                {
+                    wideSymbolExtra += style.FontSize * 0.42f;
+                }
+            }
+
+            fitWidth += wideSymbolExtra;
+            if (hasCjk)
+            {
+                fitWidth *= hasAscii ? 1.09f : 1.04f;
+            }
+            else if (style.Weight >= MacFontWeight.Bold)
+            {
+                fitWidth *= 1.03f;
+            }
+        }
+
+        return fitWidth;
+    }
+
     private static int QuantizeHalfDip(float value)
     {
         if (float.IsNaN(value) || float.IsInfinity(value) || value <= 0f)
@@ -4879,7 +5151,7 @@ public sealed class MacMarkdownView : MacElement
         if (scaled >= int.MaxValue)
             return int.MaxValue;
 
-        return (int)Math.Round(scaled, MidpointRounding.AwayFromZero);
+        return (int)Math.Floor(scaled);
     }
 
     private static int QuantizeTenths(float value)
@@ -4945,82 +5217,176 @@ public sealed class MacMarkdownView : MacElement
     private static List<string> TokenizeWordsAndSpaces(string text)
     {
         var tokens = new List<string>();
+        int len = text.Length;
         int i = 0;
-        while (i < text.Length)
+
+        while (i < len)
         {
-            bool isSpace = text[i] == ' ' || text[i] == '\t';
-            int start = i;
-            if (isSpace)
+            if (text[i] == ' ' || text[i] == '\t')
             {
-                while (i < text.Length && (text[i] == ' ' || text[i] == '\t'))
+                while (i < len && (text[i] == ' ' || text[i] == '\t'))
                     i++;
                 tokens.Add(" ");
+                continue;
             }
-            else
+
+            int start = i;
+            MacGraphemeSlice firstSlice = MacGraphemeCluster.NextSlice(text, i);
+            int firstEnd = firstSlice.EndIndex > i ? firstSlice.EndIndex : i + 1;
+            int firstCp = DecodeCodePoint(text, i, firstEnd);
+
+            if (firstSlice.ContainsEmojiPresentation || IsCjkOrWideBreakCodePoint(firstCp))
             {
-                while (i < text.Length && text[i] != ' ' && text[i] != '\t')
-                    i++;
+                i = firstEnd;
+                int attachedPunct = 0;
+                while (i < len && attachedPunct < 3 && IsNoBreakBeforePunctuation(text[i]))
+                {
+                    int punctEnd = MacGraphemeCluster.GetNextClusterEnd(text, i);
+                    i = punctEnd > i ? punctEnd : i + 1;
+                    attachedPunct++;
+                }
+
                 tokens.Add(text.Substring(start, i - start));
+                continue;
             }
+
+            i = firstEnd;
+            while (i < len && text[i] != ' ' && text[i] != '\t')
+            {
+                MacGraphemeSlice nextSlice = MacGraphemeCluster.NextSlice(text, i);
+                int nextEnd = nextSlice.EndIndex > i ? nextSlice.EndIndex : i + 1;
+                int nextCp = DecodeCodePoint(text, i, nextEnd);
+                if (nextSlice.ContainsEmojiPresentation || IsCjkOrWideBreakCodePoint(nextCp))
+                {
+                    if (nextEnd - i == 1 && IsNoBreakBeforePunctuation(text[i]))
+                    {
+                        int attachedPunct = 0;
+                        while (i < len && attachedPunct < 3 && IsNoBreakBeforePunctuation(text[i]))
+                        {
+                            int punctEnd = MacGraphemeCluster.GetNextClusterEnd(text, i);
+                            i = punctEnd > i ? punctEnd : i + 1;
+                            attachedPunct++;
+                        }
+                    }
+
+                    break;
+                }
+
+                bool isBreakableHyphen = (nextEnd - i) == 1 && text[i] == '-' && text[i - 1] != '-';
+                i = nextEnd;
+                if (isBreakableHyphen)
+                    break;
+            }
+
+            tokens.Add(text.Substring(start, i - start));
         }
 
         return tokens;
     }
 
-    private static bool TrimTrailingSpace(List<RichSegment> segments)
+    private static int DecodeCodePoint(string text, int startIndex, int endIndex)
+    {
+        if (endIndex - startIndex >= 2 &&
+            char.IsHighSurrogate(text[startIndex]) &&
+            char.IsLowSurrogate(text[startIndex + 1]))
+        {
+            return char.ConvertToUtf32(text[startIndex], text[startIndex + 1]);
+        }
+
+        return text[startIndex];
+    }
+
+    private static bool IsCjkOrWideBreakCodePoint(int cp) =>
+        (cp >= 0x2E80 && cp <= 0x9FFF) ||
+        (cp >= 0xAC00 && cp <= 0xD7AF) ||
+        (cp >= 0xF900 && cp <= 0xFAFF) ||
+        (cp >= 0xFE30 && cp <= 0xFE6F) ||
+        (cp >= 0xFF00 && cp <= 0xFFEF) ||
+        (cp >= 0x20000 && cp <= 0x3FFFF);
+
+    private static bool IsNoBreakBeforePunctuation(char c) =>
+        c == '\uFF0C' || // ，
+        c == '\u3002' || // 。
+        c == '\u3001' || // 、
+        c == '\uFF1B' || // ；
+        c == '\uFF1A' || // ：
+        c == '\uFF1F' || // ？
+        c == '\uFF01' || // ！
+        c == '\uFF09' || // ）
+        c == '\u3011' || // 】
+        c == '\u300B' || // 》
+        c == '\u300D' || // 」
+        c == '\u300F' || // 』
+        c == '\u3009' || // 〉
+        c == '\u3015' || // 〕
+        c == '\u201D' || // ”
+        c == '\u2019' || // ’
+        c == '\uFF3D' || // ］
+        c == '\uFF5D' || // ｝
+        c == '\uFF05' || // ％
+        c == '\u2026' || // …
+        c == ',' ||
+        c == '.' ||
+        c == ';' ||
+        c == ':' ||
+        c == '?' ||
+        c == '!' ||
+        c == ')' ||
+        c == ']' ||
+        c == '}';
+
+    private static bool CanMergeIntoLastSegment(
+        List<RichSegment> segments,
+        MacMarkdownInlineKind kind,
+        string? url)
+    {
+        if (segments.Count == 0 || kind == MacMarkdownInlineKind.Code)
+            return false;
+
+        RichSegment last = segments[segments.Count - 1];
+        return last.Kind == kind && string.Equals(last.Url, url, StringComparison.Ordinal);
+    }
+
+    private static bool TrimTrailingSpaceAndRemeasure(List<RichSegment> segments)
     {
         bool trimmed = false;
         while (segments.Count > 0)
         {
-            RichSegment last = segments[segments.Count - 1];
-            if (last.Kind != MacMarkdownInlineKind.Code && string.IsNullOrWhiteSpace(last.Text))
+            int lastIdx = segments.Count - 1;
+            RichSegment last = segments[lastIdx];
+            if (last.Kind == MacMarkdownInlineKind.Code)
+                break;
+
+            string text = last.Text;
+            if (string.IsNullOrWhiteSpace(text))
             {
-                segments.RemoveAt(segments.Count - 1);
+                segments.RemoveAt(lastIdx);
+                trimmed = true;
+                continue;
+            }
+
+            int end = text.Length;
+            while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t'))
+                end--;
+
+            if (end < text.Length)
+            {
+                string trimmedText = text.Substring(0, end);
+                float trimmedWidth = MeasureSpanWidth(trimmedText, last.Style);
+                segments[lastIdx] = new RichSegment(
+                    trimmedText,
+                    last.Kind,
+                    last.Url,
+                    last.X,
+                    trimmedWidth,
+                    last.Style);
                 trimmed = true;
             }
-            else
-            {
-                break;
-            }
+
+            break;
         }
 
         return trimmed;
-    }
-
-    private static List<RichSegment> MergeAdjacentPlainSegments(List<RichSegment> raw)
-    {
-        if (raw.Count <= 1)
-            return raw;
-
-        var merged = new List<RichSegment>(raw.Count);
-        for (int i = 0; i < raw.Count; i++)
-        {
-            RichSegment seg = raw[i];
-            if (merged.Count > 0)
-            {
-                RichSegment prev = merged[merged.Count - 1];
-                bool canMerge =
-                    seg.Kind != MacMarkdownInlineKind.Code &&
-                    prev.Kind == seg.Kind &&
-                    string.Equals(prev.Url, seg.Url, StringComparison.Ordinal);
-
-                if (canMerge)
-                {
-                    merged[merged.Count - 1] = new RichSegment(
-                        prev.Text + seg.Text,
-                        prev.Kind,
-                        prev.Url,
-                        prev.X,
-                        (seg.X + seg.Width) - prev.X,
-                        prev.Style);
-                    continue;
-                }
-            }
-
-            merged.Add(seg);
-        }
-
-        return merged;
     }
 
     private static bool IsHeading(MacMarkdownBlockKind kind) =>
@@ -5112,6 +5478,7 @@ public sealed class MacMarkdownView : MacElement
             default,
             theme: null,
             strikethroughCompletedTasks: true,
+            contentWidth: 0f,
             blocks: Array.Empty<CachedBlockLayout>(),
             extentHeight: 0f,
             hasLinks: false,
@@ -5123,6 +5490,7 @@ public sealed class MacMarkdownView : MacElement
             LayoutCacheKey key,
             MacTheme? theme,
             bool strikethroughCompletedTasks,
+            float contentWidth,
             CachedBlockLayout[] blocks,
             float extentHeight,
             bool hasLinks,
@@ -5133,6 +5501,7 @@ public sealed class MacMarkdownView : MacElement
             Key = key;
             Theme = theme;
             StrikethroughCompletedTasks = strikethroughCompletedTasks;
+            ContentWidth = contentWidth;
             Blocks = blocks;
             ExtentHeight = extentHeight;
             HasLinks = hasLinks;
@@ -5144,6 +5513,7 @@ public sealed class MacMarkdownView : MacElement
         public LayoutCacheKey Key { get; }
         public MacTheme? Theme { get; }
         public bool StrikethroughCompletedTasks { get; }
+        public float ContentWidth { get; }
         public CachedBlockLayout[] Blocks { get; }
         public float ExtentHeight { get; }
         public bool HasLinks { get; }
@@ -5419,14 +5789,16 @@ public sealed class MacMarkdownView : MacElement
 
     private sealed class RichTextLayout
     {
-        public RichTextLayout(List<RichLine> lines, float height)
+        public RichTextLayout(List<RichLine> lines, float height, float maxWidth)
         {
             Lines = lines;
             Height = height;
+            MaxWidth = maxWidth;
         }
 
         public List<RichLine> Lines { get; }
         public float Height { get; }
+        public float MaxWidth { get; }
     }
 
     public override MacAccessibilityRole GetAccessibilityRole() => MacAccessibilityRole.Document;

@@ -39,8 +39,19 @@ public class MacWindowRoot : MacElement
     private string _activeBackendLabel = "Software";
 
     private IPlatformWindow? _attachedWindow;
+    private IMacClipboard? _attachedWindowClipboard;
+    private IMacClipboard? _preAttachClipboard;
     private Action? _detachWindowHandlers;
     private Action? _detachOverlayDismiss;
+    private readonly List<MacPopupEntry> _modalPopupFocusEntries = new();
+    private int _sidebarGeneration;
+    private int _contentGeneration;
+    private int _feedbackOverlayGeneration;
+    private int _overlayGeneration;
+    private bool _hasSavedOverlayFocus;
+    private bool _isDetachingPlatformWindow;
+    private bool _isClosingAllPopups;
+    private bool _isClearingTransientState;
 
     private readonly Stopwatch _frameWatch = new();
     private readonly MacDirtyRectTracker _dirtyTracker = new();
@@ -127,30 +138,54 @@ public class MacWindowRoot : MacElement
         TooltipService = new MacTooltipService();
         TooltipService.StateChanged = OnTooltipServiceStateChanged;
 
-        PopupLayer.PopupOpened += entry =>
-        {
-            TooltipService.Hide();
-
-            if (_isZoomButtonHoveredFromOs)
-                SetOsMaximizeButtonHover(false);
-
-            if (entry.IsModal)
-            {
-                FocusManager.SaveFocus();
-                FocusManager.ClearFocus();
-            }
-        };
-        PopupLayer.PopupClosed += entry =>
-        {
-            if (entry.IsModal)
-            {
-                if (!FocusManager.RestoreSavedFocus(this))
-                    FocusManager.ValidateFocus(this);
-            }
-        };
+        PopupLayer.PopupOpened += OnPopupOpened;
+        PopupLayer.PopupClosed += OnPopupClosed;
 
         _dirtyTracker.MarkFullDirty();
         _frameDirtyRectCount = 1;
+    }
+
+    private void OnPopupOpened(MacPopupEntry entry)
+    {
+        if (entry == null)
+            return;
+
+        TooltipService.Hide();
+
+        if (_isZoomButtonHoveredFromOs)
+            SetOsMaximizeButtonHover(false);
+
+        if (entry.IsModal && entry.IsOpen)
+        {
+            if (!_modalPopupFocusEntries.Contains(entry))
+            {
+                _modalPopupFocusEntries.Add(entry);
+                FocusManager.SaveFocus();
+            }
+
+            FocusManager.ClearFocus();
+        }
+    }
+
+    private void OnPopupClosed(MacPopupEntry entry)
+    {
+        if (entry == null)
+            return;
+
+        CleanupDetachedSubtreeState(entry.Content, validateFocus: false);
+
+        if (_modalPopupFocusEntries.Remove(entry))
+        {
+            if (!FocusManager.RestoreSavedFocus(this))
+                FocusManager.ValidateFocus(this);
+        }
+        else
+        {
+            FocusManager.ValidateFocus(this);
+        }
+
+        if (FocusManager.FocusedElement == null)
+            _lastReportedImeRect = null;
     }
 
     public MacTheme Theme
@@ -292,13 +327,37 @@ public class MacWindowRoot : MacElement
         set
         {
             if (ReferenceEquals(_sidebar, value)) return;
+
+            int generation = ++_sidebarGeneration;
             MacSidebar? previous = _sidebar;
             _sidebar = null;
-            if (previous != null) RemoveChild(previous);
+
+            if (previous != null)
+            {
+                RemoveChild(previous);
+                if (_sidebarGeneration != generation)
+                    return;
+            }
+
             if (value != null && ReferenceEquals(value.Parent, this))
+            {
                 RemoveChild(value);
+                if (_sidebarGeneration != generation)
+                    return;
+            }
+
             _sidebar = value;
-            if (_sidebar != null) InsertChild(0, _sidebar);
+            if (value != null)
+            {
+                InsertChild(0, value);
+                if (_sidebarGeneration != generation)
+                {
+                    if (!ReferenceEquals(_sidebar, value) && ReferenceEquals(value.Parent, this) && !IsManagedSlotChild(value))
+                        RemoveChild(value);
+                    return;
+                }
+            }
+
             TitleBar.SidebarInset = _sidebar != null && _sidebar.IsVisible ? (_sidebar.Width ?? 228f) : 0f;
             InvalidateMeasure();
             InvalidateVisual();
@@ -311,17 +370,38 @@ public class MacWindowRoot : MacElement
         set
         {
             if (ReferenceEquals(_content, value)) return;
+
+            int generation = ++_contentGeneration;
             MacElement? previous = _content;
             _content = null;
-            if (previous != null) RemoveChild(previous);
+
+            if (previous != null)
+            {
+                RemoveChild(previous);
+                if (_contentGeneration != generation)
+                    return;
+            }
+
             if (value != null && ReferenceEquals(value.Parent, this))
+            {
                 RemoveChild(value);
+                if (_contentGeneration != generation)
+                    return;
+            }
+
             _content = value;
-            if (_content != null)
+            if (value != null)
             {
                 int insertIdx = _activeOverlay != null ? Math.Max(0, Children.Count - 1) : Children.Count;
-                InsertChild(insertIdx, _content);
+                InsertChild(insertIdx, value);
+                if (_contentGeneration != generation)
+                {
+                    if (!ReferenceEquals(_content, value) && ReferenceEquals(value.Parent, this) && !IsManagedSlotChild(value))
+                        RemoveChild(value);
+                    return;
+                }
             }
+
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -341,13 +421,37 @@ public class MacWindowRoot : MacElement
         set
         {
             if (ReferenceEquals(_feedbackOverlay, value)) return;
+
+            int generation = ++_feedbackOverlayGeneration;
             MacElement? previous = _feedbackOverlay;
             _feedbackOverlay = null;
-            if (previous != null) RemoveChild(previous);
+
+            if (previous != null)
+            {
+                RemoveChild(previous);
+                if (_feedbackOverlayGeneration != generation)
+                    return;
+            }
+
             if (value != null && ReferenceEquals(value.Parent, this))
+            {
                 RemoveChild(value);
+                if (_feedbackOverlayGeneration != generation)
+                    return;
+            }
+
             _feedbackOverlay = value;
-            if (_feedbackOverlay != null) AddChild(_feedbackOverlay);
+            if (value != null)
+            {
+                AddChild(value);
+                if (_feedbackOverlayGeneration != generation)
+                {
+                    if (!ReferenceEquals(_feedbackOverlay, value) && ReferenceEquals(value.Parent, this) && !IsManagedSlotChild(value))
+                        RemoveChild(value);
+                    return;
+                }
+            }
+
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -1082,30 +1186,47 @@ public class MacWindowRoot : MacElement
     {
         if (overlay == null) throw new ArgumentNullException(nameof(overlay));
 
+        int generation = ++_overlayGeneration;
+
         PopupLayer.DismissAllLightDismiss();
+        if (_overlayGeneration != generation)
+            return;
+
         TooltipService.Hide();
         PointerRouter.CancelCapture();
+        if (_overlayGeneration != generation)
+            return;
+
         if (_isZoomButtonHoveredFromOs)
             SetOsMaximizeButtonHover(false);
 
         // Immediately cancel any fading-out overlay before presenting a new one.
         CancelExitingOverlay();
+        if (_overlayGeneration != generation)
+            return;
 
-        bool hadActiveOverlay = _activeOverlay != null;
         if (_activeOverlay != null)
         {
-            _detachOverlayDismiss?.Invoke();
+            Action? detachPrev = _detachOverlayDismiss;
             _detachOverlayDismiss = null;
+            detachPrev?.Invoke();
+
             MacElement previous = _activeOverlay;
             _activeOverlay = null;
             RemoveChild(previous);
+            if (_overlayGeneration != generation)
+                return;
         }
 
-        if (!hadActiveOverlay)
+        bool savedFocusInThisCall = false;
+        if (!_hasSavedOverlayFocus)
+        {
             FocusManager.SaveFocus();
+            _hasSavedOverlayFocus = true;
+            savedFocusInThisCall = true;
+        }
 
         _activeOverlay = overlay;
-        AddChild(overlay);
 
         if (overlay is MacAlertDialog alert)
         {
@@ -1146,7 +1267,50 @@ public class MacWindowRoot : MacElement
             _overlayAnimProgress = 1f;
         }
 
+        try
+        {
+            AddChild(overlay);
+        }
+        catch
+        {
+            if (ReferenceEquals(_activeOverlay, overlay))
+            {
+                Action? detachFailed = _detachOverlayDismiss;
+                _detachOverlayDismiss = null;
+                detachFailed?.Invoke();
+
+                _activeOverlay = null;
+                _overlayAnimating = false;
+                _overlayAnimElapsed = OverlayEnterDurationSeconds;
+                _overlayAnimProgress = 1f;
+            }
+
+            if (savedFocusInThisCall && _hasSavedOverlayFocus)
+            {
+                _hasSavedOverlayFocus = false;
+                if (!FocusManager.RestoreSavedFocus(this))
+                    FocusManager.ValidateFocus(this);
+            }
+
+            throw;
+        }
+
+        if (_overlayGeneration != generation || !ReferenceEquals(_activeOverlay, overlay))
+        {
+            if (!ReferenceEquals(_activeOverlay, overlay) &&
+                !ReferenceEquals(_exitingOverlay, overlay) &&
+                ReferenceEquals(overlay.Parent, this) &&
+                !IsManagedSlotChild(overlay))
+            {
+                RemoveChild(overlay);
+            }
+            return;
+        }
+
         FocusManager.ClearFocus();
+        if (_overlayGeneration != generation)
+            return;
+
         FocusManager.ValidateFocus(this);
         InvalidateMeasure();
         InvalidateVisual();
@@ -1160,14 +1324,11 @@ public class MacWindowRoot : MacElement
         if (_activeOverlay == null)
             return;
 
-        PopupLayer.DismissAllLightDismiss();
-        TooltipService.Hide();
-        PointerRouter.CancelCapture();
-        if (_isZoomButtonHoveredFromOs)
-            SetOsMaximizeButtonHover(false);
+        int generation = ++_overlayGeneration;
 
-        _detachOverlayDismiss?.Invoke();
+        Action? detach = _detachOverlayDismiss;
         _detachOverlayDismiss = null;
+        detach?.Invoke();
 
         MacElement removed = _activeOverlay;
         _activeOverlay = null;
@@ -1177,26 +1338,158 @@ public class MacWindowRoot : MacElement
         _overlayAnimElapsed = OverlayEnterDurationSeconds;
         _overlayAnimProgress = 1f;
 
+        PopupLayer.DismissAllLightDismiss();
+        TooltipService.Hide();
+        PointerRouter.CancelCapture();
+        if (_isZoomButtonHoveredFromOs)
+            SetOsMaximizeButtonHover(false);
+
+        if (_overlayGeneration != generation)
+        {
+            if (!ReferenceEquals(_activeOverlay, removed) &&
+                !ReferenceEquals(_exitingOverlay, removed) &&
+                ReferenceEquals(removed.Parent, this) &&
+                !IsManagedSlotChild(removed))
+            {
+                RemoveChild(removed);
+            }
+            return;
+        }
+
         if (EnableOverlayAnimations &&
             !MacConfig.ReduceMotion &&
             MacConfig.AnimationEnabled &&
             _hasRenderedFirstFrame)
         {
             CancelExitingOverlay();
-            _exitingOverlay = removed;
-            _exitingOverlayElapsed = 0.0;
-            _exitingOverlayStartProgress = MathHelper.Clamp(currentProgress, 0.05f, 1f);
+            if (_overlayGeneration != generation)
+            {
+                if (!ReferenceEquals(_activeOverlay, removed) &&
+                    !ReferenceEquals(_exitingOverlay, removed) &&
+                    ReferenceEquals(removed.Parent, this) &&
+                    !IsManagedSlotChild(removed))
+                {
+                    RemoveChild(removed);
+                }
+                return;
+            }
+
+            if (ReferenceEquals(removed.Parent, this))
+            {
+                _exitingOverlay = removed;
+                _exitingOverlayElapsed = 0.0;
+                _exitingOverlayStartProgress = MathHelper.Clamp(currentProgress, 0.05f, 1f);
+            }
         }
         else
         {
-            RemoveChild(removed);
+            if (ReferenceEquals(removed.Parent, this))
+                RemoveChild(removed);
+            if (_overlayGeneration != generation)
+                return;
         }
 
-        if (!FocusManager.RestoreSavedFocus(this))
+        if (_hasSavedOverlayFocus)
+        {
+            _hasSavedOverlayFocus = false;
+            if (!FocusManager.RestoreSavedFocus(this))
+                FocusManager.ClearFocus();
+        }
+        else
+        {
             FocusManager.ClearFocus();
+        }
+
         FocusManager.ValidateFocus(this);
+        if (FocusManager.FocusedElement == null)
+            _lastReportedImeRect = null;
+
         InvalidateMeasure();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Closes all currently open floating and modal popups hosted in <see cref="PopupLayer"/>
+    /// and validates focus state cleanly. Idempotent and safe to invoke repeatedly or re-entrantly.
+    /// </summary>
+    public void CloseAllPopups()
+    {
+        if (_isClosingAllPopups)
+            return;
+
+        _isClosingAllPopups = true;
+        try
+        {
+            PopupLayer.CloseAll();
+            FocusManager.ValidateFocus(this);
+            if (FocusManager.FocusedElement == null)
+                _lastReportedImeRect = null;
+        }
+        finally
+        {
+            _isClosingAllPopups = false;
+        }
+    }
+
+    /// <summary>
+    /// Clears all transient window interaction state — closing open popups in <see cref="PopupLayer"/>,
+    /// dismissing any active or exiting modal overlay, snapping active transitions, hiding tooltips in
+    /// <see cref="TooltipService"/>, cancelling drag-and-drop in <see cref="DragDropManager"/> and pointer
+    /// capture/hover in <see cref="PointerRouter"/>, clearing focus and saved focus history in
+    /// <see cref="FocusManager"/>, and pruning detached references in <see cref="DevToolsOverlay"/> —
+    /// without removing structural slots (<see cref="TitleBar"/>, <see cref="Sidebar"/>, <see cref="Content"/>,
+    /// <see cref="FeedbackOverlay"/>). Idempotent and safe to invoke repeatedly or re-entrantly.
+    /// </summary>
+    public void ClearTransientState()
+    {
+        if (_isClearingTransientState)
+            return;
+
+        _isClearingTransientState = true;
+        try
+        {
+            TooltipService.Hide();
+            DragDropManager.CancelDrag();
+            PointerRouter.CancelCapture();
+            PointerRouter.RouteExit(this);
+
+            if (_isZoomButtonHoveredFromOs)
+                SetOsMaximizeButtonHover(false);
+
+            CloseAllPopups();
+
+            if (_activeOverlay != null)
+                DismissOverlay();
+
+            CancelExitingOverlay();
+            SnapTransitions();
+
+            _modalPopupFocusEntries.Clear();
+            _hasSavedOverlayFocus = false;
+            FocusManager.ClearSavedFocus();
+            FocusManager.ClearFocus();
+            _lastReportedImeRect = null;
+
+            // Ensure callbacks triggered by popup/overlay dismissal left no lingering tooltip or drag state.
+            TooltipService.Hide();
+            DragDropManager.CancelDrag();
+            PointerRouter.CancelCapture();
+            PointerRouter.RouteExit(this);
+
+            MacDevToolsOverlay? devTools = _devToolsOverlay;
+            if (devTools != null)
+            {
+                if (devTools.IsPickerMode)
+                    devTools.IsPickerMode = false;
+                PruneDevToolsDetachedReferences(removedSubtree: null);
+            }
+
+            InvalidateVisual();
+        }
+        finally
+        {
+            _isClearingTransientState = false;
+        }
     }
 
     private void RequestDismissActiveOverlay(bool fromEscape)
@@ -1342,6 +1635,25 @@ public class MacWindowRoot : MacElement
     /// <inheritdoc />
     protected override void OnChildRemoved(MacElement child)
     {
+        if (ReferenceEquals(_activeOverlay, child))
+        {
+            _overlayGeneration++;
+            Action? detach = _detachOverlayDismiss;
+            _detachOverlayDismiss = null;
+            detach?.Invoke();
+
+            _activeOverlay = null;
+            _overlayAnimating = false;
+            _overlayAnimElapsed = OverlayEnterDurationSeconds;
+            _overlayAnimProgress = 1f;
+
+            if (_hasSavedOverlayFocus)
+            {
+                _hasSavedOverlayFocus = false;
+                if (!FocusManager.RestoreSavedFocus(this))
+                    FocusManager.ValidateFocus(this);
+            }
+        }
         if (ReferenceEquals(_exitingOverlay, child))
         {
             _exitingOverlay = null;
@@ -1360,6 +1672,177 @@ public class MacWindowRoot : MacElement
         {
             _content = null;
         }
+
+        CleanupDetachedSubtreeState(child, validateFocus: true);
+    }
+
+    /// <inheritdoc />
+    protected override void OnChildrenCleared()
+    {
+        _contentGeneration++;
+        _sidebarGeneration++;
+        _feedbackOverlayGeneration++;
+        _overlayGeneration++;
+
+        Action? detach = _detachOverlayDismiss;
+        _detachOverlayDismiss = null;
+        detach?.Invoke();
+
+        _activeOverlay = null;
+        _exitingOverlay = null;
+        _exitingOverlayElapsed = 0.0;
+        _overlayAnimating = false;
+        _overlayAnimElapsed = OverlayEnterDurationSeconds;
+        _overlayAnimProgress = 1f;
+        _feedbackOverlay = null;
+        _sidebar = null;
+        _content = null;
+        TitleBar.SidebarInset = 0f;
+
+        _hasSavedOverlayFocus = false;
+        _modalPopupFocusEntries.Clear();
+
+        TooltipService.Hide();
+        DragDropManager.CancelDrag();
+        PointerRouter.CancelCapture();
+        PointerRouter.RouteExit(this);
+        if (_isZoomButtonHoveredFromOs)
+            SetOsMaximizeButtonHover(false);
+
+        FocusManager.ClearSavedFocus();
+        FocusManager.ClearFocus();
+        _lastReportedImeRect = null;
+
+        PruneDevToolsDetachedReferences(removedSubtree: null);
+    }
+
+    private void CleanupDetachedSubtreeState(MacElement detachedSubtree, bool validateFocus)
+    {
+        if (detachedSubtree == null)
+            return;
+
+        TooltipService.OnElementDetached(detachedSubtree);
+
+        if (DragDropManager.IsDragging)
+        {
+            MacElement? dragSource = DragDropManager.DragSourceElement;
+            MacElement? dragTarget = DragDropManager.CurrentTarget;
+            if ((dragSource != null && (IsDescendantOrSelf(dragSource, detachedSubtree) || !IsDescendantOrSelf(dragSource, this))) ||
+                (dragTarget != null && (IsDescendantOrSelf(dragTarget, detachedSubtree) || !IsDescendantOrSelf(dragTarget, this))))
+            {
+                DragDropManager.CancelDrag();
+            }
+        }
+        else if (DragDropManager.HasPendingDrag)
+        {
+            MacElement? currentCaptured = PointerRouter.CapturedElement;
+            if (currentCaptured == null ||
+                IsDescendantOrSelf(currentCaptured, detachedSubtree) ||
+                !IsDescendantOrSelf(currentCaptured, this))
+            {
+                DragDropManager.CancelPendingDrag();
+            }
+        }
+
+        MacElement? captured = PointerRouter.CapturedElement;
+        bool capturedDetached = captured != null &&
+                                (IsDescendantOrSelf(captured, detachedSubtree) || !IsDescendantOrSelf(captured, this));
+        MacElement? hovered = PointerRouter.HoveredElement;
+        bool hoveredDetached = hovered != null &&
+                               (IsDescendantOrSelf(hovered, detachedSubtree) || !IsDescendantOrSelf(hovered, this));
+
+        if (capturedDetached || SubtreeHasPressedElement(detachedSubtree))
+        {
+            PointerRouter.CancelCapture();
+        }
+        else if (hoveredDetached)
+        {
+            PointerRouter.RouteExit(this);
+        }
+
+        if (validateFocus)
+        {
+            FocusManager.ValidateFocus(this);
+            if (FocusManager.FocusedElement == null)
+                _lastReportedImeRect = null;
+        }
+
+        PruneDevToolsDetachedReferences(detachedSubtree);
+    }
+
+    private static bool SubtreeHasPressedElement(MacElement element)
+    {
+        if (element.IsPressed)
+            return true;
+
+        IReadOnlyList<MacElement> children = element.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (SubtreeHasPressedElement(children[i]))
+                return true;
+        }
+
+        return false;
+    }
+
+    private void PruneDevToolsDetachedReferences(MacElement? removedSubtree)
+    {
+        MacDevToolsOverlay? devTools = _devToolsOverlay;
+        if (devTools == null)
+            return;
+
+        bool changed = false;
+
+        MacElement? selected = devTools.SelectedElement;
+        if (selected != null &&
+            ((removedSubtree != null && IsDescendantOrSelf(selected, removedSubtree)) ||
+             !IsDescendantOrSelf(selected, this)))
+        {
+            devTools.SelectElement(null);
+            changed = true;
+        }
+
+        MacElement? hovered = devTools.HoveredElement;
+        if (hovered != null &&
+            ((removedSubtree != null && IsDescendantOrSelf(hovered, removedSubtree)) ||
+             !IsDescendantOrSelf(hovered, this)))
+        {
+            if (devTools.IsPickerMode)
+            {
+                devTools.IsPickerMode = false;
+                changed = true;
+            }
+        }
+
+        IReadOnlyList<MacDevToolsVisualNode> visualTree = devTools.LastVisualTree;
+        if (visualTree.Count > 0)
+        {
+            bool hasDetachedNode = false;
+            for (int i = 0; i < visualTree.Count; i++)
+            {
+                MacElement? nodeElement = visualTree[i].Element;
+                if (nodeElement == null)
+                    continue;
+
+                if ((removedSubtree != null && IsDescendantOrSelf(nodeElement, removedSubtree)) ||
+                    !IsDescendantOrSelf(nodeElement, this))
+                {
+                    hasDetachedNode = true;
+                    break;
+                }
+            }
+
+            if (hasDetachedNode)
+            {
+                devTools.RefreshSnapshot(this);
+                changed = true;
+            }
+        }
+
+        if (changed && devTools.HasVisualOverlay)
+        {
+            InvalidateVisualForDevTools();
+        }
     }
 
     /// <summary>
@@ -1375,22 +1858,58 @@ public class MacWindowRoot : MacElement
 
     private void DetachPlatformWindowCore(bool detachVisualTree)
     {
-        Action? detach = _detachWindowHandlers;
-        _detachWindowHandlers = null;
-        detach?.Invoke();
+        if (_isDetachingPlatformWindow)
+            return;
 
-        PopupLayer.AttachOsPopupHost(null);
-        TooltipService.OnWindowDeactivated();
-        DragDropManager.CancelDrag();
-        _attachedWindow = null;
-        _lastReportedImeRect = null;
-        PointerRouter.CancelCapture();
-        if (_isZoomButtonHoveredFromOs)
-            SetOsMaximizeButtonHover(false);
-
-        if (detachVisualTree)
+        _isDetachingPlatformWindow = true;
+        try
         {
-            SetVisualTreeAttached(false);
+            Action? detach = _detachWindowHandlers;
+            _detachWindowHandlers = null;
+            detach?.Invoke();
+
+            if (_attachedWindowClipboard != null)
+            {
+                if (ReferenceEquals(Clipboard, _attachedWindowClipboard))
+                {
+                    Clipboard = _preAttachClipboard ?? new InMemoryClipboard();
+                }
+
+                _attachedWindowClipboard = null;
+                _preAttachClipboard = null;
+            }
+
+            PopupLayer.AttachOsPopupHost(null);
+            TooltipService.OnWindowDeactivated();
+            DragDropManager.CancelDrag();
+            _attachedWindow = null;
+            _lastReportedImeRect = null;
+            PointerRouter.CancelCapture();
+            if (_isZoomButtonHoveredFromOs)
+                SetOsMaximizeButtonHover(false);
+
+            if (detachVisualTree)
+            {
+                _frameWatch.Stop();
+                CancelExitingOverlay();
+                SnapTransitions();
+                PopupLayer.DismissAllLightDismiss();
+                FocusManager.ClearFocus();
+                FocusManager.ClearSavedFocus();
+                _modalPopupFocusEntries.Clear();
+                _hasSavedOverlayFocus = false;
+
+                MacDevToolsOverlay? devTools = _devToolsOverlay;
+                if (devTools != null && devTools.IsPickerMode)
+                    devTools.IsPickerMode = false;
+
+                SetVisualTreeAttached(false);
+                PruneDevToolsDetachedReferences(removedSubtree: null);
+            }
+        }
+        finally
+        {
+            _isDetachingPlatformWindow = false;
         }
     }
 
@@ -1403,60 +1922,6 @@ public class MacWindowRoot : MacElement
         if (window == null) throw new ArgumentNullException(nameof(window));
 
         DetachPlatformWindowCore(detachVisualTree: false);
-
-        _attachedWindow = window;
-        _lastReportedImeRect = null;
-        _hasRenderedFirstFrame = false;
-        _dirtyTracker.MarkFullDirty();
-        Clipboard = window.Clipboard;
-
-        if (!IsAttachedToVisualTree)
-        {
-            SetVisualTreeAttached(true);
-        }
-
-        IsWindowActive = window.IsActive;
-        ActiveBackendLabel = string.IsNullOrWhiteSpace(window.RendererDescription)
-            ? window.ActiveBackend.ToString()
-            : $"{window.ActiveBackend} ({window.RendererDescription})";
-
-        if (!string.IsNullOrWhiteSpace(TitleBar.Title))
-            window.Title = TitleBar.Title;
-
-        if (_windowIcon != null)
-            window.SetWindowIcon(_windowIcon);
-        if (_backdrop != MacWindowBackdropType.None)
-            window.SetBackdrop(_backdrop);
-
-        if (window is IAdvancedWindowCapability advWin)
-        {
-            if (_topMostSet) advWin.TopMost = _topMost; else _topMost = advWin.TopMost;
-            if (_showInTaskbarSet) advWin.ShowInTaskbar = _showInTaskbar; else _showInTaskbar = advWin.ShowInTaskbar;
-            if (_windowOpacitySet) advWin.WindowOpacity = _windowOpacity; else _windowOpacity = advWin.WindowOpacity;
-            if (_clickThroughSet) advWin.ClickThrough = _clickThrough; else _clickThrough = advWin.ClickThrough;
-            if (_canMinimizeSet) advWin.CanMinimize = _canMinimize; else _canMinimize = advWin.CanMinimize;
-            if (_canMaximizeSet) advWin.CanMaximize = _canMaximize; else _canMaximize = advWin.CanMaximize;
-
-            if (MacConfig.FollowSystemTheme)
-            {
-                MacThemeMode systemMode = advWin.QueryCurrentSystemThemeMode();
-                MacConfig.SetDarkMode(systemMode == MacThemeMode.Dark);
-                MacTheme currentTheme = Theme;
-                if (currentTheme.Mode != systemMode)
-                    Theme = currentTheme.WithMode(systemMode);
-            }
-
-            TitleBar.TrafficLights.InvalidateVisual();
-        }
-
-        PopupLayer.AttachOsPopupHost(window as IOsPopupHostCapability);
-
-        window.AccessibilityProvider = new MacAccessibilityTreeBuilder(this);
-
-        _frameWatch.Restart();
-        _lastFrameTicks = _frameWatch.ElapsedTicks;
-        _wasAnimatingLastFrame = false;
-        _hadContinuousAnimationLastFrame = false;
 
         Action onClose = window.Close;
         Action onMinimize = () =>
@@ -1478,34 +1943,8 @@ public class MacWindowRoot : MacElement
                 imeRefresh.RefreshImeCompositionMode();
         };
 
-        TitleBar.TrafficLights.CloseClicked += onClose;
-        TitleBar.TrafficLights.MinimizeClicked += onMinimize;
-        TitleBar.TrafficLights.MaximizeClicked += onMaximize;
-        TitleBar.TitleChanged += onTitleChanged;
-        PointerRouter.CursorChanged += onCursor;
-        FocusManager.FocusChanged += onFocusChanged;
-
-        window.HitTestCallback = point => EvaluateWindowHitTest(window, point);
-        window.HasPendingRenderCallback = () => HasPendingRender;
-
-        if (window is IPerformanceWindowCapability perfWin)
-        {
-            perfWin.NextWakeDelayProvider = GetNextAnimationWakeDelaySeconds;
-            perfWin.ApplyPerformanceMode(MacConfig.PerformanceMode);
-            perfWin.ApplyFrameRatePolicy(MacConfig.FrameRateMode, MacConfig.TargetFps);
-        }
-
-        if (window is IImeCompositionCapability imeCap)
-        {
-            imeCap.SupportsInlineImeCompositionProvider = () =>
-            {
-                FocusManager.ValidateFocus(this);
-                return FocusManager.FocusedElement?.SupportsInlineImeComposition == true;
-            };
-        }
-
         Action? onCaptureLost = null;
-        if (window is IPointerCaptureLossCapability captureCap)
+        if (window is IPointerCaptureLossCapability)
         {
             onCaptureLost = () =>
             {
@@ -1514,14 +1953,13 @@ public class MacWindowRoot : MacElement
                     SetOsMaximizeButtonHover(false);
                 InvalidateVisual();
             };
-            captureCap.PointerCaptureLost += onCaptureLost;
         }
 
         Action<MacDragEventArgs>? onOsDragEntered = null;
         Action<MacDragEventArgs>? onOsDragOver = null;
         Action? onOsDragLeft = null;
         Action<MacDragEventArgs>? onOsDropped = null;
-        if (window is IOsDragDropCapability osDragCap)
+        if (window is IOsDragDropCapability)
         {
             onOsDragEntered = e =>
             {
@@ -1575,11 +2013,6 @@ public class MacWindowRoot : MacElement
                 e.Handled = e.Effects != MacDragDropEffects.None;
                 InvalidateVisual();
             };
-
-            osDragCap.OsDragEntered += onOsDragEntered;
-            osDragCap.OsDragOver += onOsDragOver;
-            osDragCap.OsDragLeft += onOsDragLeft;
-            osDragCap.OsDropped += onOsDropped;
         }
 
         Action<IMacCanvas, MacSize, float> onRenderFrame = (canvas, size, _) =>
@@ -1659,24 +2092,6 @@ public class MacWindowRoot : MacElement
         };
         Action onClosed = DetachPlatformWindow;
 
-        window.RenderFrame += onRenderFrame;
-        window.Resized += onResized;
-        window.DpiChanged += onDpiChanged;
-        window.PointerMoved += onMove;
-        window.PointerPressed += onPress;
-        window.PointerReleased += onRelease;
-        window.PointerExited += onExit;
-        window.ScrollWheel += onScroll;
-        window.KeyDown += onKeyDown;
-        window.KeyUp += onKeyUp;
-        window.TextInput += onTextInput;
-        window.ImeComposition += onImeComposition;
-        window.ActivationChanged += onActivation;
-        window.Closing += onClosing;
-        window.FilesDropped += onFilesDropped;
-        window.SystemThemeChanged += onSystemThemeChanged;
-        window.Closed += onClosed;
-
         _detachWindowHandlers = () =>
         {
             TitleBar.TrafficLights.CloseClicked -= onClose;
@@ -1725,7 +2140,137 @@ public class MacWindowRoot : MacElement
                 _attachedWindow = null;
         };
 
-        window.Invalidate();
+        try
+        {
+            _attachedWindow = window;
+            _lastReportedImeRect = null;
+            _hasRenderedFirstFrame = false;
+            _dirtyTracker.MarkFullDirty();
+
+            IMacClipboard? windowClipboard = window.Clipboard;
+            if (windowClipboard != null)
+            {
+                _preAttachClipboard = Clipboard;
+                _attachedWindowClipboard = windowClipboard;
+                Clipboard = windowClipboard;
+            }
+
+            if (!IsAttachedToVisualTree)
+            {
+                SetVisualTreeAttached(true);
+            }
+
+            IsWindowActive = window.IsActive;
+            ActiveBackendLabel = string.IsNullOrWhiteSpace(window.RendererDescription)
+                ? window.ActiveBackend.ToString()
+                : $"{window.ActiveBackend} ({window.RendererDescription})";
+
+            if (!string.IsNullOrWhiteSpace(TitleBar.Title))
+                window.Title = TitleBar.Title;
+
+            if (_windowIcon != null)
+                window.SetWindowIcon(_windowIcon);
+            if (_backdrop != MacWindowBackdropType.None)
+                window.SetBackdrop(_backdrop);
+
+            if (window is IAdvancedWindowCapability advWin)
+            {
+                if (_topMostSet) advWin.TopMost = _topMost; else _topMost = advWin.TopMost;
+                if (_showInTaskbarSet) advWin.ShowInTaskbar = _showInTaskbar; else _showInTaskbar = advWin.ShowInTaskbar;
+                if (_windowOpacitySet) advWin.WindowOpacity = _windowOpacity; else _windowOpacity = advWin.WindowOpacity;
+                if (_clickThroughSet) advWin.ClickThrough = _clickThrough; else _clickThrough = advWin.ClickThrough;
+                if (_canMinimizeSet) advWin.CanMinimize = _canMinimize; else _canMinimize = advWin.CanMinimize;
+                if (_canMaximizeSet) advWin.CanMaximize = _canMaximize; else _canMaximize = advWin.CanMaximize;
+
+                if (MacConfig.FollowSystemTheme)
+                {
+                    MacThemeMode systemMode = advWin.QueryCurrentSystemThemeMode();
+                    MacConfig.SetDarkMode(systemMode == MacThemeMode.Dark);
+                    MacTheme currentTheme = Theme;
+                    if (currentTheme.Mode != systemMode)
+                        Theme = currentTheme.WithMode(systemMode);
+                }
+
+                TitleBar.TrafficLights.InvalidateVisual();
+            }
+
+            PopupLayer.AttachOsPopupHost(window as IOsPopupHostCapability);
+
+            window.AccessibilityProvider = new MacAccessibilityTreeBuilder(this);
+
+            _frameWatch.Restart();
+            _lastFrameTicks = _frameWatch.ElapsedTicks;
+            _wasAnimatingLastFrame = false;
+            _hadContinuousAnimationLastFrame = false;
+
+            TitleBar.TrafficLights.CloseClicked += onClose;
+            TitleBar.TrafficLights.MinimizeClicked += onMinimize;
+            TitleBar.TrafficLights.MaximizeClicked += onMaximize;
+            TitleBar.TitleChanged += onTitleChanged;
+            PointerRouter.CursorChanged += onCursor;
+            FocusManager.FocusChanged += onFocusChanged;
+
+            window.HitTestCallback = point => EvaluateWindowHitTest(window, point);
+            window.HasPendingRenderCallback = () => HasPendingRender;
+
+            if (window is IPerformanceWindowCapability perfWin)
+            {
+                perfWin.NextWakeDelayProvider = GetNextAnimationWakeDelaySeconds;
+                perfWin.ApplyPerformanceMode(MacConfig.PerformanceMode);
+                perfWin.ApplyFrameRatePolicy(MacConfig.FrameRateMode, MacConfig.TargetFps);
+            }
+
+            if (window is IImeCompositionCapability imeCap)
+            {
+                imeCap.SupportsInlineImeCompositionProvider = () =>
+                {
+                    FocusManager.ValidateFocus(this);
+                    return FocusManager.FocusedElement?.SupportsInlineImeComposition == true;
+                };
+            }
+
+            if (window is IPointerCaptureLossCapability captureCap && onCaptureLost != null)
+            {
+                captureCap.PointerCaptureLost += onCaptureLost;
+            }
+
+            if (window is IOsDragDropCapability osDragCap &&
+                onOsDragEntered != null &&
+                onOsDragOver != null &&
+                onOsDragLeft != null &&
+                onOsDropped != null)
+            {
+                osDragCap.OsDragEntered += onOsDragEntered;
+                osDragCap.OsDragOver += onOsDragOver;
+                osDragCap.OsDragLeft += onOsDragLeft;
+                osDragCap.OsDropped += onOsDropped;
+            }
+
+            window.RenderFrame += onRenderFrame;
+            window.Resized += onResized;
+            window.DpiChanged += onDpiChanged;
+            window.PointerMoved += onMove;
+            window.PointerPressed += onPress;
+            window.PointerReleased += onRelease;
+            window.PointerExited += onExit;
+            window.ScrollWheel += onScroll;
+            window.KeyDown += onKeyDown;
+            window.KeyUp += onKeyUp;
+            window.TextInput += onTextInput;
+            window.ImeComposition += onImeComposition;
+            window.ActivationChanged += onActivation;
+            window.Closing += onClosing;
+            window.FilesDropped += onFilesDropped;
+            window.SystemThemeChanged += onSystemThemeChanged;
+            window.Closed += onClosed;
+
+            window.Invalidate();
+        }
+        catch
+        {
+            DetachPlatformWindowCore(detachVisualTree: false);
+            throw;
+        }
     }
 
     /// <summary>
@@ -1806,7 +2351,11 @@ public class MacWindowRoot : MacElement
         {
             snapshot.Clear();
             if (useSharedBuffer)
+            {
+                if (_tickSnapshot.Capacity > 512)
+                    _tickSnapshot.Capacity = 64;
                 _isSteppingAnimations = false;
+            }
         }
 
         double? tooltipWake = TooltipService.GetNextWakeDelaySeconds();

@@ -51,10 +51,10 @@ export default withMermaid(
             { text: '架构开发', link: '/development/architecture' },
             { text: '排错帮助', link: '/help/faq-and-troubleshooting' },
             {
-              text: 'V0.9-RC3',
+              text: 'V0.9-RC4',
               items: [
                 { text: 'GitHub 仓库', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp' },
-                { text: 'Releases 发布记录 (0.9.0-rc.3)', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },
+                { text: 'Releases 发布记录 (0.9.0-rc.4)', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },
                 { text: 'Issues 问题反馈', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/issues' }
               ]
             }
@@ -168,10 +168,10 @@ export default withMermaid(
             { text: 'NativeAOT', link: '/en/development/nativeaot-and-packaging' },
             { text: 'FAQ', link: '/en/help/faq-and-troubleshooting' },
             {
-              text: 'V0.9-RC3',
+              text: 'V0.9-RC4',
               items: [
                 { text: 'GitHub Repository', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp' },
-                { text: 'Releases (0.9.0-rc.3)', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },
+                { text: 'Releases (0.9.0-rc.4)', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/releases' },
                 { text: 'Issues', link: 'https://github.com/xiaobai-Lethe/MacUI.Sharp/issues' }
               ]
             }

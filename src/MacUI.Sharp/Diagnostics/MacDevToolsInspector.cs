@@ -43,6 +43,18 @@ public sealed class MacDevToolsA11yRow
 /// </summary>
 public static class MacDevToolsInspector
 {
+    /// <summary>
+    /// Maximum tree depth traversed during visual tree and accessibility tree flattening
+    /// to prevent unbounded recursion or pathological nesting overhead.
+    /// </summary>
+    public const int MaxTraversalDepth = 128;
+
+    /// <summary>
+    /// Maximum number of unique nodes visited per inspection snapshot to guarantee bounded
+    /// execution time and memory consumption on extreme visual trees.
+    /// </summary>
+    public const int MaxVisitedNodes = 16384;
+
     private const string CategoryIdentity = "Identity";
     private const string CategoryLayout = "Layout";
     private const string CategoryState = "State";
@@ -132,10 +144,11 @@ public static class MacDevToolsInspector
     }
 
     /// <summary>
-    /// Performs a cycle-guarded depth-first flattening of the live visual tree rooted at <paramref name="root"/>,
-    /// including <see cref="MacWindowRoot.TitleBar"/>, <see cref="MacWindowRoot.Sidebar"/>,
+    /// Performs a cycle-guarded, depth-bounded iterative depth-first flattening of the live visual tree rooted at
+    /// <paramref name="root"/>, including <see cref="MacWindowRoot.TitleBar"/>, <see cref="MacWindowRoot.Sidebar"/>,
     /// <see cref="MacWindowRoot.Content"/>, <see cref="MacWindowRoot.ActiveOverlay"/>,
     /// <see cref="MacWindowRoot.FeedbackOverlay"/>, and <see cref="MacWindowRoot.PopupLayer"/>.
+    /// Traversal is capped at <see cref="MaxTraversalDepth"/> levels and <see cref="MaxVisitedNodes"/> unique nodes.
     /// </summary>
     /// <param name="root">The live window root to inspect.</param>
     /// <param name="searchFilter">
@@ -159,18 +172,59 @@ public static class MacDevToolsInspector
             ? null
             : searchFilter!.Trim();
 
-        MacElement? focusedElement = root.FocusManager.FocusedElement;
+        MacElement? focusedElement = root.FocusManager?.FocusedElement;
         var results = new List<MacDevToolsVisualNode>(64);
         var visited = new HashSet<MacElement>(ReferenceComparer<MacElement>.Instance);
+        var stack = new Stack<VisualTraversalFrame>(32);
+        var childBuffer = new List<MacElement>(16);
+        var localSeen = new HashSet<MacElement>(ReferenceComparer<MacElement>.Instance);
 
-        FlattenVisualNode(
-            element: root,
-            depth: 0,
-            normalizedFilter: normalizedFilter,
-            collapsed: collapsed,
-            focusedElement: focusedElement,
-            results: results,
-            visited: visited);
+        stack.Push(new VisualTraversalFrame(root, 0));
+
+        while (stack.Count > 0 && visited.Count < MaxVisitedNodes)
+        {
+            VisualTraversalFrame frame = stack.Pop();
+            MacElement element = frame.Element;
+            if (!visited.Add(element))
+                continue;
+
+            CollectDirectChildren(element, visited, childBuffer, localSeen);
+
+            string typeName = FormatTypeName(element);
+            string a11yName = SafeGetAccessibilityName(element);
+
+            bool shouldEmit = normalizedFilter == null ||
+                MatchesSearchFilter(element, typeName, a11yName, normalizedFilter);
+
+            if (shouldEmit)
+            {
+                string displayName = ResolveDisplayName(element, a11yName);
+                MacRect windowBounds = ComputeSafeWindowBounds(element);
+                bool isFocused = element.IsFocused || ReferenceEquals(focusedElement, element);
+
+                results.Add(new MacDevToolsVisualNode(
+                    element: element,
+                    typeName: typeName,
+                    displayName: displayName,
+                    windowBounds: windowBounds,
+                    depth: frame.Depth,
+                    isVisible: element.IsVisible,
+                    isFocused: isFocused,
+                    childCount: childBuffer.Count));
+            }
+
+            if (childBuffer.Count == 0 || frame.Depth >= MaxTraversalDepth)
+                continue;
+
+            if (normalizedFilter == null && collapsed != null && collapsed.Contains(element))
+                continue;
+
+            int nextDepth = frame.Depth + 1;
+            for (int i = childBuffer.Count - 1; i >= 0; i--)
+            {
+                stack.Push(new VisualTraversalFrame(childBuffer[i], nextDepth));
+            }
+        }
 
         return results;
     }
@@ -199,7 +253,8 @@ public static class MacDevToolsInspector
 
     /// <summary>
     /// Builds a live accessibility tree snapshot via <see cref="MacAccessibilityTreeBuilder"/> and flattens
-    /// all element and virtual child nodes in depth-first order for the DevTools Accessibility tab.
+    /// all element and virtual child nodes in cycle-guarded, depth-bounded iterative depth-first order for the
+    /// DevTools Accessibility tab.
     /// </summary>
     /// <param name="root">The live window root to inspect.</param>
     /// <returns>An ordered read-only list of flattened <see cref="MacDevToolsA11yRow"/> entries.</returns>
@@ -209,122 +264,99 @@ public static class MacDevToolsInspector
             throw new ArgumentNullException(nameof(root));
 
         var builder = new MacAccessibilityTreeBuilder(root);
-        MacAccessibilityNode rootNode = builder.BuildAccessibilityTree();
+        MacAccessibilityNode? rootNode;
+        try
+        {
+            rootNode = builder.BuildAccessibilityTree();
+        }
+        catch
+        {
+            return Array.Empty<MacDevToolsA11yRow>();
+        }
+
+        if (rootNode == null)
+            return Array.Empty<MacDevToolsA11yRow>();
 
         var rows = new List<MacDevToolsA11yRow>(64);
         var visited = new HashSet<MacAccessibilityNode>(ReferenceComparer<MacAccessibilityNode>.Instance);
-        FlattenAccessibilityNode(rootNode, depth: 0, rows: rows, visited: visited);
+        var stack = new Stack<A11yTraversalFrame>(32);
+        stack.Push(new A11yTraversalFrame(rootNode, 0));
+
+        while (stack.Count > 0 && visited.Count < MaxVisitedNodes)
+        {
+            A11yTraversalFrame frame = stack.Pop();
+            MacAccessibilityNode current = frame.Node;
+            if (!visited.Add(current))
+                continue;
+
+            rows.Add(new MacDevToolsA11yRow(frame.Depth, current));
+
+            if (frame.Depth >= MaxTraversalDepth)
+                continue;
+
+            IReadOnlyList<MacAccessibilityNode> children = current.Children;
+            if (children == null || children.Count == 0)
+                continue;
+
+            int nextDepth = frame.Depth + 1;
+            for (int i = children.Count - 1; i >= 0; i--)
+            {
+                MacAccessibilityNode? child = children[i];
+                if (child != null && !visited.Contains(child))
+                    stack.Push(new A11yTraversalFrame(child, nextDepth));
+            }
+        }
+
         return rows;
     }
 
-    private static void FlattenVisualNode(
+    private static void CollectDirectChildren(
         MacElement element,
-        int depth,
-        string? normalizedFilter,
-        ICollection<MacElement>? collapsed,
-        MacElement? focusedElement,
-        List<MacDevToolsVisualNode> results,
-        HashSet<MacElement> visited)
+        HashSet<MacElement> visited,
+        List<MacElement> direct,
+        HashSet<MacElement> localSeen)
     {
-        if (!visited.Add(element))
-            return;
+        direct.Clear();
+        localSeen.Clear();
 
-        IReadOnlyList<MacElement> directChildren = CollectDirectChildren(element, visited);
-        string typeName = FormatTypeName(element);
-        string a11yName = SafeGetAccessibilityName(element);
-
-        bool shouldEmit = normalizedFilter == null ||
-            MatchesSearchFilter(element, typeName, a11yName, normalizedFilter);
-
-        if (shouldEmit)
-        {
-            string displayName = ResolveDisplayName(element, a11yName);
-            MacRect windowBounds = ComputeSafeWindowBounds(element);
-            bool isFocused = element.IsFocused || ReferenceEquals(focusedElement, element);
-
-            results.Add(new MacDevToolsVisualNode(
-                element: element,
-                typeName: typeName,
-                displayName: displayName,
-                windowBounds: windowBounds,
-                depth: depth,
-                isVisible: element.IsVisible,
-                isFocused: isFocused,
-                childCount: directChildren.Count));
-        }
-
-        if (directChildren.Count == 0)
-            return;
-
-        if (normalizedFilter == null && collapsed != null && collapsed.Contains(element))
-            return;
-
-        for (int i = 0; i < directChildren.Count; i++)
-        {
-            FlattenVisualNode(
-                element: directChildren[i],
-                depth: depth + 1,
-                normalizedFilter: normalizedFilter,
-                collapsed: collapsed,
-                focusedElement: focusedElement,
-                results: results,
-                visited: visited);
-        }
-    }
-
-    private static IReadOnlyList<MacElement> CollectDirectChildren(
-        MacElement element,
-        HashSet<MacElement> visited)
-    {
         if (element is not MacWindowRoot &&
             element is not MacPopupLayer &&
             element.Children.Count == 0)
         {
-            return Array.Empty<MacElement>();
-        }
-
-        var direct = new List<MacElement>();
-        var localSeen = new HashSet<MacElement>(ReferenceComparer<MacElement>.Instance);
-
-        void TryAdd(MacElement? child)
-        {
-            if (child == null || ReferenceEquals(child, element))
-                return;
-            if (visited.Contains(child) || !localSeen.Add(child))
-                return;
-            direct.Add(child);
+            return;
         }
 
         if (element is MacWindowRoot windowRoot)
         {
-            TryAdd(windowRoot.TitleBar);
-            TryAdd(windowRoot.Sidebar);
-            TryAdd(windowRoot.Content);
+            TryAddChild(element, windowRoot.TitleBar, visited, localSeen, direct);
+            TryAddChild(element, windowRoot.Sidebar, visited, localSeen, direct);
+            TryAddChild(element, windowRoot.Content, visited, localSeen, direct);
 
             IReadOnlyList<MacElement> rootChildren = windowRoot.Children;
             for (int i = 0; i < rootChildren.Count; i++)
             {
-                MacElement candidate = rootChildren[i];
-                if (ReferenceEquals(candidate, windowRoot.ActiveOverlay) ||
+                MacElement? candidate = rootChildren[i];
+                if (candidate == null ||
+                    ReferenceEquals(candidate, windowRoot.ActiveOverlay) ||
                     ReferenceEquals(candidate, windowRoot.FeedbackOverlay) ||
                     ReferenceEquals(candidate, windowRoot.PopupLayer))
                 {
                     continue;
                 }
 
-                TryAdd(candidate);
+                TryAddChild(element, candidate, visited, localSeen, direct);
             }
 
-            TryAdd(windowRoot.ActiveOverlay);
-            TryAdd(windowRoot.FeedbackOverlay);
-            TryAdd(windowRoot.PopupLayer);
-            return direct;
+            TryAddChild(element, windowRoot.ActiveOverlay, visited, localSeen, direct);
+            TryAddChild(element, windowRoot.FeedbackOverlay, visited, localSeen, direct);
+            TryAddChild(element, windowRoot.PopupLayer, visited, localSeen, direct);
+            return;
         }
 
         IReadOnlyList<MacElement> children = element.Children;
         for (int i = 0; i < children.Count; i++)
         {
-            TryAdd(children[i]);
+            TryAddChild(element, children[i], visited, localSeen, direct);
         }
 
         if (element is MacPopupLayer popupLayer)
@@ -332,11 +364,25 @@ public static class MacDevToolsInspector
             IReadOnlyList<MacPopupEntry> entries = popupLayer.Entries;
             for (int i = 0; i < entries.Count; i++)
             {
-                TryAdd(entries[i].Content);
+                MacPopupEntry? entry = entries[i];
+                if (entry != null)
+                    TryAddChild(element, entry.Content, visited, localSeen, direct);
             }
         }
+    }
 
-        return direct;
+    private static void TryAddChild(
+        MacElement owner,
+        MacElement? child,
+        HashSet<MacElement> visited,
+        HashSet<MacElement> localSeen,
+        List<MacElement> direct)
+    {
+        if (child == null || ReferenceEquals(child, owner))
+            return;
+        if (visited.Contains(child) || !localSeen.Add(child))
+            return;
+        direct.Add(child);
     }
 
     private static bool MatchesSearchFilter(
@@ -393,9 +439,7 @@ public static class MacDevToolsInspector
             : "(none)";
         rows.Add(new MacDevToolsPropertyRow(CategoryIdentity, "Classes", classesText));
 
-        string tagText = element.Tag != null
-            ? SanitizeSingleLine(element.Tag.ToString(), 120)
-            : "(null)";
+        string tagText = SafeFormatTag(element.Tag);
         rows.Add(new MacDevToolsPropertyRow(CategoryIdentity, "Tag", tagText));
     }
 
@@ -500,11 +544,12 @@ public static class MacDevToolsInspector
 
             case MacTextField textField:
             {
+                string text = textField.Text ?? string.Empty;
                 string displayText = textField.IsPassword && !textField.IsPasswordRevealed
-                    ? new string('\u2022', Math.Min(textField.Text.Length, 32))
-                    : SanitizeSingleLine(textField.Text, 120);
+                    ? new string('\u2022', Math.Min(text.Length, 32))
+                    : SanitizeSingleLine(text, 120);
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "Text", displayText));
-                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "TextLength", FormatInt(textField.Text.Length)));
+                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "TextLength", FormatInt(text.Length)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "Placeholder", FormatOptionalString(textField.Placeholder)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "IsReadOnly", FormatBool(textField.IsReadOnly)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "IsPassword", FormatBool(textField.IsPassword)));
@@ -515,7 +560,7 @@ public static class MacDevToolsInspector
 
             case MacTextArea textArea:
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "LineCount", FormatInt(textArea.LineCount)));
-                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "TextLength", FormatInt(textArea.Text.Length)));
+                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "TextLength", FormatInt((textArea.Text ?? string.Empty).Length)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "CaretIndex", FormatInt(textArea.CaretIndex)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "IsReadOnly", FormatBool(textArea.IsReadOnly)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "WordWrap", FormatBool(textArea.WordWrap)));
@@ -527,7 +572,7 @@ public static class MacDevToolsInspector
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "Language", codeEditor.Language.ToString()));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "LineCount", FormatInt(codeEditor.LineCount)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "CaretPosition", $"Ln {FormatInt(codeEditor.CaretLine)}, Col {FormatInt(codeEditor.CaretColumn)}"));
-                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "TextLength", FormatInt(codeEditor.Text.Length)));
+                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "TextLength", FormatInt((codeEditor.Text ?? string.Empty).Length)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "IsReadOnly", FormatBool(codeEditor.IsReadOnly)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "WordWrap", FormatBool(codeEditor.WordWrap)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "ShowLineNumbers", FormatBool(codeEditor.ShowLineNumbers)));
@@ -545,7 +590,7 @@ public static class MacDevToolsInspector
             case MacProgressBar progressBar:
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "Value", FormatDouble(progressBar.Value)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "Range", $"{FormatDouble(progressBar.Minimum)} .. {FormatDouble(progressBar.Maximum)}"));
-                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "Progress", $"{(progressBar.Progress * 100f).ToString("0.#", CultureInfo.InvariantCulture)}%"));
+                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "Progress", FormatPercent(progressBar.Progress)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "IsIndeterminate", FormatBool(progressBar.IsIndeterminate)));
                 break;
 
@@ -642,14 +687,14 @@ public static class MacDevToolsInspector
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "NavigationState", webView.NavigationState.ToString()));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "CanGoBack", FormatBool(webView.CanGoBack)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "CanGoForward", FormatBool(webView.CanGoForward)));
-                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "ZoomFactor", $"{(webView.ZoomFactor * 100.0).ToString("0.#", CultureInfo.InvariantCulture)}%"));
+                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "ZoomFactor", FormatPercent(webView.ZoomFactor)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "HasNativeAdapter", FormatBool(webView.Adapter != null)));
                 break;
 
             case MacMarkdownView markdownView:
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "BlockCount", FormatInt(markdownView.Blocks.Count)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "CodeBlockCount", FormatInt(markdownView.CodeBlockCount)));
-                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "MarkdownLength", FormatInt(markdownView.Markdown.Length)));
+                rows.Add(new MacDevToolsPropertyRow(CategoryControl, "MarkdownLength", FormatInt((markdownView.Markdown ?? string.Empty).Length)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "AllowSelection", FormatBool(markdownView.AllowSelection)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "HasSelection", FormatBool(markdownView.HasSelection)));
                 rows.Add(new MacDevToolsPropertyRow(CategoryControl, "ScrollOffsetY", $"{FormatFloat(markdownView.ScrollOffsetY)} / {FormatFloat(markdownView.MaxScrollOffsetY)}"));
@@ -711,21 +756,18 @@ public static class MacDevToolsInspector
         }
     }
 
-    private static void FlattenAccessibilityNode(
-        MacAccessibilityNode node,
-        int depth,
-        List<MacDevToolsA11yRow> rows,
-        HashSet<MacAccessibilityNode> visited)
+    private static string SafeFormatTag(object? tag)
     {
-        if (node == null || !visited.Add(node))
-            return;
+        if (tag == null)
+            return "(null)";
 
-        rows.Add(new MacDevToolsA11yRow(depth, node));
-
-        IReadOnlyList<MacAccessibilityNode> children = node.Children;
-        for (int i = 0; i < children.Count; i++)
+        try
         {
-            FlattenAccessibilityNode(children[i], depth + 1, rows, visited);
+            return SanitizeSingleLine(tag.ToString(), 120);
+        }
+        catch
+        {
+            return "(error)";
         }
     }
 
@@ -795,14 +837,30 @@ public static class MacDevToolsInspector
             return "(none)";
 
         DateTime value = picker.SelectedDateTime.Value;
+        string? format = picker.Format;
+        if (string.IsNullOrWhiteSpace(format))
+            return value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
         try
         {
-            return value.ToString(picker.Format, CultureInfo.InvariantCulture);
+            return value.ToString(format!, CultureInfo.InvariantCulture);
         }
-        catch (FormatException)
+        catch
         {
             return value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         }
+    }
+
+    private static string FormatPercent(double ratio)
+    {
+        if (double.IsNaN(ratio))
+            return "NaN";
+        if (double.IsPositiveInfinity(ratio))
+            return "\u221E%";
+        if (double.IsNegativeInfinity(ratio))
+            return "-\u221E%";
+
+        return (ratio * 100.0).ToString("0.#", CultureInfo.InvariantCulture) + "%";
     }
 
     private static string FormatRect(MacRect rect) =>
@@ -901,6 +959,30 @@ public static class MacDevToolsInspector
 
     private static bool IsFinite(float value) =>
         !float.IsNaN(value) && !float.IsInfinity(value);
+
+    private readonly struct VisualTraversalFrame
+    {
+        public VisualTraversalFrame(MacElement element, int depth)
+        {
+            Element = element;
+            Depth = depth;
+        }
+
+        public MacElement Element { get; }
+        public int Depth { get; }
+    }
+
+    private readonly struct A11yTraversalFrame
+    {
+        public A11yTraversalFrame(MacAccessibilityNode node, int depth)
+        {
+            Node = node;
+            Depth = depth;
+        }
+
+        public MacAccessibilityNode Node { get; }
+        public int Depth { get; }
+    }
 
     private sealed class ReferenceComparer<T> : IEqualityComparer<T>
         where T : class

@@ -1,6 +1,6 @@
 # 快速上手指南 (Getting Started)
 
-本指南介绍如何在 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 上快速安装并使用 **MacUI.Sharp（V0.7-RC4）**，跑起你的第一个仿 macOS 桌面应用。整个接入过程不再需要手动拼装 4 个模块包或编写冗长的平台宿主代码，一条命令加几十行 C# 即可开始开发。
+本指南介绍如何在 **Windows（Win32）** 与 **Linux（X11 / 原生 Wayland）** 上快速安装并使用 **MacUI.Sharp（V0.9-RC4）**，跑起你的第一个仿 macOS 桌面应用。整个接入过程不再需要手动拼装 4 个模块包或编写冗长的平台宿主代码，一条命令加几十行 C# 即可开始开发。
 
 ---
 
@@ -8,12 +8,12 @@
 
 ### 1.1 创建项目并安装一键聚合包
 
-新建一个控制台或桌面项目，安装 **`MacUI.Sharp.Desktop`**（版本 **`0.7.0-rc.4`**）。它已经把核心框架、SkiaSharp 渲染API 以及 Windows（Win32）和 Linux（X11 / 原生 Wayland）桌面后端全部打包在一起：
+新建一个控制台或桌面项目，安装 **`MacUI.Sharp.Desktop`**（版本 **`0.9.0-rc.4`**）。它已经把核心框架、SkiaSharp 渲染API 以及 Windows（Win32）和 Linux（X11 / 原生 Wayland）桌面后端全部打包在一起：
 
 ```bash
 dotnet new console -n MyMacApp
 cd MyMacApp
-dotnet add package MacUI.Sharp.Desktop --version 0.7.0-rc.4
+dotnet add package MacUI.Sharp.Desktop --version 0.9.0-rc.4
 ```
 
 在 `.csproj` 中按需补充几项常用配置（Windows 下推荐 `WinExe` 隐藏控制台黑框；同时兼容 `.NET Framework 4.8` 时请显式加上 `<Prefer32Bit>false</Prefer32Bit>` 避免 32/64 位原生库错配）：
@@ -31,7 +31,7 @@ dotnet add package MacUI.Sharp.Desktop --version 0.7.0-rc.4
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.7.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.9.0-rc.4" />
   </ItemGroup>
 
   <!-- 仅在目标包含 net48 时需要：无需本机安装 .NET 4.8 Developer Pack，Windows 与 Linux 均可编译 -->
@@ -43,7 +43,7 @@ dotnet add package MacUI.Sharp.Desktop --version 0.7.0-rc.4
 
 ### 1.2 编写 `Program.cs`
 
-将下面的代码复制到 `Program.cs`。通过 **`MacDesktopApp.Create()`** 启动应用，框架会自动完成当前操作系统的平台注册，无需手写 `if (IsWindows)` 判断，也没有运行时反射，在 `.NET Framework 4.8` 与 `.NET 8–11`（含 NativeAOT / 代码裁剪）下都能直接运行；同时可直接链式启用 V0.6 / V0.7 系列新增的窗口最大尺寸上限、Windows 11 贴靠布局命中测试、Liquid Glass 光学边缘折射以及 Linux 原生 Wayland 选项：
+将下面的代码复制到 `Program.cs`。通过 **`MacDesktopApp.Create()`** 启动应用，框架会自动完成当前操作系统的平台注册，无需手写 `if (IsWindows)` 判断，也没有运行时反射，在 `.NET Framework 4.8` 与 `.NET 8–11`（含 NativeAOT / 代码裁剪）下都能直接运行；同时可直接链式启用内置 `F12` 开发者工具、窗口最大尺寸上限、Windows 11 贴靠布局命中测试、Liquid Glass 光学边缘折射以及 Linux 原生 Wayland 选项：
 
 ```csharp
 using System;
@@ -69,7 +69,8 @@ internal static class Program
             arg => string.Equals(arg, "--wayland", StringComparison.OrdinalIgnoreCase));
 
         MacDesktopApp.Create()
-            .UseTitle("MyMacApp", "MacUI.Sharp V0.7-RC4")
+            .UseDevTools(MacKey.F12)
+            .UseTitle("MyMacApp", "MacUI.Sharp V0.9-RC4")
             .UseSize(980, 640, minWidth: 680, minHeight: 440)
             .WithMaxWindowSize(1600, 1000)
             .WithSnapLayoutHitTest(true)
@@ -83,7 +84,7 @@ internal static class Program
             {
                 var sidebar = new MacSidebar()
                     .AddItem(new MacSidebarItem("home", "概览", MacIconGlyph.Overview, Section: "工作区"))
-                    .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "V0.7", Section: "工作区"))
+                    .AddItem(new MacSidebarItem("style", "外观与材质", MacIconGlyph.Palette, Badge: "V0.9", Section: "工作区"))
                     .AddItem(new MacSidebarItem("settings", "偏好设置", MacIconGlyph.Settings, Section: "系统"));
                 sidebar.SelectedId = "home";
                 return sidebar;
@@ -92,7 +93,7 @@ internal static class Program
             {
                 var greeting = new MacLabel("你好，MacUI.Sharp！", MacTypographyRole.LargeTitle);
                 var backendInfo = new MacLabel(
-                    $"当前渲染API：{root.ActiveBackendLabel}",
+                    $"当前渲染API：{root.ActiveBackendLabel} · 按 F12 打开开发者工具",
                     MacTypographyRole.Callout)
                 {
                     IsSecondary = true
@@ -152,13 +153,13 @@ dotnet run
 dotnet run -- --wayland
 ```
 
-启动后即可看到带侧边栏、自定义标题栏和实时液态玻璃切换的原生窗口。
+启动后即可看到带侧边栏、自定义标题栏和实时液态玻璃切换的原生窗口，随时按 **`F12`** 即可呼出零反射内置开发者工具检查视觉树、布局边界与脏矩形热力图。
 
 > **为什么建议保留 `[STAThread]`？**
 > Windows 下的原生文件/目录对话框（COM `IFileOpenDialog`）、剪贴板以及 OLE 双向文件拖放都依赖 STA 线程模型；在 `Main` 上标注 `[STAThread]` 在 Linux 上会被安全忽略，写一份代码即可兼顾双平台。
 
 > **按需分包引用（可选）**
-> 如果你的项目只面向单一操作系统，也可以不装聚合包，改为按需安装 `MacUI.Sharp` + `MacUI.Sharp.Skia` + `MacUI.Sharp.Win32`（调用 `MacApp.Create().UseWin32()`）或 `MacUI.Sharp.Linux`（调用 `MacApp.Create().UseLinux()`），版本号同样为 `0.7.0-rc.4`。
+> 如果你的项目只面向单一操作系统或编写无头 CI 自动化测试，也可以不装聚合包，改为按需安装 `MacUI.Sharp` + `MacUI.Sharp.Skia` + `MacUI.Sharp.Win32`（调用 `MacApp.Create().UseWin32()`）、`MacUI.Sharp.Linux`（调用 `MacApp.Create().UseLinux()`）或 `MacUI.Sharp.Headless`，版本号同样为 `0.9.0-rc.4`。
 
 ---
 
@@ -168,7 +169,7 @@ dotnet run -- --wayland
 
 ```bash
 # 1. 安装官方模板包
-dotnet new install MacUI.Sharp.Templates::0.7.0-rc.4
+dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4
 
 # 2. 创建标准桌面应用（默认 net10.0、简体中文）
 dotnet new macui-app -n MyMacApp
@@ -232,7 +233,7 @@ MacUI.Sharp 专注服务 **Windows** 与 **Linux** 桌面场景，同时兼顾�
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.7.0-rc.4" />
+    <PackageReference Include="MacUI.Sharp.Desktop" Version="0.9.0-rc.4" />
   </ItemGroup>
 </Project>
 ```
@@ -278,6 +279,7 @@ dotnet publish -c Release -r linux-x64
 
 | 链式配置方法 | 说明 |
 | :--- | :--- |
+| `UseDevTools(MacKey.F12, configure?)` | 挂载零反射内置开发者工具（`MacDevToolsOverlay`），运行期按 `F12` 即可查看视觉树、属性、事件、无障碍树与脏矩形热力图 |
 | `UseTitle(title, subtitle?)` / `UseSize(w, h, minW?, minH?)` | 设置窗口标题、副标题、初始逻辑尺寸及最小缩放尺寸（DIP） |
 | `WithMaxWindowSize(maxW, maxH)` | 设置窗口最大逻辑尺寸上限（DIP，`0` 表示不限制），跨平台映射至 Win32 `WM_GETMINMAXINFO`、Linux X11 `PMaxSize` 与 Wayland `xdg_toplevel` 约束 |
 | `WithSnapLayoutHitTest(bool)` | 控制 Windows 11 贴靠布局（Snap Layouts）命中测试（默认开启），悬停绿色最大化交通灯按钮即可原生弹出贴靠布局菜单；Linux 下自动无感忽略 |
@@ -303,9 +305,13 @@ dotnet publish -c Release -r linux-x64
 
 ---
 
-## 6. 运行官方示例程序（Demo）与常用 CLI 参数
+## 6. 运行官方示例程序（Demo）与 `MacNotes` 实战参考应用
 
-仓库自带 14 页交互式示例程序 **`samples/MacUI.Sharp.Demo`**，完整展示了全部 **125 个控件**、中英文实时切换、经典 Sequoia 与 Liquid Glass 双风格、8 种系统强调色、实验性神奇最小化效果以及实时性能浮窗。
+仓库内置两个开箱即跑的桌面示例：用于全面检索控件与渲染API 特性的 14 页交互式展示台 **`samples/MacUI.Sharp.Demo`**，以及面向真实生产架构的三栏笔记应用 **`samples/MacNotes`**。
+
+### 6.1 14 页交互式控件示例（`samples/MacUI.Sharp.Demo`）
+
+**`samples/MacUI.Sharp.Demo`** 完整展示了全部 **125 个控件**、中英文实时切换、经典 Sequoia 与 Liquid Glass 双风格、8 种系统强调色、实验性神奇最小化效果、内置 `F12` 开发者工具以及实时性能浮窗。
 
 ![MacUI.Sharp 示例程序主界面（浅色液态玻璃风格）](/images/studio-overview-light.png)
 
@@ -313,8 +319,8 @@ dotnet publish -c Release -r linux-x64
 # 1. 启动 14 页交互式桌面窗口（-f 可替换为 net48 / net8.0 / net9.0 / net10.0 / net11.0）
 dotnet run --project samples/MacUI.Sharp.Demo -f net10.0
 
-# 2. 指定深色模式、经典风格、英文界面，并直接打开 Pro Studio 页
-dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --theme dark --style classic --lang en --page prostudio
+# 2. 指定深色模式、经典风格、英文界面，并直接打开 Pro Studio 页与 F12 开发者工具
+dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --theme dark --style classic --lang en --page prostudio --devtools
 
 # 3. 在 Linux Wayland 桌面上启用原生 Wayland 会话运行
 dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --wayland
@@ -327,7 +333,7 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --screenshot-all out
 dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --screenshot-genie out/genie.png
 ```
 
-### 常用 Demo CLI 参数速查
+#### 常用 Demo CLI 参数速查
 
 | 参数 | 可选值 / 用法 | 说明 |
 | :--- | :--- | :--- |
@@ -335,6 +341,7 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --screenshot-genie o
 | `--style` | `classic` \| `glass` | 经典 Sequoia 或 Liquid Glass 液态玻璃风格（默认 `glass`） |
 | `--lang` | `zh` \| `en` | 初始界面语言（默认 `zh`） |
 | `--page` | `overview` \| `prostudio` \| `buttons` \| `inputs` \| `menus` \| `selectors` \| `pickers` \| `feedback` \| `navigation` \| `datagrid` \| `charts` \| `workspace` \| `layouts` \| `glass` | 启动后直接打开指定示例页 |
+| `--devtools` | 开关参数 | 启动后立即展开内置 `F12` 开发者工具面板 |
 | `--wayland` | 开关参数（Linux） | 在 Linux Wayland 桌面会话中优先启用原生 Wayland 后端 |
 | `--screenshot` | `<path.png>` | 无头离屏导出当前页面的 2x Retina PNG 截图并退出 |
 | `--screenshot-all` / `--screenshot-genie` | `<dir>` / `<path.png>` | 批量导出全部 14 页 2x 截图 / 导出 Genie 神奇效果形变图 |
@@ -343,15 +350,34 @@ dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --screenshot-genie o
 | `--genie` / `--scale-effect` | 开关参数 | 预开启实验性神奇效果或缩放最小化过渡动画 |
 | `--software` / `--vulkan` | 开关参数 | 强制使用 CPU 软件渲染API，或启用 Vulkan 探测 |
 
+### 6.2 真实三栏桌面参考应用：`MacNotes`（`samples/MacNotes`）
+
+如果你希望参考真实桌面生产力软件的工程分层与交互组织，可以直接运行仓库内置的三栏仿 Apple Notes Markdown 笔记应用 **`samples/MacNotes`**：
+
+```bash
+# 启动 MacNotes 三栏桌面应用（同样支持 net48 / net8.0 / net9.0 / net10.0 / net11.0）
+dotnet run --project samples/MacNotes/MacNotes.csproj -f net10.0
+
+# 搭配深色液态玻璃主题并立即展开内置 F12 开发者工具
+dotnet run --project samples/MacNotes/MacNotes.csproj -f net10.0 -- --theme dark --style glass --devtools
+```
+
+`samples/MacNotes` 完整演示了一套可直接落地的现代桌面应用架构：
+
+- **经典三栏工作区**：左侧文件夹与标签侧边栏、中间可搜索笔记列表、右侧拆分式 Markdown 编辑器与实时语法高亮 `MacMarkdownView` 预览。
+- **MVVM、撤销重做与零反射持久化**：基于 `MacNotesViewModel` 与 `MacUndoHistory` 管理编辑状态，使用零反射、NativeAOT 安全的 JSON 自动保存（`NoteStore`）与 `MacWindowManager` 独立多窗口弹出编辑。
+- **实时外观与完整质量校验**：支持运行时 OKLCH 自定义主题、中英文即时切换、内置 `F12` 开发者工具及无头 2x Retina 截图导出；同时纳入 5-TFM 无头端到端回归，并与 `V0.9-RC4` 新增的 **500 轮内存泄漏与压力验证套件**共同守卫长时间桌面运行的资源回收与渲染稳定性（详见[无头自动化测试与内置 F12 开发者工具](./headless-and-devtools.md)与[API 稳定性、打包规范与多目标支持矩阵](../development/api-stability-and-packaging.md)）。
+
 ---
 
 ## 下一步
 
 - 阅读 [统一快捷封装指南](./unified-helpers.md)，系统了解 `MacApp`、`MacConfig`、`MacMessage`、`MacNotification`、`MacModal` 与 `MacDispatcher` 的日常用法。
+- 阅读 [无头自动化测试与内置 F12 开发者工具](./headless-and-devtools.md)，掌握零显示服务器 CI 自动化测试、离屏 Skia 渲染API 黄金 PNG 差分与运行期 `F12` 调试工具。
 - 阅读 [桌面平台能力、NativeAOT 与项目脚手架](./v02-platform-and-dx.md)，了解原生文件选择器、文件拖放、多窗口管理、快捷键、无障碍与轻量 MVVM 绑定。
 - 查阅 [125 控件百科指南](./controls-guide.md)，快速检索全部内置控件与属性示例。
 - 阅读 [主题、液态玻璃与多语言](./theming-and-liquid-glass.md)，定制主题配色、毛玻璃材质与多语言词典。
 - 阅读 [性能模式、帧率解锁与渲染优化](./performance-and-frame-rate.md)，了解三档性能配置、持久 GPU 保留层局部重绘与帧率控制。
 - 阅读 [专业控件与实验性 Genie 效果](./pro-controls-and-genie.md) 与 [企业表格、树与图表](./enterprise-data-and-charts.md)，了解代码编辑器、系统托盘、十万行虚拟表格与内置图表。
-- 深入 [核心架构与渲染API](../development/architecture.md)、[Win32 与 Linux 平台后端](../development/platform-backends.md) 或 [自定义控件与测试指南](../development/custom-controls.md)。
+- 深入 [核心架构与渲染API](../development/architecture.md)、[Win32 与 Linux 平台后端](../development/platform-backends.md)、[自定义控件与测试指南](../development/custom-controls.md) 或 [API 稳定性、打包规范与多目标支持矩阵](../development/api-stability-and-packaging.md)。
 - 遇到环境依赖或部署问题时，可随时查看 [常见问题与排错手册](../help/faq-and-troubleshooting.md)。

@@ -229,18 +229,29 @@ public static class MacSnapshotAssert
             throw new ArgumentNullException(nameof(root));
         }
 
-        return SkiaSnapshotExporter.RenderToPngBytes(
-            logicalSize,
-            dpiScale,
-            (canvas, size) =>
-            {
-                // Force a full-frame repaint so repeated offscreen captures on fresh surfaces
-                // are never clipped to a prior partial dirty rectangle.
-                root.InvalidateVisual(null);
-                root.Measure(size);
-                root.Arrange(new MacRect(0f, 0f, size.Width, size.Height));
-                root.RenderToCanvas(canvas, size);
-            });
+        MacHeadlessExtensions.EnsureSkiaRegistered();
+
+        bool previousPartialRepaint = root.EnablePartialRepaint;
+        root.EnablePartialRepaint = false;
+        try
+        {
+            return SkiaSnapshotExporter.RenderToPngBytes(
+                logicalSize,
+                dpiScale,
+                (canvas, size) =>
+                {
+                    // Force a full-frame repaint so repeated offscreen captures on fresh surfaces
+                    // are never clipped to a prior partial dirty rectangle.
+                    root.InvalidateVisual(null);
+                    root.Measure(size);
+                    root.Arrange(new MacRect(0f, 0f, size.Width, size.Height));
+                    root.RenderToCanvas(canvas, size);
+                });
+        }
+        finally
+        {
+            root.EnablePartialRepaint = previousPartialRepaint;
+        }
     }
 
     /// <summary>
@@ -269,6 +280,8 @@ public static class MacSnapshotAssert
         {
             return RenderToPngBytes(windowRoot, logicalSize, dpiScale);
         }
+
+        MacHeadlessExtensions.EnsureSkiaRegistered();
 
         return SkiaSnapshotExporter.RenderToPngBytes(
             logicalSize,
@@ -320,22 +333,66 @@ public static class MacSnapshotAssert
             throw new ArgumentException("Actual PNG byte array cannot be empty.", nameof(actualPng));
         }
 
-        using SKBitmap expectedBitmap = DecodePngBitmap(expectedPng, nameof(expectedPng));
-        using SKBitmap actualBitmap = DecodePngBitmap(actualPng, nameof(actualPng));
+        int expectedWidth;
+        int expectedHeight;
+        int actualWidth;
+        int actualHeight;
+        bool dimensionsMatch;
+        int mismatchDiffWidth = 0;
+        int mismatchDiffHeight = 0;
+        int mismatchDiffByteLength = 0;
+        byte[]? expectedPixels = null;
+        byte[]? actualPixels = null;
 
-        int expectedWidth = expectedBitmap.Width;
-        int expectedHeight = expectedBitmap.Height;
-        int actualWidth = actualBitmap.Width;
-        int actualHeight = actualBitmap.Height;
+        // Scope decoded SKBitmap lifetimes tightly so native pixel buffers are released
+        // deterministically before pixel comparison and diff PNG encoding begin.
+        using (SKBitmap expectedBitmap = DecodePngBitmap(expectedPng, nameof(expectedPng)))
+        using (SKBitmap actualBitmap = DecodePngBitmap(actualPng, nameof(actualPng)))
+        {
+            expectedWidth = expectedBitmap.Width;
+            expectedHeight = expectedBitmap.Height;
+            actualWidth = actualBitmap.Width;
+            actualHeight = actualBitmap.Height;
+            dimensionsMatch = actualWidth == expectedWidth && actualHeight == expectedHeight;
 
-        if (actualWidth != expectedWidth || actualHeight != expectedHeight)
+            if (dimensionsMatch)
+            {
+                expectedPixels = ExtractNormalizedBgra8888(expectedBitmap);
+                actualPixels = ExtractNormalizedBgra8888(actualBitmap);
+            }
+            else if (generateDiffImage &&
+                     CanAllocateDimensionMismatchDiff(
+                         expectedWidth,
+                         expectedHeight,
+                         actualWidth,
+                         actualHeight,
+                         out mismatchDiffWidth,
+                         out mismatchDiffHeight,
+                         out mismatchDiffByteLength))
+            {
+                expectedPixels = ExtractNormalizedBgra8888(expectedBitmap);
+                actualPixels = ExtractNormalizedBgra8888(actualBitmap);
+            }
+        }
+
+        if (!dimensionsMatch)
         {
             long expectedTotalPixels = (long)expectedWidth * expectedHeight;
             long actualTotalPixels = (long)actualWidth * actualHeight;
             long mismatchedTotalPixels = Math.Max(expectedTotalPixels, actualTotalPixels);
 
-            byte[]? mismatchDiffPng = generateDiffImage
-                ? BuildDimensionMismatchDiffPng(expectedBitmap, actualBitmap, channelTolerance)
+            byte[]? mismatchDiffPng = expectedPixels is not null && actualPixels is not null
+                ? BuildDimensionMismatchDiffPng(
+                    expectedPixels,
+                    expectedWidth,
+                    expectedHeight,
+                    actualPixels,
+                    actualWidth,
+                    actualHeight,
+                    mismatchDiffWidth,
+                    mismatchDiffHeight,
+                    mismatchDiffByteLength,
+                    channelTolerance)
                 : null;
 
             return new MacImageDiffResult(
@@ -351,10 +408,10 @@ public static class MacSnapshotAssert
                 diffPngBytes: mismatchDiffPng);
         }
 
-        byte[] expectedPixels = ExtractNormalizedBgra8888(expectedBitmap);
-        byte[] actualPixels = ExtractNormalizedBgra8888(actualBitmap);
+        byte[] expectedBuffer = expectedPixels!;
+        byte[] actualBuffer = actualPixels!;
 
-        int totalBytes = expectedPixels.Length;
+        int totalBytes = expectedBuffer.Length;
         long totalPixels = (long)actualWidth * actualHeight;
         byte[]? diffPixels = generateDiffImage ? new byte[totalBytes] : null;
 
@@ -365,15 +422,15 @@ public static class MacSnapshotAssert
 
         for (int i = 0; i < totalBytes; i += 4)
         {
-            int expB = expectedPixels[i];
-            int expG = expectedPixels[i + 1];
-            int expR = expectedPixels[i + 2];
-            int expA = expectedPixels[i + 3];
+            int expB = expectedBuffer[i];
+            int expG = expectedBuffer[i + 1];
+            int expR = expectedBuffer[i + 2];
+            int expA = expectedBuffer[i + 3];
 
-            int actB = actualPixels[i];
-            int actG = actualPixels[i + 1];
-            int actR = actualPixels[i + 2];
-            int actA = actualPixels[i + 3];
+            int actB = actualBuffer[i];
+            int actG = actualBuffer[i + 1];
+            int actR = actualBuffer[i + 2];
+            int actA = actualBuffer[i + 3];
 
             int dB = expB >= actB ? expB - actB : actB - expB;
             int dG = expG >= actG ? expG - actG : actG - expG;
@@ -501,7 +558,20 @@ public static class MacSnapshotAssert
                     fullPath);
             }
 
-            using SKBitmap actualBitmap = DecodePngBitmap(actualPng, nameof(actualPng));
+            int width;
+            int height;
+            byte[]? actualPixels = null;
+
+            using (SKBitmap actualBitmap = DecodePngBitmap(actualPng, nameof(actualPng)))
+            {
+                width = actualBitmap.Width;
+                height = actualBitmap.Height;
+                if (generateDiffImage)
+                {
+                    actualPixels = ExtractNormalizedBgra8888(actualBitmap);
+                }
+            }
+
             string? directory = Path.GetDirectoryName(fullPath);
             if (!string.IsNullOrEmpty(directory))
             {
@@ -510,11 +580,9 @@ public static class MacSnapshotAssert
 
             File.WriteAllBytes(fullPath, actualPng);
 
-            int width = actualBitmap.Width;
-            int height = actualBitmap.Height;
             long totalPixels = (long)width * height;
-            byte[]? diffPngBytes = generateDiffImage
-                ? BuildExactMatchDiffPng(actualBitmap)
+            byte[]? diffPngBytes = actualPixels is not null
+                ? BuildExactMatchDiffPng(actualPixels, width, height)
                 : null;
 
             return new MacImageDiffResult(
@@ -555,27 +623,30 @@ public static class MacSnapshotAssert
             throw new ArgumentException("PNG byte array cannot be empty.", nameof(pngBytes));
         }
 
-        using SKBitmap decoded = DecodePngBitmap(pngBytes, nameof(pngBytes));
-
-        var sampleInfo = new SKImageInfo(DHashGridWidth, DHashGridHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using SKBitmap? resized = decoded.Resize(sampleInfo, PerceptualHashSampling);
-
         byte[] sampleBgra;
-        if (resized is not null &&
-            resized.Width == DHashGridWidth &&
-            resized.Height == DHashGridHeight)
+        using (SKBitmap decoded = DecodePngBitmap(pngBytes, nameof(pngBytes)))
         {
-            sampleBgra = ExtractNormalizedBgra8888(resized);
-        }
-        else
-        {
-            byte[] sourceBgra = ExtractNormalizedBgra8888(decoded);
-            sampleBgra = BoxResampleBgra8888(
-                sourceBgra,
-                decoded.Width,
-                decoded.Height,
-                DHashGridWidth,
-                DHashGridHeight);
+            var sampleInfo = new SKImageInfo(DHashGridWidth, DHashGridHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using (SKBitmap? resized = decoded.Resize(sampleInfo, PerceptualHashSampling))
+            {
+                if (resized is not null &&
+                    resized.Width == DHashGridWidth &&
+                    resized.Height == DHashGridHeight &&
+                    resized.GetPixels() != IntPtr.Zero)
+                {
+                    sampleBgra = ExtractNormalizedBgra8888(resized);
+                }
+                else
+                {
+                    byte[] sourceBgra = ExtractNormalizedBgra8888(decoded);
+                    sampleBgra = BoxResampleBgra8888(
+                        sourceBgra,
+                        decoded.Width,
+                        decoded.Height,
+                        DHashGridWidth,
+                        DHashGridHeight);
+                }
+            }
         }
 
         var luminance = new int[DHashGridWidth * DHashGridHeight];
@@ -629,14 +700,34 @@ public static class MacSnapshotAssert
 
     private static SKBitmap DecodePngBitmap(byte[] pngBytes, string paramName)
     {
-        SKBitmap? decoded = SKBitmap.Decode(pngBytes);
-        if (decoded is null || decoded.Width <= 0 || decoded.Height <= 0)
+        SKBitmap? decoded = null;
+        try
+        {
+            decoded = SKBitmap.Decode(pngBytes);
+            if (decoded is null ||
+                decoded.Width <= 0 ||
+                decoded.Height <= 0 ||
+                decoded.GetPixels() == IntPtr.Zero)
+            {
+                decoded?.Dispose();
+                decoded = null;
+                throw new ArgumentException("Failed to decode PNG image bytes.", paramName);
+            }
+
+            SKBitmap result = decoded;
+            decoded = null;
+            return result;
+        }
+        catch (ArgumentException)
         {
             decoded?.Dispose();
-            throw new ArgumentException("Failed to decode PNG image bytes.", paramName);
+            throw;
         }
-
-        return decoded;
+        catch (Exception ex)
+        {
+            decoded?.Dispose();
+            throw new ArgumentException("Failed to decode PNG image bytes.", paramName, ex);
+        }
     }
 
     private static byte[] ExtractNormalizedBgra8888(SKBitmap bitmap)
@@ -658,7 +749,8 @@ public static class MacSnapshotAssert
         int totalBytes = (int)totalBytesLong;
 
         if (bitmap.ColorType == SKColorType.Bgra8888 &&
-            (bitmap.AlphaType == SKAlphaType.Premul || bitmap.AlphaType == SKAlphaType.Opaque))
+            (bitmap.AlphaType == SKAlphaType.Premul || bitmap.AlphaType == SKAlphaType.Opaque) &&
+            bitmap.RowBytes >= tightRowBytes)
         {
             IntPtr srcPtr = bitmap.GetPixels();
             if (srcPtr != IntPtr.Zero)
@@ -690,6 +782,7 @@ public static class MacSnapshotAssert
             using var paint = new SKPaint { BlendMode = SKBlendMode.Src };
             canvas.Clear(SKColors.Transparent);
             canvas.DrawBitmap(bitmap, 0f, 0f, paint);
+            canvas.Flush();
         }
 
         return CopyTightBgraPixels(convertedPtr, converted.RowBytes, tightRowBytes, height, totalBytes);
@@ -702,6 +795,15 @@ public static class MacSnapshotAssert
         int height,
         int totalBytes)
     {
+        if (sourceRowBytes < tightRowBytes)
+        {
+            throw new InvalidOperationException(string.Format(
+                CultureInfo.InvariantCulture,
+                "Source Skia bitmap row stride ({0} bytes) is smaller than required row size ({1} bytes).",
+                sourceRowBytes,
+                tightRowBytes));
+        }
+
         var buffer = new byte[totalBytes];
         if (sourceRowBytes == tightRowBytes)
         {
@@ -709,10 +811,13 @@ public static class MacSnapshotAssert
             return buffer;
         }
 
+        IntPtr rowPtr = sourcePtr;
+        int dstOffset = 0;
         for (int y = 0; y < height; y++)
         {
-            IntPtr rowPtr = IntPtr.Add(sourcePtr, y * sourceRowBytes);
-            Marshal.Copy(rowPtr, buffer, y * tightRowBytes, tightRowBytes);
+            Marshal.Copy(rowPtr, buffer, dstOffset, tightRowBytes);
+            rowPtr = IntPtr.Add(rowPtr, sourceRowBytes);
+            dstOffset += tightRowBytes;
         }
 
         return buffer;
@@ -730,16 +835,28 @@ public static class MacSnapshotAssert
 
         int tightRowBytes = width * 4;
         int bitmapRowBytes = bitmap.RowBytes;
+        if (bitmapRowBytes < tightRowBytes)
+        {
+            throw new InvalidOperationException(string.Format(
+                CultureInfo.InvariantCulture,
+                "Destination Skia bitmap row stride ({0} bytes) is smaller than required row size ({1} bytes).",
+                bitmapRowBytes,
+                tightRowBytes));
+        }
+
         if (bitmapRowBytes == tightRowBytes)
         {
             Marshal.Copy(bgraPixels, 0, destPtr, bgraPixels.Length);
         }
         else
         {
+            IntPtr rowPtr = destPtr;
+            int srcOffset = 0;
             for (int y = 0; y < height; y++)
             {
-                IntPtr rowPtr = IntPtr.Add(destPtr, y * bitmapRowBytes);
-                Marshal.Copy(bgraPixels, y * tightRowBytes, rowPtr, tightRowBytes);
+                Marshal.Copy(bgraPixels, srcOffset, rowPtr, tightRowBytes);
+                rowPtr = IntPtr.Add(rowPtr, bitmapRowBytes);
+                srcOffset += tightRowBytes;
             }
         }
 
@@ -759,9 +876,8 @@ public static class MacSnapshotAssert
         return encoded.ToArray();
     }
 
-    private static byte[] BuildExactMatchDiffPng(SKBitmap actualBitmap)
+    private static byte[] BuildExactMatchDiffPng(byte[] actualPixels, int width, int height)
     {
-        byte[] actualPixels = ExtractNormalizedBgra8888(actualBitmap);
         var diffPixels = new byte[actualPixels.Length];
         for (int i = 0; i < actualPixels.Length; i += 4)
         {
@@ -776,33 +892,47 @@ public static class MacSnapshotAssert
             diffPixels[i + 3] = 255;
         }
 
-        return EncodeBgraToPngBytes(diffPixels, actualBitmap.Width, actualBitmap.Height);
+        return EncodeBgraToPngBytes(diffPixels, width, height);
     }
 
-    private static byte[]? BuildDimensionMismatchDiffPng(
-        SKBitmap expectedBitmap,
-        SKBitmap actualBitmap,
-        byte channelTolerance)
+    private static bool CanAllocateDimensionMismatchDiff(
+        int expectedWidth,
+        int expectedHeight,
+        int actualWidth,
+        int actualHeight,
+        out int diffWidth,
+        out int diffHeight,
+        out int diffByteLength)
     {
-        int expectedWidth = expectedBitmap.Width;
-        int expectedHeight = expectedBitmap.Height;
-        int actualWidth = actualBitmap.Width;
-        int actualHeight = actualBitmap.Height;
-
-        int diffWidth = Math.Max(expectedWidth, actualWidth);
-        int diffHeight = Math.Max(expectedHeight, actualHeight);
+        diffWidth = Math.Max(expectedWidth, actualWidth);
+        diffHeight = Math.Max(expectedHeight, actualHeight);
         long diffBytesLong = (long)diffWidth * diffHeight * 4L;
         if (diffBytesLong <= 0L ||
             diffBytesLong > int.MaxValue ||
             diffWidth > SkiaSnapshotExporter.MaxSnapshotDimensionPx ||
             diffHeight > SkiaSnapshotExporter.MaxSnapshotDimensionPx)
         {
-            return null;
+            diffByteLength = 0;
+            return false;
         }
 
-        byte[] expectedPixels = ExtractNormalizedBgra8888(expectedBitmap);
-        byte[] actualPixels = ExtractNormalizedBgra8888(actualBitmap);
-        var diffPixels = new byte[(int)diffBytesLong];
+        diffByteLength = (int)diffBytesLong;
+        return true;
+    }
+
+    private static byte[] BuildDimensionMismatchDiffPng(
+        byte[] expectedPixels,
+        int expectedWidth,
+        int expectedHeight,
+        byte[] actualPixels,
+        int actualWidth,
+        int actualHeight,
+        int diffWidth,
+        int diffHeight,
+        int diffByteLength,
+        byte channelTolerance)
+    {
+        var diffPixels = new byte[diffByteLength];
 
         int minWidth = Math.Min(expectedWidth, actualWidth);
         int minHeight = Math.Min(expectedHeight, actualHeight);

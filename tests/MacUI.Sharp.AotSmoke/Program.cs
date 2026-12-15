@@ -1,5 +1,9 @@
 using System.Globalization;
 using System.Text;
+using MacNotes;
+using MacNotes.Models;
+using MacNotes.Services;
+using MacNotes.ViewModels;
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Animation;
 using MacUI.Sharp.Binding;
@@ -13,6 +17,7 @@ using MacUI.Sharp.Headless;
 using MacUI.Sharp.Input;
 using MacUI.Sharp.Layout;
 using MacUI.Sharp.Linux;
+using MacUI.Sharp.Localization;
 using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
@@ -282,9 +287,12 @@ public static class Program
         // 22. Validate Series 0.9 RC1 headless UI testing SDK & built-in F12 DevTools under NativeAOT.
         int propCount = VerifySeries09HeadlessAndDevTools();
 
+        // 23. Validate Series 0.9 RC4 MacFrameworkInfo metadata & MacNotes real-world MVVM desktop app under NativeAOT.
+        string frameworkVersion = VerifySeries09MacNotesAndFrameworkInfo();
+
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"AOT_SMOKE_OK bytes={pngBytes.Length} icons={allIcons.Count} webp={webpLength} svg={svgLength} pdf={pdfLength} bidi={bidiRunCount} wl={wlIfaces} ime={imeClauseCount} incr={incrChunkCount} a11y={a11yNodes} vnodes={virtualChildNodes} uia={uiaFragments} atspi={atspiNodes} patterns={patternChecks} headless=ok devtools={propCount}"));
+            $"AOT_SMOKE_OK bytes={pngBytes.Length} icons={allIcons.Count} webp={webpLength} svg={svgLength} pdf={pdfLength} bidi={bidiRunCount} wl={wlIfaces} ime={imeClauseCount} incr={incrChunkCount} a11y={a11yNodes} vnodes={virtualChildNodes} uia={uiaFragments} atspi={atspiNodes} patterns={patternChecks} headless=ok devtools={propCount} macnotes=ok framework={frameworkVersion}"));
         return 0;
     }
 
@@ -2288,6 +2296,222 @@ public static class Program
             "MacDevToolsOverlay.Close() did not close DevTools and clear PanelBounds.");
 
         return extractedProps.Count;
+    }
+
+    private static string VerifySeries09MacNotesAndFrameworkInfo()
+    {
+        // 23a. Reflection-free / AOT-safe MacFrameworkInfo metadata & diagnostic banner verification.
+        string frameworkName = MacFrameworkInfo.Name;
+        string frameworkVersion = MacFrameworkInfo.Version;
+        Ensure(
+            string.Equals(frameworkName, "MacUI.Sharp", StringComparison.Ordinal),
+            $"Unexpected MacFrameworkInfo.Name: \"{frameworkName}\".");
+        Ensure(
+            !string.IsNullOrWhiteSpace(frameworkVersion) &&
+            !frameworkVersion.Contains('+', StringComparison.Ordinal) &&
+            !frameworkVersion.Contains(' ', StringComparison.Ordinal),
+            $"Invalid MacFrameworkInfo.Version: \"{frameworkVersion}\".");
+        Ensure(
+            MacFrameworkInfo.SupportedTargetFrameworks.Count == 5 &&
+            MacFrameworkInfo.SupportedPlatforms.Count == 2 &&
+            MacFrameworkInfo.OfficialPackages.Count == 7,
+            $"Unexpected MacFrameworkInfo metadata counts: tfms={MacFrameworkInfo.SupportedTargetFrameworks.Count}, platforms={MacFrameworkInfo.SupportedPlatforms.Count}, packages={MacFrameworkInfo.OfficialPackages.Count}.");
+
+        string diagnosticBanner = MacFrameworkInfo.FormatDiagnosticBanner();
+        Ensure(
+            diagnosticBanner.Contains(frameworkName, StringComparison.Ordinal) &&
+            diagnosticBanner.Contains(frameworkVersion, StringComparison.Ordinal),
+            $"MacFrameworkInfo.FormatDiagnosticBanner() missing expected metadata: \"{diagnosticBanner}\".");
+
+        // 23b. MacNotes NoteStore sample creation & zero-reflection JSON round-trip.
+        NoteStore sampleStore = NoteStore.CreateSampleStore();
+        Ensure(
+            sampleStore.Folders.Count == 5 &&
+            sampleStore.Notes.Count == 4 &&
+            !sampleStore.HasUnsavedChanges,
+            $"NoteStore.CreateSampleStore() unexpected state: folders={sampleStore.Folders.Count}, notes={sampleStore.Notes.Count}.");
+
+        string savedJson = sampleStore.SaveToJson();
+        Ensure(
+            !string.IsNullOrWhiteSpace(savedJson) &&
+            savedJson.Contains("\"notes\"", StringComparison.Ordinal),
+            "NoteStore.SaveToJson() returned empty or invalid JSON.");
+
+        var reloadedStore = new NoteStore();
+        Ensure(
+            reloadedStore.LoadFromJson(savedJson),
+            "NoteStore.LoadFromJson() failed on serialized sample store.");
+        Ensure(
+            !reloadedStore.HasUnsavedChanges &&
+            reloadedStore.Folders.Count == sampleStore.Folders.Count &&
+            reloadedStore.Notes.Count == sampleStore.Notes.Count,
+            $"NoteStore JSON round-trip count mismatch: folders={reloadedStore.Folders.Count}, notes={reloadedStore.Notes.Count}.");
+
+        NoteDocument originalFirst = sampleStore.Notes[0];
+        NoteDocument? reloadedFirst = reloadedStore.FindById(originalFirst.Id);
+        Ensure(
+            reloadedFirst is not null &&
+            string.Equals(reloadedFirst.Title, originalFirst.Title, StringComparison.Ordinal) &&
+            string.Equals(reloadedFirst.MarkdownBody, originalFirst.MarkdownBody, StringComparison.Ordinal) &&
+            reloadedFirst.IsPinned == originalFirst.IsPinned &&
+            reloadedFirst.Tags.Count == originalFirst.Tags.Count,
+            "NoteStore JSON round-trip did not preserve note content losslessly.");
+        Ensure(
+            !reloadedStore.LoadFromJson("{ malformed"),
+            "NoteStore.LoadFromJson() unexpectedly accepted malformed JSON.");
+
+        // 23c. MacNotesViewModel MVVM workflows: create note, edit title/body, undo/redo, theme & language toggle.
+        string previousLanguage = MacLocalization.Current.CurrentLanguage;
+        try
+        {
+            MacLocalization.Current.CurrentLanguage = MacLocalization.English;
+
+            using var notesVm = new MacNotesViewModel(reloadedStore);
+            Ensure(
+                notesVm.VisibleNotes.Count == 4 && notesVm.SelectedNote is not null,
+                $"MacNotesViewModel initialization failed: visible={notesVm.VisibleNotes.Count}.");
+
+            NoteDocument createdNote = notesVm.CreateNewNote();
+            Ensure(
+                notesVm.Store.Notes.Count == 5 &&
+                notesVm.SelectedNote is not null &&
+                string.Equals(notesVm.SelectedNote.Id, createdNote.Id, StringComparison.Ordinal),
+                "MacNotesViewModel.CreateNewNote() did not create and select the new note.");
+
+            string initialTitle = createdNote.Title;
+            string initialBody = createdNote.MarkdownBody;
+            const string editedTitle = "NativeAOT 液态玻璃笔记 / AOT Note";
+            const string editedBody =
+                "# NativeAOT 液态玻璃笔记\n\n" +
+                "```csharp\n" +
+                "var version = MacFrameworkInfo.Version;\n" +
+                "```\n\n" +
+                "- [x] Zero-reflection Skia 渲染API\n";
+
+            notesVm.UpdateActiveNoteTitle(editedTitle);
+            notesVm.UpdateActiveNoteBody(editedBody);
+            Ensure(
+                string.Equals(createdNote.Title, editedTitle, StringComparison.Ordinal) &&
+                string.Equals(notesVm.EditorTitle.Value, editedTitle, StringComparison.Ordinal) &&
+                string.Equals(createdNote.MarkdownBody, editedBody, StringComparison.Ordinal) &&
+                string.Equals(notesVm.EditorBody.Value, editedBody, StringComparison.Ordinal) &&
+                notesVm.UndoHistory.UndoCount == 2,
+                $"MacNotesViewModel title/body edit verification failed: undoCount={notesVm.UndoHistory.UndoCount}.");
+
+            Ensure(notesVm.UndoCommand.CanExecute(null), "MacNotesViewModel.UndoCommand expected CanExecute == true.");
+            notesVm.UndoCommand.Execute(null);
+            Ensure(
+                string.Equals(createdNote.MarkdownBody, initialBody, StringComparison.Ordinal) &&
+                string.Equals(createdNote.Title, editedTitle, StringComparison.Ordinal) &&
+                notesVm.RedoCommand.CanExecute(null),
+                "MacNotesViewModel first undo did not restore original body.");
+
+            notesVm.UndoCommand.Execute(null);
+            Ensure(
+                string.Equals(createdNote.Title, initialTitle, StringComparison.Ordinal) &&
+                !notesVm.UndoCommand.CanExecute(null) &&
+                notesVm.UndoHistory.RedoCount == 2,
+                "MacNotesViewModel second undo did not restore original title.");
+
+            notesVm.RedoCommand.Execute(null);
+            Ensure(
+                string.Equals(createdNote.Title, editedTitle, StringComparison.Ordinal),
+                "MacNotesViewModel first redo did not restore edited title.");
+
+            notesVm.RedoCommand.Execute(null);
+            Ensure(
+                string.Equals(createdNote.MarkdownBody, editedBody, StringComparison.Ordinal) &&
+                !notesVm.RedoCommand.CanExecute(null),
+                "MacNotesViewModel second redo did not restore edited body.");
+
+            bool initialDark = notesVm.IsDarkMode.Value;
+            notesVm.ToggleTheme();
+            Ensure(
+                notesVm.IsDarkMode.Value == !initialDark &&
+                notesVm.CurrentTheme.IsDark == !initialDark,
+                "MacNotesViewModel.ToggleTheme() did not flip theme mode.");
+
+            bool initialChinese = notesVm.IsChinese;
+            notesVm.ToggleLanguage();
+            Ensure(
+                notesVm.IsChinese == !initialChinese,
+                "MacNotesViewModel.ToggleLanguage() did not switch active language.");
+
+            // 23d. Host full 3-pane MacNotes window inside MacTestSession, render balanced RecordingCanvas,
+            //      and verify MacAccessibilityTreeBuilder + MacDevToolsInspector under NativeAOT.
+            MacWindowRoot notesRoot = MacNotesWindowFactory.CreateWindow(notesVm, enableDevTools: true);
+            using var notesSession = MacTestSession.FromWindow(notesRoot, width: 1280f, height: 800f, dpiScale: 1f);
+
+            RecordingCanvas notesCanvas = notesSession.RenderToRecordingCanvas();
+            Ensure(
+                notesCanvas.SaveDepth == 0 && notesCanvas.Records.Count > 0,
+                $"MacNotes RecordingCanvas render failed: depth={notesCanvas.SaveDepth}, records={notesCanvas.Records.Count}.");
+
+            MacMarkdownView? notesPreview = notesSession.FindByAutomationId<MacMarkdownView>("macnotes.preview.markdown");
+            Ensure(
+                notesPreview is not null &&
+                notesPreview.Markdown.Contains("MacFrameworkInfo.Version", StringComparison.Ordinal) &&
+                notesPreview.CodeBlockCount >= 1,
+                "MacNotesWindowFactory did not synchronize edited Markdown body to MacMarkdownView.");
+
+            // Exercise live ViewModel -> Window theme & language synchronization while hosted.
+            notesVm.ToggleTheme();
+            notesVm.ToggleLanguage();
+            Ensure(
+                notesRoot.Theme.IsDark == initialDark && notesVm.IsChinese == initialChinese,
+                "MacNotes hosted window did not synchronize theme/language toggle round-trip.");
+
+            RecordingCanvas roundTripCanvas = notesSession.RenderToRecordingCanvas();
+            Ensure(
+                roundTripCanvas.SaveDepth == 0 && roundTripCanvas.Records.Count > 0,
+                $"MacNotes post-toggle RecordingCanvas render failed: depth={roundTripCanvas.SaveDepth}, records={roundTripCanvas.Records.Count}.");
+
+            var notesA11yBuilder = new MacAccessibilityTreeBuilder(notesRoot);
+            MacAccessibilityNode notesA11yTree = notesA11yBuilder.BuildAccessibilityTree();
+            int notesA11yNodes = CountAccessibilityNodesAndAssertNoCustom(notesA11yTree);
+            Ensure(
+                notesA11yTree.Role == MacAccessibilityRole.Window && notesA11yNodes >= 20,
+                $"MacNotes accessibility tree check failed: role={notesA11yTree.Role}, nodes={notesA11yNodes}.");
+
+            IReadOnlyList<MacDevToolsVisualNode> notesVisualTree = MacDevToolsInspector.FlattenVisualTree(notesRoot);
+            Ensure(
+                notesVisualTree.Count >= 20 && ReferenceEquals(notesVisualTree[0].Element, notesRoot),
+                $"MacDevToolsInspector.FlattenVisualTree on MacNotes failed: count={notesVisualTree.Count}.");
+
+            IReadOnlyList<MacDevToolsPropertyRow> notesPreviewProps = MacDevToolsInspector.ExtractProperties(notesPreview!);
+            Ensure(
+                notesPreviewProps.Count >= 8,
+                $"MacDevToolsInspector.ExtractProperties on MacNotes preview expected >= 8 rows, actual {notesPreviewProps.Count}.");
+
+            IReadOnlyList<MacDevToolsA11yRow> notesA11yPreview = MacDevToolsInspector.BuildAccessibilityPreview(notesRoot);
+            Ensure(
+                notesA11yPreview.Count == notesA11yNodes,
+                $"MacDevToolsInspector.BuildAccessibilityPreview count ({notesA11yPreview.Count}) differed from MacAccessibilityTreeBuilder ({notesA11yNodes}).");
+
+            MacDevToolsOverlay? notesDevTools = notesRoot.DevToolsOverlay;
+            Ensure(
+                notesDevTools is not null && !notesDevTools.IsOpen,
+                "MacNotesWindowFactory(enableDevTools: true) did not attach a closed DevTools overlay.");
+
+            notesSession.PressKey(MacKey.F12);
+            Ensure(
+                notesDevTools!.IsOpen && notesDevTools.LastVisualTree.Count > 0,
+                "MacNotes F12 DevTools failed to open.");
+
+            RecordingCanvas notesDevToolsCanvas = notesSession.RenderToRecordingCanvas();
+            Ensure(
+                notesDevToolsCanvas.SaveDepth == 0 && notesDevToolsCanvas.Records.Count > 0,
+                $"MacNotes F12 DevTools balanced render failed: depth={notesDevToolsCanvas.SaveDepth}, records={notesDevToolsCanvas.Records.Count}.");
+
+            notesSession.PressKey(MacKey.F12);
+            Ensure(!notesDevTools.IsOpen, "MacNotes second F12 key press did not close DevTools.");
+        }
+        finally
+        {
+            MacLocalization.Current.CurrentLanguage = previousLanguage;
+        }
+
+        return frameworkVersion;
     }
 
     private static int CountAccessibilityNodesAndAssertNoCustom(MacAccessibilityNode node)

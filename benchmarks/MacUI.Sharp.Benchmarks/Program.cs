@@ -6,6 +6,14 @@ namespace MacUI.Sharp.Benchmarks;
 
 public static class Program
 {
+    private static readonly Type[] BenchmarkTypes =
+    {
+        typeof(TextLayoutBenchmarks),
+        typeof(LiquidGlassAndVectorBenchmarks),
+        typeof(DataGridAndAnimationBenchmarks),
+        typeof(HeadlessAndWorkspaceBenchmarks)
+    };
+
     public static int Main(string[] args)
     {
         if (HasFlag(args, "--smoke"))
@@ -13,7 +21,7 @@ public static class Program
             return RunSmokeSuite();
         }
 
-        _ = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
+        _ = BenchmarkSwitcher.FromTypes(BenchmarkTypes).Run(args);
         return 0;
     }
 
@@ -64,10 +72,17 @@ public static class Program
                 dataGridAndAnimation.RunSmokeVerification,
                 dataGridAndAnimation.Cleanup);
 
+            var headlessAndWorkspace = new HeadlessAndWorkspaceBenchmarks();
+            RunSuite(
+                nameof(HeadlessAndWorkspaceBenchmarks),
+                headlessAndWorkspace.Setup,
+                headlessAndWorkspace.RunSmokeVerification,
+                headlessAndWorkspace.Cleanup);
+
             totalStopwatch.Stop();
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"BENCHMARK_SMOKE_OK suites=3 elapsedMs={totalStopwatch.Elapsed.TotalMilliseconds:F2}"));
+                $"BENCHMARK_SMOKE_OK suites=4 elapsedMs={totalStopwatch.Elapsed.TotalMilliseconds:F2}"));
             return 0;
         }
         catch (Exception ex)

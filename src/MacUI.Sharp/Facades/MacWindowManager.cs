@@ -19,6 +19,7 @@ public sealed class MacManagedWindow : IDisposable
     private readonly bool _ownsWindow;
     private Action? _detachEvents;
     private Action<MacManagedWindow>? _onDisposed;
+    private int _closingFlag;
     private int _closedFlag;
     private int _disposedFlag;
 
@@ -116,12 +117,63 @@ public sealed class MacManagedWindow : IDisposable
         if (IsClosed)
             return;
 
-        Window.Close();
+        if (Interlocked.Exchange(ref _closingFlag, 1) != 0)
+            return;
+
+        try
+        {
+            if (!IsClosed)
+                Window.Close();
+        }
+        finally
+        {
+            Volatile.Write(ref _closingFlag, 0);
+        }
     }
 
     internal void SetEventDetacher(Action detachEvents)
     {
-        _detachEvents = detachEvents;
+        if (Volatile.Read(ref _disposedFlag) != 0)
+        {
+            try
+            {
+                detachEvents();
+            }
+            catch
+            {
+                // Best-effort event detachment during shutdown
+            }
+            return;
+        }
+
+        Action? previous = Interlocked.Exchange(ref _detachEvents, detachEvents);
+        if (previous != null)
+        {
+            try
+            {
+                previous();
+            }
+            catch
+            {
+                // Best-effort previous detacher cleanup
+            }
+        }
+
+        if (Volatile.Read(ref _disposedFlag) != 0)
+        {
+            Action? stale = Interlocked.Exchange(ref _detachEvents, null);
+            if (stale != null)
+            {
+                try
+                {
+                    stale();
+                }
+                catch
+                {
+                    // Best-effort event detachment during shutdown
+                }
+            }
+        }
     }
 
     internal bool MarkClosedAndCleanup()
@@ -148,7 +200,17 @@ public sealed class MacManagedWindow : IDisposable
         Interlocked.Exchange(ref _closedFlag, 1);
 
         Action? detach = Interlocked.Exchange(ref _detachEvents, null);
-        detach?.Invoke();
+        if (detach != null)
+        {
+            try
+            {
+                detach();
+            }
+            catch
+            {
+                // Best-effort event detachment during shutdown
+            }
+        }
 
         IDisposable[] snapshot;
         lock (_sync)
@@ -477,31 +539,51 @@ public static class MacWindowManager
 
         Action onClosed = () => HandleManagedWindowClosed(managed);
 
-        window.ActivationChanged += onActivationChanged;
-        window.Closed += onClosed;
-        managed.SetEventDetacher(() =>
-        {
-            window.ActivationChanged -= onActivationChanged;
-            window.Closed -= onClosed;
-        });
-
         bool shouldSwitchContext;
         IPlatformHost? currentHost;
         lock (Sync)
         {
             ManagedWindows.Add(managed);
-            shouldSwitchContext = _activeWindow == null || window.IsActive;
+            shouldSwitchContext = _activeWindow == null || _activeWindow.IsClosed || window.IsActive;
             if (shouldSwitchContext)
                 _activeWindow = managed;
             currentHost = explicitHost ?? _host ?? MacUIContext.Host;
         }
 
-        if (shouldSwitchContext)
+        try
         {
-            SwitchUiContext(managed, currentHost);
+            managed.SetEventDetacher(() =>
+            {
+                window.ActivationChanged -= onActivationChanged;
+                window.Closed -= onClosed;
+            });
+
+            window.ActivationChanged += onActivationChanged;
+            window.Closed += onClosed;
+        }
+        catch
+        {
+            UnregisterWindow(managed, raiseClosedEvent: false, evaluateShutdown: false);
+            throw;
         }
 
-        WindowOpened?.Invoke(managed);
+        if (shouldSwitchContext && !managed.IsClosed)
+        {
+            SwitchUiContext(managed, currentHost);
+            if (managed.IsClosed)
+                SyncUiContextAfterClose(managed, switchedActive: true);
+        }
+
+        try
+        {
+            WindowOpened?.Invoke(managed);
+        }
+        catch
+        {
+            UnregisterWindow(managed, raiseClosedEvent: false, evaluateShutdown: false);
+            throw;
+        }
+
         return managed;
     }
 
@@ -685,7 +767,8 @@ public static class MacWindowManager
                 ownsWindow: true,
                 explicitHost: explicitHost);
 
-            configure?.Invoke(root, window);
+            if (!managed.IsClosed)
+                configure?.Invoke(root, window);
 
             if (!managed.IsClosed)
                 window.Show();
@@ -693,7 +776,15 @@ public static class MacWindowManager
         }
         catch
         {
-            root.DetachPlatformWindow();
+            try
+            {
+                root.DetachPlatformWindow();
+            }
+            catch
+            {
+                // Preserve original failure from contentFactory / configure / Show
+            }
+
             if (managed != null)
             {
                 try
@@ -707,8 +798,23 @@ public static class MacWindowManager
             }
             else
             {
-                configBinding?.Dispose();
-                window.Dispose();
+                try
+                {
+                    configBinding?.Dispose();
+                }
+                catch
+                {
+                    // Best-effort binding cleanup on failed open
+                }
+
+                try
+                {
+                    window.Dispose();
+                }
+                catch
+                {
+                    // Best-effort native window disposal on failed open
+                }
             }
 
             throw;
@@ -976,20 +1082,23 @@ public static class MacWindowManager
             MacManagedWindow managed = snapshot[i];
             if (managed.IsClosed)
             {
-                HandleManagedWindowClosed(managed);
+                if (IsTracked(managed))
+                    HandleManagedWindowClosed(managed);
                 continue;
             }
 
             bool closingCancelled = false;
+            bool observerAttached = false;
             Action<MacWindowClosingEventArgs> closingObserver = args =>
             {
                 if (args != null && args.Cancel)
                     closingCancelled = true;
             };
 
-            managed.Window.Closing += closingObserver;
             try
             {
+                managed.Window.Closing += closingObserver;
+                observerAttached = true;
                 managed.Close();
             }
             catch
@@ -998,10 +1107,20 @@ public static class MacWindowManager
             }
             finally
             {
-                managed.Window.Closing -= closingObserver;
+                if (observerAttached)
+                {
+                    try
+                    {
+                        managed.Window.Closing -= closingObserver;
+                    }
+                    catch
+                    {
+                        // Best-effort unsubscribe if native window was already disposed
+                    }
+                }
             }
 
-            if (!closingCancelled && managed.IsClosed)
+            if (!closingCancelled && managed.IsClosed && IsTracked(managed))
             {
                 HandleManagedWindowClosed(managed);
             }
@@ -1169,14 +1288,19 @@ public static class MacWindowManager
         IPlatformHost? currentHost;
         lock (Sync)
         {
-            if (!ManagedWindows.Contains(managed))
+            if (managed.IsClosed || !ManagedWindows.Contains(managed))
                 return;
 
             _activeWindow = managed;
             currentHost = _host ?? MacUIContext.Host;
         }
 
+        if (managed.IsClosed)
+            return;
+
         SwitchUiContext(managed, currentHost);
+        if (managed.IsClosed)
+            SyncUiContextAfterClose(managed, switchedActive: true);
     }
 
     private static void HandleManagedWindowClosed(MacManagedWindow managed)
@@ -1190,40 +1314,39 @@ public static class MacWindowManager
         bool evaluateShutdown = true)
     {
         bool wasRemoved;
-        MacManagedWindow? fallbackActive = null;
-        IPlatformHost? currentHost;
+        bool activeWasManaged;
         bool shouldTriggerShutdown = false;
 
         lock (Sync)
         {
             wasRemoved = ManagedWindows.Remove(managed);
-            currentHost = _host ?? MacUIContext.Host;
+            if (ManagedWindows.Count == 0 && ManagedWindows.Capacity > 64)
+                ManagedWindows.TrimExcess();
 
             if (wasRemoved && evaluateShutdown)
             {
                 shouldTriggerShutdown = EvaluateShutdown(_shutdownMode, _mainWindow, managed.Window, ManagedWindows.Count);
             }
 
-            if (ReferenceEquals(_activeWindow, managed))
+            activeWasManaged = ReferenceEquals(_activeWindow, managed);
+            if (activeWasManaged)
             {
-                _activeWindow = ManagedWindows.Count > 0
-                    ? ManagedWindows[ManagedWindows.Count - 1]
-                    : null;
-                fallbackActive = _activeWindow;
+                _activeWindow = FindLastLiveWindowLocked();
             }
         }
 
-        managed.Root.DetachPlatformWindow();
+        try
+        {
+            managed.Root.DetachPlatformWindow();
+        }
+        catch
+        {
+            // Best-effort root detachment so event unsubscription and disposal always complete
+        }
+
         bool firstClose = managed.MarkClosedAndCleanup();
 
-        if (fallbackActive != null)
-        {
-            SwitchUiContext(fallbackActive, currentHost);
-        }
-        else if (wasRemoved && ActiveWindow == null)
-        {
-            MacUIContext.ClearIfRoot(managed.Root);
-        }
+        SyncUiContextAfterClose(managed, switchedActive: activeWasManaged);
 
         if (raiseClosedEvent && (wasRemoved || firstClose))
         {
@@ -1233,6 +1356,51 @@ public static class MacWindowManager
         if (raiseClosedEvent && shouldTriggerShutdown)
         {
             ShutdownRequested?.Invoke();
+        }
+    }
+
+    private static bool IsTracked(MacManagedWindow managed)
+    {
+        lock (Sync)
+            return ManagedWindows.Contains(managed);
+    }
+
+    private static MacManagedWindow? FindLastLiveWindowLocked()
+    {
+        for (int i = ManagedWindows.Count - 1; i >= 0; i--)
+        {
+            if (!ManagedWindows[i].IsClosed)
+                return ManagedWindows[i];
+        }
+
+        return null;
+    }
+
+    private static void SyncUiContextAfterClose(MacManagedWindow closedWindow, bool switchedActive)
+    {
+        MacManagedWindow? liveActive;
+        IPlatformHost? currentHost;
+        lock (Sync)
+        {
+            if (_activeWindow != null && _activeWindow.IsClosed)
+                _activeWindow = FindLastLiveWindowLocked();
+
+            liveActive = _activeWindow;
+            currentHost = _host ?? MacUIContext.Host;
+        }
+
+        if (liveActive != null && !liveActive.IsClosed)
+        {
+            if (switchedActive || ReferenceEquals(MacUIContext.Root, closedWindow.Root))
+            {
+                SwitchUiContext(liveActive, currentHost);
+                if (liveActive.IsClosed)
+                    MacUIContext.ClearIfRoot(liveActive.Root);
+            }
+        }
+        else
+        {
+            MacUIContext.ClearIfRoot(closedWindow.Root);
         }
     }
 
@@ -1405,6 +1573,9 @@ public static class MacWindowManager
             MacManagedWindow? managed;
             lock (_sync)
             {
+                if (_isSettled && _closeDispatched)
+                    return;
+
                 _window = window;
                 _dispatchHost = dispatchHost;
                 managed = _managed;
@@ -1412,6 +1583,9 @@ public static class MacWindowManager
                 {
                     _closeDispatched = true;
                     shouldCloseNow = true;
+                    _window = null;
+                    _managed = null;
+                    _dispatchHost = null;
                 }
             }
 
@@ -1427,6 +1601,9 @@ public static class MacWindowManager
             IPlatformWindow window;
             lock (_sync)
             {
+                if (_isSettled && _closeDispatched)
+                    return;
+
                 _managed = managed;
                 _window ??= managed.Window;
                 _dispatchHost ??= dispatchHost;
@@ -1435,6 +1612,9 @@ public static class MacWindowManager
                 {
                     _closeDispatched = true;
                     shouldCloseNow = true;
+                    _window = null;
+                    _managed = null;
+                    _dispatchHost = null;
                 }
             }
 
@@ -1475,6 +1655,9 @@ public static class MacWindowManager
                     windowToClose = _window;
                     managedToClose = _managed;
                     host = _dispatchHost;
+                    _window = null;
+                    _managed = null;
+                    _dispatchHost = null;
                 }
             }
 
@@ -1525,6 +1708,9 @@ public static class MacWindowManager
                     windowToClose = _window;
                     managedToClose = _managed;
                     host = _dispatchHost;
+                    _window = null;
+                    _managed = null;
+                    _dispatchHost = null;
                 }
             }
 
@@ -1555,6 +1741,9 @@ public static class MacWindowManager
                 firstSettle = !_isSettled;
                 _isSettled = true;
                 _closeDispatched = true;
+                _window = null;
+                _managed = null;
+                _dispatchHost = null;
 
                 if (_hasCancellationRegistration)
                 {
@@ -1585,6 +1774,10 @@ public static class MacWindowManager
             lock (_sync)
             {
                 _isSettled = true;
+                _closeDispatched = true;
+                _window = null;
+                _managed = null;
+                _dispatchHost = null;
                 if (_hasCancellationRegistration)
                 {
                     registrationToDispose = _cancellationRegistration;

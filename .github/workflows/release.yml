@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. V0.5-RC or v0.5.0-rc.1)"
+        description: "Release tag to build and publish (e.g. V0.9-RC4, V1.0-BETA, V1.0-BETA2, or V1.0.0)"
         required: true
         type: string
 
@@ -44,7 +44,7 @@ jobs:
             $tag = "${{ github.ref_name }}".Trim()
           }
           if (-not $tag.StartsWith("v", [System.StringComparison]::OrdinalIgnoreCase)) {
-            Write-Error "Release tag '$tag' must start with 'v' or 'V' (e.g. V0.5-RC or v0.5.0-rc.1)."
+            Write-Error "Release tag '$tag' must start with 'v' or 'V' (e.g. V0.9-RC4, V1.0-BETA, V1.0-BETA2, or V1.0.0)."
             exit 1
           }
 
@@ -53,35 +53,32 @@ jobs:
           if ($dashIndex -ge 0) {
             $core = $raw.Substring(0, $dashIndex)
             $pre = $raw.Substring($dashIndex + 1)
+            if ([string]::IsNullOrWhiteSpace($pre)) {
+              Write-Error "Release tag '$tag' has a trailing '-' without a prerelease suffix."
+              exit 1
+            }
           } else {
             $core = $raw
             $pre = ""
           }
 
-          if ($core -match '^\d+\.\d+$') {
+          if ($core -cmatch '^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$') {
             $core = "$core.0"
-          } elseif ($core -notmatch '^\d+\.\d+\.\d+$') {
-            Write-Error "Release tag '$tag' does not have a valid semantic version core (e.g. V0.5-RC, v0.5.0-rc.1, or v1.0.0)."
+          } elseif ($core -cnotmatch '^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$') {
+            Write-Error "Release tag '$tag' does not have a valid semantic version core (e.g. V0.9-RC4, V1.0-BETA, V1.0, or V1.0.0)."
             exit 1
           }
 
           $isPrerelease = -not [string]::IsNullOrWhiteSpace($pre)
           if ($isPrerelease) {
             $pre = $pre.ToLowerInvariant()
-            if ($pre -eq "rc") {
-              $pre = "rc.1"
-            } elseif ($pre -match '^rc(\d+)$') {
-              $pre = "rc.$([int]$Matches[1])"
-            } elseif ($pre -eq "beta") {
-              $pre = "beta.1"
-            } elseif ($pre -match '^beta(\d+)$') {
-              $pre = "beta.$([int]$Matches[1])"
-            } elseif ($pre -eq "alpha") {
-              $pre = "alpha.1"
-            } elseif ($pre -match '^alpha(\d+)$') {
-              $pre = "alpha.$([int]$Matches[1])"
+            if ($pre -cmatch '^(rc|beta|alpha|preview)$') {
+              $pre = "$($Matches[1]).1"
+            } elseif ($pre -cmatch '^(rc|beta|alpha|preview)(?:[.-]?(\d+))$') {
+              $num = $Matches[2] -replace '^0+(?=\d)', ''
+              $pre = "$($Matches[1]).$num"
             }
-            if ($pre -notmatch '^[0-9a-z-]+(\.[0-9a-z-]+)*$') {
+            if ($pre -cnotmatch '^(?:0|[1-9]\d*|[0-9a-z-]*[a-z-][0-9a-z-]*)(?:\.(?:0|[1-9]\d*|[0-9a-z-]*[a-z-][0-9a-z-]*))*$') {
               Write-Error "Release tag '$tag' produced an invalid SemVer 2.0 prerelease suffix '$pre'."
               exit 1
             }
@@ -106,7 +103,7 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           fetch-depth: 0
 
       - name: Setup .NET 8 / 9 / 10 SDKs
@@ -150,6 +147,7 @@ jobs:
       - name: Pack all 7 NuGet packages (.nupkg & .snupkg)
         shell: pwsh
         run: |
+          $version = "${{ needs.prepare.outputs.version }}"
           $projects = @(
             "src/MacUI.Sharp/MacUI.Sharp.csproj",
             "src/MacUI.Sharp.Skia/MacUI.Sharp.Skia.csproj",
@@ -159,27 +157,36 @@ jobs:
             "src/MacUI.Sharp.Headless/MacUI.Sharp.Headless.csproj"
           )
           foreach ($proj in $projects) {
-            dotnet pack $proj -c Release --no-build -p:TreatWarningsAsErrors=true -p:Version=${{ needs.prepare.outputs.version }} -o ./nupkgs
+            dotnet pack $proj -c Release --no-build -p:TreatWarningsAsErrors=true -p:EnablePackageValidation=true -p:Version=$version -o ./nupkgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -p:Version=${{ needs.prepare.outputs.version }} -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -p:ContinuousIntegrationBuild=true -p:Version=$version -o ./nupkgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $expectedPackages = @(
+          $libraryPackages = @(
             "MacUI.Sharp",
             "MacUI.Sharp.Skia",
             "MacUI.Sharp.Win32",
             "MacUI.Sharp.Linux",
             "MacUI.Sharp.Desktop",
-            "MacUI.Sharp.Headless",
-            "MacUI.Sharp.Templates"
+            "MacUI.Sharp.Headless"
           )
-          foreach ($pkgId in $expectedPackages) {
-            $matched = Get-ChildItem ./nupkgs -Filter "$pkgId.*.nupkg" | Where-Object { $_.Name -match "^$([regex]::Escape($pkgId))\.\d+\." }
-            if (-not $matched) {
-              Write-Error "Missing expected NuGet package in ./nupkgs: $pkgId"
+          foreach ($pkgId in $libraryPackages) {
+            $nupkg = "./nupkgs/$pkgId.$version.nupkg"
+            $snupkg = "./nupkgs/$pkgId.$version.snupkg"
+            if (-not (Test-Path $nupkg)) {
+              Write-Error "Missing expected NuGet package: $nupkg"
               exit 1
             }
+            if (-not (Test-Path $snupkg)) {
+              Write-Error "Missing expected NuGet symbol package: $snupkg"
+              exit 1
+            }
+          }
+          $templateNupkg = "./nupkgs/MacUI.Sharp.Templates.$version.nupkg"
+          if (-not (Test-Path $templateNupkg)) {
+            Write-Error "Missing expected NuGet template package: $templateNupkg"
+            exit 1
           }
           Get-ChildItem ./nupkgs
 
@@ -303,10 +310,16 @@ jobs:
             exit 1
           }
 
-          & $aotExe --smoke-verify
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "Windows NativeAOT --smoke-verify failed (exit $LASTEXITCODE)"
-            exit $LASTEXITCODE
+          $aotOutput = (& $aotExe --smoke-verify 2>&1 | Out-String)
+          $aotExit = $LASTEXITCODE
+          Write-Host $aotOutput
+          if ($aotExit -ne 0) {
+            Write-Error "Windows NativeAOT --smoke-verify failed (exit $aotExit)"
+            exit $aotExit
+          }
+          if ($aotOutput -notmatch 'AOT_SMOKE_OK') {
+            Write-Error "Windows NativeAOT --smoke-verify output missing AOT_SMOKE_OK marker"
+            exit 1
           }
           Write-Host "Verified Windows x64 NativeAOT + Trimming smoke binary cleanly."
 
@@ -334,7 +347,7 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           fetch-depth: 0
 
       - name: Setup .NET 8 / 9 / 10 SDKs
@@ -480,7 +493,7 @@ jobs:
             cat "$weston_log" || true
             exit 1
           fi
-          if [[ "$smoke_line" != *"Wayland"* ]]; then
+          if ! grep -qi "Wayland" <<< "$smoke_line"; then
             echo "::error::Live native Wayland window smoke test did not report Wayland (got: $smoke_line)."
             echo "--- Headless Weston log ---"
             cat "$weston_log" || true
@@ -501,9 +514,9 @@ jobs:
             src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj \
             src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj \
             src/MacUI.Sharp.Headless/MacUI.Sharp.Headless.csproj; do
-            dotnet pack "$proj" -c Release --no-build -p:TreatWarningsAsErrors=true -p:Version="$VERSION" -o ./nupkgs
+            dotnet pack "$proj" -c Release --no-build -p:TreatWarningsAsErrors=true -p:EnablePackageValidation=true -p:Version="$VERSION" -o ./nupkgs
           done
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -p:Version="$VERSION" -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -p:ContinuousIntegrationBuild=true -p:Version="$VERSION" -o ./nupkgs
 
           for pkg_id in \
             MacUI.Sharp \
@@ -511,13 +524,20 @@ jobs:
             MacUI.Sharp.Win32 \
             MacUI.Sharp.Linux \
             MacUI.Sharp.Desktop \
-            MacUI.Sharp.Headless \
-            MacUI.Sharp.Templates; do
-            if ! compgen -G "./nupkgs/${pkg_id}.[0-9]*.nupkg" >/dev/null; then
-              echo "::error::Missing expected NuGet package in ./nupkgs: ${pkg_id}"
+            MacUI.Sharp.Headless; do
+            if [ ! -f "./nupkgs/${pkg_id}.${VERSION}.nupkg" ]; then
+              echo "::error::Missing expected NuGet package: ./nupkgs/${pkg_id}.${VERSION}.nupkg"
+              exit 1
+            fi
+            if [ ! -f "./nupkgs/${pkg_id}.${VERSION}.snupkg" ]; then
+              echo "::error::Missing expected NuGet symbol package: ./nupkgs/${pkg_id}.${VERSION}.snupkg"
               exit 1
             fi
           done
+          if [ ! -f "./nupkgs/MacUI.Sharp.Templates.${VERSION}.nupkg" ]; then
+            echo "::error::Missing expected NuGet template package: ./nupkgs/MacUI.Sharp.Templates.${VERSION}.nupkg"
+            exit 1
+          fi
 
           local_feed="$(cd ./nupkgs && pwd)"
           pkg_path="$(ls -1 "$local_feed"/MacUI.Sharp.Templates.*.nupkg | head -n 1)"
@@ -639,7 +659,12 @@ jobs:
             exit 1
           fi
           chmod +x "$aot_bin"
-          "$aot_bin" --smoke-verify
+          aot_output="$("$aot_bin" --smoke-verify 2>&1)"
+          echo "$aot_output"
+          if ! grep -q "AOT_SMOKE_OK" <<< "$aot_output"; then
+            echo "::error::Linux NativeAOT --smoke-verify output missing AOT_SMOKE_OK marker"
+            exit 1
+          fi
           echo "Verified Linux x64 NativeAOT + Trimming smoke binary cleanly."
 
       - name: Upload Linux Demo bundle artifacts
@@ -659,7 +684,7 @@ jobs:
       - name: Checkout release tag (for CHANGELOG.md)
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           fetch-depth: 0
 
       - name: Setup .NET 10 SDK (for dotnet nuget push)
@@ -688,6 +713,45 @@ jobs:
       - name: Verify downloaded release assets
         shell: pwsh
         run: |
+          $version = "${{ needs.prepare.outputs.version }}"
+
+          $requiredFiles = @(
+            "nupkgs/MacUI.Sharp.$version.nupkg",
+            "nupkgs/MacUI.Sharp.$version.snupkg",
+            "nupkgs/MacUI.Sharp.Skia.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Skia.$version.snupkg",
+            "nupkgs/MacUI.Sharp.Win32.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Win32.$version.snupkg",
+            "nupkgs/MacUI.Sharp.Linux.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Linux.$version.snupkg",
+            "nupkgs/MacUI.Sharp.Desktop.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Desktop.$version.snupkg",
+            "nupkgs/MacUI.Sharp.Headless.$version.nupkg",
+            "nupkgs/MacUI.Sharp.Headless.$version.snupkg",
+            "nupkgs/MacUI.Sharp.Templates.$version.nupkg",
+            "demo-zips/MacUI.Sharp.Demo-win-x64-net48.zip",
+            "demo-zips/MacUI.Sharp.Demo-win-x64-net8.0.zip",
+            "demo-zips/MacUI.Sharp.Demo-win-x64-net9.0.zip",
+            "demo-zips/MacUI.Sharp.Demo-win-x64-net10.0.zip",
+            "demo-zips/MacUI.Sharp.Demo-win-x64-net11.0.zip",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net48.$version.nupkg",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net8.$version.nupkg",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net9.$version.nupkg",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net10.$version.nupkg",
+            "demo-nupkgs/MacUI.Sharp.Demo.Net11.$version.nupkg",
+            "demo-tarballs/MacUI.Sharp.Demo-linux-x64-net8.0.tar.gz",
+            "demo-tarballs/MacUI.Sharp.Demo-linux-x64-net9.0.tar.gz",
+            "demo-tarballs/MacUI.Sharp.Demo-linux-x64-net10.0.tar.gz",
+            "demo-tarballs/MacUI.Sharp.Demo-linux-x64-net11.0.tar.gz"
+          )
+
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path $file)) {
+              Write-Error "Missing expected release asset: $file"
+              exit 1
+            }
+          }
+
           Write-Host "=== NuGet Packages ==="
           Get-ChildItem ./nupkgs | Select-Object Name, Length
           Write-Host "=== Windows Demo Zips ==="
@@ -708,7 +772,7 @@ jobs:
             $lines = Get-Content "CHANGELOG.md" -Encoding UTF8
             $escapedTag = [regex]::Escape($tag)
             $escapedVersion = [regex]::Escape($version)
-            $headerPattern = "^##\s+\[?(?:$escapedTag|$escapedVersion)\]?(?:\s|$)"
+            $headerPattern = "^##\s+(?:\[?(?:$escapedTag|v?$escapedVersion)\]?(?:\s|[\(\uFF08]|$)|.*[\(\uFF08]\s*v?$escapedVersion\s*[\)\uFF09](?:\s|$))"
             $capturing = $false
             $captured = [System.Collections.Generic.List[string]]::new()
 
@@ -769,7 +833,7 @@ jobs:
             '| `.NET 10.0` | `MacUI.Sharp.Demo-win-x64-net10.0.zip` | `MacUI.Sharp.Demo-linux-x64-net10.0.tar.gz` | `MacUI.Sharp.Demo.Net10` |',
             '| `.NET 11.0` | `MacUI.Sharp.Demo-win-x64-net11.0.zip` | `MacUI.Sharp.Demo-linux-x64-net11.0.tar.gz` | `MacUI.Sharp.Demo.Net11` |',
             "",
-            '> Windows 解压后双击 `MacUI.Sharp.Demo.exe`、Linux 解压后运行 `./MacUI.Sharp.Demo` 即可直接体验（含硬件加速渲染API、全部 125 控件与窗口动效）；亦可前往仓库 **[Packages](https://github.com/xiaobai-Lethe/MacUI.Sharp/packages)** 页面获取对应 .NET 版本的演示包。'
+            '> Windows 解压后双击 `MacUI.Sharp.Demo.exe`、Linux 解压后运行 `./MacUI.Sharp.Demo` 即可直接体验（含硬件加速渲染API、全部 125+ 控件与窗口动效）；亦可前往仓库 **[Packages](https://github.com/xiaobai-Lethe/MacUI.Sharp/packages)** 页面获取对应 .NET 版本的演示包。'
           )
 
           $finalNotes = "$notes`n" + ($installLines -join "`n")

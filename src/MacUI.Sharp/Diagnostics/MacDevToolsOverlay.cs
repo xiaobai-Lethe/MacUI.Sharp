@@ -5,6 +5,7 @@ using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Compatibility;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Overlay;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Theme;
 
@@ -16,7 +17,7 @@ namespace MacUI.Sharp.Diagnostics;
 /// dashboard), interactive Element Picker, Layout Bounds visualizer, decaying Dirty-Rect Heatmap, and floating
 /// Apple Liquid Glass Performance HUD.
 /// </summary>
-public sealed class MacDevToolsOverlay
+public sealed class MacDevToolsOverlay : IDisposable
 {
     private const float HeaderHeight = 38f;
     private const float TabBarHeight = 32f;
@@ -323,32 +324,79 @@ public sealed class MacDevToolsOverlay
     }
 
     /// <summary>
-    /// Closes the docked DevTools inspector panel and cancels any active element picking session.
+    /// Closes the docked DevTools inspector panel, cancels any active element picking session,
+    /// and clears all transient <see cref="MacElement"/> selection, hover, collapsed-container, and
+    /// tree/property/accessibility snapshot references so closed or detached window trees are immediately
+    /// eligible for garbage collection.
     /// </summary>
     public void Close()
     {
         bool wasOpen = IsOpen;
         bool wasPicker = _isPickerMode;
         bool hadHover = HoveredElement != null;
+        bool hadSelection = SelectedElement != null;
 
-        _isPickerMode = false;
-        HoveredElement = null;
-        _hoveredToolbarButton = ToolbarButtonId.None;
-        _hoveredTab = null;
-        _hoveredRowIndex = -1;
-        _pointerCapturedInPanel = false;
-        PanelBounds = MacRect.Empty;
+        IsOpen = false;
+        bool hadTransientData = ClearTransientStateCore(clearViewportBounds: false);
 
         if (wasOpen)
-        {
-            IsOpen = false;
             OpenChanged?.Invoke(false);
+
+        if (hadSelection)
+            SelectedElementChanged?.Invoke(null);
+
+        if (wasOpen || wasPicker || hadHover || hadSelection || hadTransientData)
             RaiseStateChanged();
-        }
-        else if (wasPicker || hadHover)
-        {
+    }
+
+    /// <summary>
+    /// Detaches this DevTools overlay from its host window by closing the panel, canceling element picking,
+    /// clearing all transient <see cref="MacElement"/> references and snapshots, resetting cached viewport bounds,
+    /// and clearing active dirty-rect heatmap entries. Safe to call multiple times and safe to reattach later.
+    /// </summary>
+    public void Detach()
+    {
+        bool wasOpen = IsOpen;
+        bool wasPicker = _isPickerMode;
+        bool hadHover = HoveredElement != null;
+        bool hadSelection = SelectedElement != null;
+        bool hadDirtyRects = Telemetry.DirtyRects.Count > 0;
+
+        IsOpen = false;
+        bool hadTransientData = ClearTransientStateCore(clearViewportBounds: true);
+        if (hadDirtyRects)
+            Telemetry.ClearDirtyRects();
+
+        if (wasOpen)
+            OpenChanged?.Invoke(false);
+
+        if (hadSelection)
+            SelectedElementChanged?.Invoke(null);
+
+        if (wasOpen || wasPicker || hadHover || hadSelection || hadTransientData || hadDirtyRects)
             RaiseStateChanged();
-        }
+    }
+
+    /// <summary>
+    /// Releases all transient <see cref="MacElement"/> references, tree/property/accessibility snapshots,
+    /// telemetry buffers, active visual overlay toggles, and event subscriber delegates so closed window trees
+    /// and event listeners become immediately eligible for garbage collection. Safe to call multiple times.
+    /// </summary>
+    public void Dispose()
+    {
+        IsOpen = false;
+        _showLayoutBounds = false;
+        _showDirtyRectHeatmap = false;
+        _showPerformanceHud = false;
+        ClearTransientStateCore(clearViewportBounds: true);
+
+        Telemetry.ClearDirtyRects();
+        Telemetry.ClearEvents();
+        Telemetry.ClearFrameSamples();
+
+        OpenChanged = null;
+        SelectedElementChanged = null;
+        StateChanged = null;
     }
 
     /// <summary>
@@ -401,9 +449,10 @@ public sealed class MacDevToolsOverlay
         if (root == null)
             throw new ArgumentNullException(nameof(root));
 
-        LastVisualTree = MacDevToolsInspector.FlattenVisualTree(root, searchFilter: null, collapsed: _collapsedElements);
-        LastInspectedProperties = SelectedElement != null
-            ? MacDevToolsInspector.ExtractProperties(SelectedElement)
+        RefreshVisualTreeSnapshot(root);
+        MacElement? selected = SelectedElement;
+        LastInspectedProperties = selected != null
+            ? MacDevToolsInspector.ExtractProperties(selected)
             : Array.Empty<MacDevToolsPropertyRow>();
         LastAccessibilityTree = MacDevToolsInspector.BuildAccessibilityPreview(root);
 
@@ -507,7 +556,7 @@ public sealed class MacDevToolsOverlay
     /// <returns><see langword="true"/> if the DevTools overlay intercepted the pointer move; otherwise <see langword="false"/>.</returns>
     public bool HandlePointerMove(MacWindowRoot root, MacPoint position)
     {
-        if (root == null)
+        if (root == null || !IsFinitePoint(position))
             return false;
 
         if (IsOpen)
@@ -550,7 +599,7 @@ public sealed class MacDevToolsOverlay
     /// <returns><see langword="true"/> if the DevTools overlay consumed the pointer press; otherwise <see langword="false"/>.</returns>
     public bool HandlePointerDown(MacWindowRoot root, MacPoint position, MacPointerButton button)
     {
-        if (root == null)
+        if (root == null || !IsFinitePoint(position))
             return false;
 
         if (IsOpen)
@@ -580,7 +629,7 @@ public sealed class MacDevToolsOverlay
                 _hoveredRowIndex = -1;
                 SelectElement(picked);
                 if (IsOpen && LastVisualTree.Count == 0)
-                    LastVisualTree = MacDevToolsInspector.FlattenVisualTree(root, searchFilter: null, collapsed: _collapsedElements);
+                    RefreshVisualTreeSnapshot(root);
 
                 if (!selectionChanged)
                     RaiseStateChanged();
@@ -617,6 +666,9 @@ public sealed class MacDevToolsOverlay
             return true;
         }
 
+        if (!IsFinitePoint(position))
+            return _isPickerMode;
+
         if (IsOpen)
         {
             EnsureLayoutMetrics(root);
@@ -637,7 +689,7 @@ public sealed class MacDevToolsOverlay
     /// <returns><see langword="true"/> if the wheel event occurred inside <see cref="PanelBounds"/> and was consumed; otherwise <see langword="false"/>.</returns>
     public bool HandlePointerWheel(MacWindowRoot root, MacPoint position, float deltaX, float deltaY)
     {
-        if (root == null || !IsOpen)
+        if (root == null || !IsOpen || !IsFinitePoint(position))
             return false;
 
         EnsureLayoutMetrics(root);
@@ -680,10 +732,22 @@ public sealed class MacDevToolsOverlay
     /// <param name="theme">Active <see cref="MacTheme"/> used to harmonize Light/Dark Sequoia and Liquid Glass visuals.</param>
     public void Render(IMacCanvas canvas, MacWindowRoot root, MacRect viewportBounds, MacTheme theme)
     {
-        if (canvas == null || root == null || viewportBounds.IsEmpty || !IsFiniteRect(viewportBounds))
+        if (canvas == null || root == null)
             return;
 
+        if (viewportBounds.IsEmpty || !IsFiniteRect(viewportBounds))
+        {
+            PanelBounds = MacRect.Empty;
+            return;
+        }
+
         _lastViewportBounds = viewportBounds;
+        if (!HasVisualOverlay)
+        {
+            PanelBounds = MacRect.Empty;
+            return;
+        }
+
         MacTheme effectiveTheme = theme ?? root.Theme;
 
         if (IsOpen)
@@ -740,13 +804,140 @@ public sealed class MacDevToolsOverlay
     // Snapshot & Layout Helpers
     // -------------------------------------------------------------------------
 
+    private bool ClearTransientStateCore(bool clearViewportBounds)
+    {
+        bool hadTransient =
+            _isPickerMode ||
+            HoveredElement != null ||
+            SelectedElement != null ||
+            LastVisualTree.Count > 0 ||
+            LastInspectedProperties.Count > 0 ||
+            LastAccessibilityTree.Count > 0 ||
+            _collapsedElements.Count > 0 ||
+            _selectedA11yRuntimeId != 0 ||
+            _hoveredToolbarButton != ToolbarButtonId.None ||
+            _hoveredTab.HasValue ||
+            _hoveredRowIndex != -1 ||
+            _pointerCapturedInPanel ||
+            !PanelBounds.IsEmpty;
+
+        _isPickerMode = false;
+        HoveredElement = null;
+        SelectedElement = null;
+        LastVisualTree = Array.Empty<MacDevToolsVisualNode>();
+        LastInspectedProperties = Array.Empty<MacDevToolsPropertyRow>();
+        LastAccessibilityTree = Array.Empty<MacDevToolsA11yRow>();
+        _collapsedElements.Clear();
+        _selectedA11yRuntimeId = 0;
+
+        _hoveredToolbarButton = ToolbarButtonId.None;
+        _hoveredTab = null;
+        _hoveredRowIndex = -1;
+        _pointerCapturedInPanel = false;
+
+        ResetPanelLayoutRects();
+        Array.Clear(_scrollOffsets, 0, _scrollOffsets.Length);
+
+        if (clearViewportBounds)
+            _lastViewportBounds = MacRect.Empty;
+
+        return hadTransient;
+    }
+
+    private void ResetPanelLayoutRects()
+    {
+        PanelBounds = MacRect.Empty;
+        _headerRect = MacRect.Empty;
+        _tabBarRect = MacRect.Empty;
+        _bodyRect = MacRect.Empty;
+        _footerRect = MacRect.Empty;
+        _eventsClearButtonRect = MacRect.Empty;
+        Array.Clear(_toolbarButtonRects, 0, _toolbarButtonRects.Length);
+        Array.Clear(_tabPillRects, 0, _tabPillRects.Length);
+    }
+
+    private void RefreshVisualTreeSnapshot(MacWindowRoot root)
+    {
+        if (_collapsedElements.Count > 0)
+            PruneDetachedCollapsedElements(root);
+
+        LastVisualTree = MacDevToolsInspector.FlattenVisualTree(
+            root,
+            searchFilter: null,
+            collapsed: _collapsedElements.Count > 0 ? _collapsedElements : null);
+    }
+
+    private void PruneDetachedCollapsedElements(MacWindowRoot root)
+    {
+        List<MacElement>? stale = null;
+        foreach (MacElement candidate in _collapsedElements)
+        {
+            if (!IsElementAttachedToRoot(root, candidate))
+            {
+                stale ??= new List<MacElement>(4);
+                stale.Add(candidate);
+            }
+        }
+
+        if (stale != null)
+        {
+            for (int i = 0; i < stale.Count; i++)
+            {
+                _collapsedElements.Remove(stale[i]);
+            }
+        }
+    }
+
+    private static bool IsElementAttachedToRoot(MacWindowRoot root, MacElement candidate)
+    {
+        if (ReferenceEquals(candidate, root))
+            return true;
+
+        MacElement? cursor = candidate.Parent;
+        int steps = 0;
+        while (cursor != null && steps < MacDevToolsInspector.MaxTraversalDepth)
+        {
+            if (ReferenceEquals(cursor, root))
+                return true;
+
+            cursor = cursor.Parent;
+            steps++;
+        }
+
+        IReadOnlyList<MacPopupEntry> popupEntries = root.PopupLayer.Entries;
+        for (int i = 0; i < popupEntries.Count; i++)
+        {
+            MacPopupEntry? entry = popupEntries[i];
+            MacElement? popupContent = entry?.Content;
+            if (popupContent == null)
+                continue;
+
+            if (ReferenceEquals(popupContent, candidate))
+                return true;
+
+            cursor = candidate.Parent;
+            steps = 0;
+            while (cursor != null && steps < MacDevToolsInspector.MaxTraversalDepth)
+            {
+                if (ReferenceEquals(cursor, popupContent))
+                    return true;
+
+                cursor = cursor.Parent;
+                steps++;
+            }
+        }
+
+        return false;
+    }
+
     private void RefreshLiveDataForRender(MacWindowRoot root)
     {
         if (_activeTab == MacDevToolsTab.VisualTree || LastVisualTree.Count == 0)
-            LastVisualTree = MacDevToolsInspector.FlattenVisualTree(root, searchFilter: null, collapsed: _collapsedElements);
+            RefreshVisualTreeSnapshot(root);
 
-        if (SelectedElement != null)
-            LastInspectedProperties = MacDevToolsInspector.ExtractProperties(SelectedElement);
+        MacElement? selected = SelectedElement;
+        if (selected != null)
+            LastInspectedProperties = MacDevToolsInspector.ExtractProperties(selected);
         else if (LastInspectedProperties.Count > 0)
             LastInspectedProperties = Array.Empty<MacDevToolsPropertyRow>();
 
@@ -760,13 +951,16 @@ public sealed class MacDevToolsOverlay
         {
             case MacDevToolsTab.VisualTree:
                 if (LastVisualTree.Count == 0)
-                    LastVisualTree = MacDevToolsInspector.FlattenVisualTree(root, searchFilter: null, collapsed: _collapsedElements);
+                    RefreshVisualTreeSnapshot(root);
                 break;
 
             case MacDevToolsTab.Properties:
-                if (SelectedElement != null && LastInspectedProperties.Count == 0)
-                    LastInspectedProperties = MacDevToolsInspector.ExtractProperties(SelectedElement);
+            {
+                MacElement? selected = SelectedElement;
+                if (selected != null && LastInspectedProperties.Count == 0)
+                    LastInspectedProperties = MacDevToolsInspector.ExtractProperties(selected);
                 break;
+            }
 
             case MacDevToolsTab.Accessibility:
                 if (LastAccessibilityTree.Count == 0)
@@ -794,7 +988,7 @@ public sealed class MacDevToolsOverlay
     {
         if (!IsOpen || viewportBounds.IsEmpty || !IsFiniteRect(viewportBounds))
         {
-            PanelBounds = MacRect.Empty;
+            ResetPanelLayoutRects();
             return;
         }
 
@@ -840,7 +1034,7 @@ public sealed class MacDevToolsOverlay
         _bodyRect = new MacRect(PanelBounds.X, bodyTop, PanelBounds.Width, bodyHeight);
 
         // Toolbar buttons right-to-left inside header: Close, HUD, Heatmap, Bounds, Picker
-        float btnH = 22f;
+        float btnH = Math.Min(22f, Math.Max(0f, _headerRect.Height));
         float btnY = _headerRect.Y + (_headerRect.Height - btnH) * 0.5f;
         float rightCursor = _headerRect.Right - 8f;
         const float btnGap = 4f;
@@ -848,7 +1042,7 @@ public sealed class MacDevToolsOverlay
         {
             float bw = ToolbarWidths[i];
             float bx = rightCursor - bw;
-            _toolbarButtonRects[i] = new MacRect(bx, btnY, bw, btnH);
+            _toolbarButtonRects[i] = btnH > 0f ? new MacRect(bx, btnY, bw, btnH) : MacRect.Empty;
             rightCursor = bx - btnGap;
         }
 
@@ -871,11 +1065,13 @@ public sealed class MacDevToolsOverlay
         // Events clear button inside top-right of events subheader
         float clearW = 46f;
         float clearH = 18f;
-        _eventsClearButtonRect = new MacRect(
-            _bodyRect.Right - clearW - 10f,
-            _bodyRect.Y + (EventHeaderHeight - clearH) * 0.5f,
-            clearW,
-            clearH);
+        _eventsClearButtonRect = !_bodyRect.IsEmpty && _bodyRect.Height >= clearH && _bodyRect.Width >= clearW + 12f
+            ? new MacRect(
+                _bodyRect.Right - clearW - 10f,
+                _bodyRect.Y + (EventHeaderHeight - clearH) * 0.5f,
+                clearW,
+                clearH)
+            : MacRect.Empty;
     }
 
     // -------------------------------------------------------------------------
@@ -946,7 +1142,7 @@ public sealed class MacDevToolsOverlay
         if (_activeTab == MacDevToolsTab.VisualTree)
         {
             if (LastVisualTree.Count == 0)
-                LastVisualTree = MacDevToolsInspector.FlattenVisualTree(root, searchFilter: null, collapsed: _collapsedElements);
+                RefreshVisualTreeSnapshot(root);
 
             int rowIndex = HitTestVisualTreeRow(position);
             if (rowIndex >= 0 && rowIndex < LastVisualTree.Count)
@@ -967,7 +1163,7 @@ public sealed class MacDevToolsOverlay
                 {
                     if (!_collapsedElements.Add(node.Element))
                         _collapsedElements.Remove(node.Element);
-                    LastVisualTree = MacDevToolsInspector.FlattenVisualTree(root, searchFilter: null, collapsed: _collapsedElements);
+                    RefreshVisualTreeSnapshot(root);
                     RaiseStateChanged();
                 }
             }
@@ -1005,7 +1201,7 @@ public sealed class MacDevToolsOverlay
     {
         for (int i = 0; i < ToolbarButtonCount; i++)
         {
-            if (_toolbarButtonRects[i].Contains(position))
+            if (!_toolbarButtonRects[i].IsEmpty && _toolbarButtonRects[i].Contains(position))
                 return (ToolbarButtonId)i;
         }
 
@@ -1016,7 +1212,7 @@ public sealed class MacDevToolsOverlay
     {
         for (int i = 0; i < TabCount; i++)
         {
-            if (_tabPillRects[i].Contains(position))
+            if (!_tabPillRects[i].IsEmpty && _tabPillRects[i].Contains(position))
                 return AllTabs[i];
         }
 
@@ -1140,54 +1336,43 @@ public sealed class MacDevToolsOverlay
         MacSolidBrush marginBrush = new(marginColor);
 
         var visited = new HashSet<MacElement>(ReferenceComparer<MacElement>.Instance);
+        var stack = new Stack<LayoutBoundsFrame>(32);
+        stack.Push(new LayoutBoundsFrame(root, 0));
+
         int drawn = 0;
-        RenderLayoutBoundsRecursive(
-            canvas,
-            root,
-            viewportBounds,
-            fillBrush,
-            marginBrush,
-            strokeColor,
-            visited,
-            ref drawn);
-    }
-
-    private void RenderLayoutBoundsRecursive(
-        IMacCanvas canvas,
-        MacElement element,
-        MacRect viewportBounds,
-        MacSolidBrush fillBrush,
-        MacSolidBrush marginBrush,
-        MacColor strokeColor,
-        HashSet<MacElement> visited,
-        ref int drawn)
-    {
-        if (drawn >= MaxLayoutBoundRects || !element.IsVisible || !visited.Add(element))
-            return;
-
-        if (element is not MacWindowRoot)
+        while (stack.Count > 0 &&
+               drawn < MaxLayoutBoundRects &&
+               visited.Count < MacDevToolsInspector.MaxVisitedNodes)
         {
-            MacRect wb = ComputeWindowBounds(element);
-            if (!wb.IsEmpty && wb.IntersectsWith(viewportBounds))
+            LayoutBoundsFrame frame = stack.Pop();
+            MacElement element = frame.Element;
+            if (!element.IsVisible || !visited.Add(element))
+                continue;
+
+            if (element is not MacWindowRoot)
             {
-                DrawMarginStrips(canvas, wb, element.Margin, marginBrush, outerBorder: null);
-                canvas.DrawRect(wb, fillBrush, strokeColor, strokeWidth: 1f);
-                drawn++;
+                MacRect wb = ComputeWindowBounds(element);
+                if (!wb.IsEmpty && wb.IntersectsWith(viewportBounds))
+                {
+                    DrawMarginStrips(canvas, wb, element.Margin, marginBrush, outerBorder: null);
+                    canvas.DrawRect(wb, fillBrush, strokeColor, strokeWidth: 1f);
+                    drawn++;
+                    if (drawn >= MaxLayoutBoundRects)
+                        break;
+                }
             }
-        }
 
-        IReadOnlyList<MacElement> children = element.Children;
-        for (int i = 0; i < children.Count && drawn < MaxLayoutBoundRects; i++)
-        {
-            RenderLayoutBoundsRecursive(
-                canvas,
-                children[i],
-                viewportBounds,
-                fillBrush,
-                marginBrush,
-                strokeColor,
-                visited,
-                ref drawn);
+            if (frame.Depth >= MacDevToolsInspector.MaxTraversalDepth)
+                continue;
+
+            IReadOnlyList<MacElement> children = element.Children;
+            int nextDepth = frame.Depth + 1;
+            for (int i = children.Count - 1; i >= 0; i--)
+            {
+                MacElement? child = children[i];
+                if (child != null && child.IsVisible && !visited.Contains(child))
+                    stack.Push(new LayoutBoundsFrame(child, nextDepth));
+            }
         }
     }
 
@@ -1257,7 +1442,7 @@ public sealed class MacDevToolsOverlay
             Trimming: MacTextTrimming.CharacterEllipsis);
 
         MacSize measured = canvas.MeasureText(badgeText, badgeStyle);
-        float textW = Math.Max(measured.Width, badgeText.Length * 6.4f);
+        float textW = Math.Max(SanitizeNonNegativeFinite(measured.Width), badgeText.Length * 6.4f);
         float badgeW = Math.Min(Math.Max(56f, textW + 14f), Math.Max(56f, viewportBounds.Width - 16f));
         float badgeH = 20f;
 
@@ -1297,10 +1482,10 @@ public sealed class MacDevToolsOverlay
         MacSolidBrush fillBrush,
         MacColor? outerBorder)
     {
-        float left = Math.Max(0f, margin.Left);
-        float top = Math.Max(0f, margin.Top);
-        float right = Math.Max(0f, margin.Right);
-        float bottom = Math.Max(0f, margin.Bottom);
+        float left = SanitizeNonNegativeFinite(margin.Left);
+        float top = SanitizeNonNegativeFinite(margin.Top);
+        float right = SanitizeNonNegativeFinite(margin.Right);
+        float bottom = SanitizeNonNegativeFinite(margin.Bottom);
         if (left <= 0f && top <= 0f && right <= 0f && bottom <= 0f)
             return;
 
@@ -1309,6 +1494,8 @@ public sealed class MacDevToolsOverlay
             contentBox.Y - top,
             contentBox.Width + left + right,
             contentBox.Height + top + bottom);
+        if (!IsFiniteRect(outer))
+            return;
 
         if (top > 0f)
             canvas.DrawRect(new MacRect(outer.X, outer.Y, outer.Width, top), fillBrush);
@@ -1329,10 +1516,10 @@ public sealed class MacDevToolsOverlay
         MacThickness padding,
         MacSolidBrush fillBrush)
     {
-        float left = MathHelper.Clamp(padding.Left, 0f, contentBox.Width);
-        float top = MathHelper.Clamp(padding.Top, 0f, contentBox.Height);
-        float right = MathHelper.Clamp(padding.Right, 0f, Math.Max(0f, contentBox.Width - left));
-        float bottom = MathHelper.Clamp(padding.Bottom, 0f, Math.Max(0f, contentBox.Height - top));
+        float left = MathHelper.Clamp(SanitizeNonNegativeFinite(padding.Left), 0f, contentBox.Width);
+        float top = MathHelper.Clamp(SanitizeNonNegativeFinite(padding.Top), 0f, contentBox.Height);
+        float right = MathHelper.Clamp(SanitizeNonNegativeFinite(padding.Right), 0f, Math.Max(0f, contentBox.Width - left));
+        float bottom = MathHelper.Clamp(SanitizeNonNegativeFinite(padding.Bottom), 0f, Math.Max(0f, contentBox.Height - top));
         if (left <= 0f && top <= 0f && right <= 0f && bottom <= 0f)
             return;
 
@@ -1362,10 +1549,7 @@ public sealed class MacDevToolsOverlay
 
         if (!string.IsNullOrWhiteSpace(element.Name))
         {
-            string trimmedName = element.Name!.Trim();
-            if (trimmedName.Length > 18)
-                trimmedName = trimmedName.Substring(0, 17) + "\u2026";
-
+            string trimmedName = TrimSingleLine(element.Name!.Trim(), 18);
             return string.Format(CultureInfo.InvariantCulture, "{0}#{1} {2}", shortType, trimmedName, sizeText);
         }
 
@@ -1382,7 +1566,9 @@ public sealed class MacDevToolsOverlay
         MacRect viewportBounds,
         MacTheme theme)
     {
-        float topOffset = root.TitleBar.IsVisible && !root.TitleBar.Bounds.IsEmpty
+        float topOffset = root.TitleBar.IsVisible &&
+                          !root.TitleBar.Bounds.IsEmpty &&
+                          IsFiniteRect(root.TitleBar.Bounds)
             ? Math.Max(viewportBounds.Y + 12f, root.TitleBar.Bounds.Bottom + 8f)
             : viewportBounds.Y + 12f;
 
@@ -1479,6 +1665,9 @@ public sealed class MacDevToolsOverlay
         int maxBars,
         bool showReferenceLabels)
     {
+        if (sparkRect.IsEmpty || !IsFiniteRect(sparkRect))
+            return;
+
         MacCornerRadius trackCorner = new(6f);
         MacColor trackFill = theme.IsDark
             ? MacColor.FromRgba(0, 0, 0, 0.28)
@@ -1505,13 +1694,15 @@ public sealed class MacDevToolsOverlay
         double maxMs = 16.67;
         for (int i = startIndex; i < totalSamples; i++)
         {
-            double ms = samples[i].FrameTimeMs;
+            double ms = SanitizeNonNegativeFinite(samples[i].FrameTimeMs);
             if (ms > maxMs)
                 maxMs = ms;
         }
 
         double scaleMaxMs = Math.Min(100.0, Math.Max(16.67, maxMs * 1.15));
         MacRect plot = sparkRect.Deflate(new MacThickness(4f, 3f));
+        if (plot.IsEmpty)
+            return;
 
         // 16.67ms (60fps) reference guide line
         float guide60Y = plot.Bottom - (float)MathHelper.Clamp(16.67 / scaleMaxMs, 0.0, 1.0) * plot.Height;
@@ -1529,11 +1720,12 @@ public sealed class MacDevToolsOverlay
         for (int i = 0; i < count; i++)
         {
             MacDevToolsFrameSample sample = samples[startIndex + i];
-            double ratio = MathHelper.Clamp(sample.FrameTimeMs / scaleMaxMs, 0.0, 1.0);
+            double sampleMs = SanitizeNonNegativeFinite(sample.FrameTimeMs);
+            double ratio = MathHelper.Clamp(sampleMs / scaleMaxMs, 0.0, 1.0);
             float barH = Math.Max(2f, (float)(ratio * plot.Height));
             float barX = rightEdge - (count - i) * slotW;
             MacRect barRect = new(barX, plot.Bottom - barH, barW, barH);
-            MacColor barColor = ResolveFrameTimeColor(sample.FrameTimeMs);
+            MacColor barColor = ResolveFrameTimeColor(sampleMs);
             canvas.DrawRoundRect(
                 barRect,
                 new MacCornerRadius(Math.Min(1.5f, barW * 0.5f)),
@@ -1641,6 +1833,9 @@ public sealed class MacDevToolsOverlay
 
     private void RenderPanelHeader(IMacCanvas canvas, MacTheme theme)
     {
+        if (_headerRect.IsEmpty)
+            return;
+
         // Header subtle tint band
         MacColor headerFill = theme.IsDark
             ? MacColor.FromRgba(255, 255, 255, 0.03)
@@ -1655,7 +1850,9 @@ public sealed class MacDevToolsOverlay
             new MacRect(_headerRect.X + 10f, _headerRect.CenterY - 3.5f, 7f, 7f),
             new MacSolidBrush(dotColor));
 
-        float titleRightLimit = _toolbarButtonRects[0].Left - 6f;
+        float titleRightLimit = !_toolbarButtonRects[0].IsEmpty
+            ? _toolbarButtonRects[0].Left - 6f
+            : _headerRect.Right - 8f;
         float titleX = _headerRect.X + 22f;
         float titleW = Math.Max(0f, titleRightLimit - titleX);
         if (titleW > 12f)
@@ -1676,6 +1873,8 @@ public sealed class MacDevToolsOverlay
         {
             ToolbarButtonId id = (ToolbarButtonId)i;
             MacRect rect = _toolbarButtonRects[i];
+            if (rect.IsEmpty)
+                continue;
             bool isActive = id switch
             {
                 ToolbarButtonId.Picker => _isPickerMode,
@@ -1735,6 +1934,9 @@ public sealed class MacDevToolsOverlay
 
     private void RenderTabBar(IMacCanvas canvas, MacTheme theme)
     {
+        if (_tabBarRect.IsEmpty)
+            return;
+
         MacRect stripBounds = new(
             _tabBarRect.X + 10f,
             _tabBarRect.Y + 4f,
@@ -1801,7 +2003,8 @@ public sealed class MacDevToolsOverlay
         int tabIndex = GetTabIndex(_activeTab);
         float contentHeight = ComputeTabContentHeight(_activeTab);
         float maxScroll = Math.Max(0f, contentHeight - _bodyRect.Height);
-        _scrollOffsets[tabIndex] = MathHelper.Clamp(_scrollOffsets[tabIndex], 0f, maxScroll);
+        float currentScroll = IsFinite(_scrollOffsets[tabIndex]) ? _scrollOffsets[tabIndex] : 0f;
+        _scrollOffsets[tabIndex] = MathHelper.Clamp(currentScroll, 0f, maxScroll);
         float scrollOffset = _scrollOffsets[tabIndex];
 
         canvas.Save();
@@ -1967,7 +2170,8 @@ public sealed class MacDevToolsOverlay
 
     private void RenderPropertiesTab(IMacCanvas canvas, MacTheme theme, float scrollOffset)
     {
-        if (SelectedElement == null)
+        MacElement? selected = SelectedElement;
+        if (selected == null)
         {
             DrawEmptyState(
                 canvas,
@@ -1996,8 +2200,8 @@ public sealed class MacDevToolsOverlay
                 strokeWidth: 0.75f,
                 squircle: true);
 
-            string typeName = MacDevToolsInspector.FormatTypeName(SelectedElement);
-            MacRect wb = ComputeWindowBounds(SelectedElement);
+            string typeName = MacDevToolsInspector.FormatTypeName(selected);
+            MacRect wb = ComputeWindowBounds(selected);
             string summarySub = string.Format(
                 CultureInfo.InvariantCulture,
                 "Bounds ({0:0}, {1:0}) \u00B7 {2:0}\u00D7{3:0}",
@@ -2023,8 +2227,8 @@ public sealed class MacDevToolsOverlay
                 VerticalAlignment: MacVerticalAlignment.Center,
                 Trimming: MacTextTrimming.CharacterEllipsis);
 
-            string titleLine = !string.IsNullOrWhiteSpace(SelectedElement.Name)
-                ? string.Format(CultureInfo.InvariantCulture, "{0}  #{1}", typeName, SelectedElement.Name)
+            string titleLine = !string.IsNullOrWhiteSpace(selected.Name)
+                ? string.Format(CultureInfo.InvariantCulture, "{0}  #{1}", typeName, selected.Name)
                 : typeName;
 
             canvas.DrawText(titleLine, new MacRect(bannerRect.X + 8f, bannerRect.Y + 3f, Math.Max(0f, bannerRect.Width - 16f), 16f), headerTitleStyle);
@@ -2138,32 +2342,38 @@ public sealed class MacDevToolsOverlay
             "{0} shown \u00B7 {1} total",
             events.Count,
             Telemetry.TotalEventsRecorded);
+        float summaryRight = !_eventsClearButtonRect.IsEmpty
+            ? _eventsClearButtonRect.Left - 6f
+            : subHeader.Right - 10f;
         canvas.DrawText(
             summary,
-            new MacRect(subHeader.X + 10f, subHeader.Y, Math.Max(0f, _eventsClearButtonRect.Left - subHeader.X - 16f), subHeader.Height),
+            new MacRect(subHeader.X + 10f, subHeader.Y, Math.Max(0f, summaryRight - (subHeader.X + 10f)), subHeader.Height),
             countStyle);
 
         // Clear pill
-        MacColor clearBg = theme.IsDark
-            ? MacColor.FromRgba(255, 255, 255, 0.08)
-            : MacColor.FromRgba(0, 0, 0, 0.06);
-        canvas.DrawRoundRect(
-            _eventsClearButtonRect,
-            new MacCornerRadius(5f),
-            new MacSolidBrush(clearBg),
-            theme.SeparatorColor,
-            strokeWidth: 0.75f,
-            squircle: true);
-        canvas.DrawText(
-            "Clear",
-            _eventsClearButtonRect,
-            new MacTextStyle(
-                theme.FontFamily,
-                9.5f,
-                MacFontWeight.Medium,
-                Color: theme.LabelColor,
-                Alignment: MacTextAlignment.Center,
-                VerticalAlignment: MacVerticalAlignment.Center));
+        if (!_eventsClearButtonRect.IsEmpty)
+        {
+            MacColor clearBg = theme.IsDark
+                ? MacColor.FromRgba(255, 255, 255, 0.08)
+                : MacColor.FromRgba(0, 0, 0, 0.06);
+            canvas.DrawRoundRect(
+                _eventsClearButtonRect,
+                new MacCornerRadius(5f),
+                new MacSolidBrush(clearBg),
+                theme.SeparatorColor,
+                strokeWidth: 0.75f,
+                squircle: true);
+            canvas.DrawText(
+                "Clear",
+                _eventsClearButtonRect,
+                new MacTextStyle(
+                    theme.FontFamily,
+                    9.5f,
+                    MacFontWeight.Medium,
+                    Color: theme.LabelColor,
+                    Alignment: MacTextAlignment.Center,
+                    VerticalAlignment: MacVerticalAlignment.Center));
+        }
 
         canvas.DrawLine(
             new MacPoint(subHeader.Left, subHeader.Bottom - 0.5f),
@@ -2173,6 +2383,9 @@ public sealed class MacDevToolsOverlay
             roundCap: false);
 
         MacRect listRect = new(_bodyRect.X, subHeader.Bottom, _bodyRect.Width, Math.Max(0f, _bodyRect.Bottom - subHeader.Bottom));
+        if (listRect.IsEmpty)
+            return;
+
         if (events.Count == 0)
         {
             DrawEmptyState(canvas, listRect, theme, "No events recorded", "Pointer, keyboard, and IME events appear here in real time.");
@@ -2310,6 +2523,9 @@ public sealed class MacDevToolsOverlay
             roundCap: false);
 
         MacRect listRect = new(_bodyRect.X, subHeader.Bottom, _bodyRect.Width, Math.Max(0f, _bodyRect.Bottom - subHeader.Bottom));
+        if (listRect.IsEmpty)
+            return;
+
         if (rows.Count == 0)
         {
             DrawEmptyState(canvas, listRect, theme, "No accessibility nodes", "Accessibility tree nodes appear when controls are attached.");
@@ -2635,19 +2851,21 @@ public sealed class MacDevToolsOverlay
             strokeWidth: 0.75f,
             roundCap: false);
 
+        MacElement? hovered = HoveredElement;
+        MacElement? selected = SelectedElement;
         string leftText;
         if (_isPickerMode)
         {
-            leftText = HoveredElement != null
-                ? string.Format(CultureInfo.InvariantCulture, "Picking: {0}", MacDevToolsInspector.FormatTypeName(HoveredElement))
+            leftText = hovered != null
+                ? string.Format(CultureInfo.InvariantCulture, "Picking: {0}", MacDevToolsInspector.FormatTypeName(hovered))
                 : "Picker active \u2014 click any element (Esc to cancel)";
         }
-        else if (SelectedElement != null)
+        else if (selected != null)
         {
             leftText = string.Format(
                 CultureInfo.InvariantCulture,
                 "Selected: {0}",
-                MacDevToolsInspector.FormatTypeName(SelectedElement));
+                MacDevToolsInspector.FormatTypeName(selected));
         }
         else
         {
@@ -2807,18 +3025,18 @@ public sealed class MacDevToolsOverlay
         IReadOnlyList<MacDevToolsFrameSample> samples = Telemetry.FrameSamples;
         if (samples.Count > 0)
         {
-            fps = Telemetry.AverageFps;
-            avgMs = Telemetry.AverageFrameTimeMs;
-            p95Ms = Telemetry.P95FrameTimeMs;
-            managedMb = samples[samples.Count - 1].ManagedMemoryBytes / (1024.0 * 1024.0);
+            fps = SanitizeNonNegativeFinite(Telemetry.AverageFps);
+            avgMs = SanitizeNonNegativeFinite(Telemetry.AverageFrameTimeMs);
+            p95Ms = SanitizeNonNegativeFinite(Telemetry.P95FrameTimeMs);
+            managedMb = SanitizeNonNegativeFinite(samples[samples.Count - 1].ManagedMemoryBytes / (1024.0 * 1024.0));
         }
         else
         {
             MacFrameTelemetry ft = root.Telemetry;
-            fps = ft.Fps;
-            avgMs = ft.AverageFrameCpuMs;
-            p95Ms = ft.LastFrameCpuMs;
-            managedMb = GC.GetTotalMemory(forceFullCollection: false) / (1024.0 * 1024.0);
+            fps = SanitizeNonNegativeFinite(ft.Fps);
+            avgMs = SanitizeNonNegativeFinite(ft.AverageFrameCpuMs);
+            p95Ms = SanitizeNonNegativeFinite(ft.LastFrameCpuMs);
+            managedMb = SanitizeNonNegativeFinite(GC.GetTotalMemory(forceFullCollection: false) / (1024.0 * 1024.0));
         }
     }
 
@@ -2911,10 +3129,31 @@ public sealed class MacDevToolsOverlay
     private static bool IsFiniteRect(MacRect rect) =>
         IsFinite(rect.X) && IsFinite(rect.Y) && IsFinite(rect.Width) && IsFinite(rect.Height);
 
+    private static bool IsFinitePoint(MacPoint point) =>
+        IsFinite(point.X) && IsFinite(point.Y);
+
     private static bool IsFinite(float value) =>
         !float.IsNaN(value) && !float.IsInfinity(value);
 
+    private static float SanitizeNonNegativeFinite(float value) =>
+        !float.IsNaN(value) && !float.IsInfinity(value) && value > 0f ? value : 0f;
+
+    private static double SanitizeNonNegativeFinite(double value) =>
+        !double.IsNaN(value) && !double.IsInfinity(value) && value > 0.0 ? value : 0.0;
+
     private void RaiseStateChanged() => StateChanged?.Invoke();
+
+    private readonly struct LayoutBoundsFrame
+    {
+        public LayoutBoundsFrame(MacElement element, int depth)
+        {
+            Element = element;
+            Depth = depth;
+        }
+
+        public MacElement Element { get; }
+        public int Depth { get; }
+    }
 
     private sealed class ReferenceComparer<T> : IEqualityComparer<T>
         where T : class

@@ -510,7 +510,10 @@ public sealed class MacPropertyAnimation<T> : IMacAnimation, IMacOverflowAnimati
 
         double delay = EffectiveDelaySeconds;
         double duration = IsPositiveFinite(DurationSeconds) ? DurationSeconds : 0.0;
-        _elapsedSeconds = RepeatCount > 0 ? delay + duration * RepeatCount : delay;
+        double totalDuration = RepeatCount > 0 ? delay + duration * RepeatCount : delay;
+        _elapsedSeconds = double.IsInfinity(totalDuration) || double.IsNaN(totalDuration)
+            ? double.MaxValue
+            : totalDuration;
         _hasStarted = true;
         Progress = finalProgress;
         CurrentValue = finalValue;
@@ -552,42 +555,76 @@ public sealed class MacPropertyAnimation<T> : IMacAnimation, IMacOverflowAnimati
 
         double delay = EffectiveDelaySeconds;
         double duration = DurationSeconds;
-        _elapsedSeconds += safeDelta;
+        double remainingDelay = Math.Max(0.0, delay - _elapsedSeconds);
+        double delayEpsilon = delay * 1e-9;
 
-        if (delay > 0.0 && _elapsedSeconds + delay * 1e-9 < delay)
+        if (remainingDelay > delayEpsilon && safeDelta + delayEpsilon < remainingDelay)
         {
+            double nextElapsed = _elapsedSeconds + safeDelta;
+            _elapsedSeconds = double.IsInfinity(nextElapsed) ? double.MaxValue : nextElapsed;
             Progress = 0.0;
             return true;
         }
 
-        double activeElapsed = Math.Max(0.0, _elapsedSeconds - delay);
+        double deltaAfterDelay = Math.Max(0.0, safeDelta - remainingDelay);
+        double prevActive = Math.Max(0.0, _elapsedSeconds - delay);
         bool isInfinite = RepeatCount <= 0;
+        double activeElapsed;
 
         if (!isInfinite)
         {
             double totalActiveDuration = duration * RepeatCount;
-            double completionEpsilon = totalActiveDuration * 1e-9;
-            if (activeElapsed >= totalActiveDuration - completionEpsilon)
+            if (!double.IsInfinity(totalActiveDuration))
             {
-                double totalDuration = delay + totalActiveDuration;
-                unusedDeltaSeconds = Math.Max(0.0, _elapsedSeconds - totalDuration);
-                CompleteImmediately();
-                return false;
+                double remainingActive = Math.Max(0.0, totalActiveDuration - prevActive);
+                double completionEpsilon = totalActiveDuration * 1e-9;
+                if (deltaAfterDelay >= remainingActive - completionEpsilon)
+                {
+                    unusedDeltaSeconds = Math.Max(0.0, deltaAfterDelay - remainingActive);
+                    CompleteImmediately();
+                    return false;
+                }
             }
+
+            double nextActive = prevActive + deltaAfterDelay;
+            activeElapsed = double.IsInfinity(nextActive) ? double.MaxValue : nextActive;
+            double nextTotal = delay + activeElapsed;
+            _elapsedSeconds = double.IsInfinity(nextTotal) ? double.MaxValue : nextTotal;
+        }
+        else
+        {
+            double cyclePeriod = AutoReverse ? duration * 2.0 : duration;
+            if (IsPositiveFinite(cyclePeriod))
+            {
+                double foldedPrev = prevActive % cyclePeriod;
+                double foldedDelta = deltaAfterDelay % cyclePeriod;
+                double foldedActive = (foldedPrev + foldedDelta) % cyclePeriod;
+                activeElapsed = double.IsNaN(foldedActive) || foldedActive < 0.0 ? 0.0 : foldedActive;
+            }
+            else
+            {
+                double nextActive = prevActive + deltaAfterDelay;
+                activeElapsed = double.IsInfinity(nextActive) ? double.MaxValue : nextActive;
+            }
+
+            double nextTotal = delay + activeElapsed;
+            _elapsedSeconds = double.IsInfinity(nextTotal) ? double.MaxValue : nextTotal;
         }
 
         double rawCycles = activeElapsed / duration;
-        long cycleIndex = (long)Math.Floor(rawCycles);
-        double localProgress = MathHelper.Clamp(rawCycles - cycleIndex, 0.0, 1.0);
+        double cycleCount = double.IsNaN(rawCycles) || double.IsInfinity(rawCycles) ? 0.0 : Math.Floor(rawCycles);
+        double localProgress = double.IsNaN(rawCycles) || double.IsInfinity(rawCycles)
+            ? 0.0
+            : MathHelper.Clamp(rawCycles - cycleCount, 0.0, 1.0);
 
-        bool isReversing = AutoReverse && ((cycleIndex & 1L) == 1L);
+        bool isReversing = AutoReverse && ((cycleCount % 2.0) >= 1.0);
         double evaluatedProgress = isReversing ? 1.0 - localProgress : localProgress;
 
         Progress = evaluatedProgress;
         T value = EvaluateAt(evaluatedProgress);
         CurrentValue = value;
         Setter?.Invoke(value);
-        return true;
+        return !IsCompleted;
     }
 
     private double EffectiveDelaySeconds =>
@@ -797,13 +834,27 @@ public enum MacStoryboardMode
 /// </summary>
 public sealed class MacStoryboard : IDisposable
 {
-    private readonly List<IMacAnimation> _children = new();
+    private readonly TrackedAnimationList _children = new();
+    private readonly List<IMacAnimation> _stepScratch = new();
+    private readonly Func<double, bool> _onClockTickDelegate;
     private AnimationClock? _attachedClock;
     private IDisposable? _clockSubscription;
+    private int _clockAttachVersion;
     private int _sequentialIndex;
     private double _currentChildElapsed;
     private int _runGeneration;
+    private bool _isStepping;
+    private int _steppingGeneration;
+    private bool _stepScratchInUse;
     private bool _disposed;
+
+    /// <summary>
+    /// Initializes a new <see cref="MacStoryboard"/> with default <see cref="MacStoryboardMode.Parallel"/> scheduling.
+    /// </summary>
+    public MacStoryboard()
+    {
+        _onClockTickDelegate = OnClockTick;
+    }
 
     /// <summary>
     /// Scheduling mode governing whether <see cref="Children"/> run simultaneously or sequentially
@@ -867,14 +918,16 @@ public sealed class MacStoryboard : IDisposable
         _runGeneration++;
         int generation = _runGeneration;
 
-        for (int i = 0; i < _children.Count; i++)
-            _children[i]?.Reset();
-
         _sequentialIndex = 0;
         _currentChildElapsed = 0.0;
         IsPaused = false;
         IsCompleted = false;
         IsRunning = true;
+
+        ResetChildrenSafely(generation);
+
+        if (_disposed || _runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
+            return;
 
         if (_children.Count == 0)
         {
@@ -887,13 +940,12 @@ public sealed class MacStoryboard : IDisposable
             if (ShouldReduceMotion(reduceMotionOverride: null))
             {
                 CompleteRemainingChildren(startIndex: 0, generation);
-                if (_runGeneration == generation && IsRunning && !IsCompleted)
+                if (!_disposed && _runGeneration == generation && IsRunning && !IsPaused && !IsCompleted)
                     FinishStoryboard();
                 return;
             }
 
-            _attachedClock = clock;
-            _clockSubscription = clock.Register(OnClockTick);
+            AttachClock(clock, generation);
         }
     }
 
@@ -920,19 +972,20 @@ public sealed class MacStoryboard : IDisposable
 
         IsPaused = false;
 
-        if (_attachedClock != null)
+        AnimationClock? clock = _attachedClock;
+        if (clock != null)
         {
             int generation = _runGeneration;
             if (ShouldReduceMotion(reduceMotionOverride: null))
             {
                 int startIndex = Mode == MacStoryboardMode.Sequential ? _sequentialIndex : 0;
                 CompleteRemainingChildren(startIndex, generation);
-                if (_runGeneration == generation && IsRunning && !IsCompleted)
+                if (!_disposed && _runGeneration == generation && IsRunning && !IsPaused && !IsCompleted)
                     FinishStoryboard();
                 return;
             }
 
-            _clockSubscription = _attachedClock.Register(OnClockTick);
+            AttachClock(clock, generation);
         }
     }
 
@@ -944,6 +997,8 @@ public sealed class MacStoryboard : IDisposable
     {
         _runGeneration++;
         DetachClock(clearClockReference: true);
+        _sequentialIndex = 0;
+        _currentChildElapsed = 0.0;
         IsRunning = false;
         IsPaused = false;
     }
@@ -968,29 +1023,44 @@ public sealed class MacStoryboard : IDisposable
             return true;
 
         int generation = _runGeneration;
+        if (_isStepping && _steppingGeneration == generation)
+            return IsRunning;
 
-        if (_children.Count == 0)
-        {
-            FinishStoryboard();
-            return false;
-        }
+        bool prevStepping = _isStepping;
+        int prevSteppingGen = _steppingGeneration;
+        _isStepping = true;
+        _steppingGeneration = generation;
 
-        bool reduceMotion = ShouldReduceMotion(reduceMotionOverride);
-        if (reduceMotion)
+        try
         {
-            int startIndex = Mode == MacStoryboardMode.Sequential ? _sequentialIndex : 0;
-            CompleteRemainingChildren(startIndex, generation);
-            if (_runGeneration == generation && IsRunning && !IsCompleted)
+            if (_children.Count == 0)
+            {
                 FinishStoryboard();
-            return false;
+                return IsRunning;
+            }
+
+            bool reduceMotion = ShouldReduceMotion(reduceMotionOverride);
+            if (reduceMotion)
+            {
+                int startIndex = Mode == MacStoryboardMode.Sequential ? _sequentialIndex : 0;
+                CompleteRemainingChildren(startIndex, generation);
+                if (!_disposed && _runGeneration == generation && IsRunning && !IsPaused && !IsCompleted)
+                    FinishStoryboard();
+                return IsRunning;
+            }
+
+            if (double.IsNaN(deltaSeconds) || double.IsInfinity(deltaSeconds) || deltaSeconds < 0.0)
+                return true;
+
+            return Mode == MacStoryboardMode.Sequential
+                ? StepSequential(deltaSeconds, generation)
+                : StepParallel(deltaSeconds, generation);
         }
-
-        if (double.IsNaN(deltaSeconds) || double.IsInfinity(deltaSeconds) || deltaSeconds < 0.0)
-            return true;
-
-        return Mode == MacStoryboardMode.Sequential
-            ? StepSequential(deltaSeconds, generation)
-            : StepParallel(deltaSeconds, generation);
+        finally
+        {
+            _isStepping = prevStepping;
+            _steppingGeneration = prevSteppingGen;
+        }
     }
 
     /// <summary>
@@ -1004,32 +1074,88 @@ public sealed class MacStoryboard : IDisposable
         _disposed = true;
         Stop();
         Completed = null;
+        _children.Clear();
+        if (!_stepScratchInUse)
+            _stepScratch.Clear();
+    }
+
+    private void ResetChildrenSafely(int generation)
+    {
+        if (_children.Count == 0)
+            return;
+
+        int startVersion = _children.Version;
+        List<IMacAnimation> snapshot = AcquireChildSnapshot(0, out bool ownsScratch);
+        try
+        {
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                if (_disposed || _runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
+                    return;
+
+                IMacAnimation child = snapshot[i];
+                if (_children.Version != startVersion && !_children.Contains(child))
+                    continue;
+
+                child.Reset();
+            }
+        }
+        finally
+        {
+            ReleaseChildSnapshot(snapshot, ownsScratch);
+        }
     }
 
     private bool StepParallel(double deltaSeconds, int generation)
     {
         bool anyRunning = false;
+        int startVersion = _children.Version;
+        List<IMacAnimation> snapshot = AcquireChildSnapshot(0, out bool ownsScratch);
 
-        for (int i = 0; i < _children.Count; i++)
+        try
         {
-            if (_runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
-                return IsRunning;
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                if (_disposed || _runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
+                    return IsRunning;
 
-            IMacAnimation? child = _children[i];
-            if (child is null || child.IsCompleted)
-                continue;
+                IMacAnimation child = snapshot[i];
+                if (_children.Version != startVersion && !_children.Contains(child))
+                    continue;
 
-            if (child.Step(deltaSeconds, reduceMotion: false))
-                anyRunning = true;
+                if (child.IsCompleted)
+                    continue;
+
+                if (child.Step(deltaSeconds, reduceMotion: false))
+                    anyRunning = true;
+            }
+        }
+        finally
+        {
+            ReleaseChildSnapshot(snapshot, ownsScratch);
         }
 
-        if (_runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
+        if (_disposed || _runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
             return IsRunning;
+
+        if (_children.Version != startVersion)
+        {
+            anyRunning = false;
+            for (int i = 0; i < _children.Count; i++)
+            {
+                IMacAnimation? child = _children[i];
+                if (child != null && !child.IsCompleted)
+                {
+                    anyRunning = true;
+                    break;
+                }
+            }
+        }
 
         if (!anyRunning)
         {
             FinishStoryboard();
-            return false;
+            return IsRunning;
         }
 
         return true;
@@ -1039,10 +1165,12 @@ public sealed class MacStoryboard : IDisposable
     {
         double remainingDelta = deltaSeconds;
         bool steppedAny = false;
+        if (_sequentialIndex < 0)
+            _sequentialIndex = 0;
 
         while (_sequentialIndex < _children.Count)
         {
-            if (_runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
+            if (_disposed || _runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
                 return IsRunning;
 
             IMacAnimation? child = _children[_sequentialIndex];
@@ -1061,18 +1189,24 @@ public sealed class MacStoryboard : IDisposable
             steppedAny = true;
             bool stillRunning;
             double unusedDelta;
+            int childVersionBefore = _children.Version;
 
             if (child is IMacOverflowAnimation overflowChild)
             {
                 stillRunning = overflowChild.StepWithOverflow(remainingDelta, reduceMotion: false, out unusedDelta);
+                if (double.IsNaN(unusedDelta) || double.IsInfinity(unusedDelta) || unusedDelta <= 0.0)
+                    unusedDelta = 0.0;
+                else if (unusedDelta > remainingDelta)
+                    unusedDelta = remainingDelta;
             }
             else
             {
-                double nextElapsed = _currentChildElapsed + remainingDelta;
+                double prevElapsed = _currentChildElapsed;
+                double nextElapsed = prevElapsed + remainingDelta;
                 stillRunning = child.Step(remainingDelta, reduceMotion: false);
                 if (stillRunning)
                 {
-                    _currentChildElapsed = nextElapsed;
+                    _currentChildElapsed = double.IsInfinity(nextElapsed) ? double.MaxValue : nextElapsed;
                     unusedDelta = 0.0;
                 }
                 else
@@ -1084,47 +1218,139 @@ public sealed class MacStoryboard : IDisposable
                         ? 0.0
                         : child.DurationSeconds;
                     double expectedTotal = childDelay + childDuration;
-                    unusedDelta = Math.Max(0.0, nextElapsed - expectedTotal);
+                    if (double.IsInfinity(expectedTotal))
+                    {
+                        unusedDelta = 0.0;
+                    }
+                    else
+                    {
+                        double remainingExpected = Math.Max(0.0, expectedTotal - prevElapsed);
+                        unusedDelta = Math.Max(0.0, remainingDelta - remainingExpected);
+                    }
                 }
             }
 
-            if (_runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
+            if (_disposed || _runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
                 return IsRunning;
 
             if (stillRunning)
-                return true;
+            {
+                if (_children.Version != childVersionBefore)
+                {
+                    int relocated = _children.IndexOf(child);
+                    if (relocated >= 0)
+                    {
+                        _sequentialIndex = relocated;
+                    }
+                    else
+                    {
+                        _currentChildElapsed = 0.0;
+                        if (_sequentialIndex >= _children.Count)
+                        {
+                            _sequentialIndex = _children.Count;
+                            break;
+                        }
+                    }
+                }
 
-            _sequentialIndex++;
+                return true;
+            }
+
+            if (_children.Version == childVersionBefore)
+            {
+                _sequentialIndex++;
+            }
+            else if (_sequentialIndex < _children.Count && ReferenceEquals(_children[_sequentialIndex], child))
+            {
+                _sequentialIndex++;
+            }
+            else
+            {
+                int relocated = _children.IndexOf(child);
+                if (relocated >= 0)
+                    _sequentialIndex = relocated + 1;
+                else if (_sequentialIndex > _children.Count)
+                    _sequentialIndex = _children.Count;
+            }
+
             _currentChildElapsed = 0.0;
             remainingDelta = unusedDelta;
         }
 
-        if (_runGeneration == generation && IsRunning && !IsCompleted)
+        if (!_disposed && _runGeneration == generation && IsRunning && !IsPaused && !IsCompleted)
             FinishStoryboard();
 
-        return false;
+        return IsRunning;
     }
 
     private void CompleteRemainingChildren(int startIndex, int generation)
     {
         int index = Math.Max(0, startIndex);
-        for (int i = index; i < _children.Count; i++)
+        if (index < _children.Count)
         {
-            if (_runGeneration != generation || !IsRunning || IsCompleted)
-                return;
+            int startVersion = _children.Version;
+            List<IMacAnimation> snapshot = AcquireChildSnapshot(index, out bool ownsScratch);
+            try
+            {
+                for (int i = 0; i < snapshot.Count; i++)
+                {
+                    if (_disposed || _runGeneration != generation || !IsRunning || IsPaused || IsCompleted)
+                        return;
 
-            IMacAnimation? child = _children[i];
-            if (child is null || child.IsCompleted)
-                continue;
+                    IMacAnimation child = snapshot[i];
+                    if (_children.Version != startVersion && !_children.Contains(child))
+                        continue;
 
-            child.CompleteImmediately();
+                    if (child.IsCompleted)
+                        continue;
+
+                    child.CompleteImmediately();
+                }
+            }
+            finally
+            {
+                ReleaseChildSnapshot(snapshot, ownsScratch);
+            }
         }
 
-        if (_runGeneration == generation)
+        if (!_disposed && _runGeneration == generation && IsRunning && !IsPaused && !IsCompleted)
         {
             _sequentialIndex = _children.Count;
             _currentChildElapsed = 0.0;
         }
+    }
+
+    private List<IMacAnimation> AcquireChildSnapshot(int startIndex, out bool ownsScratch)
+    {
+        List<IMacAnimation> buffer;
+        if (!_stepScratchInUse)
+        {
+            _stepScratchInUse = true;
+            ownsScratch = true;
+            buffer = _stepScratch;
+            buffer.Clear();
+        }
+        else
+        {
+            ownsScratch = false;
+            buffer = new List<IMacAnimation>(Math.Max(0, _children.Count - startIndex));
+        }
+
+        for (int i = startIndex; i < _children.Count; i++)
+        {
+            IMacAnimation? child = _children[i];
+            if (child != null)
+                buffer.Add(child);
+        }
+
+        return buffer;
+    }
+
+    private void ReleaseChildSnapshot(List<IMacAnimation> buffer, bool ownsScratch)
+    {
+        buffer.Clear();
+        if (ownsScratch)
+            _stepScratchInUse = false;
     }
 
     private bool OnClockTick(double deltaSeconds)
@@ -1134,11 +1360,12 @@ public sealed class MacStoryboard : IDisposable
 
         int generation = _runGeneration;
         bool keepRunning = Step(deltaSeconds, reduceMotionOverride: null);
-        return keepRunning && _runGeneration == generation && IsRunning && !IsPaused && !IsCompleted;
+        return keepRunning && !_disposed && _runGeneration == generation && IsRunning && !IsPaused && !IsCompleted;
     }
 
     private void FinishStoryboard()
     {
+        _runGeneration++;
         DetachClock(clearClockReference: true);
         IsRunning = false;
         IsPaused = false;
@@ -1146,18 +1373,100 @@ public sealed class MacStoryboard : IDisposable
         Completed?.Invoke();
     }
 
-    private void DetachClock(bool clearClockReference)
+    private void AttachClock(AnimationClock clock, int runGeneration)
     {
-        if (_clockSubscription != null)
+        DetachClock(clearClockReference: false);
+        _attachedClock = clock;
+        int attachVersion = ++_clockAttachVersion;
+
+        IDisposable subscription = clock.Register(_onClockTickDelegate);
+        if (_disposed ||
+            _runGeneration != runGeneration ||
+            _clockAttachVersion != attachVersion ||
+            !IsRunning ||
+            IsPaused ||
+            IsCompleted ||
+            !ReferenceEquals(_attachedClock, clock))
         {
-            _clockSubscription.Dispose();
-            _clockSubscription = null;
+            subscription.Dispose();
+            return;
         }
 
+        _clockSubscription = subscription;
+    }
+
+    private void DetachClock(bool clearClockReference)
+    {
+        _clockAttachVersion++;
+        IDisposable? subscription = _clockSubscription;
+        _clockSubscription = null;
         if (clearClockReference)
             _attachedClock = null;
+
+        subscription?.Dispose();
     }
 
     private static bool ShouldReduceMotion(bool? reduceMotionOverride) =>
         reduceMotionOverride ?? (MacConfig.ReduceMotion || !MacConfig.AnimationEnabled);
+
+    private sealed class TrackedAnimationList : IList<IMacAnimation>
+    {
+        private readonly List<IMacAnimation> _items = new();
+
+        public int Version { get; private set; }
+
+        public IMacAnimation this[int index]
+        {
+            get => _items[index];
+            set
+            {
+                _items[index] = value;
+                Version++;
+            }
+        }
+
+        public int Count => _items.Count;
+        public bool IsReadOnly => false;
+
+        public void Add(IMacAnimation item)
+        {
+            _items.Add(item);
+            Version++;
+        }
+
+        public void Clear()
+        {
+            if (_items.Count == 0)
+                return;
+            _items.Clear();
+            Version++;
+        }
+
+        public bool Contains(IMacAnimation item) => _items.Contains(item);
+        public void CopyTo(IMacAnimation[] array, int arrayIndex) => _items.CopyTo(array, arrayIndex);
+        public IEnumerator<IMacAnimation> GetEnumerator() => _items.GetEnumerator();
+        public int IndexOf(IMacAnimation item) => _items.IndexOf(item);
+
+        public void Insert(int index, IMacAnimation item)
+        {
+            _items.Insert(index, item);
+            Version++;
+        }
+
+        public bool Remove(IMacAnimation item)
+        {
+            bool removed = _items.Remove(item);
+            if (removed)
+                Version++;
+            return removed;
+        }
+
+        public void RemoveAt(int index)
+        {
+            _items.RemoveAt(index);
+            Version++;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => _items.GetEnumerator();
+    }
 }

@@ -232,7 +232,11 @@ public sealed class MacTooltipService
                 _isFadingIn = false;
                 _fadeInElapsed = FadeInDurationSeconds;
                 _hideElapsed = 0.0;
+                _hideDuration = 0.0;
+                _hideStartOpacity = 0f;
                 _warmWindowActive = false;
+                _warmElapsedByStep = 0.0;
+                _warmStartTicks = 0L;
                 StateChanged?.Invoke(true);
                 return;
             }
@@ -249,7 +253,8 @@ public sealed class MacTooltipService
                 string.Equals(_pendingText, resolvedText, StringComparison.Ordinal) &&
                 string.Equals(_pendingShortcut, resolvedShortcut, StringComparison.Ordinal))
             {
-                _pendingPointerPoint = windowPoint;
+                if (IsFinitePoint(windowPoint))
+                    _pendingPointerPoint = windowPoint;
                 return;
             }
 
@@ -331,7 +336,7 @@ public sealed class MacTooltipService
         string? shortcut = null,
         MacPoint? anchorPoint = null)
     {
-        if (target == null || string.IsNullOrWhiteSpace(text))
+        if (target == null || !target.IsEffectivelyVisible || string.IsNullOrWhiteSpace(text))
         {
             Hide();
             return;
@@ -339,7 +344,7 @@ public sealed class MacTooltipService
 
         string? normalizedShortcut = string.IsNullOrWhiteSpace(shortcut) ? null : shortcut;
         MacPoint resolvedAnchor;
-        if (anchorPoint.HasValue)
+        if (anchorPoint.HasValue && IsFinitePoint(anchorPoint.Value))
         {
             resolvedAnchor = anchorPoint.Value;
         }
@@ -364,6 +369,16 @@ public sealed class MacTooltipService
     }
 
     /// <summary>
+    /// Immediately dismisses any active or pending tooltip, cancels pending timers and warm-window state,
+    /// clears cached viewport bounds, and releases all referenced target elements and theme snapshots.
+    /// </summary>
+    public void Reset()
+    {
+        _lastViewportBounds = MacRect.Empty;
+        DismissImmediately(clearWarmWindow: true);
+    }
+
+    /// <summary>
     /// Advances the hover show timer, smooth fade-in/out opacity transitions, and warm-window elapsed time.
     /// </summary>
     /// <param name="deltaSeconds">Elapsed time in seconds since the previous step; non-positive or non-finite values are ignored.</param>
@@ -380,8 +395,12 @@ public sealed class MacTooltipService
                 if (_warmWindowActive)
                 {
                     _warmElapsedByStep += deltaSeconds;
-                    if (_warmElapsedByStep > _warmWindowSeconds)
+                    if (_warmElapsedByStep > _warmWindowSeconds || double.IsNaN(_warmElapsedByStep) || double.IsInfinity(_warmElapsedByStep))
+                    {
                         _warmWindowActive = false;
+                        _warmElapsedByStep = 0.0;
+                        _warmStartTicks = 0L;
+                    }
                 }
                 return false;
             }
@@ -400,6 +419,9 @@ public sealed class MacTooltipService
                     return false;
 
                 double leftover = -_showTimerRemaining;
+                if (double.IsNaN(leftover) || double.IsInfinity(leftover) || leftover < 0.0)
+                    leftover = 0.0;
+
                 MacElement target = _pendingTarget;
                 string text = _pendingText!;
                 string? shortcut = _pendingShortcut;
@@ -422,6 +444,12 @@ public sealed class MacTooltipService
 
             case TooltipState.Visible:
             {
+                if (_activeTarget == null || string.IsNullOrWhiteSpace(_activeText) || !_activeTarget.IsEffectivelyVisible)
+                {
+                    DismissImmediately(clearWarmWindow: true);
+                    return true;
+                }
+
                 if (!_isFadingIn)
                     return false;
 
@@ -432,6 +460,12 @@ public sealed class MacTooltipService
 
             case TooltipState.Hiding:
             {
+                if (_activeTarget == null || string.IsNullOrWhiteSpace(_activeText) || !_activeTarget.IsEffectivelyVisible)
+                {
+                    DismissImmediately(clearWarmWindow: true);
+                    return true;
+                }
+
                 _hideElapsed += deltaSeconds;
                 if (_hideElapsed >= _hideDuration)
                 {
@@ -659,8 +693,22 @@ public sealed class MacTooltipService
 
         if (hasViewport)
         {
-            rawX = MathHelper.Clamp(rawX, minX, Math.Max(minX, maxX - w));
-            rawY = MathHelper.Clamp(rawY, minY, Math.Max(minY, maxY - h));
+            float maxLeft = Math.Max(minX, maxX - w);
+            float maxTop = Math.Max(minY, maxY - h);
+            rawX = ClampFinite(rawX, minX, maxLeft);
+            rawY = ClampFinite(rawY, minY, maxTop);
+
+            if (rawX + w > maxX)
+                w = Math.Max(0f, maxX - rawX);
+            if (rawY + h > maxY)
+                h = Math.Max(0f, maxY - rawY);
+        }
+        else
+        {
+            if (float.IsNaN(rawX) || float.IsInfinity(rawX))
+                rawX = 0f;
+            if (float.IsNaN(rawY) || float.IsInfinity(rawY))
+                rawY = 0f;
         }
 
         return new MacRect(rawX, rawY, w, h);
@@ -683,6 +731,12 @@ public sealed class MacTooltipService
 
         if (!IsTooltipVisible || _opacity <= 0.001f || string.IsNullOrWhiteSpace(_activeText))
             return;
+
+        if (_activeTarget != null && !_activeTarget.IsEffectivelyVisible)
+        {
+            DismissImmediately(clearWarmWindow: true);
+            return;
+        }
 
         MacTheme effectiveTheme = theme ?? _activeTarget?.EffectiveTheme ?? MacTheme.Light();
         MacRect placed = PrepareTooltipLayout(viewportBounds, effectiveTheme);
@@ -712,7 +766,7 @@ public sealed class MacTooltipService
         _pendingTarget = target;
         _pendingText = text;
         _pendingShortcut = shortcut;
-        _pendingPointerPoint = windowPoint;
+        _pendingPointerPoint = IsFinitePoint(windowPoint) ? windowPoint : MacPoint.Zero;
         _showTimerRemaining = _showDelaySeconds;
         StateChanged?.Invoke(false);
     }
@@ -768,7 +822,7 @@ public sealed class MacTooltipService
         _activeTarget = target;
         _activeText = text;
         _activeShortcut = shortcut;
-        _anchorPoint = anchorPoint;
+        _anchorPoint = IsFinitePoint(anchorPoint) ? anchorPoint : MacPoint.Zero;
 
         if (immediateFullOpacity)
         {
@@ -811,6 +865,7 @@ public sealed class MacTooltipService
         _activeTarget = null;
         _activeText = null;
         _activeShortcut = null;
+        _anchorPoint = MacPoint.Zero;
         _tooltipBounds = MacRect.Empty;
         _opacity = 0f;
         _isFadingIn = false;
@@ -819,8 +874,12 @@ public sealed class MacTooltipService
         _hideDuration = 0.0;
         _hideStartOpacity = 0f;
         ClearPendingState();
+        ClearTooltipControlState();
 
-        if (_warmWindowSeconds > 0.0 && initialWarmElapsed <= _warmWindowSeconds)
+        if (_warmWindowSeconds > 0.0 &&
+            !double.IsNaN(initialWarmElapsed) &&
+            !double.IsInfinity(initialWarmElapsed) &&
+            initialWarmElapsed <= _warmWindowSeconds)
         {
             _warmWindowActive = true;
             _warmElapsedByStep = Math.Max(0.0, initialWarmElapsed);
@@ -842,6 +901,7 @@ public sealed class MacTooltipService
         _activeTarget = null;
         _activeText = null;
         _activeShortcut = null;
+        _anchorPoint = MacPoint.Zero;
         _tooltipBounds = MacRect.Empty;
         _opacity = 0f;
         _isFadingIn = false;
@@ -850,6 +910,7 @@ public sealed class MacTooltipService
         _hideDuration = 0.0;
         _hideStartOpacity = 0f;
         ClearPendingState();
+        ClearTooltipControlState();
 
         if (clearWarmWindow)
         {
@@ -869,6 +930,14 @@ public sealed class MacTooltipService
         _pendingShortcut = null;
         _pendingPointerPoint = MacPoint.Zero;
         _showTimerRemaining = 0.0;
+    }
+
+    private void ClearTooltipControlState()
+    {
+        _tooltipControl.Text = string.Empty;
+        _tooltipControl.Shortcut = null;
+        _tooltipControl.LocalTheme = null;
+        _tooltipControl.Opacity = 0f;
     }
 
     private MacRect PrepareTooltipLayout(MacRect viewportBounds, MacTheme effectiveTheme)
@@ -917,18 +986,36 @@ public sealed class MacTooltipService
             return true;
 
         _warmWindowActive = false;
+        _warmElapsedByStep = 0.0;
+        _warmStartTicks = 0L;
         return false;
     }
 
     private static bool ShouldAnimateFade() =>
         MacConfig.AnimationEnabled && !MacConfig.ReduceMotion;
 
+    private static bool IsFinitePoint(MacPoint point) =>
+        !float.IsNaN(point.X) && !float.IsInfinity(point.X) &&
+        !float.IsNaN(point.Y) && !float.IsInfinity(point.Y);
+
+    private static float ClampFinite(float value, float min, float max)
+    {
+        if (float.IsNaN(value) || float.IsNegativeInfinity(value))
+            return min;
+        if (float.IsPositiveInfinity(value))
+            return max;
+        return MathHelper.Clamp(value, min, max);
+    }
+
     private static bool IsFiniteNonEmpty(MacRect rect) =>
         !rect.IsEmpty &&
+        rect.Width > 0f &&
+        rect.Height > 0f &&
         !float.IsNaN(rect.X) && !float.IsInfinity(rect.X) &&
         !float.IsNaN(rect.Y) && !float.IsInfinity(rect.Y) &&
         !float.IsNaN(rect.Width) && !float.IsInfinity(rect.Width) &&
-        !float.IsNaN(rect.Height) && !float.IsInfinity(rect.Height);
+        !float.IsNaN(rect.Height) && !float.IsInfinity(rect.Height) &&
+        !float.IsInfinity(rect.Right) && !float.IsInfinity(rect.Bottom);
 
     private static double SanitizeDuration(double value, double fallback)
     {
@@ -947,7 +1034,7 @@ public sealed class MacTooltipService
         MacElement? current = hitElement;
         while (current != null)
         {
-            if (current.IsVisible)
+            if (current.IsEffectivelyVisible)
             {
                 string? resolvedText = current.ResolveTooltipText(windowPoint, out string? resolvedShortcut);
                 if (!string.IsNullOrWhiteSpace(resolvedText))

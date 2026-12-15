@@ -14,11 +14,22 @@
     <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
     <PublishAot Condition="'$(MacUIEnableAotPublish)' == 'true'">true</PublishAot>
     <PublishTrimmed Condition="'$(MacUIEnableAotPublish)' == 'true'">true</PublishTrimmed>
+    <TrimMode Condition="'$(MacUIEnableAotPublish)' == 'true'">full</TrimMode>
+    <TreatWarningsAsErrors Condition="'$(MacUIEnableAotPublish)' == 'true'">true</TreatWarningsAsErrors>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MacUI.Sharp.Desktop\MacUI.Sharp.Desktop.csproj" />
     <ProjectReference Include="..\..\src\MacUI.Sharp.Headless\MacUI.Sharp.Headless.csproj" />
+  </ItemGroup>
+
+  <!-- Compile MacNotes core sources directly into AotSmoke to avoid NETSDK1150 (Exe->Exe self-contained reference)
+       while proving 100% NativeAOT & TrimMode=full compliance across MacNotes models, store, ViewModel, and UI factory. -->
+  <ItemGroup>
+    <Compile Include="..\..\samples\MacNotes\Models\NoteModels.cs" Link="MacNotes\NoteModels.cs" />
+    <Compile Include="..\..\samples\MacNotes\Services\NoteStore.cs" Link="MacNotes\NoteStore.cs" />
+    <Compile Include="..\..\samples\MacNotes\ViewModels\MacNotesViewModel.cs" Link="MacNotes\MacNotesViewModel.cs" />
+    <Compile Include="..\..\samples\MacNotes\MacNotesWindowFactory.cs" Link="MacNotes\MacNotesWindowFactory.cs" />
   </ItemGroup>
 
 </Project>

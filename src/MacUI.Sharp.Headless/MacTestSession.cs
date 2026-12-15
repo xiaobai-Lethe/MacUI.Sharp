@@ -1,6 +1,8 @@
 using MacUI.Sharp.Abstractions;
 using MacUI.Sharp.Controls;
 using MacUI.Sharp.Core;
+using MacUI.Sharp.Diagnostics;
+using MacUI.Sharp.Facades;
 using MacUI.Sharp.Graphics;
 using MacUI.Sharp.Primitives;
 using MacUI.Sharp.Skia;
@@ -17,10 +19,10 @@ namespace MacUI.Sharp.Headless;
 public sealed class MacTestSession : IDisposable
 {
     private readonly bool _ownsRoot;
-    private readonly IMacClipboard? _previousClipboard;
     private readonly bool _replacedClipboard;
+    private IMacClipboard? _previousClipboard;
     private bool _hasLaidOut;
-    private bool _disposed;
+    private int _disposedFlag;
 
     private MacTestSession(MacWindowRoot root, bool ownsRoot, float width, float height, float dpiScale)
     {
@@ -43,7 +45,15 @@ public sealed class MacTestSession : IDisposable
         DpiScale = dpiScale;
         LastPointerPosition = MacPoint.Zero;
 
-        Layout();
+        try
+        {
+            Layout();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -429,6 +439,7 @@ public sealed class MacTestSession : IDisposable
         MacPointerButton button = MacPointerButton.Left,
         MacKeyModifiers modifiers = MacKeyModifiers.None)
     {
+        ThrowIfDisposed();
         if (from is null)
             throw new ArgumentNullException(nameof(from));
         if (to is null)
@@ -719,10 +730,11 @@ public sealed class MacTestSession : IDisposable
         {
             double remaining = maxSeconds - elapsed;
             double dt = remaining < stepSeconds ? remaining : stepSeconds;
-            elapsed += dt;
-            if (elapsed > maxSeconds)
-                elapsed = maxSeconds;
+            double nextElapsed = elapsed + dt;
+            if (nextElapsed <= elapsed)
+                break;
 
+            elapsed = nextElapsed > maxSeconds ? maxSeconds : nextElapsed;
             VirtualClockSeconds = startClock + elapsed;
             Root.StepAnimations(dt);
             stepsTaken++;
@@ -776,6 +788,7 @@ public sealed class MacTestSession : IDisposable
     public byte[] RenderToPngBytes()
     {
         ThrowIfDisposed();
+        MacHeadlessExtensions.EnsureSkiaRegistered();
         EnsureLayoutUpToDate();
 
         bool previousPartialRepaint = Root.EnablePartialRepaint;
@@ -796,32 +809,425 @@ public sealed class MacTestSession : IDisposable
     }
 
     /// <summary>
-    /// Releases session clipboard and root bindings gracefully. Safe to call multiple times.
+    /// Releases session clipboard, overlays, popups, DevTools, and root bindings gracefully.
+    /// Safe to call multiple times.
     /// </summary>
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
             return;
 
-        _disposed = true;
-
-        if (_replacedClipboard)
-        {
-            Root.Clipboard = _previousClipboard ?? new InMemoryClipboard();
-        }
+        RestoreSessionClipboard();
 
         if (_ownsRoot)
         {
-            Clipboard.Clear();
-            Root.PopupLayer.DismissAllLightDismiss();
-            Root.FocusManager.ClearFocus();
-            Root.DetachPlatformWindow();
-            Root.Content = null;
+            ClearOwnedClipboard();
+            CleanupDevToolsOverlay(detachFromRoot: true);
+            ClearSavedFocusBeforeTeardown();
+            CloseAllPopups();
+            DismissOverlaysAndTransitions();
+            CancelInputAndTransientServices();
+            ClearOwnedAnimationsAndHotkeys();
+            ClearFocusState();
+            DetachOwnedWindowAndGlobalBindings();
+            DetachOwnedVisualTreeChildren();
+            DisposeOwnedRootIfDisposable();
         }
         else
         {
+            CleanupDevToolsOverlay(detachFromRoot: false);
+            CloseAllPopups();
+            CancelInputAndTransientServices();
+        }
+    }
+
+    private void RestoreSessionClipboard()
+    {
+        IMacClipboard? previousClipboard = Interlocked.Exchange(ref _previousClipboard, null);
+        if (!_replacedClipboard)
+            return;
+
+        try
+        {
+            Root.Clipboard = previousClipboard ?? new InMemoryClipboard();
+        }
+        catch
+        {
+            // Best-effort clipboard restoration during deterministic teardown.
+        }
+
+        try
+        {
+            Clipboard.Clear();
+        }
+        catch
+        {
+            // Best-effort session clipboard cleanup.
+        }
+    }
+
+    private void ClearOwnedClipboard()
+    {
+        try
+        {
+            Clipboard.Clear();
+        }
+        catch
+        {
+            // Best-effort clipboard cleanup during teardown.
+        }
+    }
+
+    private void CleanupDevToolsOverlay(bool detachFromRoot)
+    {
+        MacDevToolsOverlay? devTools = Root.DevToolsOverlay;
+        if (devTools is null)
+            return;
+
+        try
+        {
+            devTools.Close();
+        }
+        catch
+        {
+            // Isolate DevTools Close/OpenChanged subscriber exceptions during teardown.
+        }
+
+        try
+        {
+            devTools.SelectElement(null);
+        }
+        catch
+        {
+            // Isolate SelectedElementChanged subscriber exceptions during teardown.
+        }
+
+        if (!detachFromRoot)
+            return;
+
+        try
+        {
+            devTools.ShowLayoutBounds = false;
+            devTools.ShowDirtyRectHeatmap = false;
+            devTools.ShowPerformanceHud = false;
+            devTools.Telemetry.ClearDirtyRects();
+            devTools.Telemetry.ClearEvents();
+            devTools.Telemetry.ClearFrameSamples();
+        }
+        catch
+        {
+            // Best-effort DevTools telemetry reset.
+        }
+
+        if ((object)devTools is IDisposable disposableDevTools)
+        {
+            try
+            {
+                disposableDevTools.Dispose();
+            }
+            catch
+            {
+                // Best-effort DevTools disposal.
+            }
+        }
+
+        try
+        {
+            Root.DevToolsOverlay = null;
+        }
+        catch
+        {
+            // Best-effort DevTools detachment.
+        }
+    }
+
+    private void ClearSavedFocusBeforeTeardown()
+    {
+        try
+        {
+            Root.FocusManager.ClearSavedFocus();
+        }
+        catch
+        {
+            // Best-effort focus restoration stack cleanup before closing modal popups/overlays.
+        }
+    }
+
+    private void CloseAllPopups()
+    {
+        int stagnantPasses = 0;
+        int maxPasses = Math.Min(64, Math.Max(4, Root.PopupLayer.Entries.Count + 2));
+
+        for (int pass = 0; pass < maxPasses && Root.PopupLayer.HasOpenPopups; pass++)
+        {
+            int countBefore = Root.PopupLayer.Entries.Count;
+            try
+            {
+                Root.PopupLayer.CloseAll();
+            }
+            catch
+            {
+                // Continue closing remaining popups even if a popup's OnClosed callback threw.
+            }
+
+            if (Root.PopupLayer.Entries.Count >= countBefore)
+            {
+                stagnantPasses++;
+                if (stagnantPasses >= 2)
+                    break;
+            }
+            else
+            {
+                stagnantPasses = 0;
+            }
+        }
+
+        try
+        {
+            Root.PopupLayer.SnapAnimations();
+        }
+        catch
+        {
+            // Best-effort popup animation cleanup.
+        }
+    }
+
+    private void DismissOverlaysAndTransitions()
+    {
+        try
+        {
+            Root.DismissOverlay();
+        }
+        catch
+        {
+            // Best-effort modal overlay dismissal.
+        }
+
+        try
+        {
+            Root.SnapTransitions();
+        }
+        catch
+        {
+            // Best-effort cancellation of exiting overlay and theme veil transitions.
+        }
+    }
+
+    private void CancelInputAndTransientServices()
+    {
+        try
+        {
             Root.PointerRouter.CancelCapture();
+        }
+        catch
+        {
+            // Best-effort pointer capture and hover chain reset.
+        }
+
+        try
+        {
+            Root.DragDropManager.CancelDrag();
+        }
+        catch
+        {
+            // Best-effort drag-and-drop session cancellation.
+        }
+
+        try
+        {
             Root.TooltipService.Hide();
+        }
+        catch
+        {
+            // Best-effort hover tooltip dismissal.
+        }
+    }
+
+    private void ClearOwnedAnimationsAndHotkeys()
+    {
+        try
+        {
+            Root.AnimationClock.Clear();
+        }
+        catch
+        {
+            // Best-effort animation clock cleanup.
+        }
+
+        try
+        {
+            Root.Hotkeys.Clear();
+        }
+        catch
+        {
+            // Best-effort hotkey registration cleanup.
+        }
+    }
+
+    private void ClearFocusState()
+    {
+        try
+        {
+            Root.FocusManager.ClearSavedFocus();
+            Root.FocusManager.ClearFocus();
+            Root.FocusManager.ScrollElementIntoViewCallback = null;
+        }
+        catch
+        {
+            // Best-effort focus cleanup.
+        }
+    }
+
+    private void DetachOwnedWindowAndGlobalBindings()
+    {
+        IPlatformWindow? attachedWindow = Root.AttachedWindow;
+
+        try
+        {
+            IReadOnlyList<MacManagedWindow> managedWindows = MacWindowManager.Windows;
+            for (int i = 0; i < managedWindows.Count; i++)
+            {
+                MacManagedWindow managed = managedWindows[i];
+                if (ReferenceEquals(managed.Root, Root))
+                {
+                    try
+                    {
+                        managed.Dispose();
+                    }
+                    catch
+                    {
+                        // Best-effort managed window teardown.
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort MacWindowManager cleanup.
+        }
+
+        if (attachedWindow is MacHeadlessWindow headlessWindow && ReferenceEquals(headlessWindow.Root, Root))
+        {
+            try
+            {
+                headlessWindow.AttachRoot(null);
+            }
+            catch
+            {
+                // Best-effort headless window root detachment.
+            }
+        }
+
+        try
+        {
+            Root.PopupLayer.AttachOsPopupHost(null);
+        }
+        catch
+        {
+            // Best-effort OS popup host detachment.
+        }
+
+        try
+        {
+            Root.DetachPlatformWindow();
+        }
+        catch
+        {
+            // Best-effort platform window and visual tree detachment.
+        }
+
+        try
+        {
+            if (ReferenceEquals(MacUIContext.Root, Root))
+            {
+                MacUIContext.Clear();
+            }
+        }
+        catch
+        {
+            // Best-effort global MacUIContext cleanup for this owned root.
+        }
+    }
+
+    private void DetachOwnedVisualTreeChildren()
+    {
+        try
+        {
+            Root.Content = null;
+        }
+        catch
+        {
+            // Best-effort content detachment.
+        }
+
+        try
+        {
+            Root.Sidebar = null;
+        }
+        catch
+        {
+            // Best-effort sidebar detachment.
+        }
+
+        try
+        {
+            Root.FeedbackOverlay = null;
+        }
+        catch
+        {
+            // Best-effort feedback overlay detachment.
+        }
+
+        try
+        {
+            Root.TitleBar.LeadingContent = null;
+            Root.TitleBar.TrailingContent = null;
+        }
+        catch
+        {
+            // Best-effort titlebar custom slot detachment.
+        }
+
+        try
+        {
+            IReadOnlyList<MacElement> remaining = Root.Children;
+            List<MacElement>? extras = null;
+            for (int i = 0; i < remaining.Count; i++)
+            {
+                MacElement child = remaining[i];
+                if (!ReferenceEquals(child, Root.TitleBar) && !ReferenceEquals(child, Root.PopupLayer))
+                {
+                    extras ??= new List<MacElement>(4);
+                    extras.Add(child);
+                }
+            }
+
+            if (extras is not null)
+            {
+                for (int i = 0; i < extras.Count; i++)
+                {
+                    Root.RemoveChild(extras[i]);
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort detachment of any extra custom root children.
+        }
+    }
+
+    private void DisposeOwnedRootIfDisposable()
+    {
+        if (Root is IDisposable disposableRoot)
+        {
+            try
+            {
+                disposableRoot.Dispose();
+            }
+            catch
+            {
+                // Best-effort owned root disposal.
+            }
         }
     }
 
@@ -842,7 +1248,7 @@ public sealed class MacTestSession : IDisposable
 
     private void ThrowIfDisposed()
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposedFlag) != 0)
             throw new ObjectDisposedException(nameof(MacTestSession));
     }
 

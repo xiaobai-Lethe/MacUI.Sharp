@@ -4,6 +4,54 @@
 
 ---
 
+## [V0.9-RC4] (0.9.0-rc.4) - 2026-12-15
+
+**MacUI.Sharp** V0.9 系列功能冻结与 `V1.0-BETA` 预演验收候选版（对应 NuGet 包版本 `0.9.0-rc.4` / Series 0.9 Freeze & V1.0-BETA Dry-Run）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 完成 0.9 系列收官冻结与 V1.0-BETA 上线前全链路预演。重点打磨 `MacMarkdownView` 的 CJK 与任务列表换行排版及代码块裁剪视觉表现；对全栈核心容器、缓存、动画、浮层、窗口管理、开发者工具与无头测试运行时执行生命周期与零泄漏加固；新增 500 轮内存泄漏/压力/GC 不可达性持久浸泡测试套件与 `V1.0-BETA` 预演验收闸门；扩展 `MacUI.Sharp.Benchmarks` 性能基准并完成 `samples/MacNotes` 的 NativeAOT（`PublishAot=true`）发布验证；同步完成 CI 与 Release 发布工作流的 `V1.0-BETA`（`1.0.0-beta.1`）就绪审计与中英文双语文档站更新。
+
+> **English Summary**: **MacUI.Sharp** `V0.9-RC4` (`0.9.0-rc.4`) completes the **Series 0.9 Freeze & V1.0-BETA Dry-Run** for Windows (Win32) and Linux (X11 / Native Wayland) with the Skia rendering API. This release polishes `MacMarkdownView` CJK/task-list wrapping and fenced code-block clipping, hardens lifecycle cleanup and zero-leak retention across core UI/Skia/headless subsystems, adds a 500-cycle leak/stress/GC non-retention soak suite and V1.0-BETA pre-flight acceptance gate, expands `MacUI.Sharp.Benchmarks` alongside NativeAOT (`PublishAot=true`) verification for `samples/MacNotes`, and completes the CI/Release workflow `V1.0-BETA` (`1.0.0-beta.1`) readiness audit and bilingual docs sync.
+
+### `MacMarkdownView` 排版与视觉打磨（`MacMarkdownView` CJK, Task-List Wrapping & Code-Block Clipping Polish）
+- **CJK 混排与任务列表自动换行精修（CJK & Task-List Line-Wrapping Polish）**：
+  - 优化 `MacMarkdownView` 在中日韩（CJK）字符与西文混排场景下的按字素/词边界折行测量，以及 Markdown 任务列表（`- [ ]` / `- [x]`）复选框缩进后的悬挂折行对齐，确保在 `samples/MacNotes` 及窄视口文档预览中排版整洁无重叠、无截断；
+  - Refined CJK/Latin mixed-script line wrapping and indented task-list (`- [ ]` / `- [x]`) hanging-wrap alignment for crisp readability across narrow and wide viewports.
+- **围栏代码块区域裁剪与视觉收边（Fenced Code-Block Clipping Visual Polish）**：
+  - 完善围栏代码块在 Skia 渲染API 绘制路径中的圆角容器裁剪与水平超长代码行边界收束，杜绝高亮文本或滚动内容溢出代码块背景边框；
+  - Tightened Skia rounded-rect clipping for fenced code blocks so syntax-highlighted spans and long lines never bleed outside code-block container bounds.
+
+### 全链路生命周期与零泄漏加固（Lifecycle & Zero-Leak Soak Hardening）
+- **核心渲染、窗口、弹出层与资源缓存加固（Core Containers, Overlays, Caches & Services）**：
+  - 对 `MacWindowRoot`、`MacPopupLayer`、`SkiaImageCache`、`SkiaSnapshotExporter`、`MacStoryboard`、`MacTooltipService`、`MacWindowManager`、`MacDevToolsOverlay` 与 `MacUI.Sharp.Headless` 执行系统性生命周期审计与零泄漏清理加固，确保窗口销毁、视觉树卸载、弹出层关闭、故事板停止、图像缓存淘汰与离屏快照导出后及时解除事件订阅、原生/Skia 句柄及强引用驻留；
+  - Audited and hardened disposal, event unsubscription, cache eviction, and native/Skia handle release across `MacWindowRoot`, `MacPopupLayer`, `SkiaImageCache`, `SkiaSnapshotExporter`, `MacStoryboard`, `MacTooltipService`, `MacWindowManager`, `MacDevToolsOverlay`, and `MacUI.Sharp.Headless` to prevent lingering strong references or orphaned handles.
+
+### 500 轮持久浸泡测试与 `V1.0-BETA` 预演验收闸门（500-Cycle Soak Suite & V1.0-BETA Pre-Flight Acceptance Gate）
+- **500 轮泄漏、压力与 GC 不可达性持久浸泡测试（500-Cycle Leak / Stress / GC Non-Retention Soak Suite）**：
+  - 新增高强度 500 轮反复创建、交互、布局、Skia 渲染API 离屏绘制、弹窗/提示/故事板驱动与销毁的持久浸泡测试套件，结合 `WeakReference` 与全代垃圾回收校验确认已卸载窗口、控件树与服务对象可被 GC 可靠回收（GC Non-Retention），内存占用保持平稳收敛；
+  - Added a 500-cycle create/interact/render/dispose stress & leak soak suite using `WeakReference` + full GC checks to verify deterministic non-retention and bounded memory behavior.
+- **`V1.0-BETA` 预演验收闸门（V1.0-BETA Pre-Flight Dry-Run Acceptance Gate）**：
+  - 建立覆盖公开 API 稳定性、跨 5-TFM 兼容、无头 E2E 关键路径、无泄漏浸泡与打包产物的 `V1.0-BETA` 上线前预演验收闸门，为下一阶段 `1.0.0-beta.1` 正式开启奠定零回归基线；
+  - Established the V1.0-BETA pre-flight dry-run acceptance gate spanning public API hygiene, 5-TFM parity, headless E2E flows, leak-free soak checks, and package validation.
+
+### 性能基准扩展与 `MacNotes` NativeAOT 验证（Expanded `MacUI.Sharp.Benchmarks` & NativeAOT `MacNotes` Verification）
+- **`MacUI.Sharp.Benchmarks` 基准覆盖扩展（Expanded Benchmark Suite）**：
+  - 扩充 `MacUI.Sharp.Benchmarks` 覆盖更多高频布局、Markdown 排版、Skia 渲染API 绘制与控件交互热点路径，持续量化帧耗时与托管内存分配；
+  - Expanded `MacUI.Sharp.Benchmarks` to cover additional hot paths across layout, Markdown rendering, Skia rendering API draws, and core control interactions.
+- **`samples/MacNotes` NativeAOT 发布验证（NativeAOT `PublishAot=true` Verification）**：
+  - 在 `.NET 8`–`.NET 11` 环境下完成实战参考应用 `samples/MacNotes` 的 `PublishAot=true` 原生 AOT 编译与发布验证，确保零反射 JSON 持久化、MVVM 绑定、OKLCH 主题、`MacMarkdownView` 与 `F12` 开发者工具在完整 NativeAOT 裁剪后零告警构建并稳定运行；
+  - Verified `samples/MacNotes` under `PublishAot=true` on `.NET 8`–`.NET 11`, confirming zero trim/AOT warnings across reflection-free JSON persistence, MVVM, OKLCH themes, `MacMarkdownView`, and `F12` DevTools.
+
+### CI/Release 就绪审计与双语文档站同步（CI & Release `V1.0-BETA` Readiness Audit & Bilingual Docs Sync）
+- **CI 与 Release 工作流 `V1.0-BETA`（`1.0.0-beta.1`）就绪审计（CI & Release Workflow Audit）**：
+  - 全面审查 GitHub Actions CI、多目标测试矩阵、符号包（`.snupkg`）与 7 个官方 NuGet 包发布工作流，确保面向 `V1.0-BETA`（`1.0.0-beta.1`）的版本标签解析、依赖校验、打包与发布流程就绪无阻塞；
+  - Audited CI and Release workflows for `V1.0-BETA` (`1.0.0-beta.1`) readiness across the 5-TFM matrix, symbol packages (`.snupkg`), and all 7 official NuGet packages.
+- **中英文双语文档站同步（Bilingual VitePress Docs Sync）**：
+  - 同步更新中英文（`zh-CN` / `en-US`）VitePress 官方文档站版本标识与相关章节内容，并持续保持 `ignoreDeadLinks: false` 严格死链零错误通过；
+  - Synchronized both `zh-CN` and `en-US` VitePress documentation locales and version navigation badges under strict `ignoreDeadLinks: false` verification.
+
+### 测试与构建规范（Verification）
+- 面向全部 5 个目标框架（`net48;net8.0;net9.0;net10.0;net11.0`）与 Windows（Win32）/ Linux（X11 / 原生 Wayland）双平台保持 `TreatWarningsAsErrors=true`、`Nullable=enable` 及 `.NET 8`–`.NET 11` `IsTrimmable` / `IsAotCompatible` 零警告兼容；同步将根级包版本、`package.json` 版本、VitePress 双语导航版本标识与官方 `dotnet new` 项目模板（`macui-app` / `macui-mvvm`）的 `MacUI.Sharp.Desktop` 包引用更新至 `0.9.0-rc.4`。
+
+---
+
 ## [V0.9-RC3] (0.9.0-rc.3) - 2026-12-15
 
 **MacUI.Sharp** V0.9 系列实战参考桌面应用、Demo 深度模块化与全量双语文档站候选版（对应 NuGet 包版本 `0.9.0-rc.3` / Real-World Reference App, Modularized Demo & Full Bilingual Wiki）：面向 Windows（Win32）与 Linux（X11 / 原生 Wayland）及 Skia 渲染API 交付首个完整实战参考桌面应用 `samples/MacNotes`（三栏仿 Apple Notes Markdown 笔记工作室，完整示范多窗口、MVVM、零反射持久化、自定义 OKLCH 主题与 5-TFM 无头 E2E 测试）；将官方 Demo 中 257 KB 的 `ProStudioPage` 清晰拆分为 4 个高内聚分部类模块；并将 VitePress 官方 Wiki 全面升级为完整的 `zh-CN` / `en-US` 双语文档站（补齐 `docs/en/` 全套英文文档并启用严格死链检查 `ignoreDeadLinks: false`）。

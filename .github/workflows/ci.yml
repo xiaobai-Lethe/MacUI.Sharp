@@ -66,10 +66,16 @@ jobs:
       - name: Verify BenchmarkDotNet suite (--smoke)
         shell: pwsh
         run: |
-          dotnet run --project benchmarks/MacUI.Sharp.Benchmarks/MacUI.Sharp.Benchmarks.csproj -c Release --no-build -- --smoke
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "BenchmarkDotNet --smoke verification failed (exit $LASTEXITCODE)"
-            exit $LASTEXITCODE
+          $benchOutput = (dotnet run --project benchmarks/MacUI.Sharp.Benchmarks/MacUI.Sharp.Benchmarks.csproj -c Release --no-build -- --smoke 2>&1 | Out-String)
+          $benchExit = $LASTEXITCODE
+          Write-Host $benchOutput
+          if ($benchExit -ne 0) {
+            Write-Error "BenchmarkDotNet --smoke verification failed (exit $benchExit)"
+            exit $benchExit
+          }
+          if ($benchOutput -notmatch 'BENCHMARK_SMOKE_OK') {
+            Write-Error "BenchmarkDotNet --smoke output missing BENCHMARK_SMOKE_OK marker"
+            exit 1
           }
 
       - name: Verify Demo headless --screenshot PNG smoke (Windows, net10.0)
@@ -120,6 +126,59 @@ jobs:
             if (Test-Path $smokePng) { Remove-Item -Force $smokePng }
           }
 
+      - name: Verify MacNotes build & headless --screenshot PNG smoke (Windows, net48 & net10.0)
+        shell: pwsh
+        run: |
+          $notesNet48Exe = "samples/MacNotes/bin/Release/net48/MacNotes.exe"
+          if (-not (Test-Path $notesNet48Exe)) {
+            Write-Error "Missing built MacNotes net48 executable: $notesNet48Exe"
+            exit 1
+          }
+          $notesDll = "samples/MacNotes/bin/Release/net10.0/MacNotes.dll"
+          if (-not (Test-Path $notesDll)) {
+            Write-Error "Missing built MacNotes net10.0 assembly: $notesDll"
+            exit 1
+          }
+
+          $smokePng = Join-Path ([System.IO.Path]::GetTempPath()) "macui-macnotes-ci-win-net10.png"
+          try {
+            if (Test-Path $smokePng) { Remove-Item -Force $smokePng }
+
+            dotnet $notesDll --help | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "MacNotes --help smoke test failed (exit $LASTEXITCODE)"
+              exit $LASTEXITCODE
+            }
+
+            dotnet $notesDll --screenshot $smokePng --theme light --style glass
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "MacNotes headless --screenshot smoke test failed (exit $LASTEXITCODE)"
+              exit $LASTEXITCODE
+            }
+
+            if (-not (Test-Path $smokePng)) {
+              Write-Error "MacNotes headless --screenshot did not produce PNG at $smokePng"
+              exit 1
+            }
+
+            $pngSize = (Get-Item $smokePng).Length
+            if ($pngSize -le 1024) {
+              Write-Error "MacNotes headless --screenshot produced unexpectedly small PNG ($pngSize bytes) at $smokePng"
+              exit 1
+            }
+
+            $pngHeader = [System.IO.File]::ReadAllBytes($smokePng)[0..7]
+            if ($pngHeader[0] -ne 0x89 -or $pngHeader[1] -ne 0x50 -or $pngHeader[2] -ne 0x4E -or $pngHeader[3] -ne 0x47) {
+              Write-Error "MacNotes headless --screenshot output is not a valid PNG file (magic mismatch)."
+              exit 1
+            }
+
+            Write-Host "Verified Windows net10.0 MacNotes headless screenshot smoke PNG: $pngSize bytes"
+          }
+          finally {
+            if (Test-Path $smokePng) { Remove-Item -Force $smokePng }
+          }
+
       - name: Pack all 7 NuGet packages
         shell: pwsh
         run: |
@@ -132,27 +191,36 @@ jobs:
             "src/MacUI.Sharp.Headless/MacUI.Sharp.Headless.csproj"
           )
           foreach ($proj in $projects) {
-            dotnet pack $proj -c Release --no-build -p:TreatWarningsAsErrors=true -o ./nupkgs
+            dotnet pack $proj -c Release --no-build -p:TreatWarningsAsErrors=true -p:EnablePackageValidation=true -o ./nupkgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -p:ContinuousIntegrationBuild=true -o ./nupkgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $expectedPackages = @(
+          $libraryPackages = @(
             "MacUI.Sharp",
             "MacUI.Sharp.Skia",
             "MacUI.Sharp.Win32",
             "MacUI.Sharp.Linux",
             "MacUI.Sharp.Desktop",
-            "MacUI.Sharp.Headless",
-            "MacUI.Sharp.Templates"
+            "MacUI.Sharp.Headless"
           )
-          foreach ($pkgId in $expectedPackages) {
-            $matched = Get-ChildItem ./nupkgs -Filter "$pkgId.*.nupkg" | Where-Object { $_.Name -match "^$([regex]::Escape($pkgId))\.\d+\." }
-            if (-not $matched) {
+          foreach ($pkgId in $libraryPackages) {
+            $matchedNupkg = Get-ChildItem ./nupkgs -Filter "$pkgId.*.nupkg" | Where-Object { $_.Name -match "^$([regex]::Escape($pkgId))\.\d+\." }
+            if (-not $matchedNupkg) {
               Write-Error "Missing expected NuGet package in ./nupkgs: $pkgId"
               exit 1
             }
+            $matchedSnupkg = Get-ChildItem ./nupkgs -Filter "$pkgId.*.snupkg" | Where-Object { $_.Name -match "^$([regex]::Escape($pkgId))\.\d+\." }
+            if (-not $matchedSnupkg) {
+              Write-Error "Missing expected NuGet symbol package in ./nupkgs: $pkgId"
+              exit 1
+            }
+          }
+          $matchedTemplate = Get-ChildItem ./nupkgs -Filter "MacUI.Sharp.Templates.*.nupkg" | Where-Object { $_.Name -match '^MacUI\.Sharp\.Templates\.\d+\.' }
+          if (-not $matchedTemplate) {
+            Write-Error "Missing expected NuGet template package in ./nupkgs: MacUI.Sharp.Templates"
+            exit 1
           }
           Get-ChildItem ./nupkgs
 
@@ -249,10 +317,16 @@ jobs:
             exit 1
           }
 
-          & $aotExe --smoke-verify
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "Windows NativeAOT --smoke-verify failed (exit $LASTEXITCODE)"
-            exit $LASTEXITCODE
+          $aotOutput = (& $aotExe --smoke-verify 2>&1 | Out-String)
+          $aotExit = $LASTEXITCODE
+          Write-Host $aotOutput
+          if ($aotExit -ne 0) {
+            Write-Error "Windows NativeAOT --smoke-verify failed (exit $aotExit)"
+            exit $aotExit
+          }
+          if ($aotOutput -notmatch 'AOT_SMOKE_OK') {
+            Write-Error "Windows NativeAOT --smoke-verify output missing AOT_SMOKE_OK marker"
+            exit 1
           }
           Write-Host "Verified Windows x64 NativeAOT + Trimming smoke binary cleanly."
 
@@ -296,7 +370,7 @@ jobs:
         shell: bash
         run: dotnet --info
 
-      - name: Build solution (All 6 libraries + Demo + Tests, Release, zero warnings)
+      - name: Build solution (All 6 libraries + Demo + MacNotes + Benchmarks + Tests, Release, zero warnings)
         shell: bash
         run: dotnet build MacUI.Sharp.sln -c Release -p:TreatWarningsAsErrors=true -p:ContinuousIntegrationBuild=true
 
@@ -314,7 +388,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dotnet run --project benchmarks/MacUI.Sharp.Benchmarks/MacUI.Sharp.Benchmarks.csproj -c Release --no-build -- --smoke
+          bench_output="$(dotnet run --project benchmarks/MacUI.Sharp.Benchmarks/MacUI.Sharp.Benchmarks.csproj -c Release --no-build -- --smoke 2>&1)"
+          echo "$bench_output"
+          if ! grep -q "BENCHMARK_SMOKE_OK" <<< "$bench_output"; then
+            echo "::error::BenchmarkDotNet --smoke output missing BENCHMARK_SMOKE_OK marker"
+            exit 1
+          fi
 
       - name: Verify Demo headless --screenshot PNG smoke (Linux, net10.0)
         shell: bash
@@ -351,6 +430,42 @@ jobs:
             exit 1
           fi
           echo "Verified Linux net10.0 Demo headless screenshot smoke PNG: ${png_size} bytes"
+
+      - name: Verify MacNotes build & headless --screenshot PNG smoke (Linux, net10.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes_dll="samples/MacNotes/bin/Release/net10.0/MacNotes.dll"
+          if [ ! -f "$notes_dll" ]; then
+            echo "::error::Missing built MacNotes assembly: $notes_dll"
+            exit 1
+          fi
+
+          smoke_png="/tmp/macui-macnotes-ci-linux-net10.png"
+          cleanup_notes_png() {
+            rm -f "$smoke_png"
+          }
+          trap cleanup_notes_png EXIT
+          rm -f "$smoke_png"
+
+          dotnet "$notes_dll" --help >/dev/null
+          dotnet "$notes_dll" --screenshot "$smoke_png" --theme light --style glass
+
+          if [ ! -s "$smoke_png" ]; then
+            echo "::error::Linux MacNotes --screenshot produced missing or empty PNG at $smoke_png"
+            exit 1
+          fi
+          png_size="$(stat -c%s "$smoke_png")"
+          if [ "$png_size" -le 1024 ]; then
+            echo "::error::Linux MacNotes --screenshot produced unexpectedly small PNG ($png_size bytes)"
+            exit 1
+          fi
+          png_magic="$(od -An -tx1 -N4 "$smoke_png" | tr -d ' \n')"
+          if [ "$png_magic" != "89504e47" ]; then
+            echo "::error::Linux MacNotes --screenshot output is not a valid PNG (magic=$png_magic)"
+            exit 1
+          fi
+          echo "Verified Linux net10.0 MacNotes headless screenshot smoke PNG: ${png_size} bytes"
 
       - name: Install Xvfb & Weston for live Linux window smoke tests
         shell: bash
@@ -416,7 +531,7 @@ jobs:
           WESTON_PID=$!
 
           socket_path="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-          for _ in $(seq 1 50); do
+          for _ in $(seq 1 100); do
             if [ -S "$socket_path" ]; then
               break
             fi
@@ -429,7 +544,7 @@ jobs:
           done
 
           if [ ! -S "$socket_path" ]; then
-            echo "::error::Timed out waiting 5s for headless Weston socket at $socket_path"
+            echo "::error::Timed out waiting 10s for headless Weston socket at $socket_path"
             cat "$weston_log" || true
             exit 1
           fi
@@ -470,9 +585,9 @@ jobs:
             src/MacUI.Sharp.Linux/MacUI.Sharp.Linux.csproj \
             src/MacUI.Sharp.Desktop/MacUI.Sharp.Desktop.csproj \
             src/MacUI.Sharp.Headless/MacUI.Sharp.Headless.csproj; do
-            dotnet pack "$proj" -c Release --no-build -p:TreatWarningsAsErrors=true -o ./nupkgs
+            dotnet pack "$proj" -c Release --no-build -p:TreatWarningsAsErrors=true -p:EnablePackageValidation=true -o ./nupkgs
           done
-          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -o ./nupkgs
+          dotnet pack templates/MacUI.Sharp.Templates/MacUI.Sharp.Templates.csproj -c Release -p:TreatWarningsAsErrors=true -p:ContinuousIntegrationBuild=true -o ./nupkgs
 
           for pkg_id in \
             MacUI.Sharp \
@@ -480,13 +595,20 @@ jobs:
             MacUI.Sharp.Win32 \
             MacUI.Sharp.Linux \
             MacUI.Sharp.Desktop \
-            MacUI.Sharp.Headless \
-            MacUI.Sharp.Templates; do
+            MacUI.Sharp.Headless; do
             if ! compgen -G "./nupkgs/${pkg_id}.[0-9]*.nupkg" >/dev/null; then
               echo "::error::Missing expected NuGet package in ./nupkgs: ${pkg_id}"
               exit 1
             fi
+            if ! compgen -G "./nupkgs/${pkg_id}.[0-9]*.snupkg" >/dev/null; then
+              echo "::error::Missing expected NuGet symbol package in ./nupkgs: ${pkg_id}"
+              exit 1
+            fi
           done
+          if ! compgen -G "./nupkgs/MacUI.Sharp.Templates.[0-9]*.nupkg" >/dev/null; then
+            echo "::error::Missing expected NuGet template package in ./nupkgs: MacUI.Sharp.Templates"
+            exit 1
+          fi
           ls -la ./nupkgs
 
       - name: Verify dotnet new templates end-to-end on Linux (macui-app & macui-mvvm)
@@ -552,5 +674,10 @@ jobs:
             exit 1
           fi
           chmod +x "$aot_bin"
-          "$aot_bin" --smoke-verify
+          aot_output="$("$aot_bin" --smoke-verify 2>&1)"
+          echo "$aot_output"
+          if ! grep -q "AOT_SMOKE_OK" <<< "$aot_output"; then
+            echo "::error::Linux NativeAOT --smoke-verify output missing AOT_SMOKE_OK marker"
+            exit 1
+          fi
           echo "Verified Linux x64 NativeAOT + Trimming smoke binary cleanly."

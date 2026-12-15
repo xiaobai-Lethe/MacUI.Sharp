@@ -18,6 +18,9 @@ public static class SkiaSnapshotExporter
     /// </summary>
     public const int MaxSnapshotDimensionPx = 16384;
 
+    private const int RetirementTrimExportInterval = 60;
+    private static int _exportCounter;
+
     /// <summary>
     /// Renders the drawing callback onto an offscreen software surface scaled by <paramref name="dpiScale"/>
     /// and encodes the result as lossless PNG bytes.
@@ -144,9 +147,10 @@ public static class SkiaSnapshotExporter
         Action<IMacCanvas, MacSize> draw)
     {
         string fullPath = ResolveOutputPath(outputPath);
-        byte[] encodedBytes = RenderToEncodedBytes(logicalSize, dpiScale, format, quality, draw);
+        using SKData encoded = RenderToEncodedData(logicalSize, dpiScale, format, quality, draw);
         EnsureParentDirectory(fullPath);
-        File.WriteAllBytes(fullPath, encodedBytes);
+        using var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        encoded.SaveTo(fileStream);
     }
 
     /// <summary>
@@ -168,27 +172,8 @@ public static class SkiaSnapshotExporter
 
         ValidateLogicalSize(logicalSize, nameof(logicalSize));
 
-        using var _ = SkiaFontCache.SuppressLcdSubpixel();
         using var memoryStream = new MemoryStream();
-        using (var wstream = new SKManagedWStream(memoryStream, disposeManagedStream: false))
-        {
-            var bounds = new SKRect(0f, 0f, logicalSize.Width, logicalSize.Height);
-            using (SKCanvas? svgCanvas = SKSvgCanvas.Create(bounds, wstream))
-            {
-                if (svgCanvas is null)
-                {
-                    throw new InvalidOperationException("Failed to create Skia SVG canvas.");
-                }
-
-                using var macCanvas = new SkiaMacCanvas(svgCanvas);
-                macCanvas.Save();
-                draw(macCanvas, logicalSize);
-                macCanvas.Restore();
-            }
-
-            wstream.Flush();
-        }
-
+        RenderSvgToStream(memoryStream, logicalSize, draw);
         return memoryStream.ToArray();
     }
 
@@ -204,8 +189,21 @@ public static class SkiaSnapshotExporter
     /// <exception cref="InvalidOperationException">Thrown when Skia fails to create the SVG canvas.</exception>
     public static string RenderToSvgString(MacSize logicalSize, Action<IMacCanvas, MacSize> draw)
     {
-        byte[] svgBytes = RenderToSvgBytes(logicalSize, draw);
-        return Encoding.UTF8.GetString(svgBytes);
+        if (draw is null)
+        {
+            throw new ArgumentNullException(nameof(draw));
+        }
+
+        ValidateLogicalSize(logicalSize, nameof(logicalSize));
+
+        using var memoryStream = new MemoryStream();
+        RenderSvgToStream(memoryStream, logicalSize, draw);
+        if (memoryStream.TryGetBuffer(out ArraySegment<byte> segment) && segment.Array is not null)
+        {
+            return Encoding.UTF8.GetString(segment.Array, segment.Offset, segment.Count);
+        }
+
+        return Encoding.UTF8.GetString(memoryStream.ToArray());
     }
 
     /// <summary>
@@ -223,9 +221,18 @@ public static class SkiaSnapshotExporter
     public static void RenderToSvgFile(string outputPath, MacSize logicalSize, Action<IMacCanvas, MacSize> draw)
     {
         string fullPath = ResolveOutputPath(outputPath);
-        byte[] svgBytes = RenderToSvgBytes(logicalSize, draw);
+        if (draw is null)
+        {
+            throw new ArgumentNullException(nameof(draw));
+        }
+
+        ValidateLogicalSize(logicalSize, nameof(logicalSize));
+
+        using var memoryStream = new MemoryStream();
+        RenderSvgToStream(memoryStream, logicalSize, draw);
         EnsureParentDirectory(fullPath);
-        File.WriteAllBytes(fullPath, svgBytes);
+        using var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        memoryStream.WriteTo(fileStream);
     }
 
     /// <summary>
@@ -290,52 +297,75 @@ public static class SkiaSnapshotExporter
         ValidateDestinationStream(destination);
         ValidatePdfPages(pages);
 
-        using var _ = SkiaFontCache.SuppressLcdSubpixel();
-        using var wstream = new SKManagedWStream(destination, disposeManagedStream: false);
-        using (SKDocument? document = metadata is not null
-            ? SKDocument.CreatePdf(wstream, CreateSkiaPdfMetadata(metadata))
-            : SKDocument.CreatePdf(wstream))
+        using var lcdSuppression = SkiaFontCache.SuppressLcdSubpixel();
+        try
         {
-            if (document is null)
+            using var wstream = new SKManagedWStream(destination, disposeManagedStream: false);
+            using (SKDocument? document = metadata is not null
+                ? SKDocument.CreatePdf(wstream, CreateSkiaPdfMetadata(metadata))
+                : SKDocument.CreatePdf(wstream))
             {
-                throw new InvalidOperationException("Failed to create Skia PDF document.");
-            }
-
-            bool completed = false;
-            try
-            {
-                for (int i = 0; i < pages.Count; i++)
+                if (document is null)
                 {
-                    MacPdfPage page = pages[i];
-                    SKCanvas? pageCanvas = document.BeginPage(page.PageSize.Width, page.PageSize.Height);
-                    if (pageCanvas is null)
-                    {
-                        throw new InvalidOperationException($"Failed to begin PDF page {i + 1}.");
-                    }
-
-                    using (var macCanvas = new SkiaMacCanvas(pageCanvas))
-                    {
-                        macCanvas.Save();
-                        page.Draw(macCanvas, page.PageSize);
-                        macCanvas.Restore();
-                    }
-
-                    document.EndPage();
+                    throw new InvalidOperationException("Failed to create Skia PDF document.");
                 }
 
-                document.Close();
-                completed = true;
-            }
-            finally
-            {
-                if (!completed)
+                bool completed = false;
+                try
                 {
-                    document.Abort();
+                    for (int i = 0; i < pages.Count; i++)
+                    {
+                        MacPdfPage page = pages[i];
+                        SKCanvas? pageCanvas = document.BeginPage(page.PageSize.Width, page.PageSize.Height);
+                        if (pageCanvas is null)
+                        {
+                            throw new InvalidOperationException($"Failed to begin PDF page {i + 1}.");
+                        }
+
+                        using (var macCanvas = new SkiaMacCanvas(pageCanvas))
+                        {
+                            macCanvas.Save();
+                            try
+                            {
+                                page.Draw(macCanvas, page.PageSize);
+                            }
+                            finally
+                            {
+                                if (!macCanvas.IsDisposed)
+                                {
+                                    macCanvas.Restore();
+                                }
+                            }
+                        }
+
+                        document.EndPage();
+                    }
+
+                    document.Close();
+                    completed = true;
+                }
+                finally
+                {
+                    if (!completed)
+                    {
+                        try
+                        {
+                            document.Abort();
+                        }
+                        catch
+                        {
+                            // Preserve the primary rendering or I/O exception while still disposing document and wstream.
+                        }
+                    }
                 }
             }
+
+            wstream.Flush();
         }
-
-        wstream.Flush();
+        finally
+        {
+            MaybeTrimExpiredResourceRetirements();
+        }
     }
 
     /// <summary>
@@ -359,9 +389,50 @@ public static class SkiaSnapshotExporter
         MacPdfMetadata? metadata = null)
     {
         string fullPath = ResolveOutputPath(outputPath);
-        byte[] pdfBytes = RenderToPdfBytes(pages, metadata);
+        ValidatePdfPages(pages);
+
+        using var memoryStream = new MemoryStream();
+        RenderToPdfStream(memoryStream, pages, metadata);
         EnsureParentDirectory(fullPath);
-        File.WriteAllBytes(fullPath, pdfBytes);
+        using var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        memoryStream.WriteTo(fileStream);
+    }
+
+    private static void RenderSvgToStream(Stream destination, MacSize logicalSize, Action<IMacCanvas, MacSize> draw)
+    {
+        using var lcdSuppression = SkiaFontCache.SuppressLcdSubpixel();
+        try
+        {
+            using var wstream = new SKManagedWStream(destination, disposeManagedStream: false);
+            var bounds = new SKRect(0f, 0f, logicalSize.Width, logicalSize.Height);
+            using (SKCanvas? svgCanvas = SKSvgCanvas.Create(bounds, wstream))
+            {
+                if (svgCanvas is null)
+                {
+                    throw new InvalidOperationException("Failed to create Skia SVG canvas.");
+                }
+
+                using var macCanvas = new SkiaMacCanvas(svgCanvas);
+                macCanvas.Save();
+                try
+                {
+                    draw(macCanvas, logicalSize);
+                }
+                finally
+                {
+                    if (!macCanvas.IsDisposed)
+                    {
+                        macCanvas.Restore();
+                    }
+                }
+            }
+
+            wstream.Flush();
+        }
+        finally
+        {
+            MaybeTrimExpiredResourceRetirements();
+        }
     }
 
     private static SKData RenderToEncodedData(
@@ -403,29 +474,64 @@ public static class SkiaSnapshotExporter
         int pixelWidth = (int)scaledWidth;
         int pixelHeight = (int)scaledHeight;
 
-        using var _ = SkiaFontCache.SuppressLcdSubpixel();
-        using SkiaSurfaceHost host = SkiaSurfaceHost.CreateSoftware(pixelWidth, pixelHeight);
-        using SkiaMacCanvas canvas = host.CreateCanvas();
-
-        canvas.Save();
-        if (Math.Abs(effectiveScale - 1f) > 0.0001f)
+        using var lcdSuppression = SkiaFontCache.SuppressLcdSubpixel();
+        bool flushed = false;
+        try
         {
-            canvas.Scale(effectiveScale, effectiveScale);
+            using SkiaSurfaceHost host = SkiaSurfaceHost.CreateSoftware(pixelWidth, pixelHeight);
+            using SkiaMacCanvas canvas = host.CreateCanvas();
+
+            canvas.Save();
+            try
+            {
+                if (Math.Abs(effectiveScale - 1f) > 0.0001f)
+                {
+                    canvas.Scale(effectiveScale, effectiveScale);
+                }
+
+                draw(canvas, logicalSize);
+            }
+            finally
+            {
+                if (!canvas.IsDisposed)
+                {
+                    canvas.Restore();
+                }
+            }
+
+            host.Flush();
+            flushed = true;
+
+            using SKImage? snapshot = host.Surface.Snapshot();
+            if (snapshot is null)
+            {
+                throw new InvalidOperationException("Failed to capture Skia surface snapshot.");
+            }
+
+            SKData? encoded = snapshot.Encode(skFormat, clampedQuality);
+            if (encoded is null)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to encode rendered Skia snapshot to {GetFormatDisplayName(format)}.");
+            }
+
+            return encoded;
         }
-
-        draw(canvas, logicalSize);
-        canvas.Restore();
-        host.Flush();
-
-        using SKImage snapshot = host.Surface.Snapshot();
-        SKData? encoded = snapshot.Encode(skFormat, clampedQuality);
-        if (encoded is null)
+        finally
         {
-            throw new InvalidOperationException(
-                $"Failed to encode rendered Skia snapshot to {GetFormatDisplayName(format)}.");
+            if (!flushed)
+            {
+                MaybeTrimExpiredResourceRetirements();
+            }
         }
+    }
 
-        return encoded;
+    private static void MaybeTrimExpiredResourceRetirements()
+    {
+        if ((unchecked((uint)Interlocked.Increment(ref _exportCounter)) % RetirementTrimExportInterval) == 0)
+        {
+            SkiaResourceCaches.TrimExpiredRetirements();
+        }
     }
 
     private static SKEncodedImageFormat MapImageFormat(MacImageExportFormat format) =>

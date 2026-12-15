@@ -274,10 +274,7 @@ public sealed class MacPopupLayer : MacElement
         if (ReferenceEquals(_osPopupHost, host))
             return;
 
-        for (int i = 0; i < _entries.Count; i++)
-        {
-            DetachOsPopupWindow(_entries[i]);
-        }
+        DetachAllOsPopupWindows();
 
         _osPopupHost = host;
 
@@ -571,10 +568,26 @@ public sealed class MacPopupLayer : MacElement
         if (content == null)
             throw new ArgumentNullException(nameof(content));
 
-        // Avoid duplicate hosting of the same element.
+        // Avoid duplicate hosting of the same element, and detach from any existing parent
+        // before registering the new entry so AddChild(content) cannot trigger OnChildRemoved
+        // against the newly added entry.
         Close(content);
+        if (content.Parent != null)
+        {
+            content.Parent.RemoveChild(content);
+        }
+
+        if (HasEntryForContent(content))
+        {
+            DetachEntriesForContentSilently(content);
+            if (ReferenceEquals(content.Parent, this))
+                RemoveChild(content);
+        }
 
         MacPopupEntry? parentOsEntry = explicitParentOsEntry;
+        if (parentOsEntry != null && !parentOsEntry.IsOpen)
+            parentOsEntry = null;
+
         MacRect resolvedAnchor = anchor;
         MacPoint appliedParentOrigin = MacPoint.Zero;
 
@@ -620,11 +633,34 @@ public sealed class MacPopupLayer : MacElement
         };
 
         _entries.Add(entry);
-        AddChild(content);
+        try
+        {
+            AddChild(content);
+        }
+        catch
+        {
+            int addedIndex = _entries.IndexOf(entry);
+            if (addedIndex >= 0)
+                _entries.RemoveAt(addedIndex);
+            FinalizeClosedEntry(entry, out _);
+            TrimEntriesCapacityIfIdle();
+            throw;
+        }
+
+        // If AttachedToVisualTree re-entrantly closed this entry, abort layout and PopupOpened
+        // so closed popups never create orphaned OS windows or fire PopupOpened after PopupClosed.
+        if (!entry.IsOpen || _entries.IndexOf(entry) < 0)
+        {
+            if (ReferenceEquals(content.Parent, this) && !HasEntryForContent(content))
+                RemoveChild(content);
+            return entry;
+        }
 
         if (!Bounds.IsEmpty)
         {
             LayoutEntry(entry, Bounds);
+            if (!entry.IsOpen || _entries.IndexOf(entry) < 0)
+                return entry;
         }
 
         InvalidateMeasure();
@@ -658,16 +694,16 @@ public sealed class MacPopupLayer : MacElement
             return false;
 
         _entries.RemoveAt(index);
-        DetachOsPopupWindow(entry);
-        entry.IsOpen = false;
-        entry.IsEntering = false;
-        RemoveChild(entry.Content);
+        FinalizeClosedEntry(entry, out Action? onClosed);
 
+        if (ReferenceEquals(entry.Content.Parent, this))
+            RemoveChild(entry.Content);
+
+        TrimEntriesCapacityIfIdle();
         InvalidateMeasure();
         InvalidateVisual();
 
-        entry.OnClosed?.Invoke();
-        PopupClosed?.Invoke(entry);
+        InvokeClosedCallbacks(entry, onClosed);
         return true;
     }
 
@@ -721,6 +757,12 @@ public sealed class MacPopupLayer : MacElement
     }
 
     /// <summary>
+    /// Alias for <see cref="CloseAll"/> that closes all open popups in top-to-bottom (LIFO) order,
+    /// detaching hosted popup elements and clearing dismissal callbacks cleanly. Idempotent and safe to call repeatedly.
+    /// </summary>
+    public void Clear() => CloseAll();
+
+    /// <summary>
     /// Closes all open popups that have <see cref="MacPopupEntry.LightDismiss"/> enabled,
     /// in top-to-bottom (LIFO) order.
     /// </summary>
@@ -730,12 +772,18 @@ public sealed class MacPopupLayer : MacElement
         if (_entries.Count == 0)
             return false;
 
-        var toClose = new List<MacPopupEntry>(_entries.Count);
+        List<MacPopupEntry>? toClose = null;
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
             if (_entries[i].LightDismiss)
+            {
+                toClose ??= new List<MacPopupEntry>(_entries.Count);
                 toClose.Add(_entries[i]);
+            }
         }
+
+        if (toClose == null || toClose.Count == 0)
+            return false;
 
         bool dismissedAny = false;
         for (int i = 0; i < toClose.Count; i++)
@@ -772,11 +820,7 @@ public sealed class MacPopupLayer : MacElement
         if (Bounds.IsEmpty || _entries.Count == 0)
             return;
 
-        for (int i = 0; i < _entries.Count; i++)
-        {
-            LayoutEntry(_entries[i], Bounds);
-        }
-
+        LayoutAllEntries(Bounds);
         InvalidateVisual();
     }
 
@@ -928,9 +972,31 @@ public sealed class MacPopupLayer : MacElement
     /// <inheritdoc />
     protected override void ArrangeOverride(MacRect bounds)
     {
-        for (int i = 0; i < _entries.Count; i++)
+        LayoutAllEntries(bounds);
+    }
+
+    private void LayoutAllEntries(MacRect bounds)
+    {
+        int count = _entries.Count;
+        if (count == 0)
+            return;
+
+        if (count == 1)
         {
-            LayoutEntry(_entries[i], bounds);
+            MacPopupEntry single = _entries[0];
+            if (single.IsOpen)
+                LayoutEntry(single, bounds);
+            return;
+        }
+
+        MacPopupEntry[] snapshot = _entries.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            MacPopupEntry entry = snapshot[i];
+            if (entry.IsOpen && _entries.IndexOf(entry) >= 0)
+            {
+                LayoutEntry(entry, bounds);
+            }
         }
     }
 
@@ -1013,8 +1079,18 @@ public sealed class MacPopupLayer : MacElement
     }
 
     /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree()
+    {
+        base.OnDetachedFromVisualTree();
+        DetachAllOsPopupWindows();
+    }
+
+    /// <inheritdoc />
     protected override void OnChildRemoved(MacElement child)
     {
+        if (_entries.Count == 0)
+            return;
+
         List<MacPopupEntry>? removed = null;
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
@@ -1022,21 +1098,25 @@ public sealed class MacPopupLayer : MacElement
             {
                 MacPopupEntry entry = _entries[i];
                 _entries.RemoveAt(i);
-                DetachOsPopupWindow(entry);
-                entry.IsOpen = false;
-                entry.IsEntering = false;
                 removed ??= new List<MacPopupEntry>(1);
                 removed.Add(entry);
             }
         }
 
-        if (removed != null)
+        if (removed == null)
+            return;
+
+        var callbacks = new Action?[removed.Count];
+        for (int i = 0; i < removed.Count; i++)
         {
-            for (int i = 0; i < removed.Count; i++)
-            {
-                removed[i].OnClosed?.Invoke();
-                PopupClosed?.Invoke(removed[i]);
-            }
+            FinalizeClosedEntry(removed[i], out callbacks[i]);
+        }
+
+        TrimEntriesCapacityIfIdle();
+
+        for (int i = 0; i < removed.Count; i++)
+        {
+            InvokeClosedCallbacks(removed[i], callbacks[i]);
         }
     }
 
@@ -1049,18 +1129,115 @@ public sealed class MacPopupLayer : MacElement
         MacPopupEntry[] snapshot = _entries.ToArray();
         _entries.Clear();
 
+        var callbacks = new Action?[snapshot.Length];
         for (int i = snapshot.Length - 1; i >= 0; i--)
         {
-            DetachOsPopupWindow(snapshot[i]);
-            snapshot[i].IsOpen = false;
-            snapshot[i].IsEntering = false;
-            snapshot[i].OnClosed?.Invoke();
-            PopupClosed?.Invoke(snapshot[i]);
+            FinalizeClosedEntry(snapshot[i], out callbacks[i]);
         }
+
+        TrimEntriesCapacityIfIdle();
+
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            InvokeClosedCallbacks(snapshot[i], callbacks[i]);
+        }
+    }
+
+    private void FinalizeClosedEntry(MacPopupEntry entry, out Action? onClosed)
+    {
+        entry.IsOpen = false;
+        entry.IsEntering = false;
+        entry.EnterElapsed = 0.0;
+        entry.ComputedBounds = MacRect.Empty;
+        entry.ParentOsEntry = null;
+        entry.AppliedParentOrigin = MacPoint.Zero;
+
+        onClosed = entry.OnClosed;
+        entry.OnClosed = null;
+
+        if (ReferenceEquals(_activeOsPopupDispatchEntry, entry))
+            _activeOsPopupDispatchEntry = null;
+
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (ReferenceEquals(_entries[i].ParentOsEntry, entry))
+            {
+                _entries[i].ParentOsEntry = null;
+                _entries[i].AppliedParentOrigin = MacPoint.Zero;
+            }
+        }
+
+        DetachOsPopupWindow(entry);
+    }
+
+    private void InvokeClosedCallbacks(MacPopupEntry entry, Action? onClosed)
+    {
+        try
+        {
+            onClosed?.Invoke();
+        }
+        finally
+        {
+            PopupClosed?.Invoke(entry);
+        }
+    }
+
+    private void DetachAllOsPopupWindows()
+    {
+        _activeOsPopupDispatchEntry = null;
+        if (_entries.Count == 0)
+            return;
+
+        if (_entries.Count == 1)
+        {
+            DetachOsPopupWindow(_entries[0]);
+            return;
+        }
+
+        MacPopupEntry[] snapshot = _entries.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            DetachOsPopupWindow(snapshot[i]);
+        }
+    }
+
+    private bool HasEntryForContent(MacElement content)
+    {
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (ReferenceEquals(_entries[i].Content, content))
+                return true;
+        }
+
+        return false;
+    }
+
+    private void DetachEntriesForContentSilently(MacElement content)
+    {
+        for (int i = _entries.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(_entries[i].Content, content))
+            {
+                MacPopupEntry stale = _entries[i];
+                _entries.RemoveAt(i);
+                FinalizeClosedEntry(stale, out _);
+            }
+        }
+
+        TrimEntriesCapacityIfIdle();
+    }
+
+    private void TrimEntriesCapacityIfIdle()
+    {
+        if (_entries.Count == 0 && _entries.Capacity > 64)
+            _entries.TrimExcess();
     }
 
     private void LayoutEntry(MacPopupEntry entry, MacRect viewport)
     {
+        if (!entry.IsOpen)
+            return;
+
         MacElement content = entry.Content;
         if (!content.IsVisible)
         {
@@ -1070,18 +1247,25 @@ public sealed class MacPopupLayer : MacElement
             return;
         }
 
-        // Keep nested sub-popups anchored cleanly if their parent OS popup moved during repositioning.
-        if (entry.ParentOsEntry != null &&
-            entry.ParentOsEntry.IsOpen &&
-            entry.ParentOsEntry.IsHostedInOsPopup)
+        // Drop stale references to closed parent OS popups, and keep nested sub-popups anchored cleanly
+        // if their live parent OS popup moved during repositioning.
+        if (entry.ParentOsEntry != null)
         {
-            MacPoint currentParentOrigin = entry.ParentOsEntry.PopupOriginInOwner;
-            if (currentParentOrigin != entry.AppliedParentOrigin)
+            if (!entry.ParentOsEntry.IsOpen)
             {
-                float dx = currentParentOrigin.X - entry.AppliedParentOrigin.X;
-                float dy = currentParentOrigin.Y - entry.AppliedParentOrigin.Y;
-                entry.Anchor = entry.Anchor.Offset(dx, dy);
-                entry.AppliedParentOrigin = currentParentOrigin;
+                entry.ParentOsEntry = null;
+                entry.AppliedParentOrigin = MacPoint.Zero;
+            }
+            else if (entry.ParentOsEntry.IsHostedInOsPopup)
+            {
+                MacPoint currentParentOrigin = entry.ParentOsEntry.PopupOriginInOwner;
+                if (currentParentOrigin != entry.AppliedParentOrigin)
+                {
+                    float dx = currentParentOrigin.X - entry.AppliedParentOrigin.X;
+                    float dy = currentParentOrigin.Y - entry.AppliedParentOrigin.Y;
+                    entry.Anchor = entry.Anchor.Offset(dx, dy);
+                    entry.AppliedParentOrigin = currentParentOrigin;
+                }
             }
         }
 
@@ -1301,7 +1485,7 @@ public sealed class MacPopupLayer : MacElement
 
             Action<IMacCanvas, MacSize, float> onRender = (canvas, size, _) =>
             {
-                if (!entry.IsOpen || !entry.Content.IsVisible || size.IsEmpty)
+                if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup) || !entry.Content.IsVisible || size.IsEmpty)
                     return;
 
                 MacElement content = entry.Content;
@@ -1319,7 +1503,7 @@ public sealed class MacPopupLayer : MacElement
 
             Action<MacPointerEventArgs> onMove = e =>
             {
-                if (!entry.IsOpen) return;
+                if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup)) return;
                 MacPopupEntry? previousDispatch = _activeOsPopupDispatchEntry;
                 _activeOsPopupDispatchEntry = entry;
                 try
@@ -1331,13 +1515,13 @@ public sealed class MacPopupLayer : MacElement
                     _activeOsPopupDispatchEntry = previousDispatch;
                 }
 
-                if (entry.IsOpen)
+                if (entry.IsOpen && ReferenceEquals(entry.OsPopupWindow, osPopup))
                     osPopup.Invalidate();
             };
 
             Action<MacPointerEventArgs> onPress = e =>
             {
-                if (!entry.IsOpen) return;
+                if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup)) return;
                 FocusManager? ownerFocus = MacWindowRoot.FindFor(this)?.FocusManager;
                 MacPopupEntry? previousDispatch = _activeOsPopupDispatchEntry;
                 _activeOsPopupDispatchEntry = entry;
@@ -1350,13 +1534,13 @@ public sealed class MacPopupLayer : MacElement
                     _activeOsPopupDispatchEntry = previousDispatch;
                 }
 
-                if (entry.IsOpen)
+                if (entry.IsOpen && ReferenceEquals(entry.OsPopupWindow, osPopup))
                     osPopup.Invalidate();
             };
 
             Action<MacPointerEventArgs> onRelease = e =>
             {
-                if (!entry.IsOpen) return;
+                if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup)) return;
                 MacPopupEntry? previousDispatch = _activeOsPopupDispatchEntry;
                 _activeOsPopupDispatchEntry = entry;
                 try
@@ -1368,13 +1552,13 @@ public sealed class MacPopupLayer : MacElement
                     _activeOsPopupDispatchEntry = previousDispatch;
                 }
 
-                if (entry.IsOpen)
+                if (entry.IsOpen && ReferenceEquals(entry.OsPopupWindow, osPopup))
                     osPopup.Invalidate();
             };
 
             Action<MacScrollEventArgs> onScroll = e =>
             {
-                if (!entry.IsOpen) return;
+                if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup)) return;
                 MacPopupEntry? previousDispatch = _activeOsPopupDispatchEntry;
                 _activeOsPopupDispatchEntry = entry;
                 try
@@ -1386,21 +1570,21 @@ public sealed class MacPopupLayer : MacElement
                     _activeOsPopupDispatchEntry = previousDispatch;
                 }
 
-                if (entry.IsOpen)
+                if (entry.IsOpen && ReferenceEquals(entry.OsPopupWindow, osPopup))
                     osPopup.Invalidate();
             };
 
             Action onExit = () =>
             {
-                if (!entry.IsOpen) return;
+                if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup)) return;
                 popupPointerRouter.RouteExit(entry.Content);
-                if (entry.IsOpen)
+                if (entry.IsOpen && ReferenceEquals(entry.OsPopupWindow, osPopup))
                     osPopup.Invalidate();
             };
 
             Action onDismiss = () =>
             {
-                if (entry.IsOpen && entry.LightDismiss)
+                if (entry.IsOpen && ReferenceEquals(entry.OsPopupWindow, osPopup) && entry.LightDismiss)
                     Close(entry);
             };
 
@@ -1426,6 +1610,9 @@ public sealed class MacPopupLayer : MacElement
             };
         }
 
+        if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup))
+            return true;
+
         entry.ComputedBounds = ownerRelativeBounds;
         entry.PopupOriginInOwner = new MacPoint(ownerRelativeBounds.X, ownerRelativeBounds.Y);
         entry.ResolvedPlacement = resolvedPlacement;
@@ -1441,14 +1628,34 @@ public sealed class MacPopupLayer : MacElement
                 entry.Content.Measure(targetSize);
             }
 
+            if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup))
+                return true;
+
             entry.Content.Arrange(new MacRect(0f, 0f, targetSize.Width, targetSize.Height));
             entry.LastOsRenderSize = targetSize;
         }
 
-        osPopup.UpdateBounds(ownerRelativeBounds);
-        if (!osPopup.IsVisible)
-            osPopup.Show();
-        osPopup.Invalidate();
+        if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup))
+            return true;
+
+        try
+        {
+            osPopup.UpdateBounds(ownerRelativeBounds);
+            if (!entry.IsOpen || !ReferenceEquals(entry.OsPopupWindow, osPopup))
+                return true;
+
+            if (!osPopup.IsVisible)
+                osPopup.Show();
+
+            if (entry.IsOpen && ReferenceEquals(entry.OsPopupWindow, osPopup))
+                osPopup.Invalidate();
+        }
+        catch
+        {
+            DetachOsPopupWindow(entry);
+            return false;
+        }
+
         return true;
     }
 

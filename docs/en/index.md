@@ -6,7 +6,7 @@ titleTemplate: Apple-Inspired C# Desktop UI Framework for Windows & Linux
 hero:
   name: MacUI.Sharp
   text: Apple-Inspired C# Desktop UI for Windows & Linux
-  tagline: Bring Classic Sequoia and Liquid Glass aesthetics to Windows (Win32) and Linux (X11 & Native Wayland) with 130+ native-feeling controls, .NET 4.8 through .NET 11 support, NativeAOT readiness, MacUI.Sharp.Headless, built-in F12 DevTools, and the real-world MacNotes studio.
+  tagline: Bring Classic Sequoia and Liquid Glass aesthetics to Windows (Win32) and Linux (X11 & Native Wayland) with 130+ native-feeling controls, .NET 4.8 through .NET 11 support, NativeAOT readiness, MacUI.Sharp.Headless, built-in F12 DevTools, and the NativeAOT-verified MacNotes studio.
   image:
     src: /images/studio-overview-light.png
     alt: MacUI.Sharp 14-page bilingual workbench showcase
@@ -39,13 +39,13 @@ features:
     details: One single MacUI.Sharp.Desktop install delivers Win32 Mica/Acrylic, Windows 11 Snap Layouts, OLE/Xdnd drag-and-drop, native Wayland EGL/SHM with XDG Portals, and full UIA / AT-SPI2 accessibility.
   - icon: ⬡
     title: .NET 4.8 & .NET 8–11 + NativeAOT Ready
-    details: Ship one codebase across net48, net8.0, net9.0, net10.0, and net11.0. Zero-reflection MacDesktopApp.Create() compiles cleanly under PublishAot=true and IL trimming with zero warnings.
+    details: Ship one codebase across net48, net8.0, net9.0, net10.0, and net11.0. Zero-reflection MacDesktopApp.Create() and samples/MacNotes compile cleanly under PublishAot=true and IL trimming with zero warnings.
   - icon: ◈
     title: MacUI.Sharp.Headless & Built-in F12 DevTools
-    details: Run deterministic CI UI tests and golden PNG snapshot diffs without a display server using MacUI.Sharp.Headless, and press F12 in any live app for zero-reflection visual tree, layout, dirty-rect, and accessibility inspection.
+    details: Run deterministic CI UI tests, golden PNG snapshot diffs, and the 500-cycle leak/stress & soak verification suite without a display server using MacUI.Sharp.Headless, or press F12 live for zero-reflection visual, layout, and accessibility inspection.
   - icon: ⚡
-    title: Real-World MacNotes App & 0% Idle Overhead
-    details: Explore both the modular 14-page Demo and MacNotes—a 3-pane Markdown notes studio with MVVM, reflection-free auto-save, and multi-window pop-out—powered by on-demand rendering that sleeps at 0 FPS when idle.
+    title: NativeAOT-Verified MacNotes & 0% Idle Overhead
+    details: Explore both the modular 14-page Demo and the NativeAOT-verified MacNotes reference app—a 3-pane Markdown studio with MVVM, reflection-free auto-save, and multi-window pop-out—powered by on-demand rendering that sleeps at 0 FPS when idle.
 ---
 
 <script setup>
@@ -66,7 +66,7 @@ import { withBase } from 'vitepress'
         <img :src="withBase('/images/genie-effect.png')" alt="MacUI.Sharp experimental Genie minimize effect" loading="lazy" />
       </div>
       <div class="macui-card-body">
-        <span class="macui-badge">V0.9-RC3 (0.9.0-rc.3) · 130+ Controls, MacNotes &amp; F12 DevTools</span>
+        <span class="macui-badge">V0.9-RC4 (0.9.0-rc.4) · 130+ Controls, MacNotes &amp; 500-Cycle Soak</span>
         <h3 class="macui-card-title">Experimental Genie Effect, Pro Controls &amp; 342 Vector Icons</h3>
         <p class="macui-card-desc">
           Smooth S-curve window minimize and restore animations paired with production desktop controls including a code editor with find/replace, property grid, embedded web view, dockable workspace, and system tray integration.
@@ -95,7 +95,7 @@ import { withBase } from 'vitepress'
         <span class="macui-badge">Headless SDK · F12 DevTools</span>
         <h3 class="macui-card-title">Deterministic CI Testing &amp; In-App F12 Inspector</h3>
         <p class="macui-card-desc">
-          Test pointer, keyboard, IME, and virtual clocks headlessly in CI, or toggle the zero-reflection F12 overlay to inspect layout bounds, dirty rects, and accessibility trees live.
+          Test pointer, keyboard, IME, virtual clocks, and 500-cycle leak/stress &amp; soak suites headlessly in CI, or toggle the zero-reflection F12 overlay to inspect layout bounds, dirty rects, and accessibility trees live.
         </p>
         <span class="macui-card-link">Read Headless &amp; DevTools guide →</span>
       </div>
@@ -134,26 +134,26 @@ import { withBase } from 'vitepress'
     <span class="macui-eyebrow">Quick Start</span>
     <h2 class="macui-section-title">Up and Running in Under a Minute</h2>
     <p class="macui-section-desc">
-      Scaffold a new app with the official <code>dotnet new</code> templates, or clone the repository to launch the 14-page Demo and the real-world <code>MacNotes</code> Markdown studio on Windows or Linux.
+      Scaffold a new app with the official <code>dotnet new</code> templates, or clone the repository to launch the 14-page Demo and the NativeAOT-verified <code>MacNotes</code> Markdown studio on Windows or Linux.
     </p>
   </div>
   <div class="macui-quickstart-box">
 
 ```bash
 # Option 1: Scaffold a brand-new desktop app with official templates
-dotnet new install MacUI.Sharp.Templates::0.9.0-rc.3
+dotnet new install MacUI.Sharp.Templates::0.9.0-rc.4
 dotnet new macui-app -n MyMacApp --lang en-US
 cd MyMacApp && dotnet run
 
-# Option 2: Clone and run the 14-page Demo or the MacNotes reference app
+# Option 2: Clone and run the 14-page Demo or the NativeAOT-verified MacNotes reference app
 git clone https://github.com/xiaobai-Lethe/MacUI.Sharp.git
 cd MacUI.Sharp
 
 # Launch the 14-page Demo in English with F12 DevTools open (net48 / net8.0–net11.0)
 dotnet run --project samples/MacUI.Sharp.Demo -f net10.0 -- --lang en --devtools
 
-# Launch MacNotes — the 3-pane Apple Notes–style Markdown studio sample
-dotnet run --project samples/MacNotes -f net10.0
+# Launch MacNotes — the NativeAOT-verified 3-pane Apple Notes–style Markdown studio
+dotnet run --project samples/MacNotes/MacNotes.csproj -f net10.0
 ```
 
   <div class="macui-quickstart-actions">
