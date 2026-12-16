@@ -693,19 +693,19 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Download release NuGet packages
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-nupkgs-${{ needs.prepare.outputs.tag }}
           path: ./nupkgs
 
       - name: Download Windows Demo bundles & GitHub Packages
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-demos-win-${{ needs.prepare.outputs.tag }}
           path: .
 
       - name: Download Linux Demo bundles
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-demos-linux-${{ needs.prepare.outputs.tag }}
           path: ./demo-tarballs
